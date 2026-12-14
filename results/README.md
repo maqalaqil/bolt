@@ -1,4 +1,6 @@
-# Recorded results
+# Recorded results · 0.1.0
+
+See [the 0.2.0-dev trial](0.2-dev/) for the newer run and prewarmed job timings.
 
 Open [Bolt-benchmarks.html](Bolt-benchmarks.html) locally for the complete comparison and expandable sample tables. The HTML contains no remote resources. The raw files preserve the measured order and full precision.
 

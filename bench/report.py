@@ -17,7 +17,7 @@ def check(ok, what):
         raise ValueError(what)
 
 
-def read(name):
+def read(results, name):
     data = json.loads((results / name).read_text())
     check(data['complete'], 'incomplete ' + name)
     return data
@@ -32,8 +32,8 @@ def stats(xs, n, summary):
     return median, p95, xs
 
 
-def api(name, workload):
-    data = read(name)
+def api(results, name, workload):
+    data = read(results, name)
     check(data['workload'] == workload and data['runs'] == 20 and data['warmups'] == 3, name)
     check(data['job']['HostConfig']['NetworkMode'] == 'none', name)
     out = {}
@@ -46,8 +46,8 @@ def api(name, workload):
     return out
 
 
-def cli(name, workload, native=False):
-    data = read(name)
+def cli(results, name, workload, native=False):
+    data = read(results, name)
     n = 200 if native else 20
     check(data['options']['parallel'] == 1 and data['options']['runs'] == n, name)
     check(data['options']['warmups'] == (10 if native else 3), name)
@@ -79,16 +79,29 @@ def panel(title, data):
     <tbody>{rows}</tbody></table>{details(data)}</article>"""
 
 
-def main():
+def pool_report(results):
+    data = json.loads((results / 'pool.json').read_text())
+    check(data['runs'] == data['successes'] == 200 and data['failures'] == 0 and data['size'] == 4,
+          'wrong pool configuration or failures')
+    check(math.isclose(data['wall_ms'] / data['runs'], data['wall_ms_per_job']), 'wrong pool timing')
+    check(math.isclose(1000 / data['wall_ms_per_job'], data['successful_jobs_per_second']), 'pool rate')
+    dispatch = data['dispatch_to_exec_ms']
+    return f"""<h2>Prewarmed workers on native Linux</h2>
+<p>All {data['successes']} jobs succeeded. With four prepared slots, median dispatch to observed exec was <strong>{dispatch['median']:.3f} ms</strong> and p95 was {dispatch['p95']:.3f} ms. This interval excludes worker setup.</p>
+<p>Including initial preparation and refills, the batch averaged <strong>{data['wall_ms_per_job']:.2f} ms per job</strong> ({data['successful_jobs_per_second']:.1f} jobs/s). The batch ran <code>/bin/true</code> in a fresh child each time. These are Bolt-only measurements.</p>
+"""
+
+
+def render(results, version, binary, pool=False):
     check(binary in (results/'console.txt').read_text(), 'missing historical binary digest')
-    a = api('api.json', 'true')
-    b = api('api-shell.json', 'shell')
-    c, d = cli('cli.json','true'), cli('cli.json','shell')
-    native = [cli('native.json', w, True)['bolt'] for w in ('true','shell')]
+    a = api(results, 'api.json', 'true')
+    b = api(results, 'api-shell.json', 'shell')
+    c, d = cli(results, 'cli.json','true'), cli(results, 'cli.json','shell')
+    native = [cli(results, 'native.json', w, True)['bolt'] for w in ('true','shell')]
     print('Native Bolt median and p95', [v[:2] for v in native])
     t = a['bolt'][0]
     html = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Bolt 0.1.0 | Linux container timings</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Bolt VERSION | Linux container timings</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f5f7f6;color:#132b35;font:16px/1.55 system-ui,sans-serif}
 main{max-width:1080px;margin:auto;padding:42px 30px}header{padding:0 0 22px;border-bottom:2px solid #163744}
@@ -107,7 +120,8 @@ code{font-size:.9em}footer{border-top:1px solid #cdd8d6;margin-top:32px;padding-
 @media(max-width:810px){section{grid-template-columns:1fr}main{padding:26px 14px}article{padding:14px}th,td{padding:8px 3px}table{font-size:14px}}
 @media print{details{display:none}body{background:white}main{padding:0}h2{margin-top:18px}article{break-inside:avoid}p{font-size:13px}}
 </style></head><body><main>"""
-    html += f"""<header><div class="eyebrow">Bolt 0.1.0 &nbsp; / &nbsp; 14 December 2026 &nbsp; / &nbsp; Linux x86-64</div>
+    html = html.replace('VERSION', version)
+    html += f"""<header><div class="eyebrow">Bolt {version} &nbsp; / &nbsp; 14 December 2026 &nbsp; / &nbsp; Linux x86-64</div>
 <h1>Container launch to removal</h1>
 <p>On a cached Alpine image in the same software-emulated Linux VM, Bolt completed the no-op API lifecycle in <strong>{t:.2f} ms</strong> at the median. Kiri took {a['kiri'][0]/t:.2f}× as long and Docker took {a['docker'][0]/t:.2f}× as long.</p>
 <p><strong>Scope</strong> &nbsp; QEMU software emulation can magnify startup costs and change the ranking. Bolt implements fewer features and controls. These results apply to the two short jobs tested here. All durations are milliseconds. Lower is faster.</p></header>
@@ -120,8 +134,8 @@ code{font-size:.9em}footer{border-top:1px solid #cdd8d6;margin-top:32px;padding-
 <h2>Separate native check</h2>
 <p>Bolt ran without QEMU on the outer Linux host. Its Unix socket policy prevented the other two daemons from running there. These values have no same-host competitor baseline.</p>
 <section>{panel('No-op · Bolt CLI',{'bolt':native[0]})}{panel('Shell · Bolt CLI',{'bolt':native[1]})}</section>
-<h2>How to read the results</h2>
-<p>The emulated guest ran Linux 6.12.117 with 2 virtual CPUs and 2,304 MiB RAM on QEMU 10.0.13 TCG. Each engine used the same preloaded Alpine 3.22.8 layer with external networking disabled. Docker Engine 29.10.2 used overlay2. Kiri Lite 0.3.3 and Bolt 0.1.0 ran in the same guest.</p>
+{pool_report(results) if pool else ''}<h2>How to read the results</h2>
+<p>The emulated guest ran Linux 6.12.117 with 2 virtual CPUs and 2,304 MiB RAM on QEMU 10.0.13 TCG. Each engine used the same preloaded Alpine 3.22.8 layer with external networking disabled. Docker Engine 29.10.2 used overlay2. Kiri Lite 0.3.3 and Bolt {version} ran in the same guest.</p>
 <p>Each emulated test includes 3 warmups and 20 measured runs per engine. The API order rotated. CLI trials used shuffled order and an extra functional check. Native Bolt trials used 10 warmups and 200 measurements per workload. The p95 is the nearest-rank 95th percentile. The time ratio divides each median by Bolt’s median in the same test.</p>
 <p>Image import, the initial VM boot and daemon startup were outside the timed interval. The experiment covers no image builds, real service readiness, external networking, sustained throughput or memory usage.</p>
 <footer>Tested executable · SHA-256 <code>{binary}</code><br>Alpine filesystem layer · SHA-256 <code>{layer}</code></footer></main></body></html>"""
@@ -129,4 +143,6 @@ code{font-size:.9em}footer{border-top:1px solid #cdd8d6;margin-top:32px;padding-
 
 
 if __name__ == '__main__':
-    main()
+    render(results, '0.1.0', binary)
+    render(results / '0.2-dev', '0.2.0-dev',
+           'f99acc7e598fa924e64150e26c9bd5d6e97f407e9361947aaf6d8ecbb58a0d3f', pool=True)
