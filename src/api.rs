@@ -1,7 +1,7 @@
 //! Small Unix-only Docker lifecycle API for trusted, local batch clients.
 //! Serial HTTP/1.1 (one connection at a time). No daemon-managed networking,
 //! arbitrary mounts, attach streams or persistent container state.
-use crate::{image, job_from, runtime};
+use crate::{job_from, registry, runtime};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -44,7 +44,7 @@ fn create(base: &Path, body: &[u8]) -> Result<Container> {
         "HostConfig must specify NetworkMode none only"
     );
     let tag = v["Image"].as_str().context("missing image")?;
-    let image = image::resolve(base, tag)?;
+    let image = registry::resolve(base, tag)?;
     let mut argv = vec![];
     let mut opt = |key: &str, val: &Value| -> Result<()> {
         argv.push(OsString::from(key));
@@ -105,7 +105,7 @@ impl State {
                 else {
                     return Ok(error(404, "unknown image"));
                 };
-                let image = match image::resolve(base, name) {
+                let image = match registry::resolve(base, name) {
                     Ok(p) => p,
                     Err(_) => return Ok(error(404, "unknown image")),
                 };

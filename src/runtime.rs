@@ -1,4 +1,4 @@
-//! One CLI process, one child. No daemon, namespace pool or detached cleanup.
+//! One fresh child per job. The optional pool parks each child before exec.
 //!
 //! This module assumes a single-threaded caller. The raw clone is fork-like
 //! (no CLONE_VM/CLONE_FILES). Never use this launcher from a thread pool.
@@ -23,6 +23,8 @@ pub struct Job {
     pub scratch_mb: u32,
     pub read_only: bool,
     pub trace: bool,
+    pub limits: crate::limits::Limits,
+    pub snapshot: Option<String>,
 }
 
 fn check(rv: libc::c_int) -> io::Result<()> {
@@ -131,7 +133,7 @@ fn setup_root(image: &Path, job: &Job) -> Result<()> {
     Ok(())
 }
 
-fn restrict() -> Result<()> {
+fn restrict(gate: Option<&crate::pool::Gate>, archive: Option<&fs::File>) -> Result<()> {
     // Linux capabilities v3. Clear effective, permitted, inheritable, bounding
     // and ambient sets. SECURE_NOROOT + lock stops UID zero regaining them.
     #[repr(C)]
@@ -174,13 +176,42 @@ fn restrict() -> Result<()> {
             }
         }
         check(libc::syscall(libc::SYS_capset, &header, empty.as_ptr()) as i32)?;
-        check(libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) as i32)
+        // A prewarmed job retains precisely two O_CLOEXEC pipe ends until
+        // release. Other slots' descriptors are never passed to the payload.
+        let mut first = 3u32;
+        if let Some(archive) = archive {
+            use std::os::fd::AsRawFd;
+            let fd = archive.as_raw_fd() as u32;
+            if fd > 3 {
+                check(libc::syscall(libc::SYS_close_range, 3u32, fd - 1, 0u32) as i32)?;
+            }
+            first = fd + 1;
+        }
+        if let Some(gate) = gate {
+            for keep in gate.descriptors() {
+                if first < keep {
+                    check(libc::syscall(libc::SYS_close_range, first, keep - 1, 0u32) as i32)
+                        .context("close inherited descriptors")?;
+                }
+                first = keep + 1;
+            }
+        }
+        check(libc::syscall(libc::SYS_close_range, first, u32::MAX, 0u32) as i32)
             .context("close inherited descriptors")?;
     }
     Ok(())
 }
 
-fn child(job: &Job, image: &Path, uid: u32, gid: u32, start: std::time::Instant) -> Result<i32> {
+fn child(
+    job: &Job,
+    image: &Path,
+    ids: (u32, u32),
+    archive: Option<fs::File>,
+    start: std::time::Instant,
+    mut gate: Option<crate::pool::Gate>,
+    group: Option<&crate::limits::Group>,
+) -> Result<i32> {
+    let (uid, gid) = ids;
     // SAFETY: in our own new user/UTS namespaces. The hostname is passed by length.
     unsafe {
         check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0))?;
@@ -192,16 +223,66 @@ fn child(job: &Job, image: &Path, uid: u32, gid: u32, start: std::time::Instant)
     fs::write("/proc/self/uid_map", format!("0 {uid} 1\n")).context("map caller uid")?;
     fs::write("/proc/self/setgroups", "deny\n").context("deny setgroups")?;
     fs::write("/proc/self/gid_map", format!("0 {gid} 1\n")).context("map caller gid")?;
+    if let Some(group) = group {
+        group.enter()?;
+    }
     if job.trace {
         eprintln!("bolt: namespace and id setup {:?}", start.elapsed());
     }
     setup_root(image, job)?;
-    restrict()?;
+    if let Some(out) = archive {
+        // Snapshot jobs use PID 1 to supervise the payload and archive the
+        // merged filesystem only after *all* processes have exited. No host
+        // directories or writable archive descriptors are given to the payload.
+        restrict(None, Some(&out))?;
+        unsafe {
+            check(libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0))?;
+        }
+        // SAFETY: this is still the single-threaded launch path.
+        let pid = unsafe { libc::fork() };
+        if pid < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        if pid > 0 {
+            let mut code = None;
+            let mut status = 0;
+            loop {
+                // SAFETY: PID 1 reaps only its own children in its PID namespace.
+                let got = unsafe { libc::waitpid(-1, &mut status, 0) };
+                if got < 0 {
+                    let e = io::Error::last_os_error();
+                    if e.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    if e.raw_os_error() == Some(libc::ECHILD) {
+                        break;
+                    }
+                    return Err(e.into());
+                }
+                if got == pid {
+                    code = Some(if libc::WIFEXITED(status) {
+                        libc::WEXITSTATUS(status)
+                    } else {
+                        128 + libc::WTERMSIG(status)
+                    });
+                }
+            }
+            let code = code.context("snapshot payload status lost")?;
+            if code == 0 {
+                crate::snapshot::archive(out)?;
+            }
+            return Ok(code);
+        }
+        drop(out);
+    } else {
+        restrict(gate.as_ref(), None)?;
+    }
     std::env::set_current_dir(&job.cwd).context("set working directory")?;
     if job.trace {
         eprintln!("bolt: pre-exec {:?}", start.elapsed());
     }
-    let e = Command::new(&job.args[0])
+    let mut command = Command::new(&job.args[0]);
+    command
         .args(&job.args[1..])
         .env_clear()
         .env(
@@ -210,8 +291,14 @@ fn child(job: &Job, image: &Path, uid: u32, gid: u32, start: std::time::Instant)
         )
         .env("HOME", "/root")
         .env("HOSTNAME", &job.hostname)
-        .envs(job.env.iter().map(|(k, v)| (k, v)))
-        .exec();
+        .envs(job.env.iter().map(|(k, v)| (k, v)));
+    if let Some(gate) = &mut gate {
+        gate.park()?;
+    }
+    let e = command.exec();
+    if let Some(gate) = &mut gate {
+        gate.failed();
+    }
     eprintln!("bolt: exec {:?}: {e}", job.args[0]);
     Ok(if e.kind() == io::ErrorKind::NotFound {
         127
@@ -221,6 +308,9 @@ fn child(job: &Job, image: &Path, uid: u32, gid: u32, start: std::time::Instant)
 }
 
 pub fn run(image: &Path, job: &Job) -> Result<i32> {
+    if let Some(tag) = job.snapshot.as_deref() {
+        return crate::snapshot::save(image, job, tag);
+    }
     let mut process = spawn(image, job)?;
     let code = process.wait()?;
     if job.trace {
@@ -230,6 +320,22 @@ pub fn run(image: &Path, job: &Job) -> Result<i32> {
 }
 
 pub fn spawn(image: &Path, job: &Job) -> Result<Child> {
+    spawn_gated(image, job, None)
+}
+
+pub fn spawn_gated(image: &Path, job: &Job, gate: Option<crate::pool::Gate>) -> Result<Child> {
+    launch(image, job, gate, None)
+}
+pub fn spawn_snapshot(image: &Path, job: &Job, out: fs::File) -> Result<Child> {
+    launch(image, job, None, Some(out))
+}
+fn launch(
+    image: &Path,
+    job: &Job,
+    gate: Option<crate::pool::Gate>,
+    archive: Option<fs::File>,
+) -> Result<Child> {
+    let group = job.limits.prepare()?;
     let start = std::time::Instant::now();
     let flags = libc::CLONE_NEWUSER
         | libc::CLONE_NEWPID
@@ -254,10 +360,11 @@ pub fn spawn(image: &Path, job: &Job) -> Result<Child> {
             .context("clone Linux namespaces (enable unprivileged user namespaces)");
     }
     if pid == 0 {
-        let code = child(job, image, uid, gid, start).unwrap_or_else(|e| {
-            eprintln!("bolt: {e:#}");
-            125
-        });
+        let code = child(job, image, (uid, gid), archive, start, gate, group.as_ref())
+            .unwrap_or_else(|e| {
+                eprintln!("bolt: {e:#}");
+                125
+            });
         // SAFETY: child must never return through the parent's Rust stack.
         unsafe { libc::_exit(code) }
     }
@@ -265,6 +372,7 @@ pub fn spawn(image: &Path, job: &Job) -> Result<Child> {
         pid,
         code: None,
         start,
+        group,
     })
 }
 
@@ -272,6 +380,7 @@ pub fn spawn(image: &Path, job: &Job) -> Result<Child> {
 pub struct Child {
     pid: libc::pid_t,
     code: Option<i32>,
+    group: Option<crate::limits::Group>,
     start: std::time::Instant,
 }
 impl Child {
@@ -294,6 +403,7 @@ impl Child {
                 return Err(e.into());
             }
         }
+        drop(self.group.take());
         self.code = Some(if libc::WIFEXITED(status) {
             libc::WEXITSTATUS(status)
         } else {

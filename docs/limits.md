@@ -1,0 +1,33 @@
+# Per-job resource limits on Linux
+
+Bolt can place each job in its own ephemeral [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) leaf. The launcher stays in its original cgroup. Jobs with no limit flags skip this setup.
+
+| Option | Controller | Meaning |
+| --- | --- | --- |
+| `--memory-mb 64` | `memory.max` | 64 MiB of cgroup-charged memory. Swap policy stays inherited. |
+| `--pids-limit 8` | `pids.max` | Eight kernel tasks including threads and the job's initial process. |
+| `--cpus 0.375` | `cpu.max` | 37,500 µs of CPU time per 100,000 µs period, shared across tasks. |
+
+Each option can stand alone. Use positive whole numbers for MiB and tasks, and at least 0.01 for CPU quota. A parent cgroup can impose stricter limits. Scratch storage has a separate `--scratch-mb` setting. The memory budget includes charged tmpfs writes.
+
+## Run a limited job
+
+Use an existing private, delegated cgroup v2 subtree. A typical delegation has an empty parent, a child holding the launcher and room for sibling job leaves. The host administrator or service manager must enable the relevant controllers in the delegated parent's `cgroup.subtree_control`. The launching account needs permission to create leaves and to write `cgroup.procs` at the common ancestor of launcher and job. Bolt leaves the parent configuration unchanged.
+
+```bash
+export BOLT_CGROUP_PARENT=/sys/fs/cgroup/path/to/delegated/subtree
+cat "$BOLT_CGROUP_PARENT/cgroup.subtree_control"
+bolt run --memory-mb 64 --pids-limit 8 --cpus 0.375 local:demo /bin/sh -ec 'cat /proc/self/cgroup'
+```
+
+Bolt verifies the filesystem, creates a fresh leaf and checks the kernel values before launch. The child joins before the payload executes. Missing delegation, a missing controller, a denied migration or an invalid value prevents execution. Normal cleanup removes the leaf when the launcher reaps the child. Abrupt launcher termination can leave empty directories that the delegation owner should inspect.
+
+## Verify the integration
+
+```bash
+BOLT_TEST_ROOTFS=/absolute/path/to/alpine-minirootfs.tar.gz \
+BOLT_TEST_CGROUP_PARENT="$BOLT_CGROUP_PARENT" \
+cargo test --locked --test limits -- --ignored
+```
+
+The test verifies refusal on missing delegation and ordinary directories. With BOLT_TEST_CGROUP_PARENT set, it also checks a live job's membership, all three limit files, leaf removal and whether the job can start a second process under one-task and two-task budgets.

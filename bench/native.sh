@@ -3,7 +3,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
 source "$here/alpine.sh"
-binary=$(realpath "${BOLT_BIN:-$here/../bin/bolt}")
+binary=$(realpath "${BOLT_BIN:-$here/../target/release/bolt}")
 ds=${DOCKER_SOCKET:-/run/docker.sock}
 ks=${KIRI_SOCKET:-/run/kiri/docker.sock}
 runs=${RUNS:-100}

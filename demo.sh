@@ -6,7 +6,7 @@ source "$here/bench/alpine.sh"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 prepare_alpine "$work"
-binary=${BOLT_BIN:-$here/bin/bolt}
+binary=${BOLT_BIN:-$here/target/release/bolt}
 export BOLT_HOME=$work/store
 "$binary" --version
 "$binary" import alpine:demo "$work/layer.tar"

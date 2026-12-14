@@ -1,0 +1,47 @@
+# Registry images and deferred downloads
+
+Bolt accepts Docker Hub names, private registry references and single-image Docker save archives. Pulling requires [crane](https://github.com/google/go-containerregistry/tree/main/cmd/crane) on PATH. The integration was tested with v0.22.1 on Linux x86-64. With a current Go installation, install it as your regular user.
+
+```sh
+go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+export PATH="$(go env GOPATH)/bin:$PATH"
+crane version
+```
+
+Alternatively, use the matching Linux binary and checksum from the [upstream release](https://github.com/google/go-containerregistry/releases/tag/v0.22.1). Install it in the environment running Bolt. For a service, configure the service account's PATH and credential helper.
+
+## Start with Alpine
+
+```sh
+bolt pull alpine:3.22.8 base
+bolt run base /bin/cat /etc/alpine-release
+bolt pull --lazy alpine:3.22.8 test
+bolt run test /bin/sh -ec 'echo "$$"'
+```
+
+The first argument identifies the source and the second is a local tag. For reproducible deployments use a trusted digest, such as the output of `crane digest --full-ref alpine:3.22.8`. Crane handles authentication through its normal Docker credential configuration. Keep access tokens and passwords out of references.
+
+`--lazy` records the source with no registry request. The first lookup downloads and verifies the **whole image** before starting the job. No per-file streaming is implemented. The first use of a mutable registry tag resolves its then-current content. A deferred local archive uses its canonical path and must remain available and unchanged until that lookup. A lookup includes a run, clone, pool, Compose pull or API image inspection.
+
+Pending tags live under `$BOLT_HOME/pending`. The image listing shows materialized tags. Concurrent first users of a tag share one successful download. Warm runs use the image store and require no crane installation or registry access. If a fetch fails, a later lookup can retry. A successful explicit import or eager pull supersedes the pending reference. A lazy registration refuses to replace a materialized tag.
+
+## Work offline
+
+```sh
+docker save -o app.tar example/app:latest
+bolt pull docker-archive:app.tar app
+bolt run app /bin/sh
+```
+
+Use `bolt import TAG FILE` instead when FILE is already a flattened rootfs tar, such as a container export. Pull validates a single-image archive with crane, checks Linux and the current architecture, then uses crane to merge layers before importing the result. Plan disk space for the compressed image, flattened tar and extracted tree. The local digest identifies the flattened tar. Registry manifests and image defaults such as environment variables, working directory and entrypoint are discarded. Supply the command explicitly.
+
+Use trusted content only. Format and digest checks do not authenticate the publisher. Bolt requires /dev, /proc and /tmp directories and /bin as a directory or symlink. Some minimal images lack those paths. Keep local archives unchanged throughout a pull.
+
+## Offline integration test
+
+With a trusted Alpine x86-64 minirootfs at `alpine.tgz` and crane installed, run from the project root on x86-64 Linux.
+
+```sh
+python3 bench/mkimage.py alpine.tgz alpine.tar
+BOLT_TEST_DOCKER_ARCHIVE="$PWD/alpine.tar" cargo test --locked --test registry -- --include-ignored
+```

@@ -1,0 +1,260 @@
+//! Fetch a trusted Linux image once, then let the normal image store serve it.
+//! Crane handles registry auth, transport, layer verification and whiteouts.
+//! A deferred reference is intentionally separate from a materialized tag.
+use crate::image;
+use anyhow::{bail, ensure, Context, Result};
+use std::{
+    ffi::OsString,
+    fs::{self, DirBuilder, File},
+    io::{self, Read},
+    os::{fd::AsRawFd, unix::fs::DirBuilderExt},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+const ARCHIVE: &str = "docker-archive:";
+const ARCH: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "amd64"
+};
+const USAGE: &str = "usage: bolt pull [--lazy] REGISTRY_IMAGE|docker-archive:FILE LOCAL_TAG";
+
+fn source_name(raw: &str) -> Result<String> {
+    if let Some(path) = raw.strip_prefix(ARCHIVE) {
+        ensure!(!path.is_empty(), "missing Docker archive path");
+        let path = fs::canonicalize(path).context("locating Docker archive")?;
+        ensure!(path.is_file(), "expected a Docker save tar file");
+        return Ok(format!(
+            "{ARCHIVE}{}",
+            path.to_str().context("non-UTF-8 archive path")?
+        ));
+    }
+    let (name, digest) = raw
+        .split_once('@')
+        .map_or((raw, None), |(n, d)| (n, Some(d)));
+    ensure!(
+        raw.len() <= 1024
+            && name
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"/_.:-".contains(&c))
+            && !name.contains("//")
+            && !name.contains(".."),
+        "expected a registry reference without URL scheme or credentials"
+    );
+    if let Some(d) = digest {
+        ensure!(
+            d.strip_prefix("sha256:")
+                .is_some_and(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())),
+            "expected @sha256: followed by 64 hex digits"
+        );
+    }
+    Ok(raw.into())
+}
+
+// Serialize cold pulls of the same tag while letting independent tags progress.
+pub(crate) fn lock(base: &Path, tag: &str) -> Result<File> {
+    image::validate_tag(tag)?;
+    let locks = base.join("pull-locks");
+    for dir in [&locks, &base.join("pending")] {
+        DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(locks.join(tag))?;
+    // SAFETY: the returned file owns the descriptor for the duration of the operation.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(file)
+}
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new(base: &Path) -> Result<Self> {
+        for n in 0u64.. {
+            let p = base.join(format!(".pull-{}-{n}", std::process::id()));
+            match DirBuilder::new().mode(0o700).create(&p) {
+                Ok(()) => return Ok(Self(p)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        unreachable!()
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn crane(command: &mut Command, operation: &str) -> Result<()> {
+    let status = command
+        .stdout(Stdio::null())
+        .status()
+        .context("running crane (install google/go-containerregistry's crane on PATH)")?;
+    ensure!(status.success(), "crane {operation} failed ({status})");
+    Ok(())
+}
+
+// Check the selected image, including single-platform registry responses
+// that cannot be filtered by the manifest-list platform selector.
+fn json_member(path: &Path, name: &str) -> Result<serde_json::Value> {
+    let mut archive = tar::Archive::new(File::open(path)?);
+    for entry in archive.entries()? {
+        let entry = entry?;
+        if entry.path()?.as_ref() == Path::new(name) {
+            ensure!(entry.size() <= 16 * 1024 * 1024, "oversized image metadata");
+            return Ok(serde_json::from_reader(entry.take(16 * 1024 * 1024))?);
+        }
+    }
+    bail!("missing {name} in Docker save archive")
+}
+fn check_platform(path: &Path) -> Result<()> {
+    let manifest = json_member(path, "manifest.json")?;
+    ensure!(
+        manifest.as_array().is_some_and(|a| a.len() == 1),
+        "expected a single image"
+    );
+    let config = json_member(
+        path,
+        manifest[0]["Config"].as_str().context("missing config")?,
+    )?;
+    ensure!(
+        config["os"] == "linux" && config["architecture"] == ARCH,
+        "expected linux/{ARCH}, found {}/{}",
+        config["os"],
+        config["architecture"]
+    );
+    Ok(())
+}
+
+fn publish(base: &Path, tag: &str, archive: &Path) -> Result<String> {
+    let digest = image::import(base, tag, archive)?;
+    if let Err(e) = fs::remove_file(base.join("pending").join(tag)) {
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(e.into());
+        }
+    }
+    Ok(digest)
+}
+
+fn fetch(base: &Path, tag: &str, source: &str) -> Result<String> {
+    let temp = Temp::new(base)?;
+    let archive = if let Some(path) = source.strip_prefix(ARCHIVE) {
+        PathBuf::from(path)
+    } else {
+        let path = temp.0.join("image.tar");
+        crane(
+            Command::new("crane")
+                .args(["pull", "--platform", &format!("linux/{ARCH}"), source])
+                .arg(&path)
+                .stdin(Stdio::null()),
+            "pull",
+        )?;
+        path
+    };
+    crane(
+        Command::new("crane")
+            .args(["validate", "--tarball"])
+            .arg(&archive)
+            .stdin(Stdio::null()),
+        "validate",
+    )?;
+    check_platform(&archive)?;
+    let rootfs = temp.0.join("rootfs.tar");
+    crane(
+        Command::new("crane")
+            .args(["export", "-"])
+            .arg(&rootfs)
+            .stdin(File::open(&archive)?),
+        "export",
+    )?;
+    publish(base, tag, &rootfs)
+}
+
+/// A successful explicit import always supersedes a pending pull.
+pub fn import(base: &Path, tag: &str, archive: &Path) -> Result<String> {
+    let _lock = lock(base, tag)?;
+    publish(base, tag, archive)
+}
+
+pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
+    let lazy = args.first().is_some_and(|x| x == "--lazy");
+    let args = &args[usize::from(lazy)..];
+    ensure!(args.len() == 2, "{USAGE}");
+    let source = source_name(args[0].to_str().context(USAGE)?)?;
+    let tag = args[1].to_str().context(USAGE)?;
+    let _lock = lock(base, tag)?;
+    if lazy {
+        ensure!(
+            !base.join("tags").join(tag).try_exists()?,
+            "tag {tag} is already materialized, use a new tag or pull without --lazy"
+        );
+        let temp = Temp::new(base)?;
+        let meta = temp.0.join("source");
+        fs::write(&meta, source)?;
+        fs::rename(meta, base.join("pending").join(tag))?;
+        println!("{tag} pending (full pull on first use)");
+    } else {
+        let digest = fetch(base, tag, &source)?;
+        println!("{tag} sha256:{digest}");
+    }
+    Ok(0)
+}
+
+/// Keep the warm path identical to local images. No registry calls or locks.
+pub fn resolve(base: &Path, tag: &str) -> Result<PathBuf> {
+    let initial = image::resolve(base, tag);
+    if initial.is_ok() {
+        return initial;
+    }
+    image::validate_tag(tag)?;
+    let pending = base.join("pending").join(tag);
+    if !pending.try_exists()? {
+        // A concurrent cold pull can complete between the two lookups.
+        return image::resolve(base, tag);
+    }
+    let _lock = lock(base, tag)?;
+    if let Ok(path) = image::resolve(base, tag) {
+        return Ok(path);
+    }
+    let source = source_name(&fs::read_to_string(pending)?)?;
+    fetch(base, tag, &source)?;
+    image::resolve(base, tag)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reject_flags_urls_and_inline_credentials() {
+        for name in [
+            "-",
+            "--insecure",
+            "https://repo/name",
+            "name:password@host/path",
+            "bad\nname",
+            "docker-archive:",
+            "image@sha256:123",
+            "../file",
+        ] {
+            assert!(source_name(name).is_err(), "{name}");
+        }
+        for name in [
+            "alpine:3.22",
+            "registry.example:5000/org/image:v1",
+            &format!("repo/img@sha256:{}", "a".repeat(64)),
+        ] {
+            assert_eq!(source_name(name).unwrap(), name);
+        }
+    }
+}

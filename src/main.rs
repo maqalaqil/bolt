@@ -1,8 +1,13 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("Bolt needs a Linux kernel. On other hosts, build and run inside a Linux VM.");
 mod api;
+mod compose;
 mod image;
+mod limits;
+mod pool;
+mod registry;
 mod runtime;
+mod snapshot;
 use anyhow::{bail, ensure, Context, Result};
 use runtime::Job;
 use std::{
@@ -15,6 +20,11 @@ use std::{
 const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
   bolt import <tag> <rootfs.tar|rootfs.tar.gz>
   bolt images
+  bolt pull [--lazy] SOURCE TAG
+  bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
+  bolt clone SOURCE NEW_TAG [--count N]
+  bolt pool [--size N] [--runs N] [run options] TAG PROGRAM [args...]
+  bolt compose [-f FILE] config | pull | up
   bolt run [options] <tag> [program [args...]]
   bolt serve --socket PATH   Local lifecycle API for one client at a time
   bolt --version
@@ -23,6 +33,10 @@ Run options (before tag)
   --rm                  Always remove scratch state on exit
   --network none        Only isolated networking is supported
   --read-only           Make the root filesystem read-only
+  --memory-mb N         cgroup v2 memory limit in MiB
+  --pids-limit N        cgroup v2 task count limit
+  --cpus N              cgroup v2 CPU quota, e.g. 0.5
+  --snapshot TAG        Save filesystem after a successful command
   --scratch-mb N        Write limit in MiB on the overlay (default 128)
   -w, --workdir PATH    Working directory inside the image (default /)
   -e, --env NAME=VALUE  Pass a single explicit variable, repeatable
@@ -51,6 +65,8 @@ fn job_from(args: Vec<OsString>) -> Result<(String, Job)> {
         scratch_mb: 128,
         read_only: false,
         trace: false,
+        limits: limits::Limits::default(),
+        snapshot: None,
     };
     let mut args = args.into_iter();
     loop {
@@ -68,6 +84,26 @@ fn job_from(args: Vec<OsString>) -> Result<(String, Job)> {
             "--rm" | "--network=none" => {}
             "--network" => ensure!(value()? == "none", "only --network none is supported"),
             "--trace" => job.trace = true,
+            "--snapshot" => {
+                let name = value()?;
+                image::validate_tag(&name)?;
+                job.snapshot = Some(name);
+            }
+            "--cpus" => {
+                let cpus: f64 = value()?.parse()?;
+                ensure!(cpus.is_finite() && cpus > 0.0, "invalid CPU limit");
+                job.limits.cpus = Some(cpus)
+            }
+            "--memory-mb" => {
+                let mb: u64 = value()?.parse()?;
+                ensure!(mb > 0, "invalid memory limit");
+                job.limits.memory_mb = Some(mb)
+            }
+            "--pids-limit" => {
+                let n: u64 = value()?.parse()?;
+                ensure!(n > 0, "invalid task count");
+                job.limits.pids = Some(n)
+            }
             "--read-only" => job.read_only = true,
             "--hostname" => {
                 job.hostname = value()?;
@@ -109,6 +145,27 @@ fn execute() -> Result<i32> {
     let mut args = env::args_os().skip(1);
     match args.next().as_deref().and_then(|s| s.to_str()) {
         Some("--version" | "-V" | "version") => println!("bolt {}", env!("CARGO_PKG_VERSION")),
+        Some("pull") => return registry::execute(&store()?, args.collect()),
+        Some("compose") => return compose::execute(&store()?, args.collect()),
+        Some("pool") => return pool::execute(&store()?, args.collect()),
+        Some("clone") => return snapshot::branch(&store()?, args.collect()),
+        Some("snapshot") => {
+            let src = args.next().context("expected source tag")?;
+            let dst = args.next().context("expected new tag")?;
+            let rest: Vec<_> = args.collect();
+            ensure!(
+                !rest.is_empty(),
+                "specify a program to run, or use bolt clone for an unchanged copy"
+            );
+            let (name, job) = job_from(
+                [OsString::from("--snapshot"), dst, src]
+                    .into_iter()
+                    .chain(rest)
+                    .collect(),
+            )?;
+            let root = registry::resolve(&store()?, &name)?;
+            return runtime::run(&root, &job);
+        }
         Some("import") => {
             let tag = args
                 .next()
@@ -117,7 +174,7 @@ fn execute() -> Result<i32> {
             let path = args.next().context("missing archive path")?;
             ensure!(args.next().is_none(), "too many arguments");
             let base = store()?;
-            let digest = image::import(&base, &tag, Path::new(&path))?;
+            let digest = registry::import(&base, &tag, Path::new(&path))?;
             println!("{tag} sha256:{digest}");
         }
         Some("images") => {
@@ -136,7 +193,7 @@ fn execute() -> Result<i32> {
         }
         Some("run") => {
             let (tag, job) = job_from(args.collect())?;
-            let image = image::resolve(&store()?, &tag)?;
+            let image = registry::resolve(&store()?, &tag)?;
             return runtime::run(&image, &job);
         }
         Some("help" | "--help" | "-h") | None => println!("{HELP}"),

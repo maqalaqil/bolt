@@ -29,4 +29,4 @@ The timings measure elapsed time until the client receives the final result. Int
 
 The outer x86-64 Linux 6.18.64 host restricted AF_UNIX sockets. The native run used Bolt only, with the same static executable and layer. Never divide numbers from different machines or execution modes to derive a speedup. The guest timestamps and native timestamps use UTC.
 
-Run `python3 bench/report.py` from the project root to recheck the bundled samples, compare their medians and nearest-rank p95 values to the stored summaries, verify the binary digest, and regenerate the report. The script validates this specific trial. Use [the benchmark instructions](../README.md#repeat-the-benchmarks) to collect new samples.
+Run `python3 bench/report.py` from the project root to recheck the bundled samples, compare their medians and nearest-rank p95 values to the stored summaries, verify the historical binary digest in the guest log, and regenerate the report. The script validates this specific trial. Use [the benchmark instructions](../README.md#repeat-the-benchmarks) to collect new samples.

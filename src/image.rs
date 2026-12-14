@@ -9,7 +9,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{absolute, Path, PathBuf};
 
-fn validate_tag(tag: &str) -> Result<()> {
+pub(crate) fn validate_tag(tag: &str) -> Result<()> {
     ensure!(
         tag.len() <= 128
             && tag.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)

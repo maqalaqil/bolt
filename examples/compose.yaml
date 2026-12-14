@@ -1,0 +1,19 @@
+services:
+  check:
+    image: alpine:demo
+    network_mode: none
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+    read_only: true
+    environment:
+      - RESULT=verified
+    command: ["/bin/sh", "-ec", 'test ! -e /tmp/marker && echo "$$RESULT"']
+  prepare:
+    image: alpine:demo
+    network_mode: none
+    working_dir: /tmp
+    hostname: prepare
+    environment:
+      RESULT: prepared
+    command: ["/bin/sh", "-ec", 'echo "$$RESULT" > marker && cat marker']
