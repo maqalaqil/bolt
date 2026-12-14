@@ -1,0 +1,54 @@
+name: Check Bolt
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bolt-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check Rust code and run tests
+        run: |
+          rustup component add rustfmt clippy
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked --release
+      - name: Test benchmark tools
+        run: |
+          python3 -B -m unittest discover -s bench -p 'test_*.py'
+          python3 bench/report.py
+      - name: Exercise isolated jobs on supported runners
+        shell: bash
+        run: |
+          if ! unshare -Urnmpf --mount-proc true 2>/dev/null; then
+            echo "::warning::Runner has no rootless namespaces. Use the VM comparison script or a delegated Linux test host."
+            exit 0
+          fi
+          source bench/alpine.sh
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          prepare_alpine "$work"
+          export BOLT_TEST_ROOTFS="$work/layer.tar"
+          cargo test --locked --test containers --test snapshot --test pool --test compose --test limits -- --ignored
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build SwiftUI companion and test the guest bridge
+        working-directory: macos
+        run: |
+          swift test
+          swift build -c release
