@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+[ "$$" -eq 1 ] || exit 1
+export HOME=/root
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t cgroup2 cgroup2 /sys/fs/cgroup
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+ln -sf /proc/self/fd /dev/fd
+ln -sf /proc/self/fd/0 /dev/stdin
+ln -sf /proc/self/fd/1 /dev/stdout
+ln -sf /proc/self/fd/2 /dev/stderr
+ln -sf /run /var/run
+hostname bolt-bench
+echo '127.0.0.1 localhost bolt-bench' >/etc/hosts
+echo '::1 localhost' >>/etc/hosts
+echo 'nameserver 127.0.0.1' >/etc/resolv.conf
+ip link set lo up
+chmod 1777 /tmp
+echo 'Loading modules...'
+for file in /modules/*.ko; do insmod "$file"; done
+echo 'Connecting offline share...'
+mount -t 9p -o trans=virtio,version=9p2000.L,cache=none,msize=131072 data /share
+cd /root
+echo 'Running offline guest benchmarks'
+rc=0
+sh /share/guest.sh || rc=$?
+for log in /tmp/kiri.log /tmp/docker.log /tmp/bolt.log; do
+    [ ! -f "$log" ] || cp "$log" /share/
+done
+echo "$rc" >/share/guest-status
+sync
+poweroff -f

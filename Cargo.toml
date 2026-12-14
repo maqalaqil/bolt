@@ -1,0 +1,21 @@
+[package]
+name = "bolt"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Single-launch, rootless Linux container runner for disposable workloads"
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+tar = "0.4"
+flate2 = "1"
+sha2 = "0.10"
+serde_json = "1"
+httparse = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

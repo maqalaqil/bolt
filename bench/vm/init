@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+[ "$$" -eq 1 ] || exit 1
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+echo 'Loading offline test environment...'
+mkdir -p /new
+mount -t tmpfs tmpfs /new -o size=1500m
+cp -a /bin /sbin /etc /lib /usr /lib64 /modules /fixtures /bootinit /new/
+mkdir -p /new/dev /new/sys /new/proc /new/root /new/run /new/tmp /new/var /new/share /new/home
+mount --move /dev /new/dev
+exec /sbin/switch_root /new /bootinit

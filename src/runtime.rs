@@ -1,0 +1,325 @@
+//! One CLI process, one child. No daemon, namespace pool or detached cleanup.
+//!
+//! This module assumes a single-threaded caller. The raw clone is fork-like
+//! (no CLONE_VM/CLONE_FILES). Never use this launcher from a thread pool.
+use anyhow::{bail, Context, Result};
+use std::{
+    ffi::{CStr, CString, OsString},
+    fs, io,
+    os::unix::{ffi::OsStrExt, fs::symlink, process::CommandExt},
+    path::Path,
+    process::Command,
+    ptr,
+};
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+compile_error!("This prototype only supports Linux x86-64 and aarch64");
+
+pub struct Job {
+    pub args: Vec<OsString>,
+    pub env: Vec<(OsString, OsString)>,
+    pub cwd: OsString,
+    pub hostname: String,
+    pub scratch_mb: u32,
+    pub read_only: bool,
+    pub trace: bool,
+}
+
+fn check(rv: libc::c_int) -> io::Result<()> {
+    if rv == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn mount(
+    src: &CStr,
+    dst: &CStr,
+    kind: &CStr,
+    flags: libc::c_ulong,
+    data: Option<&CStr>,
+) -> Result<()> {
+    // SAFETY: all strings remain live and NUL-terminated for mount(2).
+    check(unsafe {
+        libc::mount(
+            src.as_ptr(),
+            dst.as_ptr(),
+            kind.as_ptr(),
+            flags,
+            data.map_or(ptr::null(), |s| s.as_ptr().cast()),
+        )
+    })
+    .with_context(|| format!("mount {kind:?} at {dst:?}"))
+}
+
+fn setup_root(image: &Path, job: &Job) -> Result<()> {
+    // All subsequent mount points live inside this mount namespace. Paths in
+    // overlay options are relative to the store so commas in HOME are harmless.
+    mount(c"none", c"/", c"", libc::MS_REC | libc::MS_PRIVATE, None)?;
+    let store = image
+        .parent()
+        .and_then(Path::parent)
+        .context("invalid image path")?;
+    std::env::set_current_dir(store)?;
+    let sha = image.file_name().context("missing digest")?.as_bytes();
+    if sha.len() != 64 || !sha.iter().all(u8::is_ascii_hexdigit) {
+        bail!("invalid image digest");
+    }
+    let size = CString::new(format!("size={}m,mode=700", job.scratch_mb))?;
+    const SAFE: libc::c_ulong = libc::MS_NODEV | libc::MS_NOSUID;
+    mount(c"tmpfs", c"launch", c"tmpfs", SAFE, Some(&size))?;
+    for name in ["launch/upper", "launch/work", "launch/root"] {
+        fs::create_dir(name)?;
+    }
+    let overlay = CString::new(format!(
+        "lowerdir=images/{},upperdir=launch/upper,workdir=launch/work,userxattr",
+        std::str::from_utf8(sha)?
+    ))?;
+    mount(c"overlay", c"launch/root", c"overlay", SAFE, Some(&overlay))?;
+    std::env::set_current_dir("launch/root")?;
+    mount(
+        c"proc",
+        c"proc",
+        c"proc",
+        SAFE | libc::MS_NOEXEC | libc::MS_RDONLY,
+        None,
+    )?;
+    mount(
+        c"tmpfs",
+        c"dev",
+        c"tmpfs",
+        SAFE | libc::MS_NOEXEC,
+        Some(c"size=4m,mode=755"),
+    )?;
+    for name in ["null", "zero", "random", "urandom", "full"] {
+        let target = format!("dev/{name}");
+        fs::File::create(&target)?;
+        mount(
+            &CString::new(format!("/{target}"))?,
+            &CString::new(target)?,
+            c"",
+            libc::MS_BIND,
+            None,
+        )?;
+    }
+    for (link, target) in [
+        ("dev/fd", "/proc/self/fd"),
+        ("dev/stdin", "/proc/self/fd/0"),
+        ("dev/stdout", "/proc/self/fd/1"),
+        ("dev/stderr", "/proc/self/fd/2"),
+    ] {
+        symlink(target, link)?;
+    }
+    if job.read_only {
+        mount(
+            c"overlay",
+            c".",
+            c"overlay",
+            SAFE | libc::MS_REMOUNT | libc::MS_RDONLY,
+            None,
+        )?;
+    }
+    // SAFETY: Linux pivot_root(".", ".") places the old mount over the
+    // new root. Detach it immediately, then reset cwd. No host chroot fallback.
+    unsafe {
+        check(libc::syscall(libc::SYS_pivot_root, c".".as_ptr(), c".".as_ptr()) as i32)
+            .context("pivot_root")?;
+        check(libc::umount2(c".".as_ptr(), libc::MNT_DETACH)).context("detach old root")?;
+        check(libc::chdir(c"/".as_ptr()))?;
+    }
+    Ok(())
+}
+
+fn restrict() -> Result<()> {
+    // Linux capabilities v3. Clear effective, permitted, inheritable, bounding
+    // and ambient sets. SECURE_NOROOT + lock stops UID zero regaining them.
+    #[repr(C)]
+    struct Header {
+        version: u32,
+        pid: i32,
+    }
+    #[repr(C)]
+    struct Caps {
+        effective: u32,
+        permitted: u32,
+        inheritable: u32,
+    }
+    let header = Header {
+        version: 0x20080522,
+        pid: 0,
+    };
+    let empty = [
+        Caps {
+            effective: 0,
+            permitted: 0,
+            inheritable: 0,
+        },
+        Caps {
+            effective: 0,
+            permitted: 0,
+            inheritable: 0,
+        },
+    ];
+    // SAFETY: documented integer arguments to prctl; capset reads header + 2 words per set.
+    unsafe {
+        check(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))?;
+        check(libc::prctl(libc::PR_SET_SECUREBITS, 3, 0, 0, 0))?;
+        for cap in 0..64 {
+            if let Err(e) = check(libc::prctl(libc::PR_CAPBSET_DROP, cap, 0, 0, 0)) {
+                if e.raw_os_error() == Some(libc::EINVAL) {
+                    break;
+                }
+                return Err(e.into());
+            }
+        }
+        check(libc::syscall(libc::SYS_capset, &header, empty.as_ptr()) as i32)?;
+        check(libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) as i32)
+            .context("close inherited descriptors")?;
+    }
+    Ok(())
+}
+
+fn child(job: &Job, image: &Path, uid: u32, gid: u32, start: std::time::Instant) -> Result<i32> {
+    // SAFETY: in our own new user/UTS namespaces. The hostname is passed by length.
+    unsafe {
+        check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0))?;
+        check(libc::sethostname(
+            job.hostname.as_ptr().cast(),
+            job.hostname.len(),
+        ))?;
+    }
+    fs::write("/proc/self/uid_map", format!("0 {uid} 1\n")).context("map caller uid")?;
+    fs::write("/proc/self/setgroups", "deny\n").context("deny setgroups")?;
+    fs::write("/proc/self/gid_map", format!("0 {gid} 1\n")).context("map caller gid")?;
+    if job.trace {
+        eprintln!("bolt: namespace and id setup {:?}", start.elapsed());
+    }
+    setup_root(image, job)?;
+    restrict()?;
+    std::env::set_current_dir(&job.cwd).context("set working directory")?;
+    if job.trace {
+        eprintln!("bolt: pre-exec {:?}", start.elapsed());
+    }
+    let e = Command::new(&job.args[0])
+        .args(&job.args[1..])
+        .env_clear()
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
+        .env("HOME", "/root")
+        .env("HOSTNAME", &job.hostname)
+        .envs(job.env.iter().map(|(k, v)| (k, v)))
+        .exec();
+    eprintln!("bolt: exec {:?}: {e}", job.args[0]);
+    Ok(if e.kind() == io::ErrorKind::NotFound {
+        127
+    } else {
+        126
+    })
+}
+
+pub fn run(image: &Path, job: &Job) -> Result<i32> {
+    let mut process = spawn(image, job)?;
+    let code = process.wait()?;
+    if job.trace {
+        eprintln!("bolt: reaped {:?}", process.start.elapsed());
+    }
+    Ok(code)
+}
+
+pub fn spawn(image: &Path, job: &Job) -> Result<Child> {
+    let start = std::time::Instant::now();
+    let flags = libc::CLONE_NEWUSER
+        | libc::CLONE_NEWPID
+        | libc::CLONE_NEWNS
+        | libc::CLONE_NEWNET
+        | libc::CLONE_NEWIPC
+        | libc::CLONE_NEWUTS
+        | libc::SIGCHLD;
+    // SAFETY: x86_64/aarch64 Linux only. No shared VM, child stack or TLS
+    // override, or threading. The child never returns to the caller.
+    let (uid, gid, pid) = unsafe {
+        let uid = libc::getuid();
+        let gid = libc::getgid();
+        (
+            uid,
+            gid,
+            libc::syscall(libc::SYS_clone, flags, 0usize, 0usize, 0usize, 0usize) as libc::pid_t,
+        )
+    };
+    if pid < 0 {
+        return Err(io::Error::last_os_error())
+            .context("clone Linux namespaces (enable unprivileged user namespaces)");
+    }
+    if pid == 0 {
+        let code = child(job, image, uid, gid, start).unwrap_or_else(|e| {
+            eprintln!("bolt: {e:#}");
+            125
+        });
+        // SAFETY: child must never return through the parent's Rust stack.
+        unsafe { libc::_exit(code) }
+    }
+    Ok(Child {
+        pid,
+        code: None,
+        start,
+    })
+}
+
+/// An unreaped child owns its PID until the one launcher thread calls waitpid.
+pub struct Child {
+    pid: libc::pid_t,
+    code: Option<i32>,
+    start: std::time::Instant,
+}
+impl Child {
+    fn reap(&mut self, flags: i32) -> Result<Option<i32>> {
+        if self.code.is_some() {
+            return Ok(self.code);
+        }
+        let mut status = 0;
+        loop {
+            // SAFETY: exact child PID returned above, valid status slot.
+            let got = unsafe { libc::waitpid(self.pid, &mut status, flags) };
+            if got == 0 {
+                return Ok(None);
+            }
+            if got == self.pid {
+                break;
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e.into());
+            }
+        }
+        self.code = Some(if libc::WIFEXITED(status) {
+            libc::WEXITSTATUS(status)
+        } else {
+            128 + libc::WTERMSIG(status)
+        });
+        Ok(self.code)
+    }
+
+    pub fn wait(&mut self) -> Result<i32> {
+        self.reap(0)?.context("child did not exit")
+    }
+    pub fn try_wait(&mut self) -> Result<Option<i32>> {
+        self.reap(libc::WNOHANG)
+    }
+    pub fn stop(&mut self) -> Result<i32> {
+        if self.try_wait()?.is_none() {
+            // SAFETY: this PID still belongs to our unreaped child.
+            check(unsafe { libc::kill(self.pid, libc::SIGKILL) })?;
+        }
+        self.wait()
+    }
+}
+impl Drop for Child {
+    fn drop(&mut self) {
+        if self.code.is_none() {
+            let _ = self.stop();
+        }
+    }
+}
