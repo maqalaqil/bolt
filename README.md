@@ -2,7 +2,7 @@
 
 Bolt runs disposable Linux containers from Rust. It can prepare single-use workers before a batch, save the filesystem produced by a setup command, and branch that image without copying its contents. The CLI works without a daemon. An optional private Unix socket provides a small Docker lifecycle API.
 
-**Development preview · 0.2.0-dev** · [Benchmark data](results/) · [macOS setup](docs/macos.md) · [Roadmap](docs/roadmap.md)
+**Development preview · 0.2.0-dev** · [Benchmark data](results/0.2-dev/) · [macOS setup](docs/macos.md) · [Roadmap](docs/roadmap.md)
 
 Use trusted inputs on a dedicated, unprivileged account. Bolt has no independent security audit, default per-job resource quotas or custom seccomp policy. Keep the service private. The project currently targets short jobs that run without external networking.
 
@@ -44,7 +44,7 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
-The original [0.1 measurements](results/README.md) include both CLI and API timings against Docker and Kiri Lite. The three engines ran in a software-emulated Linux VM. That can exaggerate client startup costs and change the ranking. Native Bolt-only data is separate. The tests measure short job lifecycles, with cached images and no external network. Real application readiness, build speed, sustained throughput and RAM usage require different tests.
+In the [0.2.0-dev trial](results/0.2-dev/), the median API lifecycle for a shell job was **66.27 ms for Bolt**, **153.00 ms for Kiri Lite** and **2,516.80 ms for Docker** across 20 samples each. The [0.1 results](results/README.md) remain available for comparison. The three engines ran in a software-emulated Linux VM. That can exaggerate client startup costs and change the ranking. Native Bolt-only data is separate. The tests measure short job lifecycles, with cached images and no external network. Real application readiness, build speed, sustained throughput and RAM usage require different tests.
 
 ## Run your own job
 
@@ -101,7 +101,7 @@ The daemon accepts one HTTP/1.1 client at a time. It supports the following subs
 | POST /containers/{id}/stop or /kill | Immediately send SIGKILL if still running |
 | DELETE /containers/{id} | Remove the record. Use ?force=1 to terminate a running child |
 
-Create requests must have Content-Length. The daemon inherits the caller's standard streams and provides no attach, log or input API. Use the CLI for interactive output. The benchmark client's [source](bench/api_control.py) shows the complete request sequence.
+Create requests must have Content-Length. Bolt validates the job before fetching a deferred image. An unknown local tag returns 404. A failed deferred pull returns 500. The daemon inherits the caller's standard streams and provides no attach, log or input API. Use the CLI for interactive output. The benchmark client's [source](bench/api_control.py) shows the complete request sequence.
 
 ## Build and test
 

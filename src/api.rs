@@ -28,7 +28,8 @@ fn error(code: u16, msg: &str) -> Reply {
     (code, json!({"message":msg}))
 }
 
-fn create(base: &Path, body: &[u8]) -> Result<Container> {
+// Parsing must have no registry side effects, even for a deferred tag.
+fn parse_create(body: &[u8]) -> Result<(String, runtime::Job)> {
     let v: Value = serde_json::from_slice(body)?;
     let obj = v.as_object().context("expected JSON object")?;
     ensure!(
@@ -44,7 +45,7 @@ fn create(base: &Path, body: &[u8]) -> Result<Container> {
         "HostConfig must specify NetworkMode none only"
     );
     let tag = v["Image"].as_str().context("missing image")?;
-    let image = registry::resolve(base, tag)?;
+    crate::image::validate_tag(tag)?;
     let mut argv = vec![];
     let mut opt = |key: &str, val: &Value| -> Result<()> {
         argv.push(OsString::from(key));
@@ -69,11 +70,24 @@ fn create(base: &Path, body: &[u8]) -> Result<Container> {
     for arg in cmd {
         argv.push(arg.as_str().context("commands must be strings")?.into());
     }
-    let (_, job) = job_from(argv)?;
-    Ok(Container {
-        job,
-        image,
-        child: None,
+    use std::os::unix::ffi::OsStrExt;
+    ensure!(
+        argv.iter().all(|arg| !arg.as_bytes().contains(&0)),
+        "NUL in create option or command"
+    );
+    job_from(argv)
+}
+
+fn lookup(base: &Path, tag: &str) -> std::result::Result<PathBuf, Reply> {
+    crate::image::validate_tag(tag).map_err(|_| error(400, "invalid local tag"))?;
+    registry::resolve(base, tag).map_err(|e| {
+        let absent = |dir: &str| matches!(base.join(dir).join(tag).try_exists(), Ok(false));
+        if absent("pending") && absent("tags") {
+            error(404, "unknown image")
+        } else {
+            eprintln!("bolt: resolving image {tag}: {e:#}");
+            error(500, "failed to resolve local or deferred image")
+        }
     })
 }
 
@@ -105,9 +119,9 @@ impl State {
                 else {
                     return Ok(error(404, "unknown image"));
                 };
-                let image = match registry::resolve(base, name) {
+                let image = match lookup(base, name) {
                     Ok(p) => p,
-                    Err(_) => return Ok(error(404, "unknown image")),
+                    Err(reply) => return Ok(reply),
                 };
                 let hex = image
                     .file_name()
@@ -126,7 +140,16 @@ impl State {
                 if self.jobs.len() >= 64 {
                     return Ok(error(409, "remove containers before creating more"));
                 }
-                let c = create(base, body)?;
+                let (tag, job) = parse_create(body)?;
+                let image = match lookup(base, &tag) {
+                    Ok(p) => p,
+                    Err(reply) => return Ok(reply),
+                };
+                let c = Container {
+                    image,
+                    job,
+                    child: None,
+                };
                 self.next += 1;
                 let id = format!("{:016x}{:016x}", std::process::id(), self.next);
                 self.jobs.insert(id.clone(), c);
@@ -234,6 +257,7 @@ fn connection(base: &Path, s: &mut State, stream: UnixStream) -> Result<()> {
             204 => "No Content",
             404 => "Not Found",
             409 => "Conflict",
+            500 => "Internal Server Error",
             _ => "Bad Request",
         };
         let data = if code == 204 {
@@ -273,6 +297,44 @@ pub fn serve(base: &Path, socket: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_requests_are_rejected_before_image_lookup() {
+        let mut state = State::default();
+        for (cmd, message) in [
+            (json!(null), "Cmd must be an array"),
+            (json!([]), "empty command"),
+            (json!(["echo", "a\0b"]), "NUL"),
+        ] {
+            let body = json!({"Image":"demo","Cmd":cmd,"HostConfig":{"NetworkMode":"none"}});
+            let e = state
+                .dispatch(
+                    Path::new("/no_bolt_store"),
+                    "POST",
+                    "/containers/create",
+                    body.to_string().as_bytes(),
+                )
+                .unwrap_err();
+            assert!(e.to_string().contains(message));
+        }
+        assert!(state.jobs.is_empty());
+    }
+
+    #[test]
+    fn distinguish_missing_images_from_failed_pulls() -> Result<()> {
+        let base = std::env::temp_dir().join(format!("bolt-api-test-{}", std::process::id()));
+        fs::create_dir(&base)?;
+        let mut state = State::default();
+        let endpoint = "/images/demo/json";
+        let missing = state.dispatch(&base, "GET", endpoint, &[])?;
+        fs::create_dir(base.join("pending"))?;
+        fs::write(base.join("pending/demo"), "docker-archive:")?;
+        let broken = state.dispatch(&base, "GET", endpoint, &[])?;
+        fs::remove_dir_all(&base)?;
+        assert_eq!(missing.0, 404);
+        assert_eq!(broken.0, 500);
+        Ok(())
+    }
+
     #[test]
     fn subset_rejects_unsupported_settings() {
         let mut state = State::default();
