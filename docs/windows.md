@@ -22,7 +22,7 @@ this package's support.
    If sign-in launches are restricted, open Bolt again after restarting.
 4. Once WSL 2 is available, Bolt verifies the packaged Linux engine and Alpine
    archive, creates its dedicated guest, and imports `alpine:demo` locally.
-   Pick the first example and run it to see `Hello from Bolt!`.
+   In **Containers**, choose **Run container…**, review **Keep running** and select **Run**. Look for `Hello from Bolt!` in **Logs**, then use **Stop…** when done.
 
 The dedicated guest and starter image need no additional downloads. No
 terminal commands, Docker installation, Linux password or existing Linux

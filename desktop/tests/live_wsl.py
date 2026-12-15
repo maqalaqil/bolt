@@ -42,6 +42,8 @@ def workspace(package: Path, name: str):
         window = app.Window()
         window.show()
         settle()
+        if window.pages.currentIndex() != app.CONTAINERS:
+            raise RuntimeError(f"Unexpected first page. {window.connection_info.text()}")
         client = window.engine
         if not client or name not in client.prefix:
             raise RuntimeError(f"Did not reconnect to the first launch guest. {window.connection_info.text()}")

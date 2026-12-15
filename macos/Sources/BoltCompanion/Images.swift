@@ -6,6 +6,7 @@ struct Images: View {
     @ObservedObject var changes: ServiceChanges
     let instance: String
     let configure: () -> Void
+    let run: (String) -> Void
     let select: (String) -> Void
     @State private var query = ""
     @State private var archive: ImageArchive?
@@ -15,10 +16,16 @@ struct Images: View {
     private struct Inspection: Identifiable {
         let id = UUID()
         let tag: String
+        let digest: String?
         let target: RuntimeTarget
     }
 
-    private var matches: [String] { session.tags.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) } }
+    private var matches: [String] {
+        session.tags.filter {
+            query.isEmpty || $0.localizedCaseInsensitiveContains(query) ||
+                session.imageDigests[$0]?.localizedCaseInsensitiveContains(query) == true
+        }
+    }
     private var busy: Bool { changes.busy || session.busy }
     private var help: String {
         if session.connecting { return "Connecting to Linux…" }
@@ -26,56 +33,72 @@ struct Images: View {
         if matches.isEmpty { return "No matching images." }
         switch session.backend {
         case .offline: return "Isolated Linux uses a fresh Alpine image for every job. Choose Bolt Linux in Runtime to add images."
-        case .managed: return "Import a trusted ARM64 Linux root filesystem tar or tar.gz with /bin/sh. Imported images stay on this Mac when you quit Bolt."
+        case .managed: return "Import a trusted ARM64 root filesystem (.tar or .tar.gz) up to 512 MiB. Your images stay on this Mac when you quit Bolt."
         case .lima: return "Import images in your Lima VM, then refresh the list."
         }
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: "magnifyingglass").foregroundColor(.muted)
-                TextField("Search images", text: $query).textFieldStyle(.plain)
-                if !query.isEmpty { Tool("xmark.circle", "Clear search") { query = "" } }
+        VStack(spacing: 13) {
+            HStack(spacing: 13) {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass").foregroundColor(.muted)
+                    TextField("Search by image or digest", text: $query).textFieldStyle(.plain)
+                    if !query.isEmpty { Tool("xmark.circle", "Clear search") { query = "" } }
+                }.padding(.horizontal, 13).frame(height: 39).panel()
                 if busy { ProgressView().controlSize(.small) }
                 if session.backend != .offline && !session.version.isEmpty {
-                    Tool("arrow.clockwise", "Refresh images", caption: "Refresh") {
+                    Tool("arrow.clockwise", "Refresh images (⌘R)", caption: "Refresh") {
                         session.refreshImages(instance: instance)
-                    }.disabled(busy)
+                    }.disabled(busy).keyboardShortcut("r", modifiers: .command)
                 }
                 if session.backend == .managed && !session.version.isEmpty {
-                    Button("Import archive…", action: open).buttonStyle(ActionStyle()).disabled(busy)
+                    Button(action: open) {
+                        Label("Import archive…", systemImage: "square.and.arrow.down")
+                    }.controlSize(.large).disabled(busy)
                 } else {
-                    Button("Runtime settings", action: configure).disabled(busy)
-                }
-            }.padding(.horizontal, 17).frame(height: 62)
-            Rule()
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(matches, id: \.self) { tag in
-                        HStack(spacing: 14) {
-                            Image(systemName: "shippingbox").font(.system(size: 22)).foregroundColor(.jade)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(verbatim: tag).font(.system(size: 14, weight: .semibold, design: .monospaced))
-                                    .lineLimit(1).truncationMode(.middle).help(tag).textSelection(.enabled)
-                                let digest = session.imageDigests[tag] ?? ""
-                                Text(session.backend == .offline ? "Alpine Linux 3.22.8  ·  arm64  ·  Bundled" :
-                                     session.runtime(instance).label + "  ·  " + String(digest.prefix(19)))
-                                    .foregroundColor(.muted).font(.callout).lineLimit(1).help(digest)
-                            }
-                            Spacer()
-                            if let target = session.target(instance) {
-                                Button("Inspect") { inspect = Inspection(tag: tag, target: target) }.disabled(busy)
-                            }
-                            Button(tag == session.selection ? "Open workspace" : "Use in workspace") { select(tag) }
-                                .buttonStyle(ActionStyle()).disabled(busy)
-                        }.padding(20)
-                        Rule()
-                    }
-                    Text(help).foregroundColor(.muted).padding(22).frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Runtime settings", action: configure).controlSize(.large).disabled(busy)
                 }
             }
-        }.panel()
+            if matches.isEmpty {
+                VStack(spacing: 13) {
+                    GuestStack()
+                    Text(session.connecting ? "Loading images" : session.tags.isEmpty ? "No local images" : "No matching images")
+                        .font(.title2.bold())
+                    if !query.isEmpty {
+                        Button("Clear search") { query = "" }
+                    } else if !session.connecting {
+                        Text(help).foregroundColor(.muted).multilineTextAlignment(.center).frame(maxWidth: 390)
+                        if session.backend == .managed && !session.version.isEmpty {
+                            Button("Import archive…", action: open).buttonStyle(ActionStyle()).disabled(busy)
+                        } else {
+                            Button("Open Runtime", action: configure).buttonStyle(ActionStyle()).disabled(busy)
+                        }
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity).panel()
+            } else {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("Local images").font(.system(size: 12, weight: .semibold))
+                        Spacer()
+                        Text(session.runtime(instance).label).font(.callout)
+                    }.foregroundColor(.muted).padding(.horizontal, 19).frame(height: 36).background(Color.rail)
+                    Rule()
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(matches, id: \.self) { tag in
+                                row(tag)
+                                Rule()
+                            }
+                        }
+                    }
+                }.panel()
+                Label(help, systemImage: session.backend == .managed ? "internaldrive" : "info.circle")
+                    .font(.callout).foregroundColor(.muted).lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
+            }
+        }
         .sheet(item: $archive) { file in
             ImportPanel(archive: file, tags: session.tags) { tag in
                 guard session.backend == .managed, let guest = session.managed?.guest else { return }
@@ -84,11 +107,48 @@ struct Images: View {
             }
         }
         .sheet(item: $inspect) { details in
-            ImageDetails(tag: details.tag, target: details.target, changes: changes)
+            ImageDetails(tag: details.tag, digest: details.digest, target: details.target, changes: changes)
         }
         .alert("Cannot open the archive", isPresented: .init(get: { fileError != nil }, set: { if !$0 { fileError = nil } })) {
             Button("OK") { fileError = nil }
         } message: { Text(fileError ?? "") }
+    }
+
+    private func row(_ tag: String) -> some View {
+        let digest = session.imageDigests[tag] ?? ""
+        return HStack(spacing: 15) {
+            Tile(icon: "shippingbox.fill", size: 38, tone: .sky)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: tag).font(.system(size: 14.5, weight: .semibold))
+                    .lineLimit(1).truncationMode(.middle).help(tag).textSelection(.enabled)
+                if session.backend == .offline {
+                    Text("Alpine Linux 3.22.8  ·  arm64  ·  Bundled").font(.callout).foregroundColor(.muted)
+                } else if !digest.isEmpty {
+                    Text(verbatim: String(digest.prefix(23))).font(.system(size: 11.5, design: .monospaced))
+                        .lineLimit(1).foregroundColor(.muted).help(digest)
+                }
+            }
+            Spacer(minLength: 0)
+            if let target = session.target(instance) {
+                Button("Inspect") { inspect = Inspection(tag: tag, digest: session.imageDigests[tag], target: target) }.controlSize(.large)
+                Button { run(tag) } label: { Label("Run…", systemImage: "play.fill") }
+                    .buttonStyle(ActionStyle()).help("Run \(tag) as a container")
+                Menu {
+                    Button("Open in Scripts") { select(tag) }
+                    if !digest.isEmpty {
+                        Button("Copy image digest") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(digest, forType: .string)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).frame(width: 26, height: 30)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("More actions for \(tag)").help("More image actions")
+            } else {
+                Button("Open in Scripts") { select(tag) }.buttonStyle(ActionStyle())
+            }
+        }.padding(.horizontal, 19).frame(height: 77).disabled(busy)
     }
 
     private func open() {
@@ -137,6 +197,7 @@ private struct ImportPanel: View {
 
 private struct ImageDetails: View {
     let tag: String
+    let digest: String?
     let target: RuntimeTarget
     @ObservedObject var changes: ServiceChanges
     @State private var content = ""
@@ -166,7 +227,7 @@ private struct ImageDetails: View {
         }.padding(23).frame(width: 600, height: 480)
         .task {
             do {
-                let response = try await changes.query(.inspectImage(tag), on: target)
+                let (_, response) = try await changes.inspect(tag, expectedID: digest, on: target)
                 let object = try JSONSerialization.jsonObject(with: Data(response.utf8))
                 let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
                 content = String(decoding: data, as: UTF8.self)

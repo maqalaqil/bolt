@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 import time
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app
 import engine
 from test_engine import listing
+from run_dialog import KEEP_RUNNING
 
 
 class WindowTests(unittest.TestCase):
@@ -38,6 +40,19 @@ class WindowTests(unittest.TestCase):
         self.assertIsNone(self.win.containers.worker)
         self.gui.processEvents()
 
+    def connect(self, items):
+        with patch.object(engine.Engine, "list_containers", return_value=[]):
+            self.win.connected((engine.Engine("/bin/bolt"), "bolt test", items))
+            self.settle()
+
+    def wait_review(self, review):
+        deadline = time.monotonic() + 4
+        while review.worker and time.monotonic() < deadline:
+            self.gui.processEvents()
+            time.sleep(.005)
+        self.assertIsNone(review.worker)
+        self.gui.processEvents()
+
     def test_container_browser_follows_filters_and_stops_original_id(self):
         w, page = self.win, self.win.containers
         calls = []
@@ -56,7 +71,7 @@ class WindowTests(unittest.TestCase):
         with patch.object(engine.Runner, "run", respond):
             w.connected((engine.Engine("/bin/bolt"), "bolt test", {"alpine:demo": "sha256:" + "a"*64}))
             w.resize(910, 635)
-            w.go(3)
+            w.go(app.CONTAINERS)
             self.settle()
             self.assertTrue(page.poll.isActive())
             self.assertEqual(page.table.rowCount(), 2)
@@ -100,7 +115,7 @@ class WindowTests(unittest.TestCase):
                 self.settle()
             stop_calls = [call for call in calls if "stop" in call]
             self.assertEqual([call[-4:] for call in stop_calls], [["stop", "--id", "b"*32, "second"]])
-            w.go(0)
+            w.go(app.SCRIPTS)
             self.assertFalse(page.poll.isActive())
 
     def test_start_selects_the_new_container_and_legacy_rows_cannot_stop(self):
@@ -119,27 +134,36 @@ class WindowTests(unittest.TestCase):
                 return engine.Result(0, "output for " + argv[-1])
             raise AssertionError(argv)
 
-        w.connected((engine.Engine("/bin/bolt"), "bolt test", {"alpine:demo": "sha256:" + "a"*64}))
-        with patch.object(engine.Runner, "run", respond), patch.object(app, "dialog", return_value=True), \
-                patch.object(app.QInputDialog, "getText", return_value=("new", True)):
-            w.background.click()
+        def review(sheet):
+            self.wait_review(sheet)
+            sheet.name.setText("new")
+            sheet.accept()
+            return sheet.result()
+
+        with patch.object(engine.Runner, "run", respond), patch.object(app.RunDialog, "exec", review), \
+                patch.object(engine.Engine, "image_command", return_value=()):
+            w.connected((engine.Engine("/bin/bolt"), "bolt test", {"alpine:demo": "sha256:" + "a"*64}))
             self.settle()
-            self.assertEqual(w.pages.currentIndex(), 3)
+            page.start.click()
+            self.settle()
+            self.assertEqual(w.pages.currentIndex(), app.CONTAINERS)
             self.assertEqual(page.selected.name, "new")
             self.assertEqual(page.logs.toPlainText(), "output for new")
-            self.assertIn("--name", calls[0])
-            self.assertIn("--read-only", calls[0])
-            w.go(0)
+            launch, = [call for call in calls if "run" in call]
+            self.assertIn("--name", launch)
+            self.assertIn("--read-only", launch)
+            self.assertEqual(launch[-1], KEEP_RUNNING)
+            w.go(app.SCRIPTS)
         with patch.object(engine.Runner, "run", side_effect=[
                 engine.Result(125, "bolt: usage: bolt ps"), engine.Result(0, "NAME\tPID\tSTATUS\nold\t9\trunning\n")
         ]) as run:
-            w.go(3)
+            w.go(app.CONTAINERS)
             self.settle()
             self.assertEqual(page.selected.name, "old")
             self.assertFalse(page.stop_button.isEnabled())
             self.assertEqual(run.call_count, 2)
             self.assertEqual(page.logs.toPlainText(), "")
-            w.go(0)
+            w.go(app.SCRIPTS)
 
     def test_windows_setup_requires_separate_consent(self):
         w = self.win
@@ -150,7 +174,7 @@ class WindowTests(unittest.TestCase):
             self.settle()
             installer.assert_not_called()
             self.assertIn("administrator", prompt.call_args.args[2])
-            self.assertEqual(w.pages.currentIndex(), 4)
+            self.assertEqual(w.pages.currentIndex(), app.RUNTIME)
             prompt.return_value = True
             w.connect_engine()
             self.settle()
@@ -161,7 +185,7 @@ class WindowTests(unittest.TestCase):
     def test_default_starter_keeps_a_user_selection_on_refresh(self):
         w = self.win
         items = {"a-custom": "sha256:" + "1"*64, "alpine:demo": "sha256:" + "2"*64}
-        w.connected((engine.Engine("/bin/bolt"), "bolt test", items))
+        self.connect(items)
         self.assertEqual(w.image.currentText(), "alpine:demo")
         w.image.setCurrentIndex(0)
         w.set_images(items)
@@ -170,11 +194,16 @@ class WindowTests(unittest.TestCase):
     def test_onboarding_and_script_controls(self):
         w = self.win
         self.assertFalse(w.run_button.isEnabled())
-        w.next_button.click()
-        self.assertEqual(w.pages.currentIndex(), 4)
-        w.connected((engine.Engine("/usr/bin/bolt"), "bolt test", {}))
+        self.assertEqual(w.pages.currentIndex(), app.CONTAINERS)
+        self.assertEqual([item.text().strip() for item in w.navigation],
+                         ["Containers", "Images", "Scripts", "History", "Runtime"])
+        w.containers.action.click()
+        self.assertEqual(w.pages.currentIndex(), app.RUNTIME)
+        self.connect({})
+        self.assertEqual(w.pages.currentIndex(), app.CONTAINERS)
+        w.containers.action.click()
         self.assertTrue(w.first_image.isVisible())
-        self.assertEqual(w.pages.currentIndex(), 2)
+        self.assertEqual(w.pages.currentIndex(), app.IMAGES)
         w.imported({"alpine:demo": "sha256:" + "a"*64}, "alpine:demo")
         self.assertTrue(w.run_button.isEnabled())
         w.example(1)
@@ -187,17 +216,17 @@ class WindowTests(unittest.TestCase):
 
     def test_history_never_auto_executes(self):
         w = self.win
-        w.connected((engine.Engine("/bin/bolt"), "bolt test", {"test": "sha256:" + "a"*64}))
+        self.connect({"test": "sha256:" + "a"*64})
         w.started = time.monotonic()
         w.record(engine.Result(37, "diagnostic output"), "exit 37", "test", True)
-        w.go(1)
+        w.go(app.HISTORY)
         self.assertIn("Exit 37", w.details.toPlainText())
         w.search.setText("diagnostic")
         self.assertEqual(w.runs.count(), 1)
         w.use_record()
         self.assertIsNone(w.task)
         self.assertEqual(w.script.toPlainText(), "exit 37")
-        self.assertEqual(w.pages.currentIndex(), 0)
+        self.assertEqual(w.pages.currentIndex(), app.SCRIPTS)
 
     def test_worker_delivers_on_gui_thread(self):
         w = self.win
@@ -215,39 +244,219 @@ class WindowTests(unittest.TestCase):
             metrics = editor.fontMetrics()
             self.assertEqual(metrics.horizontalAdvance("iiii"), metrics.horizontalAdvance("WWWW"))
 
-    def test_service_requires_a_name(self):
+    def test_run_dialog_validates_and_cancel_never_executes(self):
         w = self.win
-        w.connected((engine.Engine("/bin/bolt"), "bolt test", {"test": "sha256:" + "a"*64}))
-        with patch.object(app.QInputDialog, "getText", return_value=("", True)), \
-                patch.object(app, "dialog", return_value=True) as confirm:
-            w.launch_service()
-            self.assertEqual(confirm.call_args.args[1], "Check the container name")
-            self.assertIsNone(w.task)
-
-    def test_live_demo_requires_confirmation_and_preserves_edits(self):
-        w = self.win
-        w.connected((engine.Engine("/bin/bolt"), "bolt test", {"alpine:demo": "sha256:" + "a"*64}))
-        w.script.setPlainText("echo original")
-        w.script.insertPlainText("# edited\n")
-        original = w.script.toPlainText()
-        w.access.setCurrentIndex(1)
-        with patch.object(w, "change_service") as start, patch.object(app, "dialog", return_value=False):
-            w.demo_container()
+        self.connect({"alpine:demo": "sha256:" + "a"*64})
+        with patch.object(engine.Engine, "image_command", return_value=()), patch.object(w, "change_service") as start:
+            sheet = app.RunDialog(w, w.engine, w.images, "alpine:demo")
+            sheet.show()
+            self.wait_review(sheet)
+            self.assertRegex(sheet.name.text(), r"^alpine-[0-9a-f]{6}$")
+            self.assertTrue(sheet.read_only.isChecked())
+            self.assertEqual(sheet.mode.currentText(), "Keep running")
+            self.assertEqual(sheet.script(), KEEP_RUNNING)
+            self.assertTrue(sheet.run.isEnabled())
+            sheet.name.clear()
+            self.assertFalse(sheet.run.isEnabled())
+            sheet.name.setText("--unsafe")
+            self.assertFalse(sheet.run.isEnabled())
+            sheet.name.setText("example")
+            sheet.mode.setCurrentText("Custom command")
+            self.assertFalse(sheet.run.isEnabled())
+            sheet.command.setPlainText("echo ready")
+            self.assertTrue(sheet.run.isEnabled())
+            sheet.cancel.click()
+            self.assertEqual(sheet.result(), 0)
             start.assert_not_called()
-        with patch.object(w, "change_service") as start, patch.object(app, "dialog", return_value=True):
-            w.demo_container()
-            argv, name = start.call_args.args
-            self.assertTrue(name.startswith("live-demo-"))
-            self.assertIn("--read-only", argv)
-            self.assertIn('test "$step" -le 15', argv[-1])
-            self.assertNotIn(original, argv[-1])
-        self.assertEqual(w.script.toPlainText(), original)
-        self.assertEqual(w.access.currentIndex(), 1)
+
+    def test_image_row_reviews_literal_defaults_and_keeps_invalid_draft_untouched(self):
+        w = self.win
+        items = {"alpine:demo": "sha256:" + "a"*64, "worker": "sha256:" + "b"*64}
+        self.connect(items)
+        w.new_file()
+        w.script.insertPlainText("   ")
+        w.access.setCurrentIndex(1)
         self.assertTrue(w.dirty)
+        self.assertFalse(w.run_button.isEnabled())
+        w.go(app.IMAGES)
+        w.image_search.setText("missing")
+        self.assertTrue(w.empty_images.isVisible())
+        w.first_image.click()
+        w.image_search.setText("worker")
+        self.assertEqual(w.selected_tag(), "worker")
+        w.copy_digest.click()
+        self.assertEqual(self.gui.clipboard().text(), items["worker"])
+        argv = ("echo", "a  b", "$HOME", "x; sleep 1")
+        observed = []
+
+        def review(sheet):
+            self.wait_review(sheet)
+            observed.append((sheet.mode.currentText(), sheet.preview.toPlainText(), sheet.image.currentText()))
+            sheet.name.setText("from-image")
+            sheet.accept()
+            return sheet.result()
+
+        with patch.object(engine.Engine, "image_command", return_value=argv) as inspect, \
+                patch.object(app.RunDialog, "exec", review), patch.object(w, "change_service") as start:
+            inspect.assert_not_called()
+            w.image_list.cellWidget(1, 2).click()
+            self.assertEqual(observed, [("Image command", json.dumps(argv), "worker")])
+            launch, name = start.call_args.args
+            self.assertEqual(name, "from-image")
+            self.assertEqual(launch[-7:], ["-d", "--name", name, "--network", "none", "--read-only", "worker"])
+            self.assertNotIn("--entrypoint", launch)
+            self.assertEqual(w.script.toPlainText(), "   ")
+            self.assertTrue(w.dirty)
+            self.assertEqual(w.image.currentText(), "alpine:demo")
+            self.assertEqual(w.access.currentIndex(), 1)
+            w.use_image.click()
+            self.assertEqual(w.pages.currentIndex(), app.SCRIPTS)
+            self.assertEqual(w.image.currentText(), "worker")
+
+    def test_inspection_changes_cannot_reuse_stale_command_or_execute_by_accident(self):
+        w = self.win
+        self.connect({"server": "sha256:" + "a"*64, "empty": "sha256:" + "b"*64})
+        release = threading.Event()
+        started = threading.Event()
+
+        def inspect(runner, tag, digest):
+            if tag == "server":
+                started.set()
+                release.wait(2)
+                return ("server", "--old")
+            return ()
+
+        with patch.object(engine.Engine, "image_command", side_effect=inspect), patch.object(w, "change_service") as start:
+            sheet = app.RunDialog(w, w.engine, w.images, "server")
+            sheet.show()
+            self.assertTrue(started.wait(2))
+            sheet.image.setCurrentText("empty")
+            self.assertFalse(sheet.run.isEnabled())
+            release.set()
+            self.wait_review(sheet)
+            self.assertEqual(sheet.mode.currentText(), "Keep running")
+            self.assertEqual(sheet.preview.toPlainText(), "")
+            self.assertTrue(sheet.name.text().startswith("empty-"))
+            sheet.reject()
+            w.run_container("pending")
+            start.assert_not_called()
+
+    def test_inspection_failure_disables_launch_and_script_mode_is_explicit(self):
+        w = self.win
+        self.connect({"demo": "sha256:" + "e"*64})
+        with patch.object(engine.Engine, "image_command", side_effect=RuntimeError("Image changed")):
+            sheet = app.RunDialog(w, w.engine, w.images, "demo")
+            sheet.show()
+            self.wait_review(sheet)
+            self.assertFalse(sheet.run.isEnabled())
+            self.assertIn("Image changed", sheet.feedback.text())
+            sheet.reject()
+
+        with patch.object(engine.Engine, "image_command", return_value=("server",)):
+            sheet = app.RunDialog(w, w.engine, w.images, "demo", "echo own", False)
+            sheet.show()
+            self.wait_review(sheet)
+            self.assertEqual(sheet.mode.currentText(), "Custom command")
+            self.assertEqual(sheet.script(), "echo own")
+            self.assertFalse(sheet.read_only.isChecked())
+            sheet.reject()
+
+    def test_custom_command_survives_a_different_images_default(self):
+        w = self.win
+        self.connect({"first": "sha256:" + "a"*64, "server": "sha256:" + "b"*64})
+        with patch.object(engine.Engine, "image_command", side_effect=[(), ("server",)]):
+            sheet = app.RunDialog(w, w.engine, w.images, "first")
+            self.wait_review(sheet)
+            sheet.mode.setCurrentText("Custom command")
+            sheet.command.setPlainText("echo chosen")
+            sheet.name.setText("my-own-name")
+            sheet.image.setCurrentText("server")
+            self.wait_review(sheet)
+            self.assertEqual(sheet.mode.currentText(), "Custom command")
+            self.assertEqual(sheet.script(), "echo chosen")
+            self.assertEqual(sheet.name.text(), "my-own-name")
+            self.assertEqual(sheet.image_args, ("server",))
+            sheet.reject()
+
+    def test_fast_exit_reports_absence_without_claiming_success(self):
+        w = self.win
+        self.connect({"alpine:demo": "sha256:" + "a"*64})
+        with patch.object(engine.Engine, "list_containers", return_value=[]), \
+                patch.object(engine.Runner, "run", return_value=engine.Result(0, "quick")):
+            w.change_service(w.engine.job("alpine:demo", "exit 0", True, "quick"), "quick")
+            self.settle()
+        self.assertIsNone(w.containers.selected)
+        self.assertIn("quick", w.containers.hint.text())
+        self.assertIn("Scripts", w.containers.hint.text())
+
+    def test_fast_exit_never_falls_back_to_an_unrelated_live_container(self):
+        w, page = self.win, self.win.containers
+
+        def respond(runner, args, seconds=15):
+            if "ps" in args:
+                return engine.Result(0, json.dumps([listing("long-lived", "a")]))
+            if "logs" in args:
+                return engine.Result(0, "logs of an unrelated service")
+            if "run" in args:
+                return engine.Result(0, "quick\n")
+            raise AssertionError(args)
+
+        with patch.object(engine.Runner, "run", respond):
+            w.connected((engine.Engine("/bin/bolt"), "bolt test", {"alpine:demo": "sha256:" + "a"*64}))
+            self.settle()
+            self.assertTrue(page.stop_button.isEnabled())
+            w.change_service(w.engine.job("alpine:demo", "exit 0", True, "quick"), "quick")
+            self.settle()
+            page.refresh()
+            self.settle()
+            self.assertIsNone(page.selected)
+            self.assertEqual(page.logs.toPlainText(), "")
+            self.assertFalse(page.stop_button.isEnabled())
+            self.assertTrue(page.banner.isVisible())
+            self.assertIn("quick", page.banner.text())
+            page.table.setCurrentCell(0, 0)
+            self.settle()
+            self.assertEqual(page.selected.name, "long-lived")
+            self.assertFalse(page.banner.isVisible())
+
+    def test_retag_or_new_command_during_review_aborts_before_launch(self):
+        w = self.win
+        digest = "sha256:" + "a"*64
+        self.connect({"local": digest})
+        w.go(app.IMAGES)
+        for retag in (True, False):
+            changed = False
+            calls = []
+
+            def respond(runner, argv, seconds=15):
+                calls.append(argv)
+                if argv[-1] == "images":
+                    live = "sha256:" + "b"*64 if changed and retag else digest
+                    return engine.Result(0, f"local {live}\n")
+                if argv[-3:] == ["image", "inspect", "local"]:
+                    cfg = {"Entrypoint": ["server"], "Cmd": ["changed" if changed else "reviewed"]}
+                    return engine.Result(0, json.dumps({"Id": digest, "RepoTags": ["local"], "Config": cfg}))
+                raise AssertionError(argv)
+
+            def review(sheet):
+                nonlocal changed
+                self.wait_review(sheet)
+                self.assertEqual(sheet.image_args, ("server", "reviewed"))
+                changed = True
+                sheet.accept()
+                return sheet.result()
+
+            with patch.object(engine.Runner, "run", respond), patch.object(app.RunDialog, "exec", review), \
+                    patch.object(app, "dialog", return_value=False) as error:
+                w.run_container("local")
+                self.settle()
+                self.assertIn("changed", error.call_args.args[2])
+                self.assertEqual(sum("images" in call for call in calls), 2)
+                self.assertFalse(any("run" in call for call in calls))
 
     def test_import_needs_explicit_confirmation(self):
         w = self.win
-        w.connected((engine.Engine("/bin/bolt"), "bolt test", {}))
+        self.connect({})
         with patch.object(app.QFileDialog, "getOpenFileName", return_value=(__file__, "")), \
                 patch.object(app.QInputDialog, "getText", return_value=("local:tag", True)), \
                 patch.object(app, "dialog", return_value=False) as confirm:

@@ -18,7 +18,7 @@ file="Bolt-linux-$(uname -m).deb"
 sha256sum -c "$file.sha256" && sudo apt install "./$file"
 ```
 
-Open **Bolt** from the applications menu or run `bolt-desktop` without sudo. On first launch in a fresh account, Bolt imports the included Alpine image as `alpine:demo`. Choose **Run script** in **Workspace**. The Environment starter should print the guest details and finish with exit code 0.
+Open **Bolt** from the applications menu or run `bolt-desktop` without sudo. On first launch in a fresh account, Bolt imports the included Alpine image as `alpine:demo`. Choose **Run container…** in **Containers**. Review the Alpine image and **Keep running** command, then select **Run**. Follow its clock in **Logs** and choose **Stop…** when done.
 
 Close the app and stop any background containers before upgrading. Install the newer package with the same command. The image store stays in `~/.local/share/bolt` unless you set `BOLT_HOME`. Removing the package leaves the store and user preferences intact.
 

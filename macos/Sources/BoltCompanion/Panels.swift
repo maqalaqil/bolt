@@ -223,7 +223,7 @@ struct Preferences: View {
 
     var body: some View {
         Form {
-            Section("Workspace") {
+            Section("Scripts") {
                 Picker("Appearance", selection: $appearance) {
                     ForEach(Appearance.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
                 }.pickerStyle(.segmented)
@@ -242,10 +242,11 @@ struct QuickStart: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 17) {
-            Text("Run a Linux job").font(.title.bold())
-            step("desktopcomputer", "Choose a runtime", "Bolt Linux starts automatically on Apple silicon. Open Images to import a trusted Linux filesystem. Choose Isolated Linux for a fresh VM per script or Lima for an existing VM.")
-            step("chevron.left.forwardslash.chevron.right", "Write a shell script", "Choose a starter script or open a local copy. Keep Files set to Read only, or choose Temporary writes for changes that disappear on exit.")
-            step("play.fill", "Run with ⌘ Return", "Run script shows output in Workspace for up to 60 seconds. Start container runs a background job. Open Containers to read its logs or stop it.")
+            Text("Run your first container").font(.title.bold())
+            step("cube", "Choose a local image", "Open Containers and choose Run container. Bolt Linux includes alpine:demo on Apple silicon. Use Images to inspect or import a trusted filesystem.")
+            step("play.fill", "Review and run", "Keep the suggested name or enter your own. Keep running prints the time every five seconds. Choose Run when you’re ready.")
+            step("list.bullet.rectangle", "Watch the logs", "Select a container to follow its output or inspect its settings. Stop removes the container, its logs and any temporary files.")
+            step("terminal", "Run a short command", "Open Scripts and choose Examples or enter a shell command. Run script (⌘ Return) keeps the result in History when enabled.")
             Text("Use trusted scripts only. Keep secrets out of scripts and output, especially with Lima, which puts commands in process arguments.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {

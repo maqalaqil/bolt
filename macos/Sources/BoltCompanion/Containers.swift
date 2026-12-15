@@ -10,6 +10,10 @@ private extension Service {
         status == "running" && (info?.health == nil || info?.health == "healthy") ? .jade : .amber
     }
 
+    var canStop: Bool {
+        info != nil && status != "stopping" && status != "exited"
+    }
+
     var identity: String {
         info?.id ?? "legacy:\(name):\(pid ?? 0)"
     }
@@ -43,18 +47,20 @@ struct Containers: View {
     @ObservedObject var changes: ServiceChanges
     let configure: () -> Void
     let openImages: () -> Void
-    let example: () -> Void
+    let run: (String) -> Void
+    let canRun: Bool
     @State private var items = [Service]()
     @State private var selection: String?
-    @State private var query = ""
+    @State private var query = ContainerQuery()
     @State private var lastUpdate: Date?
     @State private var error = ""
     @State private var launchNotice: String?
+    @State private var arrival: ContainerArrival?
     @State private var refresh = 0
     @State private var stopTarget: Service?
     @State private var inspecting = false
     @State private var follow = true
-    @State private var demo = false
+    @State private var expanded = false
 
     private struct Request: Equatable {
         let connected: Bool
@@ -62,74 +68,49 @@ struct Containers: View {
         let revision: Int
     }
 
-    private var matches: [Service] {
-        items.filter {
-            query.isEmpty || "\($0.name) \($0.info?.image ?? "") \($0.displayStatus) \($0.pid.map(String.init) ?? "")"
-                .localizedCaseInsensitiveContains(query)
-        }
-    }
-
-    private var selected: Service? {
-        let rows = matches
-        return rows.first(where: { $0.identity == selection }) ?? rows.first
-    }
-
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 12) {
-                Image(systemName: "magnifyingglass").foregroundColor(.muted)
-                TextField("Find a container, image or status", text: $query)
-                    .textFieldStyle(.plain).disabled(items.isEmpty)
-                if !query.isEmpty { Tool("xmark.circle", "Clear search") { query = "" } }
-                if changes.busy { ProgressView().controlSize(.small) }
-                Tool("arrow.clockwise", "Refresh containers and logs", caption: "Refresh") { refresh += 1 }
-                    .disabled(!connected || changes.busy)
-                    .keyboardShortcut("r", modifiers: .command)
-            }.padding(.horizontal, 13).frame(height: 41).panel()
-            if let launchNotice {
+        let rows = query.matches(items)
+        let chosen = rows.first(where: { $0.identity == selection }) ?? (launchNotice == nil ? rows.first : nil)
+        return VStack(spacing: 13) {
+            if let name = changes.starting, !items.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Starting \(name)…").lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                }.padding(.horizontal, 12).frame(minHeight: 36).panel()
+            } else if let launchNotice {
                 HStack {
-                    Text(launchNotice).font(.callout).foregroundColor(.muted)
+                    Image(systemName: "info.circle").foregroundColor(.sky)
+                    Text(launchNotice).font(.callout).foregroundColor(.bodyText)
                     Spacer()
                     Tool("xmark.circle", "Dismiss notice") { self.launchNotice = nil }
-                }
+                }.padding(.horizontal, 12).frame(minHeight: 36).panel()
             }
-            if let lastUpdate, !items.isEmpty {
-                HStack(spacing: 5) {
-                    Text("\(matches.count) of \(items.count) active   ·   Updated")
-                    Text(lastUpdate, style: .time)
-                    Text("  ·   Every 3 seconds")
-                    Spacer()
-                }.font(.callout).foregroundColor(.muted)
-            }
-            if let selected {
-                table
+            if !items.isEmpty && !expanded { searchBar(count: rows.count) }
+            if !rows.isEmpty && !expanded { table(rows, active: chosen?.identity) }
+            if let selected = chosen {
                 ContainerOutput(item: selected, target: target, fontSize: fontSize, changes: changes,
-                                refresh: refresh, inspecting: $inspecting, follow: $follow,
+                                refresh: $refresh, inspecting: $inspecting, follow: $follow, expanded: $expanded,
                                 stop: { stopTarget = selected })
                     .id(selected.identity)
+            } else if !rows.isEmpty {
+                Text("Select a container to view its logs and settings.").foregroundColor(.muted)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).panel()
             } else {
                 empty
             }
         }
+        .onChange(of: chosen?.identity) { _ in expanded = false }
         .alert("Stop this container?", isPresented: .init(get: { stopTarget != nil },
                set: { if !$0 { stopTarget = nil } }), presenting: stopTarget) { item in
             Button("Stop container", role: .destructive) {
                 guard let info = item.info, connected else { return }
-                changes.perform(.stopContainer(name: item.name, id: info.id), on: target)
+                if arrival?.id == item.id { arrival = nil }
+                changes.stop(name: item.name, id: info.id, on: target)
             }
             Button("Cancel", role: .cancel) {}
         } message: { item in
             Text("Stop \(item.name) in \(target.title) (\(String(item.id.prefix(12)))). Its logs and temporary files will be discarded.")
-        }
-        .alert("Run the live logs demo?", isPresented: $demo) {
-            Button("Run demo") {
-                guard let image, connected else { return }
-                let name = "clock-" + String(UUID().uuidString.prefix(8)).lowercased()
-                changes.perform(.start(name: name, image: image, script: LiveDemo.script, readOnly: true), on: target)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("A read-only \(image ?? "") container in \(target.title) will print the time for 15 seconds without network access. Its logs disappear on exit. Your workspace script stays untouched.")
         }
         .task(id: Request(connected: connected, refresh: refresh, revision: changes.revision)) {
             guard connected else {
@@ -146,53 +127,138 @@ struct Containers: View {
         }
     }
 
-    private var table: some View {
-        let active = selected?.identity
-        return VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text("Container").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Image").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Status").frame(width: 156, alignment: .leading)
-                Text("PID").frame(width: 65, alignment: .trailing)
+    private func searchBar(count: Int) -> some View {
+        HStack(spacing: 13) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundColor(.muted)
+                TextField("Search name, image, ID or status", text: $query.search).textFieldStyle(.plain)
+                if !query.search.isEmpty { Tool("xmark.circle", "Clear search") { query.search = "" } }
+            }.padding(.horizontal, 13).frame(height: 39).panel()
+            if changes.busy {
+                ProgressView().controlSize(.small)
+            } else {
+                HStack(spacing: 6) {
+                    Circle().fill(Color.jade).frame(width: 7, height: 7)
+                    Text(query.search.isEmpty ? "\(items.count) active" : "\(count) of \(items.count) active")
+                        .font(.system(size: 12.5, weight: .medium)).monospacedDigit()
+                }.foregroundColor(.bodyText).help("The container list updates every three seconds.")
+            }
+            Tool("arrow.clockwise", "Refresh containers and logs (⌘R)", caption: "Refresh") { refresh += 1 }
+                .disabled(!connected || changes.busy).keyboardShortcut("r", modifiers: .command)
+        }
+    }
+
+    private func heading(_ column: ContainerQuery.Column) -> some View {
+        Button { query.sort(column) } label: {
+            HStack(spacing: 5) {
+                Text(column.rawValue)
+                if query.column == column {
+                    Image(systemName: query.ascending ? "chevron.up" : "chevron.down").font(.system(size: 9))
+                }
+            }.foregroundColor(column == query.column ? .jade : .muted).contentShape(Rectangle())
+        }.buttonStyle(.plain).help("Sort by \(column.rawValue.lowercased())")
+            .accessibilityValue(query.column != column ? "Unsorted" : query.ascending ? "Ascending" : "Descending")
+    }
+
+    private func table(_ rows: [Service], active: String?) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                heading(.name).frame(maxWidth: .infinity, alignment: .leading)
+                heading(.image).frame(maxWidth: .infinity, alignment: .leading)
+                heading(.status).frame(width: 110, alignment: .leading)
+                heading(.started).frame(width: 79, alignment: .leading)
+                Text("Actions").frame(width: 64)
             }.font(.system(size: 12, weight: .semibold)).foregroundColor(.muted)
-                .padding(.horizontal, 17).frame(height: 35).background(Color.rail)
+                .padding(.horizontal, 16).frame(height: 35).background(Color.rail)
+            Rule()
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(matches, id: \.identity) { item in
-                            Button { selection = item.identity } label: {
-                                HStack(spacing: 12) {
-                                    Text(item.name).fontWeight(.medium).help(item.name)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    Text(item.info?.image ?? "—").foregroundColor(.bodyText)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    HStack(spacing: 6) {
-                                        Circle().fill(item.tone).frame(width: 7, height: 7)
-                                        Text(item.displayStatus).foregroundColor(item.tone)
-                                    }.frame(width: 156, alignment: .leading).help(item.displayStatus)
-                                    Text(item.pid.map(String.init) ?? "—").monospacedDigit()
-                                        .frame(width: 65, alignment: .trailing)
-                                }.lineLimit(1).truncationMode(.middle)
-                                    .padding(.horizontal, 17).frame(height: 40)
-                                    .background(active == item.identity ? Color.jade.opacity(0.11) : .clear)
-                                    .contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                                .accessibilityAddTraits(active == item.identity ? .isSelected : [])
-                            Rule()
+                        ForEach(rows, id: \.identity) { item in
+                            VStack(spacing: 0) {
+                                row(item, selected: active == item.identity)
+                                Rule()
+                            }.id(item.identity)
                         }
                     }
                 }.onChange(of: active) { value in
                     if let value { reader.scrollTo(value) }
-                }
+                }.onAppear { if let active { reader.scrollTo(active) } }
             }
-        }.frame(minHeight: 90, maxHeight: 207).panel()
+        }.frame(minHeight: 93, idealHeight: CGFloat(min(4, rows.count)) * 57 + 36,
+                maxHeight: CGFloat(min(4, rows.count)) * 57 + 36)
+            .panel()
+    }
+
+    private func row(_ item: Service, selected: Bool) -> some View {
+        HStack(spacing: 10) {
+            Button { select(item) } label: {
+                HStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Tile(icon: "cube.fill", size: 32, tone: selected ? .jade : .muted)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: item.name).fontWeight(.semibold).help(item.name)
+                            Text(item.info.map { String($0.id.prefix(12)) } ?? "Legacy engine")
+                                .font(.system(size: 11, design: .monospaced)).foregroundColor(.muted)
+                                .help(item.info?.id ?? "No ID available")
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Text(item.info?.image ?? "—").foregroundColor(.bodyText).help(item.info?.image ?? "")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Circle().fill(item.tone).frame(width: 6, height: 6)
+                            Text(item.status.capitalized).font(.system(size: 12, weight: .medium)).foregroundColor(item.tone)
+                        }.padding(.horizontal, 9).frame(height: 24).background(item.tone.opacity(0.09), in: Capsule())
+                        if let health = item.info?.health {
+                            Text(health.capitalized).font(.caption).foregroundColor(.muted).padding(.leading, 9)
+                        }
+                    }.frame(width: 110, alignment: .leading).help(item.displayStatus)
+                    Group {
+                        if let info = item.info {
+                            let date = Date(timeIntervalSince1970: TimeInterval(info.startedAt))
+                            Text(Self.relative(date, now: lastUpdate ?? Date())).help(date.formatted(date: .abbreviated, time: .standard))
+                        } else { Text("—") }
+                    }.foregroundColor(.muted).font(.system(size: 12)).frame(width: 79, alignment: .leading)
+                }.lineLimit(1).truncationMode(.middle).frame(height: 56).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+            HStack(spacing: 4) {
+                Tool("text.alignleft", "View logs for \(item.name)") {
+                    select(item)
+                    inspecting = false
+                    follow = true
+                }.disabled(item.info == nil)
+                Tool("stop.fill", "Stop \(item.name)…") { stopTarget = item }
+                    .disabled(changes.busy || !item.canStop)
+            }.frame(width: 64)
+        }.padding(.horizontal, 16).background(selected ? Color.jade.opacity(0.08) : .clear)
+            .overlay(alignment: .leading) {
+                if selected { Rectangle().fill(Color.jade).frame(width: 3).allowsHitTesting(false) }
+            }
+    }
+
+    private func select(_ item: Service) {
+        if arrival?.id != item.id { arrival = nil }
+        selection = item.identity
+        launchNotice = nil
+    }
+
+    private static func relative(_ date: Date, now: Date) -> String {
+        let seconds = max(0, Int(now.timeIntervalSince(date)))
+        if seconds < 5 { return "Just now" }
+        if seconds < 60 { return "\(seconds)s ago" }
+        if seconds < 3_600 { return "\(seconds / 60)m ago" }
+        if seconds < 86_400 { return "\(seconds / 3_600)h ago" }
+        return "\(seconds / 86_400)d ago"
     }
 
     private var empty: some View {
         VStack(spacing: 12) {
-            Image(systemName: "server.rack").font(.system(size: 32)).foregroundColor(.jade)
+            ContainerArt().padding(.bottom, 4)
             if starting {
                 ProgressView("Connecting to \(target.title)…")
+            } else if let name = changes.starting {
+                ProgressView("Starting \(name)…").lineLimit(1).truncationMode(.middle)
             } else if !connected {
                 Text(target.managed ? "Start Bolt Linux" : "Connect to a running Lima VM").font(.title3.bold())
                 Button("Open Runtime", action: configure).buttonStyle(ActionStyle())
@@ -204,14 +270,20 @@ struct Containers: View {
                 ProgressView("Reading containers…")
             } else if !items.isEmpty {
                 Text("No matching containers").font(.headline)
-                Button("Clear search") { query = "" }
+                Button("Clear search") { query.search = "" }
             } else {
-                Text("No active containers").font(.title3.bold())
-                if image != nil {
-                    Text("Watch a clock print a line every second for 15 seconds, or start the script in Workspace.")
-                        .foregroundColor(.muted)
-                    Button("Run live demo…") { demo = true }.buttonStyle(ActionStyle()).disabled(changes.busy)
-                    Button("Open clock example in Workspace", action: example).disabled(changes.busy)
+                Text("No running containers").font(.system(size: 22, weight: .bold)).kerning(-0.35)
+                if let image {
+                    Text("Choose a local image to start a container. Its status, live logs and settings will appear here.")
+                        .foregroundColor(.muted).lineSpacing(3).frame(maxWidth: 355).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 14) {
+                        Button {
+                            run(image)
+                        } label: {
+                            Label("Run \(image)…", systemImage: "play.fill").lineLimit(1).truncationMode(.middle)
+                        }.buttonStyle(ActionStyle()).disabled(!canRun || changes.busy).help(image)
+                        Button("View images", action: openImages).controlSize(.large)
+                    }.padding(.top, 9)
                 } else if target.managed {
                     Text("Import a trusted Linux image to run your first container.").foregroundColor(.muted)
                     Button("Open Images", action: openImages).buttonStyle(ActionStyle())
@@ -222,26 +294,44 @@ struct Containers: View {
             }
         }.multilineTextAlignment(.center).padding(22)
             .frame(maxWidth: .infinity, maxHeight: .infinity).panel()
+            .overlay(alignment: .topTrailing) {
+                if connected && items.isEmpty {
+                    Tool("arrow.clockwise", "Refresh containers (⌘R)", caption: "Refresh") { refresh += 1 }
+                        .keyboardShortcut("r", modifiers: .command).disabled(changes.busy).padding(12)
+                }
+            }
     }
 
     @MainActor private func update() async {
+        let revision = changes.revision
         do {
             let result = try await changes.containers(on: target)
             try Task.checkCancellation()
+            guard revision == changes.revision else { return }
             items = result
             lastUpdate = Date()
             error = ""
             if let launch = changes.lastStart, launch.target == target {
                 changes.lastStart = nil
-                query = ""
+                query.search = ""
+                expanded = false
                 inspecting = false
                 follow = true
-                selection = items.first { $0.name == launch.name }?.identity
-                launchNotice = selection == nil ?
-                    "\(launch.name) already exited. Use Run script to capture short commands." : nil
+                launchNotice = nil
+                arrival = ContainerArrival(name: launch.name)
+            }
+            if var current = arrival {
+                if let started = current.resolve(in: items) {
+                    selection = started.identity
+                    arrival = current
+                } else {
+                    selection = nil
+                    arrival = nil
+                    launchNotice = "\(current.name) exited. For short shell commands, use Run script in Scripts to keep the output."
+                }
             }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, revision == changes.revision else { return }
             self.error = error.localizedDescription
             items = []
             selection = nil
@@ -254,9 +344,10 @@ private struct ContainerOutput: View {
     let target: RuntimeTarget
     let fontSize: CGFloat
     @ObservedObject var changes: ServiceChanges
-    let refresh: Int
+    @Binding var refresh: Int
     @Binding var inspecting: Bool
     @Binding var follow: Bool
+    @Binding var expanded: Bool
     let stop: () -> Void
     @State private var logs = ""
     @State private var error = ""
@@ -284,6 +375,7 @@ private struct ContainerOutput: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
+                Tile(icon: "cube", size: 28)
                 Text(item.name).font(.headline).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
                 Picker("Container details", selection: $inspecting) {
@@ -292,16 +384,23 @@ private struct ContainerOutput: View {
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 144)
                 CopyTool(text: visible, labeled: true)
                 Button("Stop…", role: .destructive, action: stop)
-                    .disabled(changes.busy || item.info == nil || ["stopping", "exited"].contains(item.status))
-            }.padding(.horizontal, 16).frame(height: 44)
+                    .disabled(changes.busy || !item.canStop)
+                Tool(expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                     expanded ? "Show container list" : "Expand details") { expanded.toggle() }
+            }.padding(.horizontal, 16).frame(height: 49)
             Rule()
             if !inspecting {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundColor(.muted)
                     TextField("Search log lines", text: $query).textFieldStyle(.plain)
                     if !query.isEmpty { Tool("xmark.circle", "Clear log search") { query = "" } }
+                    if expanded {
+                        Tool("arrow.clockwise", "Refresh containers and logs (⌘R)") { refresh += 1 }
+                            .keyboardShortcut("r", modifiers: .command)
+                    }
                     Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.small)
                 }.padding(.horizontal, 16).frame(height: 37)
+                Rule()
             }
             ScrollViewReader { reader in
                 ScrollView {

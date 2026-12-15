@@ -1,17 +1,6 @@
 import SwiftUI
 import BoltBridge
 
-private extension Example {
-    var symbol: (String, Color) {
-        switch self {
-        case .environment: return ("cpu", .sky)
-        case .temporary: return ("doc.badge.plus", .lilac)
-        case .isolation: return ("square.3.layers.3d", .jade)
-        case .status: return ("exclamationmark.triangle", .amber)
-        }
-    }
-}
-
 private struct RailButton: View {
     let text: String
     let icon: String
@@ -49,7 +38,6 @@ struct Sidebar: View {
     @Binding var page: Page
     @Binding var showRuntime: Bool
     let help: () -> Void
-    let load: (Example) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -57,23 +45,19 @@ struct Sidebar: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(Page.allCases, id: \.self) { item in
+                        if item == .editor {
+                            Rule().padding(.horizontal, 11).padding(.vertical, 12)
+                        }
                         RailButton(text: item.rawValue, icon: item.icon, selected: page == item,
-                                   count: item == .history ? session.history.records.count : nil) { page = item }
-                    }
-                    RailButton(text: "Runtime", icon: "slider.horizontal.3") { showRuntime = true }
-                        .disabled(session.busy)
-                    Rule().padding(.horizontal, 11).padding(.vertical, 12)
-                    Text("STARTER SCRIPTS").font(.system(size: 10.5, weight: .semibold)).tracking(1.1)
-                        .foregroundColor(.muted).padding(.leading, 13).padding(.bottom, 7)
-                    ForEach(Example.allCases) { sample in
-                        RailButton(text: sample.rawValue, icon: sample.symbol.0, tint: sample.symbol.1) {
-                            load(sample)
-                        }.disabled(session.busy).help("Load \(sample.filename) in the editor")
+                                   count: item == .history ? session.history.records.count :
+                                       item == .images ? session.tags.count : nil) { page = item }
                     }
                 }
             }
             RailButton(text: "Quick start", icon: "book", action: help)
                 .padding(.vertical, 5)
+            Text("RUNTIME").font(.system(size: 10.5, weight: .semibold)).tracking(1.1)
+                .foregroundColor(.muted).padding(.leading, 13).padding(.vertical, 10)
             Button { showRuntime = true } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "server.rack").font(.system(size: 17))
@@ -105,12 +89,13 @@ struct Sidebar: View {
                         NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
                     }
                 }
-                Spacer()
+                Spacer(minLength: 2)
                 Text(OfflineGuest.version.replacingOccurrences(of: "Bolt ", with: "v"))
                     .font(.system(size: 10.5, design: .monospaced)).lineLimit(1)
-            }.foregroundColor(.muted).padding(.horizontal, 11).frame(height: 49)
+                    .minimumScaleFactor(0.85).help(OfflineGuest.version)
+            }.foregroundColor(.muted).padding(.leading, 9).padding(.trailing, 4).frame(height: 49)
         }
-        .padding(.horizontal, 13).frame(width: 224).background(Color.rail)
+        .padding(.horizontal, 13).frame(width: 212).background(Color.rail)
     }
 }
 

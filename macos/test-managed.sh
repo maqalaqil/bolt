@@ -58,6 +58,12 @@ with tempfile.TemporaryDirectory(prefix="bolt-managed-") as folder:
         assert (state / "images.ext4").stat().st_size == 4 << 30
         second = subprocess.run([helper, "managed", state], capture_output=True, timeout=5)
         assert second.returncode == 125 and b"busy" in second.stderr
+        starter = json.loads(call("image", "inspect", "alpine:demo"))
+        assert starter["Id"].encode() in call("images") and starter["RepoTags"] == ["alpine:demo"]
+        assert not starter["Config"].get("Entrypoint") and not starter["Config"].get("Cmd")
+        call("run", "-d", "--name", "invalid", "--network", "host", "alpine:demo", expected=125)
+        call("run", "-d", "--name", "invalid", "--network", "none", "--privileged", expected=125)
+        assert json.loads(call("ps", "--json")) == []
         call("api", expected=125)
         call("logs", "unguarded", expected=125)
         call("run", "--rm", *script, "bad\0argument", expected=125)
@@ -65,14 +71,15 @@ with tempfile.TemporaryDirectory(prefix="bolt-managed-") as folder:
                     "test $$ = 1; test -z \"$(ip route)\"; /usr/bin/timeout -k 2s 5s /bin/true; "
                     "echo 'first line'; printf '\\000last'; exit 37", expected=37) == b"first line\n\x00last"
         assert len(call("run", "--rm", *script, "head -c 300000 /dev/zero")) == 262145
-        call("run", "-d", "--name", "clock", *script, "echo ready; sleep 120")
+        call("run", "-d", "--name", "clock", *script,
+             'echo "Hello from Bolt!"\nwhile true; do date -u; sleep 5; done')
         service, = json.loads(call("ps", "--json"))
         assert service["name"] == "clock"
         with subprocess.Popen([helper, "request-stdin", state], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as job:
             job.stdin.write(json.dumps(["run", "--rm", *script, "echo live; sleep 45"]).encode())
             job.stdin.close()
             assert select.select([job.stdout], [], [], 6)[0] and job.stdout.readline() == b"live\n"
-            assert b"ready" in call("logs", "--id", service["id"], "clock")
+            assert b"Hello from Bolt!" in call("logs", "--id", service["id"], "clock")
             call("stop", "--id", "0"*32, "clock", expected=125)
             call("stop", "--id", service["id"], "clock")
             job.terminate()

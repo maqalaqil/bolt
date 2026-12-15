@@ -187,3 +187,68 @@ struct GuestStack: View {
         }.frame(width: 156, height: 86).accessibilityHidden(true)
     }
 }
+
+struct Tile: View {
+    let icon: String
+    var size: CGFloat = 34
+    var tone: Color = .jade
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+        Image(systemName: icon).font(.system(size: size * 0.46, weight: .medium))
+            .foregroundColor(tone).frame(width: size, height: size)
+            .background(LinearGradient(colors: [tone.opacity(0.14), tone.opacity(0.05)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing), in: shape)
+            .overlay(shape.strokeBorder(tone.opacity(0.14))).accessibilityHidden(true)
+    }
+}
+
+/// Bolt's container, drawn at native resolution for both appearances.
+struct ContainerArt: View {
+    var body: some View {
+        Canvas { context, size in
+            context.translateBy(x: size.width / 2, y: size.height / 2)
+            let scale = min(size.width / 218, size.height / 130)
+            context.scaleBy(x: scale, y: scale)
+            for x in -8...8 {
+                for y in -4...4 where abs(x) + abs(y) < 11 {
+                    let p = CGRect(x: CGFloat(12 * x) - 1, y: CGFloat(12 * y) - 1, width: 2, height: 2)
+                    context.fill(Path(ellipseIn: p), with: .color(.muted.opacity(0.43 - Double(abs(x)) * 0.04)))
+                }
+            }
+            func plane(_ points: [(CGFloat, CGFloat)]) -> Path {
+                Path { path in
+                    path.addLines(points.map { CGPoint(x: $0.0, y: $0.1) })
+                    path.closeSubpath()
+                }
+            }
+            let base = plane([(-69, 21), (15, -13), (70, 12), (-14, 49)])
+            context.translateBy(x: 0, y: 10)
+            context.fill(base, with: .color(.jade.opacity(0.07)))
+            context.stroke(base, with: .color(.jade.opacity(0.31)), style: StrokeStyle(lineWidth: 1.1, dash: [3, 4]))
+            context.translateBy(x: 0, y: -10)
+            let outline = Color.ink(0x73e4bd, 0x0c634d)
+            let faces: [(Path, Color)] = [
+                (plane([(-56,-23), (13,-52), (56,-34), (-13,-5)]), .ink(0x50ba95, 0x68d7af)),
+                (plane([(-56,-23), (-13,-5), (-13,39), (-56,21)]), .ink(0x0b493b, 0x0b493b)),
+                (plane([(-13,-5), (56,-34), (56,10), (-13,39)]), .ink(0x12614e, 0x178067))
+            ]
+            for (path, color) in faces {
+                context.fill(path, with: .color(color))
+                context.stroke(path, with: .color(outline), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+            }
+            for i in 1...7 {
+                let x = CGFloat(i) * 8.6 - 13
+                let y = CGFloat(i) * -3.625 - 5
+                var ridge = Path()
+                ridge.move(to: CGPoint(x: x, y: y + 7))
+                ridge.addLine(to: CGPoint(x: x, y: y + 37))
+                context.stroke(ridge, with: .color(.black.opacity(0.24)),
+                               style: StrokeStyle(lineWidth: 4.3, lineCap: .round))
+                context.stroke(ridge.offsetBy(dx: 1.6, dy: 0), with: .color(.white.opacity(0.23)), lineWidth: 1.2)
+            }
+            let bolt = plane([(-33,-9), (-25,-6), (-36,6), (-26,10), (-43,25), (-37,10), (-46,6)])
+            context.fill(bolt, with: .color(Color.ink(0xc0ff99, 0xc0ff99)))
+        }.frame(width: 218, height: 130).accessibilityHidden(true)
+    }
+}

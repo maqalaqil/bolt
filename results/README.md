@@ -1,4 +1,8 @@
-# Recorded results · 0.1.0
+# Benchmark results
+
+Open the [dev.15 comparison](0.3-dev.15/) for 140,400 Linux ARM64 jobs against Kiri Lite and Docker. It includes [charts](0.3-dev.15/index.html), raw samples and a [verifier](0.3-dev.15/verify.py). The [previous dev.14 series](0.3-dev.14/) used the same workload and guest settings.
+
+## Historical results for 0.1.0
 
 See [the 0.2.0-dev trial](0.2-dev/) for the newer run and prewarmed job timings.
 
@@ -12,7 +16,7 @@ Open [Bolt-benchmarks.html](Bolt-benchmarks.html) locally for the complete compa
 | [native.json](native.json) | Separate, rootless, Bolt-only CLI measurements outside the emulated guest |
 | [console.txt](console.txt) | Cleaned guest boot and comparison log with version and digest checks |
 
-## Medians in milliseconds
+### Medians in milliseconds
 
 | Workload | Bolt 0.1.0 | Kiri Lite 0.3.3 | Docker Engine 29.10.2 |
 | --- | ---: | ---: | ---: |
@@ -23,7 +27,7 @@ Open [Bolt-benchmarks.html](Bolt-benchmarks.html) locally for the complete compa
 
 The separate native Bolt-only CLI run took 3.01 ms for /bin/true and 3.19 ms for the shell job at the median across 200 samples each. The VM results use 20 measured samples per cell. All jobs completed successfully.
 
-## Configuration
+### Configuration
 
 The VM reproduction uses QEMU 10.0.13 with software translation, two virtual CPUs, 2,304 MiB of RAM, a memory-backed root and an offline Debian Linux 6.12.117 kernel. Each engine loaded the same prebuilt, one-layer Alpine 3.22.8 filesystem. Each workload ran sequentially with no external network. The direct API test uses the same HTTP client code and v1.44 lifecycle requests for all three engines. It checks the exact layer digest. An API sample accepts a job only if wait reports exit code zero and deletion succeeds. Output capture is part of the CLI test. Each shell instance checks that its file is absent, writes a per-round token and checks the value it reads back.
 

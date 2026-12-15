@@ -29,11 +29,11 @@ struct WorkspaceCommands: Commands {
         CommandGroup(replacing: .saveItem) {
             Button("Save Script As…") { actions?.save() }.keyboardShortcut("s").disabled(actions?.busy != false)
         }
-        CommandMenu("Workspace") {
-            Button("Script Editor") { actions?.show(.editor) }.keyboardShortcut("1").disabled(actions == nil)
-            Button("Run History") { actions?.show(.history) }.keyboardShortcut("2").disabled(actions == nil)
-            Button("Images") { actions?.show(.images) }.keyboardShortcut("3").disabled(actions == nil)
-            Button("Containers") { actions?.show(.services) }.keyboardShortcut("4").disabled(actions == nil)
+        CommandMenu("Navigate") {
+            Button("Containers") { actions?.show(.services) }.keyboardShortcut("1").disabled(actions == nil)
+            Button("Images") { actions?.show(.images) }.keyboardShortcut("2").disabled(actions == nil)
+            Button("Scripts") { actions?.show(.editor) }.keyboardShortcut("3").disabled(actions == nil)
+            Button("History") { actions?.show(.history) }.keyboardShortcut("4").disabled(actions == nil)
             Divider()
             Button("Choose Runtime…") { actions?.runtime() }.keyboardShortcut("5").disabled(actions?.busy != false)
         }
@@ -74,7 +74,7 @@ final class ApplicationState: NSObject, NSApplicationDelegate, ObservableObject 
                     alert.messageText = "Quit Bolt and stop Bolt Linux?"
                     let names = containers?.prefix(4).map(\.name).joined(separator: ", ")
                     let note = names == nil ? "Bolt could not verify which containers are running." :
-                        (names?.isEmpty == true ? "A workspace job is running." : "Running containers include " + (names ?? "") + ".")
+                        (names?.isEmpty == true ? "A script is running." : "Running containers include " + (names ?? "") + ".")
                     alert.informativeText = note + " Quitting stops them and discards their logs and temporary files. Imported images remain on disk."
                     alert.addButton(withTitle: "Keep Running")
                     alert.addButton(withTitle: "Quit and Stop")

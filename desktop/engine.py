@@ -317,13 +317,41 @@ class Engine:
         # A guest-side deadline still applies if a Windows client disconnects.
         return [*self.prefix, "/usr/bin/timeout", "-k", "2s", f"{timeout}s", self.cli, *args]
 
-    def job(self, image: str, script: str, read_only: bool, name: str | None = None) -> list[str]:
-        check_script(script)
+    def image_command(self, run: Runner, image: str, digest: str) -> tuple[str, ...]:
+        """Preview the engine's argument vector, never a host shell command."""
+        valid_name(image, image=True)
+        # An inspect of a pending tag can materialize a lazy pull. Only ask
+        # about a tag still present in the current local image listing.
+        if self.load_images(run).get(image) != digest:
+            raise RuntimeError("The image changed. Refresh Images and try again.")
+        text = run.run(self.arguments("image", "inspect", image)).checked()
+        try:
+            details = json.loads(text)
+            if details["Id"] != digest or details["RepoTags"] != [image]:
+                raise RuntimeError("The image changed. Refresh Images and try again.")
+            config = details["Config"]
+            parts = (config["Entrypoint"], config["Cmd"])
+            if any(not isinstance(part, list) or len(part) > 4096 or
+                   any(not isinstance(arg, str) or "\0" in arg for arg in part) for part in parts):
+                raise ValueError
+            argv = tuple(parts[0] + parts[1])
+            if argv and not argv[0]:
+                raise ValueError
+            return argv
+        except (TypeError, KeyError, ValueError, RecursionError):
+            raise ValueError("Could not read the image command. Check the image and refresh.") from None
+
+    def job(self, image: str, script: str | None, read_only: bool, name: str | None = None) -> list[str]:
         valid_name(image, image=True)
         mode = ["--rm"] if name is None else ["-d", "--name", valid_name(name)]
         access = ["--read-only"] if read_only else []
-        return self.arguments("run", *mode, "--network", "none", *access,
-                              "--entrypoint", "/bin/sh", image, "-ec", script)
+        args = self.arguments("run", *mode, "--network", "none", *access)
+        if script is None:
+            if name is None:
+                raise ValueError("Choose a container name to run the image command.")
+            return [*args, image]
+        check_script(script)
+        return [*args, "--entrypoint", "/bin/sh", image, "-ec", script]
 
     def service(self, action: str, name: str, guard: str | None = None) -> list[str]:
         if action not in ("logs", "stop"):

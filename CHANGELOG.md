@@ -3,10 +3,12 @@
 ## 0.3.0-dev.15 · Unreleased
 
 - Start the included engine and Alpine image on first launch. Run scripts and manage background containers directly in the desktop app.
-- Mac build 3017 uses Apple Virtualization on Apple Silicon. Bolt Linux keeps imported images across restarts and shuts down with the app. Existing Lima and isolated guest preferences are preserved.
+- Open directly to Containers on macOS, Linux and Windows. Start a local image from its row, review its startup command, name the container and follow its logs. Scripts and History have their own views.
+- Mac build 3018 uses Apple Virtualization on Apple Silicon. Bolt Linux keeps imported images across restarts and shuts down with the app. Existing Lima and isolated guest preferences are preserved.
 - Install the Ubuntu package on x86-64 or ARM64 for desktop integration and a program-specific AppArmor permission where required. The system-wide namespace policy stays in place.
 - Install Bolt per user on Windows x64. Bolt provisions a separate WSL 2 guest from the bundled files. If Windows needs WSL, Bolt offers Windows setup with explicit consent and can resume at sign-in after a restart.
 - Use `bolt import --if-absent TAG ARCHIVE` to seed an image without replacing a tag or pending pull, even during concurrent launches.
+- Compare the packaged ARM64 engine with Kiri Lite and Docker in [nine fresh LinuxKit guests](results/0.3-dev.15/). The report includes individual trials, pooled statistics and all exceptions.
 
 ## 0.3.0-dev.14 · Unreleased
 

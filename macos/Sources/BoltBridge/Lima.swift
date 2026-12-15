@@ -6,11 +6,12 @@ import Glibc
 #endif
 
 public enum BridgeError: LocalizedError {
-    case invalidVM, invalidImage, invalidCommand, missingLima, invalidService
+    case invalidVM, invalidImage, invalidCommand, missingLima, invalidService, changedImage
     case missingGuest, missingKernel, missingRamdisk, invalidKernel, unsupportedMac, invalidOfflineImage
     public var errorDescription: String? {
         switch self {
-        case .invalidService: return "Choose a valid detached service name."
+        case .invalidService: return "Choose a valid container name."
+        case .changedImage: return "This image changed or is no longer installed. Refresh Images and review it again."
         case .invalidVM: return "Enter a Lima instance name, for example bolt."
         case .invalidImage: return "Choose a valid local image tag in this VM."
         case .invalidCommand: return "Enter a shell command of up to 16 KiB."
@@ -87,6 +88,7 @@ public enum Action: Sendable {
     case version, images, inspectImage(String), services, logs(String), stop(String)
     case containers, containerLogs(name: String, id: String), stopContainer(name: String, id: String)
     case start(name: String, image: String, script: String, readOnly: Bool)
+    case startImage(name: String, image: String, readOnly: Bool)
     case run(image: String, script: String, readOnly: Bool)
 }
 
@@ -139,6 +141,11 @@ public struct Lima: Sendable {
         case let .logs(name):
             guard Self.valid(name, extras: "._-", max: 128) else { throw BridgeError.invalidService }
             return ["logs", name]
+        case let .startImage(name, image, readOnly):
+            guard valid(name, extras: "._-", max: 128) else { throw BridgeError.invalidService }
+            guard valid(image, extras: "_.:-", max: 128) else { throw BridgeError.invalidImage }
+            return ["run", "-d", "--name", name, "--network", "none"] +
+                (readOnly ? ["--read-only"] : []) + [image]
         case let .start(name, image, script, readOnly):
             guard Self.valid(name, extras: "._-", max: 128) else { throw BridgeError.invalidService }
             return try shell(["run", "-d", "--name", name], image, script, readOnly)

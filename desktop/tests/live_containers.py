@@ -1,23 +1,25 @@
 """Run only in the live tests' dedicated Linux store or temporary WSL guest."""
+import json
 import time
 from unittest.mock import patch
+
+from PySide6.QtCore import QTimer
 
 import app
 
 
-def check_containers(gui, window):
+def check_containers(gui, window, configured=None):
     errors = []
     page = window.containers
-    name = "desktop-clock"
 
     def confirm(parent, title, body, action=""):
-        if action in ("Start container", "Stop container"):
+        if action == "Stop container":
             return True
         errors.append(f"{title} {body}")
         return False
 
     def wait_for(predicate, operation):
-        deadline = time.monotonic() + 24
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             gui.processEvents()
             if errors or page.list_error or page.log_error:
@@ -27,13 +29,59 @@ def check_containers(gui, window):
             time.sleep(.02)
         raise RuntimeError(f"Timed out during {operation}. {page.summary.text()}")
 
-    script = "echo 'container ready'\nsleep 1\necho 'still running'\nexec sleep 45"
-    with patch.object(app, "dialog", confirm), \
-            patch.object(app.QInputDialog, "getText", return_value=(name, True)):
-        window.replace("desktop-clock.sh", script)
-        window.background.click()
-        wait_for(lambda: page.selected and page.selected.name == name and "still running" in page.raw_logs,
-                 "container startup and log follow")
+    def launch(button, name, command=None, image="alpine:demo", argv=None):
+        """Drive the production modal, including its real asynchronous image lookup."""
+        deadline = time.monotonic() + 25
+
+        def fill():
+            sheet = gui.activeModalWidget()
+            if not isinstance(sheet, app.RunDialog):
+                errors.append("Run container review was not shown.")
+                if sheet:
+                    sheet.close()
+                return
+            if sheet.worker and time.monotonic() < deadline:
+                QTimer.singleShot(25, fill)
+                return
+            expected = "Image command" if argv else "Keep running"
+            if (sheet.image.currentText() != image or not sheet.read_only.isChecked()
+                    or sheet.mode.currentText() != expected or not sheet.run.isEnabled()):
+                errors.append(f"Could not review {image}. {sheet.feedback.text()}")
+                sheet.reject()
+                return
+            if argv and (sheet.preview.toPlainText() != json.dumps(argv, ensure_ascii=False)
+                         or sheet.script() is not None):
+                errors.append("The preview did not preserve image argument boundaries.")
+                sheet.reject()
+                return
+            sheet.name.setText(name)
+            if command:
+                sheet.mode.setCurrentText("Custom command")
+                sheet.command.setPlainText(command)
+            if not sheet.run.isEnabled():
+                errors.append(f"Unexpected command validation. {sheet.feedback.text()}")
+                sheet.reject()
+                return
+            sheet.run.click()
+
+        QTimer.singleShot(0, fill)
+        button.click()
+        if errors:
+            raise RuntimeError("\n".join(errors))
+
+    with patch.object(app, "dialog", confirm):
+        window.go(app.CONTAINERS)
+        wait_for(lambda: page.loaded and not page.rows and page.action.isVisible(), "empty container list")
+        launch(page.action, "desktop-default")
+        wait_for(lambda: page.selected and page.selected.name == "desktop-default" and "Hello from Bolt!" in page.raw_logs,
+                 "first container using Keep running")
+        page.stop_button.click()
+        wait_for(lambda: not page.rows and page.selected is None, "stop first container")
+        window.go(app.IMAGES)
+        script = "echo 'container ready'\nsleep 1\necho 'still running'\nexec sleep 45"
+        launch(window.image_list.cellWidget(window.image_list.currentRow(), 2), "desktop-clock", script)
+        wait_for(lambda: page.selected and page.selected.name == "desktop-clock" and "still running" in page.raw_logs,
+                 "image-row launch and log follow")
         identity = page.selected.id
         if not identity or "container ready" not in page.logs.toPlainText():
             raise RuntimeError("Missing container ID or initial log line")
@@ -45,4 +93,15 @@ def check_containers(gui, window):
             raise RuntimeError("Container inspection did not match the launched job")
         page.stop_button.click()
         wait_for(lambda: not page.rows and page.selected is None, "identity-checked stop")
-        print("Verified container start, follow, search, inspection and guarded stop.", flush=True)
+        if configured:
+            tag, argv = configured
+            window.go(app.IMAGES)
+            index = list(window.images).index(tag)
+            launch(window.image_list.cellWidget(index, 2), "desktop-configured", image=tag, argv=argv)
+            wait_for(lambda: page.selected and page.selected.name == "desktop-configured"
+                     and page.raw_logs.splitlines()[:4] == ["<two words>", "<$HOME>", "<>", "<a*b>"],
+                     "literal image arguments")
+            page.stop_button.click()
+            wait_for(lambda: not page.rows and page.selected is None, "stop configured container")
+            print("Verified the configured image command and literal arguments.", flush=True)
+        print("Verified direct and image-row launches, log follow, search, inspection and guarded stop.", flush=True)

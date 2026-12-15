@@ -7,7 +7,7 @@
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
 </p>
 <p align="center">
-  <a href="#linux-quick-start">Linux CLI</a> · <a href="#desktop-apps">Desktop apps</a> · <a href="docs/compatibility.md">Docker compatibility</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.14/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="#desktop-apps">Desktop apps</a> · <a href="docs/compatibility.md">Docker compatibility</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.15/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
@@ -18,11 +18,13 @@ Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and p
 
 ## Desktop apps
 
-Open **Containers** with Command-4 on macOS or Ctrl+4 on Linux and Windows. Choose **Run live demo…** on an empty list to watch a 15-second job, search and copy its logs or stop it early. The demo leaves your workspace script untouched.
+Bolt opens on [**Containers**](assets/bolt-home.png). Click **Run container**, leave the bundled `alpine:demo` image on **Keep running** and click **Run**. Select the new row to follow its logs, inspect the container or stop it. The starter prints the time every five seconds until you stop it.
 
-The desktop packages include a matching engine and Alpine image. On a fresh install, Bolt prepares its runtime and opens a ready-to-run workspace. Select a running container to follow logs, inspect its image and health or stop it. Desktop jobs use isolated networking. An existing engine, Docker Desktop and Lima are all optional.
+You can also click **Run** beside an image in **Images**. Bolt uses the image’s configured command when available. Choose **Custom command** to override it. **Scripts** and **History** are separate views for short tasks.
 
-![Bolt Linux showing three running containers and live logs on a Mac](assets/bolt-containers.png)
+The desktop packages include the engine and Alpine image. Desktop jobs use isolated networking. You can get started without installing Docker Desktop or Lima.
+
+![Bolt showing the container list and live logs on macOS](assets/bolt-containers.png)
 
 | System | How jobs run | Get started |
 | --- | --- | --- |
@@ -32,13 +34,13 @@ The desktop packages include a matching engine and Alpine image. On a fresh inst
 
 The [CI workflow](https://github.com/maqalaqil/bolt/actions/workflows/ci.yml?query=branch%3Amaster) builds Ubuntu installers, a Windows installer and portable development archives with SHA-256 checksums. Open a successful run and download the artifact for your platform. These builds are unsigned. For a local build, follow the [desktop build guide](docs/desktop.md#build-and-check-a-package).
 
-### Mac workspace
+### Running an image on macOS
 
-On Apple Silicon, [build Bolt.app](docs/macos.md#build-the-local-app) and press **Command-Return**. Bolt Linux uses the bundled kernel and a private, persistent image disk. It works offline without shared host folders. Background containers live until they exit, you stop them or you quit Bolt. Open a shell script, inspect the exit status, then search or repeat any of the last 20 runs. Session history stays in memory.
+[![Reviewing an image and container name before launch](assets/bolt-run.png)](docs/macos.md)
 
-[![Bolt for macOS showing the environment script, syntax highlighting and real output from an Alpine guest](assets/workspace.png)](docs/macos.md)
+On Apple Silicon, Bolt Linux uses a bundled kernel and private disk. Imported images persist when you quit. Running containers stop when you quit the app. Use **Images** to import a trusted ARM64 root filesystem. **Runtime** also offers **Isolated Linux** for disposable VMs or [an existing Lima instance](docs/macos.md#optional-external-lima-instance). Upgrades keep your previous choice.
 
-Use **Images** to import your own ARM64 root filesystem. Under **Runtime**, you can also select **Isolated Linux** for disposable VMs or [an existing Lima instance](docs/macos.md#optional-external-lima-instance) for an externally managed engine. Upgrades retain your previous choice.
+For a one-off task, open [**Scripts**](assets/workspace.png), enter a shell command or choose an example and press **Command-Return**. Review the output and exit status in **History**, which keeps up to 20 results in memory.
 
 ## Linux quick start
 
@@ -150,6 +152,24 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
+### Bolt 0.3.0-dev.15
+
+Bolt led **44/44 short-job comparisons against Kiri Lite** and **44/44 against Docker**. Under sustained load, Bolt led **39/40 against Kiri Lite** and **40/40 against Docker**. These scores pool three fresh guests per series. The individual sustained results against Kiri were 38/40, 38/40 and 39/40.
+
+Each column counts strict leads for sustained traffic across two commands at one, two, four and eight concurrent API clients.
+
+| Peer | Jobs/s | Median | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Kiri Lite | 8/8 | 8/8 | 8/8 | 8/8 | 7/8 |
+| Docker | 8/8 | 8/8 | 8/8 | 8/8 | 8/8 |
+
+Kiri led on the slowest two-client no-op at **11.032 ms** against Bolt’s **20.074 ms**. The previous loss on the two-client shell workload did not repeat. A single delay can decide a maximum. The dev.15 import changes are outside the timed workload.
+
+The [140,400-job report](results/0.3-dev.15/) includes raw timings, results for each guest and an offline verifier. We tested the packaged Linux ARM64 engine on one Apple M4 Max in nine fresh LinuxKit 6.12.76 guests with cached Alpine images and job networking disabled. Image imports, VM boot and desktop startup are outside the timings.
+
+<details>
+<summary>Earlier results from dev.14, dev.13 and previous builds</summary>
+
 ### Bolt 0.3.0-dev.14
 
 Bolt led **44/44 short-job comparisons against Kiri Lite** and **44/44 against Docker**. Under sustained load, Bolt led **39/40 against Kiri Lite** and **40/40 against Docker**. These scores pool three fresh guests per series.
@@ -166,9 +186,6 @@ Bolt led in all three repeats of both no-op cases where Kiri had the lower maxim
 Kiri had the lower pooled maximum for **two-client shell jobs** at 9.525 ms against Bolt’s 34.077 ms. The individual sustained runs against Kiri scored 40/40, 39/40 and 39/40. The second run’s loss was the one-client shell maximum.
 
 The [140,400-job report](results/0.3-dev.14/) includes all nine guests, raw samples, maximum latencies, omissions and an offline verifier. All runs used one Apple M4 Max, the default LinuxKit 6.12.76 kernel, cached Alpine images and disabled job networking. Desktop startup and image downloads are outside the timings. A single stall can decide a maximum.
-
-<details>
-<summary>Earlier results from dev.13, dev.12 and previous builds</summary>
 
 ### Bolt 0.3.0-dev.13
 

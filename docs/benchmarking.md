@@ -98,9 +98,9 @@ The 38 API comparisons include ten rows of latency measurements and eight fixed-
 For published sustained runs, point the [offline checker](../bench/check_sustained.py) at each guest directory for a single Bolt build. These directories contain the settings and raw observations. Run this from the source checkout with Bash.
 
 ```bash
-python3 -B bench/check_sustained.py --peer kiri results/0.3-dev.14/stress/trial-*
-python3 -B bench/check_sustained.py --peer docker results/0.3-dev.14/docker-stress/trial-*
-python3 -B results/0.3-dev.14/verify.py
+python3 -B bench/check_sustained.py --peer kiri results/0.3-dev.15/stress/trial-*
+python3 -B bench/check_sustained.py --peer docker results/0.3-dev.15/docker-stress/trial-*
+python3 -B results/0.3-dev.15/verify.py
 ```
 
 Each block holds 1,200 consecutive jobs. The checker compares the median, p95, p99, maximum and jobs per second for each of eight workload and client combinations. It pools raw times and divides the job count by the sum of block durations. It also shows each guest separately and, from three guests onward, recalculates after omitting each guest. The subsets overlap. They measure sensitivity to one guest.

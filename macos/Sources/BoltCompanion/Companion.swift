@@ -43,14 +43,13 @@ struct BoltCompanion: App {
 }
 
 enum Page: String, CaseIterable {
-    case editor = "Workspace", history = "Run history", images = "Images", services = "Containers"
-    var headline: String { self == .editor ? "Run a script" : rawValue }
+    case services = "Containers", images = "Images", editor = "Scripts", history = "History"
     var detail: String {
         switch self {
-        case .editor: return "Try a starter script or write your own shell commands."
+        case .editor: return "Run a one-off shell script in a fresh container."
         case .history: return "Review your recent scripts, results and exit codes."
-        case .images: return "Choose the filesystem your next job will start from."
-        case .services: return "Manage containers started here or with bolt run -d."
+        case .images: return "Inspect local images or run one as a container."
+        case .services: return "View live logs, inspect settings and stop containers."
         }
     }
 
@@ -59,7 +58,7 @@ enum Page: String, CaseIterable {
         case .editor: return "terminal"
         case .history: return "clock.arrow.circlepath"
         case .images: return "shippingbox"
-        case .services: return "server.rack"
+        case .services: return "cube"
         }
     }
 }
@@ -70,7 +69,7 @@ struct Dashboard: View {
     @AppStorage("bolt.editorSize") private var editorSize = 14
     @AppStorage("bolt.keepHistory") private var keepHistory = true
     @ObservedObject private var session: Session
-    @State private var page = Page.editor
+    @State private var page = Page.services
     @ObservedObject var application: ApplicationState
     private var draft: Draft {
         get { application.draft }
@@ -80,7 +79,7 @@ struct Dashboard: View {
     @State private var showingSidebar = true
     @State private var showingHelp = false
     @State private var showingRuntime = false
-    @State private var showingStart = false
+    @State private var pendingLaunch: LaunchRequest?
     @State private var showingHistory: RunRecord?
     @State private var expanded = false
     @AppStorage("bolt.split") private var split = 0.56
@@ -111,7 +110,7 @@ struct Dashboard: View {
         HStack(spacing: 0) {
             if showingSidebar {
                 Sidebar(session: session, page: $page, showRuntime: $showingRuntime,
-                        help: { showingHelp = true }, load: { replace(Draft($0)) })
+                        help: { showingHelp = true })
                 Rectangle().fill(Color.line).frame(width: 1)
             }
             VStack(spacing: 0) {
@@ -121,7 +120,8 @@ struct Dashboard: View {
                 case .history:
                     History(session: session, showing: $showingHistory)
                 case .images:
-                    Images(session: session, changes: changes, instance: instance, configure: { showingRuntime = true }) { tag in
+                    Images(session: session, changes: changes, instance: instance, configure: { showingRuntime = true },
+                           run: { review($0) }) { tag in
                         if session.selection != tag { session.clearOutput() }
                         session.selection = tag
                         page = .editor
@@ -135,7 +135,7 @@ struct Dashboard: View {
                                    starting: session.connecting, image: session.selection, fontSize: fontSize, changes: changes,
                                    configure: { showingRuntime = true },
                                    openImages: { page = .images },
-                                   example: { replace(Draft(name: "clock.sh", script: "while true; do date; sleep 5; done")) })
+                                   run: { review($0) }, canRun: session.ready && !session.busy)
                             .id(target)
                     } else {
                         Text(session.notice ?? "Open Runtime to choose a Linux environment.")
@@ -155,7 +155,7 @@ struct Dashboard: View {
         .focusedSceneValue(\.workspace, WorkspaceActions(
             new: { replace(Draft()) }, open: open, save: { _ = save() },
             show: { page = $0 }, runtime: { showingRuntime = true },
-            busy: session.busy || showingStart || showingHistory != nil || showingRuntime || showingHelp || pending != nil))
+            busy: session.busy || pendingLaunch != nil || showingHistory != nil || showingRuntime || showingHelp || pending != nil))
         .alert("Container command failed", isPresented: .init(get: { changes.failure != nil }, set: { if !$0 { changes.failure = nil } })) {
             Button("OK") { changes.failure = nil }
         } message: { Text(changes.failure ?? "") }
@@ -168,14 +168,16 @@ struct Dashboard: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             session.cancel()
         }
-        .sheet(isPresented: $showingStart) {
-            if let target = session.target(instance), let image = session.selection {
-                StartContainer(target: target, image: image, draft: draft, fontSize: fontSize) { name in
-                    guard canRun, !changes.busy else { return }
-                    changes.perform(.start(name: name, image: image, script: draft.script, readOnly: draft.readOnly),
-                                    on: target)
-                    page = .services
+        .sheet(item: $pendingLaunch) { request in
+            RunContainer(request: request, changes: changes) { launch in
+                guard session.ready, !session.busy, !changes.busy, session.target(instance) == request.target,
+                      session.tags.contains(launch.image), let current = session.imageDigests[launch.image],
+                      current == request.digests[launch.image], current == launch.defaults?.id else {
+                    changes.failure = "The runtime or image changed. Refresh Images and review the container again."
+                    return
                 }
+                changes.start(launch, on: request.target)
+                page = .services
             }
         }
         .sheet(isPresented: $showingHelp) { QuickStart() }
@@ -206,7 +208,7 @@ struct Dashboard: View {
             Tool("sidebar.left", showingSidebar ? "Hide sidebar" : "Show sidebar") { showingSidebar.toggle() }
                 .keyboardShortcut("s", modifiers: [.command, .control])
             VStack(alignment: .leading, spacing: 4) {
-                Text(page.headline).font(.system(size: 26, weight: .bold)).kerning(-0.65)
+                Text(page.rawValue).font(.system(size: 26, weight: .bold)).kerning(-0.65)
                 Text(page == .services && session.backend == .offline ?
                      "Watch the current job and review recent isolated runs." : page.detail)
                     .font(.system(size: 13)).foregroundColor(.muted).lineLimit(2)
@@ -224,14 +226,14 @@ struct Dashboard: View {
                 Button { showingRuntime = true } label: {
                     Label("Set up runtime", systemImage: "slider.horizontal.3")
                 }.buttonStyle(ActionStyle())
-            } else if page == .services && session.backend != .offline && session.ready {
-                Button { showingStart = true } label: {
-                    Label("Start container…", systemImage: "plus")
-                }.buttonStyle(ActionStyle()).disabled(changes.busy || !canRun)
-                    .help("Start the current workspace script in the background")
+            } else if (page == .services || page == .images) && session.backend != .offline && session.ready {
+                Button { if let image = session.selection { review(image) } } label: {
+                    Label("Run container…", systemImage: "plus")
+                }.buttonStyle(ActionStyle()).fixedSize().disabled(changes.busy)
+                    .help("Choose a local image and review its settings")
             } else if page == .editor {
                 if session.backend != .offline {
-                    Button("Start container…") { showingStart = true }
+                    Button("Run container…") { if let image = session.selection { review(image, draft: draft) } }
                         .controlSize(.large).disabled(!canRun || changes.busy)
                         .help("Review the script and run it in the background")
                 }
@@ -305,6 +307,11 @@ struct Dashboard: View {
                             if draft.edited { Circle().fill(Color.amber).frame(width: 6, height: 6).accessibilityLabel("Edited") }
                             Spacer(minLength: 4)
                             HStack(spacing: 3) {
+                                Menu("Examples") {
+                                    ForEach(Example.allCases) { sample in
+                                        Button(sample.rawValue) { replace(Draft(sample)) }
+                                    }
+                                }.menuStyle(.borderlessButton).fixedSize().padding(.trailing, 7)
                                 Tool("plus", "New script (⌘N)", caption: "New") { replace(Draft()) }
                                 Tool("folder", "Open script (⌘O)", caption: "Open") { open() }
                                 Tool("square.and.arrow.down", "Save a copy (⌘S)", caption: "Save copy") { _ = save() }
@@ -390,6 +397,13 @@ struct Dashboard: View {
         }
         .font(.system(size: 11.5, weight: .medium)).foregroundColor(.muted).frame(height: 43)
         .lineLimit(1)
+    }
+
+    private func review(_ image: String, draft: Draft? = nil) {
+        guard session.ready, !session.busy, !changes.busy,
+              let target = session.target(instance), session.tags.contains(image) else { return }
+        pendingLaunch = LaunchRequest(target: target, images: session.tags, digests: session.imageDigests,
+                                      initial: ContainerLaunch(image: image, draft: draft))
     }
 
     private func run() {

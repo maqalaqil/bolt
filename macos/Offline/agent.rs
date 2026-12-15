@@ -59,6 +59,11 @@ fn permitted(args: &[&str]) -> bool {
         ["logs" | "stop", "--id", id, name] => {
             valid(name, false) && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
         }
+        // Only named, detached containers may use an image's own command.
+        ["run", "-d", "--name", name, "--network", "none", "--read-only", tag]
+        | ["run", "-d", "--name", name, "--network", "none", tag] => {
+            valid(name, false) && valid(tag, true)
+        }
         ["run", rest @ ..] => {
             let tail = match rest {
                 ["--rm", tail @ ..] => tail,
@@ -262,6 +267,38 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn default_command_requires_a_named_isolated_container() {
+        let mut args = vec![
+            "run",
+            "-d",
+            "--name",
+            "server-1",
+            "--network",
+            "none",
+            "web:1",
+        ];
+        assert!(permitted(&args));
+        args.insert(6, "--read-only");
+        assert!(permitted(&args));
+        for (i, value) in [
+            (3, "--bad"),
+            (3, ""),
+            (5, "host"),
+            (6, "--privileged"),
+            (7, "a/../b"),
+            (7, "--privileged"),
+            (7, ""),
+        ] {
+            let mut bad = args.clone();
+            bad[i] = value;
+            assert!(!permitted(&bad));
+        }
+        args.push("extra");
+        assert!(!permitted(&args));
+        assert!(!permitted(&["run", "--rm", "--network", "none", "web:1"]));
+    }
+
     #[test]
     fn restrict_desktop_requests() {
         assert!(permitted(&[

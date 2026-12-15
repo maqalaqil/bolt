@@ -5,19 +5,45 @@ import BoltBridge
 @MainActor
 final class ServiceChanges: ObservableObject {
     @Published private(set) var busy = false
+    @Published private(set) var starting: String?
     @Published private(set) var revision = 0
     @Published var failure: String?
     var lastStart: (target: RuntimeTarget, name: String)?
 
-    func perform(_ action: Action, on target: RuntimeTarget) {
+    func inspect(_ tag: String, expectedID: String?, on target: RuntimeTarget) async throws -> (ImageCommand, String) {
+        let listing = try await query(.images, on: target)
+        guard ImageCommand.installed(tag, id: expectedID, in: listing) else { throw BridgeError.changedImage }
+        let text = try await query(.inspectImage(tag), on: target)
+        let command = try ImageCommand(inspecting: text, tag: tag, expectedID: expectedID)
+        return (command, text)
+    }
+
+    func start(_ launch: ContainerLaunch, on target: RuntimeTarget) {
+        perform(on: target, starting: launch.name) {
+            // A Lima CLI can replace a tag while the run sheet is open.
+            // Check again as close as possible to run. The CLI still takes a tag.
+            let (current, _) = try await self.inspect(launch.image, expectedID: launch.defaults?.id, on: target)
+            let action = try launch.action(rechecking: current)
+            _ = try await self.query(action, on: target)
+            self.lastStart = (target, launch.name)
+        }
+    }
+
+    func stop(name: String, id: String, on target: RuntimeTarget) {
+        perform(on: target) {
+            _ = try await self.query(.stopContainer(name: name, id: id), on: target)
+        }
+    }
+
+    private func perform(on target: RuntimeTarget, starting name: String? = nil,
+                         _ change: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         busy = true
+        starting = name
         Task {
-            do {
-                _ = try await query(action, on: target)
-                if case let .start(name, _, _, _) = action { lastStart = (target, name) }
-            }
+            do { try await change() }
             catch { failure = target.title + ". " + error.localizedDescription }
+            starting = nil
             busy = false
             revision += 1
         }
@@ -81,52 +107,5 @@ final class ServiceChanges: ObservableObject {
             ])
         }
         return result.text
-    }
-}
-
-struct StartContainer: View {
-    let target: RuntimeTarget
-    let image: String
-    let draft: Draft
-    let fontSize: CGFloat
-    let start: (String) -> Void
-    @State private var name = ""
-    @Environment(\.dismiss) private var dismiss
-
-    private var valid: Bool {
-        let action = Action.start(name: name, image: image, script: draft.script, readOnly: draft.readOnly)
-        switch target {
-        case .managed(let guest): return (try? guest.request(action)) != nil
-        case .lima(let instance): return (try? Lima(instance: instance).arguments(action)) != nil
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Start a container").font(.title2.bold())
-            Text(target.managed ? "Start the workspace script in Bolt Linux. It runs until it exits, you stop it or you quit Bolt. Closing the window leaves it running." :
-                 "Start the workspace script in \(target.title). It stays in the VM until it exits or you stop it.")
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 12) {
-                Label(image, systemImage: "shippingbox")
-                Label("Network off", systemImage: "network.slash")
-                Label(draft.readOnly ? "Read-only" : "Temporary writes", systemImage: "internaldrive")
-            }.foregroundColor(.secondary).font(.callout)
-            ScrollView {
-                Text(verbatim: draft.script).font(.system(size: fontSize, design: .monospaced))
-                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(14)
-            }.frame(height: 123).panel()
-            if (try? validateScript(draft.script)) == nil {
-                Text("Enter a valid script in Workspace first.").foregroundColor(.danger)
-            }
-            TextField("Unique container name", text: $name).textFieldStyle(.roundedBorder)
-            Text("Start with a letter or number. Use up to 128 ASCII letters, numbers, dots, hyphens and underscores.")
-                .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("Start container") { dismiss(); start(name) }.buttonStyle(ActionStyle()).disabled(!valid)
-            }
-        }.padding(24).frame(width: 510)
     }
 }

@@ -1,6 +1,6 @@
 # Bolt Desktop for Linux and Windows
 
-Use the local Linux engine to run a shell script, choose an image or manage background services. The desktop opens no web server and needs no account. On Apple silicon, use the [native Mac app](https://github.com/maqalaqil/bolt/blob/master/docs/macos.md).
+Start and inspect containers from local images. Use Scripts for short shell jobs and History for their output. The desktop opens no web server and needs no account. On Apple silicon, use the [native Mac app](https://github.com/maqalaqil/bolt/blob/master/docs/macos.md).
 
 ## Open the app
 
@@ -20,36 +20,54 @@ Run `Bolt-windows-x86_64-Setup.exe` and open **Bolt** from Start. Bolt creates a
 
 To use an existing WSL 2 guest, enter its name in **Runtime** and choose **Connect**. The guest must have a regular Linux user and GNU coreutils. Select the bundled engine checkbox if the guest has no installed CLI and the Windows drive allows execution. Clear the distribution name to return to the managed guest.
 
-## First run
+## First container
 
-1. Wait for **Workspace** to show `alpine:demo`. The first launch verifies and imports the bundled archive offline. Setup leaves any existing tag or pending lazy pull in place.
-2. Review the **Environment** script and select **Run script** or press Ctrl+Enter. Look for the Linux architecture, user details and exit code 0.
-3. Try **Temporary file** and **Clean filesystem**. The first script writes a temporary file. The second checks that the file disappeared.
-4. For another image, open **Images → Import archive** and choose a trusted Linux root filesystem tar or gzip archive with `/bin/sh` for the engine architecture. Use an unused tag. Explicit imports can supersede a pending lazy pull. Select **Use in workspace** to switch to that image.
+1. Open **Containers**. On a fresh installation, Bolt verifies and imports the bundled `alpine:demo` image offline. It preserves existing tags and pending lazy pulls.
+2. Choose **Run container…**. Review the image and editable name. Alpine uses **Keep running** by default because the bundled archive has no startup command. Leave **Read-only filesystem** checked and choose **Run**.
+3. The new row opens **Logs**. You should see `Hello from Bolt!` and then a UTC timestamp every five seconds. Choose **Inspect** for the image, status, start time, Linux process ID, container ID, restart count, network, file access and any published ports.
+4. Select **Stop…**, review the name and ID, then confirm **Stop container**. Save any output you need first. Stopping discards the logs and temporary files.
 
-**Run history** keeps up to 20 runs in memory. Search the script, image or output, then select **Use script** to review a copy. Check the engine, image and file access before running. Clear history or quit to discard these records. Use Ctrl+N, Ctrl+O and Ctrl+S to create, open or save a script. Ctrl+1 through Ctrl+5 switch pages. F1 opens Quick start.
+The list includes active background containers started with Bolt Desktop or `bolt run -d` in the same account and store. Compose projects and Docker API jobs have separate controls. A container can outlive the window. On Windows it depends on the selected WSL distribution staying up. Bolt does not shut down WSL.
 
-## Manage containers
+## Run a different image
 
-Open **Containers** with Ctrl+4. The page shows active background containers started with Bolt Desktop or `bolt run -d` in the same Linux account and store. The list refreshes every three seconds while the page is open. Search by name, image, PID or status. Compose projects and Docker API jobs have separate controls.
+Open **Images** to search local tags and digests. Select **Run…** beside an image. The review dialog reads the selected local image's settings when you open it or change images. You choose when to run.
 
-If the list is empty, choose **Run live demo…**. Confirm the selected image and runtime to watch a read-only container print the time for 15 seconds. Try **Stop…** before it exits. Your workspace script and file access settings stay unchanged. The demo needs a shell, `date` and `sleep` in the selected image.
+Bolt checks the local tag, image digest and command again immediately before launch. It stops if the reviewed settings changed. The final check and launch are separate engine requests, so avoid replacing the same tag from another process while launching.
 
-To start your own background container, follow these steps.
+| Command | What runs |
+| --- | --- |
+| **Image command** | The image's configured entrypoint and arguments, shown as a read-only argument list. This is the default when the image provides a command. Bolt lets the engine apply those settings directly. |
+| **Keep running** | A greeting and a clock that continues until stopped. This is the default for an unconfigured archive and requires `/bin/sh`, `date` and `sleep`. |
+| **Custom command** | Your own shell commands inside the container using `/bin/sh -ec`. Use **Scripts** for short commands whose output you want to keep after exit. |
 
-1. Enter a long-running script such as `while true; do date; sleep 5; done` in **Workspace**. Choose an image with a shell.
-2. Click **Start container…** in **Workspace** or **Containers**. Give the container a unique name, review the script and settings and confirm. The container can outlive the window. For a short command that exits immediately, use **Run script** to capture its output in **Run history**.
-3. Select a row to open **Logs**. **Follow** refreshes the selected log snapshot every three seconds. Turn it off to pause. **Refresh** updates the list and the selected logs manually. Search filters by line. **Copy** copies the visible text.
-4. Choose **Inspect** to see the supervisor ID, Linux PID, image, start time, status, restarts, network, file access and published TCP ports. A health result or exit code appears when available.
-5. Save any output you need and choose **Stop…**. Check the name and ID before confirming. Stopping the container discards its logs and temporary files. Under WSL the container runs inside the selected Linux distribution and depends on that distribution staying up.
+Choose **Import archive…** to add a trusted Linux root filesystem tar or gzip archive for the engine architecture. Use an unused local tag. An explicit import can replace a pending lazy pull. **Get Alpine** downloads a verified starter when it is missing and asks for confirmation first. Select a row and **Use in Scripts** to switch the script editor to that image.
 
-Bolt sends the supervisor ID with each log or stop request. A replacement container with the same name has a different ID, so a stale request fails safely. Older clients and supervisors may only support a basic list. Upgrade the Linux CLI and recreate older containers to enable the full controls. A log snapshot can omit earlier lines after the supervisor's buffer fills.
+## Logs and inspection
+
+The list refreshes every three seconds while **Containers** is visible. Search by container name, image, status or Linux PID. Select a row to follow its logs. Turn **Follow** off to pause the log snapshot. **Refresh** updates both the list and selected logs. Search filters individual log lines. **Copy** copies the displayed text. A snapshot can omit earlier lines after the supervisor's buffer fills.
+
+Bolt checks the supervisor ID with every log and stop request. If another container replaces one with the same name, a stale request fails safely. Older clients and supervisors may only support a basic list. Upgrade the CLI and recreate those containers to enable full controls.
+
+## Scripts and history
+
+Open **Scripts → Examples → Environment**. Review the source, choose **Run script** or press Ctrl+Enter, and look for the architecture, user details and exit code 0. Try **Temporary file**, then **Clean filesystem** to check that the file disappeared between runs. Choose **Run as container…** to review the current script as a detached custom command.
+
+**History** stores up to 20 foreground runs in memory. Search the script, image or output and select **Use script** to review a copy. Check the engine, image and file access before running. Clear history or quit to discard the records.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+1 through Ctrl+5 | Containers, Images, Scripts, History and Runtime, in order |
+| Ctrl+N, Ctrl+O, Ctrl+S | Create, open or save a copy of a script |
+| Ctrl+Enter | Run the visible script |
+| Ctrl+period | Cancel the active request |
+| F1 | Open Quick start |
 
 ## Execution limits
 
-Use trusted scripts and images. Bolt calls the local CLI with an argument list and runs `/bin/sh -ec` inside the container. Scripts can appear in process listings. Keep secrets out of scripts and output. Jobs use isolated networking, no interactive input, and a read-only root by default. Temporary writes disappear on exit. The editor accepts up to 16 KiB of UTF-8 script text. Standard output and errors appear together after completion, capped at 256 KiB.
+Use trusted images and commands. Bolt calls the local CLI with an argument list. Shell scripts can appear in process listings, so keep secrets out of scripts and output. Desktop launches have networking disabled, no interactive input and a read-only root by default. Temporary writes disappear on exit. The editor accepts up to 16 KiB of UTF-8 text. Combined standard output and errors appear after foreground jobs finish, capped at 256 KiB.
 
-Foreground jobs have a 60-second Linux timeout with a two-second grace period. Ctrl+period cancels the active request. A WSL job can continue until the guest timeout. Cancelling a container command may leave a detached job running. Check **Containers** before retrying. The app does not manage WSL shutdown.
+Foreground jobs have a 60-second Linux timeout and two seconds of grace. A WSL job can continue until its guest timeout. Detached containers have no 60-second execution limit. Cancelling the launch request can leave the container running. Check **Containers** before retrying.
 
 ## Build and check a package
 

@@ -35,6 +35,34 @@ class Queue:
 
 
 class BridgeTests(unittest.TestCase):
+    def test_default_image_command_is_inspected_but_never_shell_parsed(self):
+        client = engine.Engine("/bin/bolt")
+        for entry, cmd in [([], []), ([], ["sleep", "1"]), (["entry"], []),
+                           (["demo", "a b"], ["$HOME", "", "x; echo literal", "雪"])]:
+            response = {"Id": HASH, "RepoTags": ["demo"], "Config": {"Entrypoint": entry, "Cmd": cmd}}
+            queue = Queue(f"demo {HASH}\n", json.dumps(response))
+            self.assertEqual(client.image_command(queue, "demo", HASH), tuple(entry + cmd))
+            self.assertEqual(queue.argv, [client.arguments("images"), client.arguments("image", "inspect", "demo")])
+        self.assertEqual(client.job("demo", None, True, "app"),
+                         client.arguments("run", "-d", "--name", "app", "--network", "none", "--read-only", "demo"))
+        self.assertEqual(client.job("demo", None, False, "app"),
+                         client.arguments("run", "-d", "--name", "app", "--network", "none", "demo"))
+        with self.assertRaises(ValueError):
+            client.job("demo", None, True)
+        for entry, cmd in [(None, []), ("sleep", []), ([1], []), ([], [""]), ([], ["\0"])]:
+            response["Config"] = {"Entrypoint": entry, "Cmd": cmd}
+            with self.assertRaises(ValueError):
+                client.image_command(Queue(f"demo {HASH}\n", json.dumps(response)), "demo", HASH)
+        with self.assertRaisesRegex(RuntimeError, "image changed"):
+            client.image_command(Queue(f"demo {HASH}\n", json.dumps(dict(response, Id="other"))), "demo", HASH)
+        with self.assertRaises(ValueError):
+            client.image_command(Queue(f"demo {HASH}\n", "not json"), "demo", HASH)
+        for listing in ("", "demo sha256:" + "b"*64):
+            queue = Queue(listing)
+            with self.assertRaisesRegex(RuntimeError, "image changed"):
+                client.image_command(queue, "demo", HASH)
+            self.assertEqual(queue.argv, [client.arguments("images")])
+
     def test_container_metadata_and_identity_guards(self):
         entry, = engine.containers(json.dumps([listing()]))
         client = engine.Engine("/bin/bolt")

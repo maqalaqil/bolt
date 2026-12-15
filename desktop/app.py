@@ -2,24 +2,33 @@
 from __future__ import annotations
 
 import os
-import secrets
 import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QIODevice, QSaveFile, QSize, Qt, QTimer
+from PySide6.QtCore import QIODevice, QSaveFile, QSignalBlocker, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QInputDialog,
-    QLineEdit, QListWidget, QMainWindow, QMessageBox, QSizePolicy,
-    QSplitter, QStackedWidget,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QHeaderView, QInputDialog,
+    QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox, QSizePolicy,
+    QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
 )
 
 import engine
 import windows_runtime
 from containers import ContainerPage
-from style import ART, STYLE, Selector, ShellColors, box, button, editor, icon, label, line, row
+from run_dialog import RunDialog
+from style import ART, STYLE, Selector, ShellColors, box, button, code_font, editor, icon, label, line, row
 from tasks import Task
+
+CONTAINERS, IMAGES, SCRIPTS, HISTORY, RUNTIME = range(5)
+NAVIGATION = [
+    ("Containers", "box", ""),
+    ("Images", "layers", ""),
+    ("Scripts", "terminal", "Run shell commands in a temporary container."),
+    ("History", "clock", "The last 20 script runs stay in memory until you clear them or quit."),
+    ("Runtime", "settings", ""),
+]
 
 EXAMPLES = [
     ("Environment", "chip", True, '# Inspect the Linux container\necho "Hello from Bolt!"\nuname -sm\nid\n'),
@@ -50,7 +59,7 @@ class Window(QMainWindow):
         super().__init__()
         self.setWindowTitle("Bolt")
         self.setWindowIcon(QIcon(str(ART)))
-        self.resize(1100, 760)
+        self.resize(1130, 760)
         self.setMinimumSize(910, 635)
         self.task = None
         self.engine = None
@@ -65,10 +74,10 @@ class Window(QMainWindow):
         self.pages = QStackedWidget()
         root, horizontal = box(horizontal=True)
         self.setCentralWidget(root)
-        rail, sidebar = box("rail", (15, 23, 15, 16), 5)
-        rail.setFixedWidth(223)
+        rail, sidebar = box("rail", (14, 21, 14, 18), 5)
+        rail.setFixedWidth(203)
         horizontal.addWidget(rail)
-        self.body, main = box(margin=(25, 22, 25, 17), spacing=18)
+        self.body, main = box(margin=(27, 24, 27, 22), spacing=19)
         horizontal.addWidget(self.body, 1)
         brand = row(sidebar, 7)
         mark = label("")
@@ -76,32 +85,27 @@ class Window(QMainWindow):
         brand.addWidget(mark)
         brand.addWidget(label("Bolt", "brand"))
         brand.addStretch()
-        sidebar.addSpacing(15)
-        for n, (title, glyph) in enumerate([
-            ("Workspace", "terminal"), ("Run history", "clock"), ("Images", "box"),
-            ("Containers", "server"), ("Runtime", "settings"),
-        ]):
+        sidebar.addSpacing(23)
+        for n, (title, glyph, _) in enumerate(NAVIGATION):
+            if n == RUNTIME:
+                sidebar.addStretch()
+                sidebar.addWidget(button("  Quick start", self.help, "book", "railButton"))
             item = button("  " + title, lambda i=n: self.go(i), glyph, "railButton")
             item.setCheckable(True)
             item.setIconSize(QSize(18, 18))
             self.navigation.append(item)
             sidebar.addWidget(item)
             QShortcut(QKeySequence(f"Ctrl+{n+1}"), self, activated=lambda i=n: self.go(i))
-        sidebar.addSpacing(20)
-        caption = label("STARTER SCRIPTS", "section")
-        caption.setContentsMargins(12, 0, 0, 6)
-        sidebar.addWidget(caption)
-        for i, (title, glyph, _, _) in enumerate(EXAMPLES):
-            item = button("  " + title, lambda n=i: self.example(n), glyph, "railButton", "#648178")
-            sidebar.addWidget(item)
-            self.file_controls.append(item)
-        sidebar.addStretch()
-        sidebar.addWidget(button("  Quick start", self.help, "book", "railButton"))
-        self.runtime_button = button("Set up runtime", lambda: self.go(4), "server", "surface")
-        sidebar.addWidget(self.runtime_button)
-        self.status = label("Waiting for connection", "caption")
-        self.status.setContentsMargins(8, 4, 0, 0)
-        sidebar.addWidget(self.status)
+        self.runtime_button = self.navigation[RUNTIME]
+        sidebar.addSpacing(7)
+        line(sidebar)
+        connection, indicators = box(margin=(11, 10, 4, 2), spacing=8, horizontal=True)
+        self.indicator = label("●", "caption")
+        self.status = label("Not connected", "caption")
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        indicators.addWidget(self.indicator)
+        indicators.addWidget(self.status, 1)
+        sidebar.addWidget(connection)
         heading = row(main)
         title_box, title_layout = box(spacing=4)
         self.title = label("", "heading")
@@ -112,24 +116,26 @@ class Window(QMainWindow):
         self.run_button = button("  Run script", self.run_script, "play", "primary", "#ffffff")
         self.run_button.setToolTip("Run script (Ctrl+Enter)")
         self.cancel_button = button("  Cancel", self.cancel, "stop", "stop", "#ffffff")
-        self.background = button("Start container…", self.launch_service, "server", "surface")
+        self.background = button("Run as container…", self.launch_service, "box", "surface")
         self.background.setToolTip("Review this script and start a detached container")
         heading.addWidget(self.background)
         heading.addWidget(self.run_button)
         heading.addWidget(self.cancel_button)
         main.addWidget(self.pages, 1)
-        self.workspace()
-        self.history_page()
-        self.image_page()
         self.containers = ContainerPage()
         self.pages.addWidget(self.containers)
-        self.containers.navigate.connect(self.go)
-        self.containers.launch.connect(self.launch_service)
+        heading.addWidget(self.containers.actions)
+        self.containers.open_images.connect(lambda: self.go(IMAGES))
+        self.containers.open_runtime.connect(lambda: self.go(RUNTIME))
+        self.containers.launch.connect(self.run_container)
         self.containers.stop.connect(self.stop)
-        self.containers.example.connect(self.demo_container)
+        self.image_page()
+        heading.addWidget(self.image_actions)
+        self.workspace()
+        self.history_page()
         self.runtime_page()
-        self.go(0)
         self.example(0)
+        self.go(CONTAINERS)
         self.timer = QTimer(self)
         self.timer.setInterval(200)
         self.timer.timeout.connect(self.elapsed)
@@ -139,10 +145,9 @@ class Window(QMainWindow):
             QShortcut(QKeySequence(keys), self, activated=slot)
         if not smoke:
             if engine.WINDOWS and not getattr(sys, "frozen", False):
-                self.go(4)
+                self.go(RUNTIME)
             else:
                 self.status.setText("Starting Bolt…")
-                self.runtime_button.setText("Bolt Linux")
                 QTimer.singleShot(0, self.connect_engine)
 
     def workspace(self):
@@ -175,6 +180,14 @@ class Window(QMainWindow):
         self.filename.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.filename.setContentsMargins(8, 0, 0, 0)
         tools.addWidget(self.filename, 1)
+        self.examples = button("Examples", lambda: None, "book", "small")
+        menu = QMenu(self.examples)
+        for index, (title, glyph, _, _) in enumerate(EXAMPLES):
+            action = menu.addAction(icon(glyph), title)
+            action.triggered.connect(lambda _checked=False, i=index: self.example(i))
+        self.examples.setMenu(menu)
+        self.file_controls.append(self.examples)
+        tools.addWidget(self.examples)
         for text, symbol, action in [("New", "plus", self.new_file), ("Open", "open", self.open_file),
                                       ("Save copy", "save", self.save_file)]:
             item = button(text, action, symbol, "small")
@@ -213,8 +226,21 @@ class Window(QMainWindow):
         foot.addWidget(label("Ctrl + Enter to run", "small"))
 
     def history_page(self):
-        page, layout = box("card", 17, 12)
+        page, body = box("card", 17, 12)
         self.pages.addWidget(page)
+        self.history_empty, empty = box(spacing=12)
+        body.addWidget(self.history_empty, 1)
+        empty.addStretch()
+        art = label("")
+        art.setPixmap(icon("clock", "#18825f").pixmap(48, 48))
+        empty.addWidget(art, 0, Qt.AlignCenter)
+        empty.addWidget(label("No script runs yet", "emptyTitle"), 0, Qt.AlignCenter)
+        empty.addWidget(label("Run a script to review its output and exit status here.", "caption"), 0, Qt.AlignCenter)
+        empty.addWidget(button("Open Scripts", lambda: self.go(SCRIPTS), "terminal", "surface"), 0, Qt.AlignCenter)
+        empty.addStretch()
+        self.history_content, layout = box(spacing=12)
+        body.addWidget(self.history_content, 1)
+        self.history_content.hide()
         actions = row(layout)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Find a script, image or output")
@@ -226,58 +252,152 @@ class Window(QMainWindow):
         self.runs.setAccessibleName("Run history")
         self.runs.currentRowChanged.connect(self.select_run)
         layout.addWidget(self.runs, 1)
+        console, body = box("terminal", 13)
         self.details = editor("Selected script and output", output=True)
-        layout.addWidget(self.details, 1)
+        body.addWidget(self.details)
+        layout.addWidget(console, 1)
         self.restore = button("Use script", self.use_record, "code", "surface")
         layout.addWidget(self.restore, 0, Qt.AlignRight)
         self.select_run(-1)
 
     def image_page(self):
-        page, layout = box("card", 18, 12)
-        self.pages.addWidget(page)
-        bar = row(layout)
-        bar.addWidget(label("Local images", "strong"))
-        bar.addStretch()
-        self.refresh_images = button("Refresh", self.connect_engine, "refresh")
-        self.import_button = button("Import archive", self.import_image, "plus", "surface")
+        self.image_actions, actions = box(spacing=8, horizontal=True)
+        self.refresh_images = button("Refresh", self.refresh_store, "refresh")
+        self.import_button = button("  Import archive…", self.import_image, "plus", "primary", "#ffffff")
         self.starter = button("Get Alpine", self.get_alpine, "save", "surface")
-        bar.addWidget(self.refresh_images)
-        bar.addWidget(self.import_button)
-        bar.addWidget(self.starter)
+        actions.addWidget(self.refresh_images)
+        actions.addWidget(self.starter)
+        actions.addWidget(self.import_button)
+        page, layout = box(spacing=14)
+        self.pages.addWidget(page)
+        self.image_tools, tools = box(spacing=10, horizontal=True)
+        self.image_search = QLineEdit()
+        self.image_search.setAccessibleName("Filter local images")
+        self.image_search.setPlaceholderText("Search images by tag or digest")
+        self.image_search.setClearButtonEnabled(True)
+        self.image_search.textChanged.connect(self.filter_images)
+        self.image_count = label("", "caption")
+        tools.addWidget(self.image_search, 1)
+        tools.addWidget(self.image_count)
+        layout.addWidget(self.image_tools)
+        card, body = box("card", 12, 8)
+        layout.addWidget(card, 1)
         self.empty_images, empty = box(spacing=12)
         empty.addStretch()
         art = label("")
-        art.setPixmap(icon("box", "#18825f").pixmap(47, 47))
+        art.setPixmap(icon("layers", "#18825f").pixmap(47, 47))
         empty.addWidget(art, 0, Qt.AlignCenter)
-        empty.addWidget(label("Start with a Linux image", "strong"), 0, Qt.AlignCenter)
+        self.image_empty_title = label("", "emptyTitle")
+        empty.addWidget(self.image_empty_title, 0, Qt.AlignCenter)
         self.intro = label("", "caption", True)
         self.intro.setAlignment(Qt.AlignCenter)
         empty.addWidget(self.intro)
-        self.first_image = button("Set up runtime", self.first_step, kind="primary")
+        self.first_image = button("Open Runtime", self.first_step, kind="primary")
         empty.addWidget(self.first_image, 0, Qt.AlignCenter)
         empty.addStretch()
-        layout.addWidget(self.empty_images, 1)
-        self.image_list = QListWidget()
+        body.addWidget(self.empty_images, 1)
+        self.image_list = QTableWidget(0, 3)
         self.image_list.setAccessibleName("Local images")
-        self.image_list.itemDoubleClicked.connect(lambda _: self.choose_image())
-        self.image_list.currentRowChanged.connect(lambda _: self.controls())
-        layout.addWidget(self.image_list, 1)
-        self.image_hint = label("", "caption", True)
-        layout.addWidget(self.image_hint)
-        self.use_image = button("Use in workspace", self.choose_image, "terminal", "surface")
-        layout.addWidget(self.use_image, 0, Qt.AlignRight)
+        self.image_list.setHorizontalHeaderLabels(["Image", "Digest", ""])
+        self.image_list.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.image_list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.image_list.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.image_list.setShowGrid(False)
+        self.image_list.setWordWrap(False)
+        self.image_list.verticalHeader().hide()
+        self.image_list.verticalHeader().setDefaultSectionSize(52)
+        header = self.image_list.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.Fixed)
+        self.image_list.setColumnWidth(2, 100)
+        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.image_list.cellActivated.connect(self.activate_image)
+        self.image_list.currentCellChanged.connect(self.image_selection)
+        body.addWidget(self.image_list, 1)
+        self.image_footer, footer = box(margin=(4, 5, 4, 2), spacing=8, horizontal=True)
+        self.image_hint = label("", "caption")
+        self.image_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        footer.addWidget(self.image_hint, 1)
+        self.copy_digest = button("Copy digest", self.copy_image_digest, "copy")
+        self.use_image = button("Use in Scripts", self.choose_image, "terminal", "surface")
+        footer.addWidget(self.copy_digest)
+        footer.addWidget(self.use_image)
+        body.addWidget(self.image_footer)
+        self.filter_images()
+
+    def refresh_store(self):
+        if not self.task and self.engine:
+            selected = self.selected_tag()
+            self.begin(self.engine.load_images, lambda items: self.refreshed_images(items, selected), "Refreshing images")
+
+    def refreshed_images(self, items, selected):
+        self.set_images(items, selected, preserve_search=True)
+        self.go(IMAGES)
+
+    def selected_tag(self):
+        item = self.image_list.item(self.image_list.currentRow(), 0)
+        return item.data(Qt.UserRole) if item else ""
+
+    def image_selection(self, *_args):
+        tag = self.selected_tag()
+        self.image_hint.setText(tag)
+        self.image_hint.setToolTip(tag)
+        self.copy_digest.setEnabled(bool(tag) and not self.task)
+        self.use_image.setEnabled(bool(tag) and not self.task)
+
+    def copy_image_digest(self):
+        if digest := self.images.get(self.selected_tag()):
+            QApplication.clipboard().setText(digest)
+            self.copy_digest.setText("Copied")
+            QTimer.singleShot(1200, lambda: self.copy_digest.setText("Copy digest"))
+
+    def activate_image(self, index, _column):
+        if item := self.image_list.item(index, 0):
+            self.run_container(item.data(Qt.UserRole))
+
+    def filter_images(self, *_args):
+        query = self.image_search.text().strip().casefold()
+        first = None
+        count = 0
+        for index, (tag, digest) in enumerate(self.images.items()):
+            visible = query in (tag + " " + digest).casefold()
+            self.image_list.setRowHidden(index, not visible)
+            if visible:
+                count += 1
+                if first is None:
+                    first = index
+        if first is None:
+            self.image_list.setCurrentCell(-1, -1)
+        elif self.image_list.currentRow() < 0 or self.image_list.isRowHidden(self.image_list.currentRow()):
+            self.image_list.setCurrentCell(first, 0)
+        if self.images:
+            self.image_count.setText(f"{count} of {len(self.images)} images" if query else
+                                     f"{count} local image" + ("" if count == 1 else "s"))
+        self.image_tools.setVisible(bool(self.images))
+        self.image_list.setVisible(bool(count))
+        self.image_footer.setVisible(bool(count))
+        self.empty_images.setVisible(not count)
+        if not count:
+            if self.images:
+                title, hint, action = "No matching images", "Try a different tag or digest.", "Clear search"
+            elif self.engine:
+                title, hint, action = "No local images", "Get Alpine Linux or import a trusted root filesystem archive.", "Get Alpine"
+            else:
+                title, hint, action = "Engine disconnected", "Connect to view and run your local images.", "Open Runtime"
+            self.image_empty_title.setText(title)
+            self.intro.setText(hint)
+            self.first_image.setText(action)
+        self.image_selection()
 
     def runtime_page(self):
         page, layout = box("card", 26, 14)
         self.pages.addWidget(page)
         windows = engine.WINDOWS
         packaged = getattr(sys, "frozen", False)
-        layout.addWidget(label("Bolt Linux", "strong"))
+        layout.addWidget(label("Container engine", "dialogTitle"))
         if packaged:
-            detail = ("Bolt manages a private Linux environment using WSL 2. Leave the field empty to use it. "
-                      "Enter a distribution name only to switch to an existing installation."
-                      if windows else "The engine and Alpine image are included. Leave the field empty to use them, "
-                      "or choose a trusted Bolt executable to use another installation.")
+            detail = ("Bolt uses a private WSL 2 environment. Enter a distribution name to use another one."
+                      if windows else "Bolt uses the included engine. Choose a trusted executable to switch engines.")
         else:
             detail = ("Enter a WSL 2 distribution or connect to your default distribution."
                       if windows else "Choose a trusted Bolt executable or use automatic detection.")
@@ -304,16 +424,14 @@ class Window(QMainWindow):
         self.connection_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self.connection_info)
         line(layout)
-        layout.addWidget(label("Your first run", "strong"))
-        layout.addWidget(label(
-            "Open Workspace and choose Run script to try the included Alpine image. "
-            "Use Images to add your own trusted root filesystem archives." if packaged else
-            "Connect to a Linux engine, add Alpine in Images, then choose Run script in Workspace.",
-            "caption", True))
-        self.show_images = button("Open Images", lambda: self.go(2), "box", "surface")
+        layout.addWidget(label("Local data", "strong"))
+        layout.addWidget(label("Each engine has its own images and containers. Switching engines leaves "
+                               "running containers in place. Clear the field and reconnect to use the default.",
+                               "caption", True))
+        self.show_images = button("Open Images", lambda: self.go(IMAGES), "layers", "surface")
         layout.addWidget(self.show_images, 0, Qt.AlignLeft)
         layout.addStretch()
-        layout.addWidget(label("Only run trusted scripts and images. Scripts can appear in process arguments.", "small", True))
+        layout.addWidget(label("Use trusted images and scripts. Keep secrets out of command arguments and logs.", "small", True))
 
     def go(self, index):
         if self.task:
@@ -321,23 +439,17 @@ class Window(QMainWindow):
         self.pages.setCurrentIndex(index)
         for i, item in enumerate(self.navigation):
             item.setChecked(i == index)
-        title, subtitle = [
-            ("Run a script", "Try a starter script or write your own shell commands."),
-            ("Run history", "The last 20 runs stay in memory until you clear them or quit."),
-            ("Images", "Choose the filesystem your next job will start from."),
-            ("Containers", "Manage background containers started with Bolt Desktop or bolt run -d."),
-            ("Runtime", "Choose where your Linux containers run."),
-        ][index]
+        title, _, subtitle = NAVIGATION[index]
         self.title.setText(title)
+        self.subtitle.setVisible(bool(subtitle))
         self.subtitle.setText(subtitle)
         self.controls()
-
 
     def controls(self):
         busy = self.task is not None
         connected = self.engine is not None
         ready = connected and bool(self.image.currentText())
-        self.run_button.setVisible(self.pages.currentIndex() == 0 and not busy)
+        self.run_button.setVisible(self.pages.currentIndex() == SCRIPTS and not busy)
         self.cancel_button.setVisible(busy)
         self.connect_button.setEnabled(not busy)
         self.target.setEnabled(not busy)
@@ -347,35 +459,29 @@ class Window(QMainWindow):
         self.script.setReadOnly(busy)
         valid = self.valid()
         self.run_button.setEnabled(ready and valid and not busy)
-        self.background.setVisible(self.pages.currentIndex() == 0 and not busy)
+        self.background.setVisible(self.pages.currentIndex() == SCRIPTS and not busy)
         self.background.setEnabled(ready and valid and not busy)
         self.import_button.setEnabled(connected and not busy)
         self.starter.setVisible(bool(self.images) and "alpine:demo" not in self.images)
         self.starter.setEnabled(connected and not busy)
-        self.empty_images.setVisible(not self.images)
-        self.image_list.setVisible(bool(self.images))
-        self.image_hint.setVisible(bool(self.images))
-        self.use_image.setVisible(bool(self.images))
+        self.image_actions.setVisible(self.pages.currentIndex() == IMAGES and not busy)
+        self.image_list.setEnabled(not busy)
         self.first_image.setEnabled(not busy)
-        self.first_image.setText("Get Alpine" if connected else "Set up runtime")
-        self.intro.setText("Download a verified copy of Alpine Linux or import your own root filesystem."
-                           if connected else "Connect to a Linux engine to see the images in its local store.")
         self.refresh_images.setEnabled(not busy and connected)
         self.show_images.setEnabled(connected and not busy)
-        self.use_image.setEnabled(not busy and self.image_list.currentRow() >= 0)
-        self.containers.configure(self.engine, self.pages.currentIndex() == 3 and not busy and not self.closing,
-                                  bool(self.images), valid)
+        self.image_selection()
+        active = self.pages.currentIndex() == CONTAINERS and not busy and not self.closing
+        starting = busy and self.progress in ("Connecting", "Starting Bolt Linux")
+        self.containers.configure(self.engine, active, bool(self.images), starting)
+        self.containers.actions.setVisible(active)
         self.containers.setEnabled(not busy)
         self.restore.setEnabled(not busy and self.runs.currentRow() >= 0)
-        for item in [*self.file_controls, *self.navigation, self.runtime_button]:
+        for item in [*self.file_controls, *self.navigation]:
             item.setEnabled(not busy)
         self.copy_button.setEnabled(bool(self.last_output))
         self.clear_button.setEnabled(not busy and bool(self.outcome.text()))
         self.next_button.setVisible(not busy and not ready)
-        self.next_button.setText("Import an image" if connected else "Set up runtime")
-        self.image_hint.setText("Choose a tag and select Use in workspace." if self.images else
-                                "Import a trusted Linux root filesystem archive with /bin/sh." if connected else
-                                "Open Runtime in the sidebar to connect your engine.")
+        self.next_button.setText("Import an image" if connected else "Open Runtime")
 
     def begin(self, operation, callback, message):
         if self.task:
@@ -392,6 +498,7 @@ class Window(QMainWindow):
 
     def elapsed(self):
         if self.task:
+            self.subtitle.show()
             self.subtitle.setText(f"{self.progress}   ·   {time.monotonic() - self.started:.1f} s")
 
     def cancel(self):
@@ -402,11 +509,12 @@ class Window(QMainWindow):
     def finished(self):
         task, self.task = self.task, None
         self.timer.stop()
-        self.controls()
+        self.go(self.pages.currentIndex())
         if self.closing:
             self.close()
             return
         if task.error:
+            self.subtitle.show()
             self.subtitle.setText("Could not complete the request.")
             if isinstance(task.exception, windows_runtime.SetupRequired) and not task.runner.cancelled:
                 self.connection_error(task.error)
@@ -426,6 +534,7 @@ class Window(QMainWindow):
 
     def setup_done(self, message):
         self.connection_error(message)
+        self.subtitle.show()
         self.subtitle.setText("Windows setup completed")
         dialog(self, "Linux support installed", message)
 
@@ -444,54 +553,79 @@ class Window(QMainWindow):
     def connected(self, data):
         self.engine, self.version, items = data
         self.set_images(items)
-        self.runtime_button.setText(self.runtime_button.fontMetrics().elidedText(self.engine.label, Qt.ElideMiddle, 135))
-        self.runtime_button.setToolTip(self.engine.cli)
-        self.status.setText(self.version)
+        self.runtime_button.setToolTip(self.engine.label + "\n" + self.engine.cli)
+        self.status.setText("Engine ready")
+        self.status.setToolTip(f"{self.engine.label} · {self.version}")
+        self.indicator.setStyleSheet("color:#10a36f")
         self.connection_info.setText(f"Connected to {self.engine.label}   ·   {self.version}\n{self.engine.cli}")
-        self.go(0 if items else 2)
+        self.go(CONTAINERS)
 
     def connection_error(self, message):
         self.engine = None
         self.version = ""
         self.set_images({})
-        self.runtime_button.setText("Set up runtime")
+        self.runtime_button.setToolTip("")
         self.status.setText("Not connected")
+        self.status.setToolTip("")
+        self.indicator.setStyleSheet("")
         self.connection_info.setText(message[:400])
-        self.go(4)
+        self.go(RUNTIME)
 
-    def set_images(self, items, select=None):
-        old = select or self.image.currentText()
+    def set_images(self, items, select=None, *, preserve_search=False):
+        old = self.image.currentText()
+        previous = self.images.get(old)
         self.images = items
-        self.image.clear()
-        self.image.addItems(list(items))
-        self.image_list.clear()
-        self.image_list.addItems([f"{tag}     ·     {digest[:19]}…" for tag, digest in items.items()])
-        if items:
-            index = list(items).index(old) if old in items else 0
-            if not old and "alpine:demo" in items:
-                index = list(items).index("alpine:demo")
-            self.image.setCurrentIndex(index)
-            self.image_list.setCurrentRow(index)
+        default = "alpine:demo" if "alpine:demo" in items else next(iter(items), "")
+        with QSignalBlocker(self.image):
+            self.image.clear()
+            self.image.addItems(list(items))
+            self.image.setCurrentText(old if old in items else default)
+        with QSignalBlocker(self.image_search), QSignalBlocker(self.image_list):
+            if not preserve_search:
+                self.image_search.clear()
+            self.image_list.setRowCount(0)
+            self.image_list.setRowCount(len(items))
+            font = code_font()
+            font.setPixelSize(13)
+            for i, (tag, digest) in enumerate(items.items()):
+                name = QTableWidgetItem(icon("layers", "#347d62"), " " + tag)
+                name.setData(Qt.UserRole, tag)
+                name.setToolTip(tag)
+                self.image_list.setItem(i, 0, name)
+                detail = QTableWidgetItem(digest[:23] + "…")
+                detail.setFont(font)
+                detail.setForeground(QColor("#526b63"))
+                detail.setToolTip(digest)
+                self.image_list.setItem(i, 1, detail)
+                start = button(" Run…", lambda name=tag: self.run_container(name), "play", "rowAction", "#087454")
+                start.setAccessibleName("Run " + tag)
+                self.image_list.setCellWidget(i, 2, start)
+            if items:
+                tag = select if select in items else self.image.currentText()
+                self.image_list.setCurrentCell(list(items).index(tag), 0)
+        self.filter_images()
+        if old != self.image.currentText() or self.images.get(old) != previous:
+            self.clear_output()
         self.controls()
-        self.clear_output()
 
     def choose_image(self):
-        if self.task or self.image_list.currentRow() < 0:
-            return
-        self.image.setCurrentIndex(self.image_list.currentRow())
-        self.go(0)
+        if not self.task and (tag := self.selected_tag()):
+            self.image.setCurrentText(tag)
+            self.go(SCRIPTS)
 
     def next_step(self):
         if self.engine:
             self.import_image()
         else:
-            self.go(4)
+            self.go(RUNTIME)
 
     def first_step(self):
-        if self.engine:
+        if self.images:
+            self.image_search.clear()
+        elif self.engine:
             self.get_alpine()
         else:
-            self.go(4)
+            self.go(RUNTIME)
 
     def get_alpine(self):
         current = self.engine
@@ -525,7 +659,7 @@ class Window(QMainWindow):
 
     def imported(self, items, tag):
         self.set_images(items, tag)
-        self.go(0)
+        self.go(IMAGES)
 
     def browse_engine(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose a trusted Bolt executable")
@@ -556,7 +690,7 @@ class Window(QMainWindow):
         self.access.setCurrentIndex(0 if read_only else 1)
         self.changed()
         self.clear_output()
-        self.go(0)
+        self.go(SCRIPTS)
         return True
 
     def discard(self):
@@ -605,7 +739,7 @@ class Window(QMainWindow):
         self.changed()
 
     def run_script(self):
-        if self.task or self.pages.currentIndex() != 0 or not self.run_button.isEnabled():
+        if self.task or self.pages.currentIndex() != SCRIPTS or not self.run_button.isEnabled():
             return
         text = self.script.toPlainText()
         image = self.image.currentText()
@@ -630,7 +764,7 @@ class Window(QMainWindow):
         self.history.insert(0, (self.name, image, read_only, text, result.text, state, self.engine))
         del self.history[20:]
         self.filter_history()
-        self.go(0)
+        self.go(SCRIPTS)
 
     def copy_output(self):
         QApplication.clipboard().setText(self.last_output)
@@ -647,6 +781,8 @@ class Window(QMainWindow):
         self.controls()
 
     def filter_history(self):
+        self.history_empty.setVisible(not self.history)
+        self.history_content.setVisible(bool(self.history))
         query = self.search.text().casefold()
         self.matches = [r for r in self.history if query in "\n".join([r[0], r[1], *r[3:6]]).casefold()]
         self.runs.clear()
@@ -676,38 +812,31 @@ class Window(QMainWindow):
             self.history.clear()
             self.filter_history()
 
-    def demo_container(self):
-        image = self.image.currentText()
-        if self.task or not self.engine or not image:
-            return
-        name = "live-demo-" + secrets.token_hex(3)
-        script = ('echo "Hello from Bolt!"\nstep=1\nwhile test "$step" -le 15; do\n'
-                  '  printf \'Step %02d/15    %s UTC\\n\' "$step" "$(date -u +%H:%M:%S)"\n'
-                  '  sleep 1\n  step=$((step + 1))\ndone\n')
-        if dialog(self, f"Run {name} on {self.engine.label}?",
-                  f"{image}  ·  Read only  ·  Network off\n\n"
-                  "The demo prints the time for 15 seconds. Its logs disappear on exit. "
-                  "Your workspace script stays untouched.\n\n" + script, "Run demo"):
-            self.change_service(self.engine.job(image, script, True, name), name)
-
     def launch_service(self):
-        if self.task or not self.engine or not self.image.currentText() or not self.valid():
+        if self.valid():
+            self.run_container(self.image.currentText(), self.script.toPlainText(), self.access.currentIndex() == 0)
+
+    def run_container(self, image=None, script=None, read_only=True):
+        if self.task or not self.engine or not self.images:
             return
-        name, ok = QInputDialog.getText(self, "Start container", "Choose a unique container name")
-        if not ok:
+        if image is None:
+            image = "alpine:demo" if "alpine:demo" in self.images else next(iter(self.images))
+        if image not in self.images:
             return
-        script, image = self.script.toPlainText(), self.image.currentText()
-        read_only = self.access.currentIndex() == 0
+        runtime = self.engine
+        review = RunDialog(self, runtime, self.images, image, script, read_only)
         try:
-            command = self.engine.job(image, script, read_only, name)
-        except ValueError as error:
-            dialog(self, "Check the container name", str(error))
-            return
-        mode = "Read only" if read_only else "Temporary writes"
-        if dialog(self, f"Start {name} on {self.engine.label}?", f"{image}  ·  {mode}  ·  Network off\n"
-                  "This script keeps running after you close Bolt, until it exits or you stop it.\n\n" + script,
-                  "Start container"):
-            self.change_service(command, name)
+            if not review.exec() or runtime != self.engine or self.task:
+                return
+            tag = review.image.currentText()
+            if tag not in self.images or self.images[tag] != review.images.get(tag):
+                dialog(self, "Image changed", "Review the current image before running it.")
+                return
+            name = review.name.text()
+            command = runtime.job(tag, review.script(), review.read_only.isChecked(), name)
+            self.change_service(command, name, expected=(tag, review.images[tag], review.image_args))
+        finally:
+            review.deleteLater()
 
     def stop(self, target):
         if self.task or not self.engine or not target.id:
@@ -716,18 +845,28 @@ class Window(QMainWindow):
                   "This ends the container and discards its logs and temporary files.", "Stop container"):
             self.change_service(self.engine.service("stop", target.name, target.id))
 
-    def change_service(self, command, name=None):
+    def change_service(self, command, name=None, *, expected=None):
+        runtime = self.engine
+
+        def operation(runner):
+            if expected:
+                tag, digest, image_args = expected
+                # Re-read the tag after the review. This narrows the race
+                # with another process without claiming an atomic tag lock.
+                if runtime.image_command(runner, tag, digest) != image_args:
+                    raise RuntimeError("The image command changed. Review the image again before running it.")
+            return runner.run(command, 65).checked()
+
         def completed(_):
             self.containers.prefer(name)
-            self.go(3)
-        self.begin(lambda runner: runner.run(command, 65).checked(), completed,
-                   "Starting container" if name else "Stopping container")
+            self.go(CONTAINERS)
+        self.begin(operation, completed, "Starting container" if name else "Stopping container")
 
     def help(self):
-        dialog(self, "Your first run", "Open Workspace and try the included Alpine image. Use Images to import other "
-               "trusted root filesystems with /bin/sh.\n\nReview the Environment script and click Run script. "
-               "Choose Temporary writes if the script needs to create files. Changes disappear on exit.\n\n"
-               "Only use trusted scripts. Commands may appear in process arguments. Keep secrets out of scripts and output.")
+        dialog(self, "Run your first container", "Choose Run container… in Containers, or Run… beside a local image. "
+               "Review the image, name and command, then select Run. For Alpine, Keep running prints a new line every five seconds.\n\n"
+               "Select a container to read its logs, inspect it or stop it. Use Scripts for short tasks and History to review their output.\n\n"
+               "Only run trusted images and commands. Keep secrets out of scripts and logs.")
 
     def closeEvent(self, event):
         if self.closing and not self.task:

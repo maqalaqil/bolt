@@ -6,10 +6,10 @@ The complete Apple silicon app includes the Linux engine, an Alpine image, a ker
 
 For a local disk image, open `Bolt-macOS-arm64.dmg`, drag **Bolt** to **Applications**, then eject the disk image. A locally signed build is intended for its build machine.
 
-1. Open **Bolt.app**. The sidebar shows **Bolt Linux** and then **Ready**. If you previously chose a different runtime, open **Runtime**, select **Bolt Linux** and click **Done**.
-2. Open **Containers** and choose **Run live demo…**. Confirm the image to watch a clock print a line every second for 15 seconds. Select a row to read its logs, try **Inspect** or choose **Stop…**. This demo leaves your workspace script untouched.
-3. In **Workspace**, review the Environment script and click **Run script** or press Command-Return. The output shows the Linux architecture, user and Alpine release. Look for **Exit 0**. Try **Temporary file**, then **Clean filesystem**. A new job starts without the previous job’s temporary changes.
-4. Try **Exit codes** and check that **Exit 37** appears. In **Run history**, select the result to inspect the script, image, runtime, file access, duration and output. **Use script** loads a copy. **Run again** needs the same runtime, Lima instance if applicable, and image tag.
+1. Open **Bolt.app**. The app opens on **Containers**. The runtime card at the bottom of the sidebar shows **Bolt Linux** and then **Ready**. If you previously chose another runtime, click the card, select **Bolt Linux** and click **Done**.
+2. Choose **Run container…**. Leave the image set to `alpine:demo`, accept the suggested name or enter your own, and choose **Run**. The bundled Alpine image has no startup command, so Bolt offers **Keep running**. No script is required.
+3. Bolt selects the new container. Watch **Logs** for a greeting and the time in UTC every five seconds. Choose **Inspect** for details. When finished, choose **Stop…**, check the name and confirm. Save any logs you need first.
+4. Open **Images** to inspect another image or choose **Run…** alongside it. **Scripts** is optional and works well for short commands.
 
 ## Choose a runtime
 
@@ -21,13 +21,24 @@ For a local disk image, open `Bolt-macOS-arm64.dmg`, drag **Bolt** to **Applicat
 
 ### Background containers
 
-Open **Containers** with Command-4. The page lists active background jobs in the selected Linux account and store. Compose projects and Docker API jobs have separate controls.
+Open **Containers** with Command-1. The page lists active background jobs in the selected Linux account and store. Compose projects and Docker API jobs have separate controls.
 
-1. In **Workspace**, enter a long-running script such as `while true; do date; sleep 5; done`. Choose an image containing a shell. **Open clock example in Workspace** loads this script from an empty Containers page.
-2. Click **Start container…** in Workspace or Containers. Review the script, image and file access. Enter a unique name and confirm. Background containers have no 60-second execution limit. Use **Run script** for short commands so their output survives in session history.
-3. The list refreshes every three seconds while the page is open. Search by name, image, PID or status. Select a row for **Logs**. **Follow** refreshes and scrolls to the latest lines every three seconds. Turn it off to pause or press Command-R to refresh manually. Search filters by line. **Copy** copies the visible text.
-4. **Inspect** shows the supervisor ID, Linux PID, image tag, start time, status, restarts, network, file access, published TCP ports and available health or exit status.
-5. Copy any output you need before choosing **Stop…**. Confirm the name, runtime and ID. Stopping discards the container’s logs and temporary files. Check the list after an interrupted request before retrying.
+Choose **Run container…** from Containers or Images, or choose **Run…** beside a specific image. The review sheet lets you choose an image, edit the generated name and decide how the container should start. Names can contain up to 128 ASCII letters, numbers, dots, underscores or hyphens and must begin with a letter or number.
+
+| Option | Behavior |
+| --- | --- |
+| **Image command** | Selected when the image supplies a startup command. Review the saved entrypoint and command arrays. The engine uses the original arguments directly, including spaces and empty arguments. |
+| **Keep running** | Selected for images without a command. Prints the time every five seconds until stopped. The image needs `/bin/sh`, `date` and `sleep`. Expand **Show command** to review it. |
+| **Custom command** | Runs your text with `/bin/sh -ec` instead of the image command. The container exits when the command finishes. |
+
+The launch sheet defaults to a read-only filesystem. Uncheck **Read-only filesystem** to allow temporary changes. Networking stays off. Click **Run** to start the container. The app checks the image digest and startup settings again before launching. These checks and the final launch are separate CLI calls. Avoid changing the tag from another process during review or launch.
+
+Background containers have no 60-second execution limit. If a short command exits before the list refreshes, Bolt reports the exit. Use **Run script** under Scripts to keep a short command’s output and exit code.
+
+- The list refreshes every three seconds while the page is open. Search by name, ID, image, PID, status or health. Click **Name**, **Image**, **Status** or **Started** to sort. Click again to reverse the order.
+- Select a row for **Logs** or use the row’s log button. **Follow** scrolls to the latest output every three seconds. Turn it off to pause. **Refresh** or Command-R reads the latest output. Search filters by line and **Copy** copies the visible text. Expand the details pane for more room.
+- **Inspect** shows the supervisor ID, Linux PID, image tag, start time, status, restarts, network, file access, published TCP ports and available health or exit status.
+- Copy any output you need before choosing **Stop…**. Confirm the name, runtime and ID. Stopping discards the container’s logs and temporary files. Check the list after an interrupted request before retrying.
 
 Log and stop requests include the supervisor ID. If another container takes the same name, Bolt rejects the stale request. The live list only includes jobs that still exist. A log snapshot may omit older lines after the supervisor’s buffer fills. See the [service guide](services.md).
 
@@ -35,21 +46,30 @@ Log and stop requests include the supervisor ID. If another container takes the 
 
 **Images** starts with `alpine:demo`. Select **Import archive…** to add a trusted ARM64 Linux root filesystem tar or tar.gz up to 512 MiB. Use a flattened filesystem with `/bin/sh`, such as a container export. Multi-layer Docker save archives need conversion before import. Choose an unused local tag, review the filename and confirm. The app sends only the selected file into the guest. It never mounts your Mac folders. No script runs during import.
 
-**Refresh** reloads the list. **Inspect** shows the image configuration and digest. Settings can contain secrets, so review them before sharing. **Use in workspace** selects an image for your script. Bolt Linux has no registry connection. This app supports adding, inspecting and selecting images. It does not yet remove imported tags or resize the disk.
+**Refresh** reloads the list. **Inspect** shows the image configuration and digest. Settings can contain secrets, so review them before sharing. Choose **…** beside an image to copy its digest or **Open in Scripts** to use it with the editor. Bolt Linux has no registry connection. This app supports adding, inspecting and selecting images. It does not yet remove imported tags or resize the disk.
 
 The managed VM uses two virtual CPUs, 1 GiB of memory and a private sparse 4 GiB Linux disk in `~/Library/Application Support/Bolt/Linux/`. Keep free space for the archive and its extracted filesystem. The app never recreates an existing disk as a recovery step. To back up the store, quit Bolt, wait for Linux to shut down and copy the complete private folder. Keep the backup private. If another copy of Bolt is using the store, close it before retrying. Do not alter the disk while the VM is running.
 
 ### Isolation and limits
 
-The managed guest has no network interface or shared Mac folders. The app connects to its unprivileged guest agent over a private virtual socket. It sends script text over standard input to the signed helper. Workspace jobs have a 60-second guest timeout. Bolt invokes `/bin/sh -ec` with the script as one argument, disables networking and uses a read-only root by default. Choose **Temporary writes** to allow changes until that job stops. The editor accepts up to 16 KiB of UTF-8 script text. Jobs have no interactive input. The app shows combined standard output and errors as the command flushes them and retains at most 256 KiB per result. Use trusted scripts and images and keep secrets out of the editor and logs.
+The managed guest has no network interface or shared Mac folders. The app connects to its unprivileged guest agent over a private virtual socket. It sends script text over standard input to the signed helper. Scripts run in the foreground with a 60-second guest timeout. For scripts, Bolt invokes `/bin/sh -ec` with the script as one argument, disables networking and uses a read-only root by default. Choose **Temporary writes** to allow changes until that job stops. The editor accepts up to 16 KiB of UTF-8 script text. Jobs have no interactive input. The app shows combined standard output and errors as the command flushes them and retains at most 256 KiB per result. Use trusted scripts and images and keep secrets out of the editor and logs.
+
+### Scripts and history
+
+Open **Scripts** and choose **Examples** to load a starter script. Review **Environment** and choose **Run script** or press Command-Return. Look for the Linux architecture, user, Alpine release and **Exit 0**. Try **Temporary file**, then **Clean filesystem** to see temporary changes disappear. **Exit codes** demonstrates a nonzero exit.
+
+**Run container…** on this page copies the current draft and file setting into the launch sheet as a custom command. Launching from Containers or Images leaves the draft out of the request, even when the editor has unsaved changes.
+
+Open **History** to review the script, image, runtime, file access, duration, output and exit status. **Use script** loads a copy. **Run again** needs the same runtime, Lima instance if applicable, and image tag. Background container logs stay on the Containers page while the container exists.
 
 ### Editing and controls
 
 | Action | Shortcut |
 | --- | --- |
 | Create a script, open a UTF-8 file, or save a copy | Command-N, Command-O, Command-S |
-| Open Workspace, Run history or Images | Command-1, Command-2, Command-3 |
-| Open Containers or Runtime | Command-4, Command-5 |
+| Open Containers or Images | Command-1, Command-2 |
+| Open Scripts, History or Runtime | Command-3, Command-4, Command-5 |
+| Refresh the container list and logs or refresh images | Command-R |
 | Run the current script or stop the client | Command-Return, Command-period |
 | Toggle the sidebar | Control-Command-S |
 | Open settings | Command-comma |
@@ -64,11 +84,11 @@ Drag between the editor and output to resize the panes. Double-click the divider
 
 ## Run one isolated job per VM
 
-Choose **Isolated Linux** in **Runtime**, then open **Containers** with Command-4. Choose **Run live demo…** and confirm to watch a new line appear every second for 15 seconds. This read-only Alpine job leaves the workspace script untouched and replaces its displayed output. To watch your own script, click **Run script** in **Workspace** and return to **Containers**.
+Choose **Isolated Linux** in **Runtime**, then open **Containers** with Command-1. Choose **Run live demo…** and confirm to watch a new line appear every second for 15 seconds. This read-only Alpine job leaves your editor draft untouched and replaces its displayed output. To watch your own script, click **Run script** in **Scripts** and return to **Containers**.
 
-Select the running row to watch output. **Follow** scrolls to the most recent lines. Turn it off to read earlier output while new text arrives. Search for matching lines, use **Copy** for the visible text or select **Stop job** to end the VM. The app keeps output received before cancellation. The **Workspace** button takes you back to the editor.
+Select the running row to watch output. **Follow** scrolls to the most recent lines. Turn it off to read earlier output while new text arrives. Search for matching lines, use **Copy** for the visible text or select **Stop job** to end the VM. The app keeps output received before cancellation. The **Scripts** button takes you back to the editor.
 
-When a job finishes, its VM and scratch storage disappear. With session history enabled, select a previous isolated run to review its output. **Run details** shows the script, image, file access and result. **Run again** starts a fresh VM. Clear **Run history** to remove these records. Choose **Change runtime…** and select Bolt Linux for background containers.
+When a job finishes, its VM and scratch storage disappear. With session history enabled, select a previous isolated run to review its output. **Run details** shows the script, image, file access and result. **Run again** starts a fresh VM. Clear **History** to remove these records. Choose **Change runtime…** and select Bolt Linux for background containers.
 
 ### Isolated guest limits
 
@@ -142,11 +162,11 @@ swift run -c release BoltCompanion
 The companion searches for limactl at /opt/homebrew/bin/limactl and /usr/local/bin/limactl. For a custom path, export `BOLT_LIMACTL="$(command -v limactl)"` first.
 
 1. Choose **Runtime** and select **Lima**. Enter the running instance name and click **Connect**.
-2. Click **Done**, open **Workspace** and choose **alpine:demo** from the **Image** menu. Leave **Files** set to **Read only**.
+2. Click **Done**, open **Scripts** and choose **alpine:demo** from the **Image** menu. Leave **Files** set to **Read only**.
 3. Click **Run script** or press Command-Return. Look for the guest architecture and exit 0.
 4. Choose **Temporary writes** to try a disposable write such as `echo ready > /tmp/result && cat /tmp/result`. A subsequent job receives a clean root filesystem.
 
-The app explicitly overrides the image entrypoint with `/bin/sh` and passes `-ec` and the script as separate arguments. Choose an image with a compatible shell. It provides no interactive stdin. A guest timeout requests termination after 60 seconds and forces it two seconds later. **Cancel client** ends the local Lima command. A remote job may continue until the guest timeout. The app retains the first 256 KiB of combined output from the client. Commands and payloads may appear in process arguments, so keep secrets out of the editor.
+For scripts, the app explicitly overrides the image entrypoint with `/bin/sh` and passes `-ec` and the script as separate arguments. Choose an image with a compatible shell. It provides no interactive stdin. A guest timeout requests termination after 60 seconds and forces it two seconds later. **Cancel client** ends the local Lima command. A remote job may continue until the guest timeout. The app retains the first 256 KiB of combined output from the client. Commands and payloads may appear in process arguments, so keep secrets out of the editor.
 
 For background containers follow the [Containers steps](#background-containers) above. An older Lima guest CLI or supervisor may support only a basic list. Update that CLI and recreate older containers to enable verified log and stop requests.
 

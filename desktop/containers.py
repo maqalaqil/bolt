@@ -6,25 +6,27 @@ from datetime import datetime
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QApplication, QAbstractItemView, QCheckBox, QHeaderView, QLineEdit, QSizePolicy,
+    QApplication, QAbstractItemView, QHeaderView, QLineEdit, QPushButton, QSizePolicy,
     QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import engine
-from style import box, button, editor, icon, label, line, row
+from style import box, button, container_art, editor, icon, label, line, row
 from tasks import Task
 
 
 class ContainerPage(QWidget):
-    navigate = Signal(int)
+    open_runtime = Signal()
+    open_images = Signal()
     launch = Signal()
     stop = Signal(object)
-    example = Signal()
 
     def __init__(self):
         super().__init__()
         self.engine = self.worker = self.selected = None
         self.rows = []
+        self.has_images = False
+        self.starting = False
         self.active = self.again = self.loaded = self.inspecting = False
         self.pending_name = self.log_key = None
         self.updated = self.notice = ""
@@ -34,22 +36,28 @@ class ContainerPage(QWidget):
         self.poll.timeout.connect(lambda: self.refresh(False))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
-        bar = row(layout, 8)
+        layout.setSpacing(14)
+        self.actions, actions = box(horizontal=True, spacing=8)
+        self.reload = button("Refresh", self.refresh, "refresh")
+        self.start = button("  Run container…", self.launch.emit, "plus", "primary", "#ffffff")
+        actions.addWidget(self.reload)
+        actions.addWidget(self.start)
+        self.filters, bar = box(horizontal=True, spacing=14)
+        layout.addWidget(self.filters)
         self.find = QLineEdit()
-        self.find.setPlaceholderText("Find a container, image or status")
+        self.find.setPlaceholderText("Search by container, image or status")
         self.find.setAccessibleName("Filter containers")
         self.find.setClearButtonEnabled(True)
         self.find.textChanged.connect(self.render_table)
         bar.addWidget(self.find, 1)
-        self.reload = button("Refresh", self.refresh, "refresh")
-        self.start = button("Start container…", self.launch.emit, "plus", "primary", "#ffffff")
-        bar.addWidget(self.reload)
-        bar.addWidget(self.start)
-        self.summary = label("", "caption", True)
-        layout.addWidget(self.summary)
+        self.summary = label("", "caption")
+        bar.addWidget(self.summary)
+        self.banner = label("", "notice", True)
+        layout.addWidget(self.banner)
+        self.banner.hide()
 
-        split = QSplitter(Qt.Vertical)
+        self.split = split = QSplitter(Qt.Vertical)
+        self.positioned = False
         split.setHandleWidth(12)
         split.setChildrenCollapsible(False)
         layout.addWidget(split, 1)
@@ -64,7 +72,7 @@ class ContainerPage(QWidget):
         self.table.setShowGrid(False)
         self.table.setWordWrap(False)
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(39)
+        self.table.verticalHeader().setDefaultSectionSize(45)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Stretch)
         header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
@@ -73,18 +81,21 @@ class ContainerPage(QWidget):
         self.table.setMinimumHeight(86)
         self.table.currentCellChanged.connect(self.select)
         contents.addWidget(self.table)
-        self.empty, empty = box(spacing=10)
+        self.empty, empty = box(margin=(20, 14, 20, 20), spacing=11)
         empty.addStretch()
-        mark = label("")
-        mark.setPixmap(icon("server", "#14815f").pixmap(44, 44))
-        empty.addWidget(mark, 0, Qt.AlignCenter)
-        self.empty_title = label("", "strong")
+        self.mark = label("")
+        self.mark.setPixmap(container_art())
+        empty.addWidget(self.mark, 0, Qt.AlignCenter)
+        self.empty_title = label("", "emptyTitle")
         empty.addWidget(self.empty_title, 0, Qt.AlignCenter)
         self.hint = label("", "caption", True)
         self.hint.setAlignment(Qt.AlignCenter)
         empty.addWidget(self.hint)
-        self.action = button("", self.next_step, kind="surface")
+        empty.addSpacing(6)
+        self.action = button("", self.next_step, kind="primary")
         empty.addWidget(self.action, 0, Qt.AlignCenter)
+        self.browse = button("Browse images", self.open_images.emit, "layers", "small")
+        empty.addWidget(self.browse, 0, Qt.AlignCenter)
         empty.addStretch()
         contents.addWidget(self.empty, 1)
 
@@ -116,8 +127,12 @@ class ContainerPage(QWidget):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.render_output)
         tools.addWidget(self.search, 1)
-        self.follow = QCheckBox("Follow")
+        self.follow = QPushButton(" Follow")
         self.follow.setObjectName("follow")
+        self.follow.setAccessibleName("Follow")
+        self.follow.setCursor(Qt.PointingHandCursor)
+        self.follow.setCheckable(True)
+        self.follow.setIcon(icon("check", "#a3f1d0"))
         self.follow.setToolTip("Refresh the log snapshot and scroll to the latest line every 3 seconds")
         self.follow.setChecked(True)
         self.follow.toggled.connect(self.follow_changed)
@@ -127,13 +142,15 @@ class ContainerPage(QWidget):
         body.addWidget(self.logs, 1)
         self.foot = label("", "screenHint", True)
         body.addWidget(self.foot)
+        split.setStretchFactor(0, 0)
+        split.setStretchFactor(1, 1)
         split.setSizes([225, 295])
         self.panel.hide()
 
-    def configure(self, current, active, images, valid):
+    def configure(self, current, active, images, starting=False):
         self.has_images = images
-        self.valid = valid
-        self.start.setEnabled(bool(current and images and valid))
+        self.starting = starting
+        self.start.setEnabled(bool(current and images))
         self.reload.setEnabled(current is not None)
         if self.engine != current:
             self.reset()
@@ -145,7 +162,7 @@ class ContainerPage(QWidget):
                 self.refresh()
             else:
                 self.pause()
-        if active and not self.rows:
+        if (active or starting) and not self.rows:
             self.render_table()
 
     def pause(self):
@@ -227,7 +244,8 @@ class ContainerPage(QWidget):
             if not task.error:
                 self.updated = datetime.now().strftime("%H:%M:%S")
                 if self.pending_name and not any(entry.name == self.pending_name for entry in rows):
-                    self.notice = f"{self.pending_name} already exited. Use Run script to capture short commands."
+                    name = self.fontMetrics().elidedText(self.pending_name, Qt.ElideMiddle, 210)
+                    self.notice = f"{name} is no longer running. Use Scripts to capture short commands."
             self.render_table(fresh=not task.error)
             if logs and self.selected and logs[0] == self.selected.key:
                 self.log_key, self.raw_logs, self.log_error = logs
@@ -243,38 +261,46 @@ class ContainerPage(QWidget):
         self.table.setVisible(bool(rows))
         self.empty.setVisible(not rows)
         self.find.setEnabled(bool(self.rows))
-        self.summary.setText(self.notice or ("Active detached containers   ·   Refreshes every 3 seconds" if not self.rows else
-                             f"{len(rows)} of {len(self.rows)} active   ·   Updated {self.updated}   ·   Every 3 seconds"))
+        self.filters.setVisible(bool(self.rows))
+        self.start.setVisible(bool(self.rows and self.has_images))
+        self.reload.setVisible(bool(self.engine))
+        count = f"{len(rows)} of {len(self.rows)}" if query else str(len(self.rows))
+        self.summary.setText(f"{count} active   ·   Updated {self.updated}")
+        self.banner.setText(self.notice)
+        self.banner.setVisible(bool(self.rows and self.notice))
+        self.summary.setToolTip("Refreshes every three seconds while Containers is open.")
         preferred = self.pending_name if fresh else None
         if fresh:
             self.pending_name = None
         if not rows:
-            self.selected = None
-            self.panel.hide()
-            self.log_key = None
-            self.raw_logs = self.log_error = ""
-            self.logs.clear()
-            if not self.engine:
-                title, hint, action = "Connect a Linux engine", "Choose a runtime to see its active containers.", "Set up runtime"
+            self.clear_selection()
+            if self.starting:
+                title, hint, action = "Preparing your containers", "Checking the local engine and images…", ""
+            elif not self.engine:
+                title, hint, action = "Engine disconnected", "Connect to view and run containers.", "Open Runtime"
             elif self.list_error:
                 title, hint, action = "Could not refresh containers", self.list_error[:210], "Try again"
             elif not self.loaded:
-                title, hint, action = "Looking for containers…", "", ""
+                title, hint, action = "Loading containers…", "", ""
             elif self.rows:
                 title, hint, action = "No matching containers", "Try a different name, image or status.", "Clear search"
             elif not self.has_images:
-                title, hint, action = "No active containers", "Add a Linux image to start your first container.", "Open Images"
+                title, hint, action = "No containers running", "Add a local image to run your first container.", "Open Images"
             else:
-                title, hint, action = ("No active containers", "Try a 15-second demo to follow its logs and test Stop. Your script stays untouched.",
-                                       "Run live demo…")
+                title, hint, action = ("No containers running", self.notice or
+                                       "Run a local image to follow its logs, inspect it and stop it here.", "Run container…")
+            can_run = bool(self.engine and not self.rows and self.has_images and self.loaded and not self.list_error)
+            self.mark.setVisible(not self.rows and not self.list_error)
+            self.browse.setVisible(can_run)
             self.empty_title.setText(title)
             self.hint.setText(hint)
             self.action.setText(action)
+            self.action.setAccessibleName(action)
             self.action.setVisible(bool(action))
             return
         previous = self.selected.key if self.selected else None
         index = next((i for i, entry in enumerate(rows) if entry.name == preferred), None)
-        if index is None:
+        if index is None and not self.notice:
             index = next((i for i, entry in enumerate(rows) if entry.key == previous), 0)
         with QSignalBlocker(self.table):
             self.table.setRowCount(len(rows))
@@ -284,33 +310,57 @@ class ContainerPage(QWidget):
                     if item is None or item.text() != value:
                         item = QTableWidgetItem(value)
                         item.setToolTip(value)
+                        if j == 0:
+                            item.setIcon(icon("box", "#327e60"))
                         if j == 2:
                             good = entry.status == "running" and entry.health in (None, "healthy")
                             item.setForeground(QColor("#096849" if good else "#92531c"))
                         self.table.setItem(i, j, item)
+            if index is None:
+                # An immediately exited job must not expose another
+                # container's live output or Stop action as its result.
+                self.table.clearSelection()
+                self.table.setCurrentCell(-1, -1)
+                self.clear_selection()
+                return
             if self.table.currentRow() != index:
                 self.table.setCurrentCell(index, 0)
         self.select(index)
 
+    def clear_selection(self):
+        self.selected = None
+        self.panel.hide()
+        self.stop_button.setEnabled(False)
+        self.log_key = None
+        self.raw_logs = self.log_error = ""
+        self.logs.clear()
+
     def next_step(self):
         if not self.engine:
-            self.navigate.emit(4)
+            self.open_runtime.emit()
         elif self.list_error:
             self.refresh()
         elif self.rows:
             self.find.clear()
         elif not self.has_images:
-            self.navigate.emit(2)
+            self.open_images.emit()
         else:
-            self.example.emit()
+            self.launch.emit()
 
     def select(self, index):
         if index < 0 or index >= len(self.visible):
             return
+        self.notice = ""
+        self.banner.hide()
         entry = self.visible[index]
         changed = not self.selected or self.selected.key != entry.key
         self.selected = entry
         self.panel.show()
+        if not self.positioned:
+            self.positioned = True
+            available = max(420, self.split.height() - self.split.handleWidth())
+            top = min(available // 2, max(156, len(self.visible) * 45 + 60))
+            self.split.setSizes([top, available - top])
         self.name.setText(self.name.fontMetrics().elidedText(entry.name, Qt.ElideMiddle, 210))
         self.name.setToolTip(entry.name)
         self.stop_button.setEnabled(bool(entry.id) and entry.status not in ("stopping", "exited"))
@@ -340,6 +390,7 @@ class ContainerPage(QWidget):
             self.refresh()
 
     def follow_changed(self, enabled):
+        self.follow.setIcon(icon("check" if enabled else "pause", "#a3f1d0" if enabled else "#c8dcd5"))
         if enabled:
             self.follow_tail()
             self.refresh()

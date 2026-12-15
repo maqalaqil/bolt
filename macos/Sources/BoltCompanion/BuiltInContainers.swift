@@ -13,6 +13,7 @@ struct BuiltInContainers: View {
     @State private var query = ""
     @State private var follow = true
     @State private var confirmDemo = false
+    @State private var confirmSwitch = false
 
     private var records: [RunRecord] { session.history.records.filter { $0.job.runtime == .isolated } }
     private var record: RunRecord? {
@@ -31,7 +32,7 @@ struct BuiltInContainers: View {
                     Text("One disposable VM per run").foregroundColor(.muted).lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                Button("Workspace", action: workspace)
+                Button("Scripts", action: workspace)
                 Button("Change runtime…", action: configure).disabled(session.busy)
                     .help("Connect to a persistent VM to run background containers")
             }.padding(.horizontal, 15).frame(height: 48).panel()
@@ -40,7 +41,7 @@ struct BuiltInContainers: View {
                     GuestStack()
                     Text("No active container").font(.title2.bold())
                     Text(session.ready ?
-                         "Try a 15-second demo. Watch a new line appear every second and use Stop job at any time. Your workspace script stays untouched." :
+                         "Try a 15-second demo. Watch a new line appear every second and use Stop job at any time. Your script stays untouched." :
                          "Choose a runtime to watch a container and read its output.")
                         .foregroundColor(.muted).multilineTextAlignment(.center).lineSpacing(3)
                         .frame(maxWidth: 390).fixedSize(horizontal: false, vertical: true)
@@ -49,8 +50,12 @@ struct BuiltInContainers: View {
                     } else {
                         Button("Set up runtime", action: configure).buttonStyle(ActionStyle())
                     }
-                    Text(session.rememberRuns ? "For background containers, switch to Bolt Linux." :
-                         "History is off. Open Workspace to see the last output.").foregroundColor(.muted).font(.callout)
+                    if session.managed != nil {
+                        Button("Use Bolt Linux for background containers…") { confirmSwitch = true }
+                            .disabled(session.busy)
+                    }
+                    if !session.rememberRuns { Text("History is off. Open Scripts to see the last output.")
+                        .foregroundColor(.muted).font(.callout) }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).panel()
             } else {
                 ScrollView {
@@ -104,6 +109,12 @@ struct BuiltInContainers: View {
                         started: record == nil ? session.started : nil, hint: nil, fontSize: fontSize,
                         onClear: nil, follow: follow, emptyMessage: query.isEmpty ? nil : "No matching output lines.")
             }
+        }
+        .alert("Switch to Bolt Linux?", isPresented: $confirmSwitch) {
+            Button("Use Bolt Linux") { if !session.busy { session.backend = .managed } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Bolt will start a private Linux VM for background containers. Imported images stay on this Mac. You can switch back to Isolated Linux from Runtime.")
         }
         .alert("Run the live logs demo?", isPresented: $confirmDemo) {
             Button("Run demo") { session.runDemo() }
