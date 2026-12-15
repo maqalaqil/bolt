@@ -141,7 +141,10 @@ fn docker_publishes_a_low_port_of_a_non_root_server() {
     let run = ["run", "-d", "--network", "bolt-loopback", "-u", "1234"];
     let options = ["-p", "127.0.0.1::80", "--pull", "never", "demo"];
     let serve = "while true; do echo served | nc -l -p 80 >/dev/null; done";
-    let id = docker(&server, &[&run[..], &options, &["sh", "-c", serve]].concat());
+    let id = docker(
+        &server,
+        &[&run[..], &options, &["sh", "-c", serve]].concat(),
+    );
     let address = docker(&server, &["port", id.trim(), "80"]);
     let deadline = Instant::now() + TIMEOUT;
     let reply = loop {
