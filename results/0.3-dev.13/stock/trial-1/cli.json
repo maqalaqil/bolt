@@ -1,0 +1,5530 @@
+{
+  "utc": "2026-12-15T15:14:09Z",
+  "host": {
+    "kernel": "6.12.76-linuxkit",
+    "arch": "aarch64",
+    "cpus": 4,
+    "python": "3.12.16",
+    "fb_tunnels_only_for_init_net": 0
+  },
+  "options": {
+    "engines": [
+      "bolt",
+      "docker",
+      "kiri"
+    ],
+    "workloads": [
+      "true",
+      "shell"
+    ],
+    "image": "bolt-local:bench",
+    "runs": 100,
+    "warmups": 5,
+    "parallel": 1,
+    "timeout": 60,
+    "seed": 42,
+    "output": "/tmp/results/cli.json"
+  },
+  "argv_after_prefix": [
+    "run",
+    "--rm",
+    "--network",
+    "none",
+    "bolt-local:bench"
+  ],
+  "commands": {
+    "true": [
+      "/bin/true"
+    ],
+    "shell": [
+      "/bin/sh",
+      "-ec",
+      "p=/tmp/bolt-bench-data\ntest ! -e \"$p\"\nprintf '%s\\n' \"$1\" > \"$p\"\nIFS= read -r value < \"$p\"\ntest \"$value\" = \"$1\"\nprintf 'ok:%s\\n' \"$value\"",
+      "bench"
+    ]
+  },
+  "nonce": "e8d18d158f88",
+  "method": "CLI spawn to return including captured output, --rm requested. This does not time deferred daemon work. One untimed check per pair before warmups. Shuffled engine/workload order within each round. p95 uses nearest rank. Throughput counts successful jobs per second of measured batches, including scheduling. A shell job receives one extra token and must return ok:<token> plus newline.",
+  "engines": {
+    "bolt": {
+      "argv": [
+        "/bin/bolt"
+      ],
+      "client": "bolt 0.3.0-dev.13",
+      "image": "bolt-local:bench sha256:2ba6e0c6091bbf5f0d106ec673cfd4cd0fa5911f75f632ea149b3a81e4dad65d"
+    },
+    "docker": {
+      "argv": [
+        "docker",
+        "-H",
+        "unix:///run/docker.sock"
+      ],
+      "client": "Docker version 29.10.2, build 57d3ebd",
+      "server": "Docker Engine - Community Engine=29.10.2 containerd=v2.4.3 runc=1.5.3 docker-init=0.19.0",
+      "image": "sha256:d5bf62f1b9e040846de690f53921b6fa1dd27bb674d5b9cad9c5ad237e23f2df [\"sha256:2ba6e0c6091bbf5f0d106ec673cfd4cd0fa5911f75f632ea149b3a81e4dad65d\"]"
+    },
+    "kiri": {
+      "argv": [
+        "docker",
+        "-H",
+        "unix:///run/kiri/docker.sock"
+      ],
+      "client": "Docker version 29.10.2, build 57d3ebd",
+      "server": "Kiri Engine=27.5.1 Kiri=0.3.3",
+      "image": "sha256:d5bf62f1b9e040846de690f53921b6fa1dd27bb674d5b9cad9c5ad237e23f2df [\"sha256:2ba6e0c6091bbf5f0d106ec673cfd4cd0fa5911f75f632ea149b3a81e4dad65d\"]"
+    }
+  },
+  "results": {
+    "bolt": {
+      "true": {
+        "status": "ok",
+        "count": 100,
+        "median_ms": 1.014354,
+        "p95_ms": 1.179417,
+        "jobs_per_sec": 982.3050321954404
+      },
+      "shell": {
+        "status": "ok",
+        "count": 100,
+        "median_ms": 1.1087705,
+        "p95_ms": 1.282375,
+        "jobs_per_sec": 912.8904921031138
+      }
+    },
+    "docker": {
+      "true": {
+        "status": "ok",
+        "count": 100,
+        "median_ms": 59.852271,
+        "p95_ms": 71.849542,
+        "jobs_per_sec": 16.652892285098172
+      },
+      "shell": {
+        "status": "ok",
+        "count": 100,
+        "median_ms": 60.1995625,
+        "p95_ms": 70.348542,
+        "jobs_per_sec": 16.558223757372385
+      }
+    },
+    "kiri": {
+      "true": {
+        "status": "ok",
+        "count": 100,
+        "median_ms": 11.3716665,
+        "p95_ms": 13.195667,
+        "jobs_per_sec": 85.92900053430824
+      },
+      "shell": {
+        "status": "ok",
+        "count": 100,
+        "median_ms": 11.6397915,
+        "p95_ms": 14.126167,
+        "jobs_per_sec": 83.97772528123025
+      }
+    }
+  },
+  "batches": [
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 0,
+      "elapsed_ns": 930500,
+      "latencies_ns": [
+        926000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 0,
+      "elapsed_ns": 12673708,
+      "latencies_ns": [
+        12667416
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 0,
+      "elapsed_ns": 56070250,
+      "latencies_ns": [
+        56067167
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 0,
+      "elapsed_ns": 10746833,
+      "latencies_ns": [
+        10738958
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 0,
+      "elapsed_ns": 58631375,
+      "latencies_ns": [
+        58625291
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 0,
+      "elapsed_ns": 1070208,
+      "latencies_ns": [
+        1065792
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 1,
+      "elapsed_ns": 60859875,
+      "latencies_ns": [
+        60855625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 1,
+      "elapsed_ns": 12667292,
+      "latencies_ns": [
+        12660292
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 1,
+      "elapsed_ns": 1067250,
+      "latencies_ns": [
+        1062583
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 1,
+      "elapsed_ns": 11533417,
+      "latencies_ns": [
+        11524083
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 1,
+      "elapsed_ns": 1048500,
+      "latencies_ns": [
+        1043875
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 1,
+      "elapsed_ns": 45014792,
+      "latencies_ns": [
+        45011583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 2,
+      "elapsed_ns": 1116083,
+      "latencies_ns": [
+        1108250
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 2,
+      "elapsed_ns": 11581583,
+      "latencies_ns": [
+        11574375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 2,
+      "elapsed_ns": 1078292,
+      "latencies_ns": [
+        1074917
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 2,
+      "elapsed_ns": 11218833,
+      "latencies_ns": [
+        11214125
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 2,
+      "elapsed_ns": 63233208,
+      "latencies_ns": [
+        63229625
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 2,
+      "elapsed_ns": 65072792,
+      "latencies_ns": [
+        65066000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 3,
+      "elapsed_ns": 11705291,
+      "latencies_ns": [
+        11698125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 3,
+      "elapsed_ns": 10720459,
+      "latencies_ns": [
+        10713875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 3,
+      "elapsed_ns": 1046250,
+      "latencies_ns": [
+        1040916
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 3,
+      "elapsed_ns": 63715750,
+      "latencies_ns": [
+        63712584
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 3,
+      "elapsed_ns": 58429041,
+      "latencies_ns": [
+        58425625
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 3,
+      "elapsed_ns": 1019209,
+      "latencies_ns": [
+        1014250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 4,
+      "elapsed_ns": 882375,
+      "latencies_ns": [
+        878375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 4,
+      "elapsed_ns": 11201375,
+      "latencies_ns": [
+        11186375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 4,
+      "elapsed_ns": 1100416,
+      "latencies_ns": [
+        1095500
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 4,
+      "elapsed_ns": 55618959,
+      "latencies_ns": [
+        55609625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 4,
+      "elapsed_ns": 12430792,
+      "latencies_ns": [
+        12420208
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 4,
+      "elapsed_ns": 56106125,
+      "latencies_ns": [
+        56100000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 5,
+      "elapsed_ns": 11857083,
+      "latencies_ns": [
+        11850250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 5,
+      "elapsed_ns": 1015833,
+      "latencies_ns": [
+        1011500
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 5,
+      "elapsed_ns": 61768792,
+      "latencies_ns": [
+        61765042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 5,
+      "elapsed_ns": 1074042,
+      "latencies_ns": [
+        1068709
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 5,
+      "elapsed_ns": 11463250,
+      "latencies_ns": [
+        11457209
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 5,
+      "elapsed_ns": 56740125,
+      "latencies_ns": [
+        56731959
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 6,
+      "elapsed_ns": 1117250,
+      "latencies_ns": [
+        1112500
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 6,
+      "elapsed_ns": 769250,
+      "latencies_ns": [
+        766208
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 6,
+      "elapsed_ns": 59404584,
+      "latencies_ns": [
+        59401042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 6,
+      "elapsed_ns": 10540083,
+      "latencies_ns": [
+        10533208
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 6,
+      "elapsed_ns": 11718959,
+      "latencies_ns": [
+        11712250
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 6,
+      "elapsed_ns": 58523916,
+      "latencies_ns": [
+        58520000
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 7,
+      "elapsed_ns": 72272458,
+      "latencies_ns": [
+        72263917
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 7,
+      "elapsed_ns": 14157125,
+      "latencies_ns": [
+        14149959
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 7,
+      "elapsed_ns": 11324167,
+      "latencies_ns": [
+        11316209
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 7,
+      "elapsed_ns": 966167,
+      "latencies_ns": [
+        961625
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 7,
+      "elapsed_ns": 937666,
+      "latencies_ns": [
+        932958
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 7,
+      "elapsed_ns": 58387500,
+      "latencies_ns": [
+        58380333
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 8,
+      "elapsed_ns": 1070875,
+      "latencies_ns": [
+        1066250
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 8,
+      "elapsed_ns": 10989125,
+      "latencies_ns": [
+        10986042
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 8,
+      "elapsed_ns": 62367584,
+      "latencies_ns": [
+        62361500
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 8,
+      "elapsed_ns": 60979500,
+      "latencies_ns": [
+        60976000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 8,
+      "elapsed_ns": 1023542,
+      "latencies_ns": [
+        1017792
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 8,
+      "elapsed_ns": 10347833,
+      "latencies_ns": [
+        10339792
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 9,
+      "elapsed_ns": 1010709,
+      "latencies_ns": [
+        1004667
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 9,
+      "elapsed_ns": 912917,
+      "latencies_ns": [
+        908959
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 9,
+      "elapsed_ns": 57862917,
+      "latencies_ns": [
+        57854875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 9,
+      "elapsed_ns": 10918250,
+      "latencies_ns": [
+        10911125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 9,
+      "elapsed_ns": 11161958,
+      "latencies_ns": [
+        11155500
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 9,
+      "elapsed_ns": 64897208,
+      "latencies_ns": [
+        64889625
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 10,
+      "elapsed_ns": 59001542,
+      "latencies_ns": [
+        58998417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 10,
+      "elapsed_ns": 12322667,
+      "latencies_ns": [
+        12317208
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 10,
+      "elapsed_ns": 1133167,
+      "latencies_ns": [
+        1127167
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 10,
+      "elapsed_ns": 75945541,
+      "latencies_ns": [
+        75941958
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 10,
+      "elapsed_ns": 1108583,
+      "latencies_ns": [
+        1102500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 10,
+      "elapsed_ns": 12501792,
+      "latencies_ns": [
+        12495626
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 11,
+      "elapsed_ns": 59319542,
+      "latencies_ns": [
+        59316292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 11,
+      "elapsed_ns": 10651375,
+      "latencies_ns": [
+        10644792
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 11,
+      "elapsed_ns": 998917,
+      "latencies_ns": [
+        994750
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 11,
+      "elapsed_ns": 11444167,
+      "latencies_ns": [
+        11435834
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 11,
+      "elapsed_ns": 1134792,
+      "latencies_ns": [
+        1130833
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 11,
+      "elapsed_ns": 52617625,
+      "latencies_ns": [
+        52610583
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 12,
+      "elapsed_ns": 11689209,
+      "latencies_ns": [
+        11680833
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 12,
+      "elapsed_ns": 1029458,
+      "latencies_ns": [
+        1025042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 12,
+      "elapsed_ns": 732625,
+      "latencies_ns": [
+        728375
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 12,
+      "elapsed_ns": 57613500,
+      "latencies_ns": [
+        57609000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 12,
+      "elapsed_ns": 11092833,
+      "latencies_ns": [
+        11084333
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 12,
+      "elapsed_ns": 52303000,
+      "latencies_ns": [
+        52299167
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 13,
+      "elapsed_ns": 11217500,
+      "latencies_ns": [
+        11210791
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 13,
+      "elapsed_ns": 62607209,
+      "latencies_ns": [
+        62600959
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 13,
+      "elapsed_ns": 55178667,
+      "latencies_ns": [
+        55175750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 13,
+      "elapsed_ns": 1153958,
+      "latencies_ns": [
+        1148500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 13,
+      "elapsed_ns": 12511166,
+      "latencies_ns": [
+        12504875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 13,
+      "elapsed_ns": 1018958,
+      "latencies_ns": [
+        1015584
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 14,
+      "elapsed_ns": 14154500,
+      "latencies_ns": [
+        14146875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 14,
+      "elapsed_ns": 1015875,
+      "latencies_ns": [
+        1011708
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 14,
+      "elapsed_ns": 59343959,
+      "latencies_ns": [
+        59340000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 14,
+      "elapsed_ns": 10917333,
+      "latencies_ns": [
+        10911083
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 14,
+      "elapsed_ns": 1118625,
+      "latencies_ns": [
+        1111625
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 14,
+      "elapsed_ns": 59286583,
+      "latencies_ns": [
+        59282417
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 15,
+      "elapsed_ns": 1253500,
+      "latencies_ns": [
+        1247917
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 15,
+      "elapsed_ns": 10892042,
+      "latencies_ns": [
+        10886417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 15,
+      "elapsed_ns": 11447375,
+      "latencies_ns": [
+        11438541
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 15,
+      "elapsed_ns": 69265541,
+      "latencies_ns": [
+        69258334
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 15,
+      "elapsed_ns": 51063417,
+      "latencies_ns": [
+        51060083
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 15,
+      "elapsed_ns": 1059542,
+      "latencies_ns": [
+        1053042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 16,
+      "elapsed_ns": 1034292,
+      "latencies_ns": [
+        1028542
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 16,
+      "elapsed_ns": 10552584,
+      "latencies_ns": [
+        10545458
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 16,
+      "elapsed_ns": 11587125,
+      "latencies_ns": [
+        11580625
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 16,
+      "elapsed_ns": 51048333,
+      "latencies_ns": [
+        51044959
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 16,
+      "elapsed_ns": 74874500,
+      "latencies_ns": [
+        74867208
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 16,
+      "elapsed_ns": 1101583,
+      "latencies_ns": [
+        1097667
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 17,
+      "elapsed_ns": 1157209,
+      "latencies_ns": [
+        1151041
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 17,
+      "elapsed_ns": 50743458,
+      "latencies_ns": [
+        50738500
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 17,
+      "elapsed_ns": 1033166,
+      "latencies_ns": [
+        1027959
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 17,
+      "elapsed_ns": 50819834,
+      "latencies_ns": [
+        50812291
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 17,
+      "elapsed_ns": 10946000,
+      "latencies_ns": [
+        10942416
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 17,
+      "elapsed_ns": 12801708,
+      "latencies_ns": [
+        12793792
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 18,
+      "elapsed_ns": 61029542,
+      "latencies_ns": [
+        61019917
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 18,
+      "elapsed_ns": 1005167,
+      "latencies_ns": [
+        1001834
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 18,
+      "elapsed_ns": 55922333,
+      "latencies_ns": [
+        55918416
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 18,
+      "elapsed_ns": 10880208,
+      "latencies_ns": [
+        10873292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 18,
+      "elapsed_ns": 13112041,
+      "latencies_ns": [
+        13105583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 18,
+      "elapsed_ns": 1042000,
+      "latencies_ns": [
+        1037500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 19,
+      "elapsed_ns": 12004750,
+      "latencies_ns": [
+        11998000
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 19,
+      "elapsed_ns": 56967958,
+      "latencies_ns": [
+        56964750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 19,
+      "elapsed_ns": 990333,
+      "latencies_ns": [
+        985042
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 19,
+      "elapsed_ns": 56096666,
+      "latencies_ns": [
+        56089541
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 19,
+      "elapsed_ns": 11405917,
+      "latencies_ns": [
+        11398833
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 19,
+      "elapsed_ns": 1139083,
+      "latencies_ns": [
+        1133959
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 20,
+      "elapsed_ns": 50816625,
+      "latencies_ns": [
+        50812458
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 20,
+      "elapsed_ns": 12188125,
+      "latencies_ns": [
+        12180458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 20,
+      "elapsed_ns": 1032917,
+      "latencies_ns": [
+        1028333
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 20,
+      "elapsed_ns": 830458,
+      "latencies_ns": [
+        826625
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 20,
+      "elapsed_ns": 63845709,
+      "latencies_ns": [
+        63842709
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 20,
+      "elapsed_ns": 11168125,
+      "latencies_ns": [
+        11160042
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 21,
+      "elapsed_ns": 64409125,
+      "latencies_ns": [
+        64404959
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 21,
+      "elapsed_ns": 10976042,
+      "latencies_ns": [
+        10969458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 21,
+      "elapsed_ns": 886958,
+      "latencies_ns": [
+        881583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 21,
+      "elapsed_ns": 1106416,
+      "latencies_ns": [
+        1100708
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 21,
+      "elapsed_ns": 55953667,
+      "latencies_ns": [
+        55945333
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 21,
+      "elapsed_ns": 18652250,
+      "latencies_ns": [
+        18642709
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 22,
+      "elapsed_ns": 62414083,
+      "latencies_ns": [
+        62410959
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 22,
+      "elapsed_ns": 10978708,
+      "latencies_ns": [
+        10971333
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 22,
+      "elapsed_ns": 11881459,
+      "latencies_ns": [
+        11872791
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 22,
+      "elapsed_ns": 1096625,
+      "latencies_ns": [
+        1091000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 22,
+      "elapsed_ns": 968958,
+      "latencies_ns": [
+        964834
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 22,
+      "elapsed_ns": 48747875,
+      "latencies_ns": [
+        48743834
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 23,
+      "elapsed_ns": 1146750,
+      "latencies_ns": [
+        1141334
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 23,
+      "elapsed_ns": 63293625,
+      "latencies_ns": [
+        63285375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 23,
+      "elapsed_ns": 1094750,
+      "latencies_ns": [
+        1090334
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 23,
+      "elapsed_ns": 10875792,
+      "latencies_ns": [
+        10869333
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 23,
+      "elapsed_ns": 10807458,
+      "latencies_ns": [
+        10804250
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 23,
+      "elapsed_ns": 60761666,
+      "latencies_ns": [
+        60752959
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 24,
+      "elapsed_ns": 10791542,
+      "latencies_ns": [
+        10782541
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 24,
+      "elapsed_ns": 11107834,
+      "latencies_ns": [
+        11100791
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 24,
+      "elapsed_ns": 1016250,
+      "latencies_ns": [
+        1011084
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 24,
+      "elapsed_ns": 65489625,
+      "latencies_ns": [
+        65486625
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 24,
+      "elapsed_ns": 1048583,
+      "latencies_ns": [
+        1043208
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 24,
+      "elapsed_ns": 55568833,
+      "latencies_ns": [
+        55565375
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 25,
+      "elapsed_ns": 60696500,
+      "latencies_ns": [
+        60689792
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 25,
+      "elapsed_ns": 61344875,
+      "latencies_ns": [
+        61341208
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 25,
+      "elapsed_ns": 1230291,
+      "latencies_ns": [
+        1223500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 25,
+      "elapsed_ns": 10952875,
+      "latencies_ns": [
+        10946000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 25,
+      "elapsed_ns": 958000,
+      "latencies_ns": [
+        953541
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 25,
+      "elapsed_ns": 16403834,
+      "latencies_ns": [
+        16395917
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 26,
+      "elapsed_ns": 12003167,
+      "latencies_ns": [
+        11994541
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 26,
+      "elapsed_ns": 1166084,
+      "latencies_ns": [
+        1161292
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 26,
+      "elapsed_ns": 68165583,
+      "latencies_ns": [
+        68161875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 26,
+      "elapsed_ns": 1025042,
+      "latencies_ns": [
+        1019792
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 26,
+      "elapsed_ns": 60744125,
+      "latencies_ns": [
+        60741000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 26,
+      "elapsed_ns": 12193583,
+      "latencies_ns": [
+        12185875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 27,
+      "elapsed_ns": 981041,
+      "latencies_ns": [
+        976750
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 27,
+      "elapsed_ns": 50803625,
+      "latencies_ns": [
+        50794583
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 27,
+      "elapsed_ns": 58900333,
+      "latencies_ns": [
+        58896833
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 27,
+      "elapsed_ns": 10251833,
+      "latencies_ns": [
+        10243334
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 27,
+      "elapsed_ns": 13489458,
+      "latencies_ns": [
+        13481750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 27,
+      "elapsed_ns": 1128000,
+      "latencies_ns": [
+        1123458
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 28,
+      "elapsed_ns": 59976459,
+      "latencies_ns": [
+        59973416
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 28,
+      "elapsed_ns": 11986292,
+      "latencies_ns": [
+        11977333
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 28,
+      "elapsed_ns": 52767750,
+      "latencies_ns": [
+        52761166
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 28,
+      "elapsed_ns": 1187750,
+      "latencies_ns": [
+        1183583
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 28,
+      "elapsed_ns": 11903334,
+      "latencies_ns": [
+        11896958
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 28,
+      "elapsed_ns": 1082292,
+      "latencies_ns": [
+        1074875
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 29,
+      "elapsed_ns": 62192625,
+      "latencies_ns": [
+        62189333
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 29,
+      "elapsed_ns": 52242834,
+      "latencies_ns": [
+        52239500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 29,
+      "elapsed_ns": 10926333,
+      "latencies_ns": [
+        10918125
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 29,
+      "elapsed_ns": 969834,
+      "latencies_ns": [
+        964375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 29,
+      "elapsed_ns": 890375,
+      "latencies_ns": [
+        886917
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 29,
+      "elapsed_ns": 10967792,
+      "latencies_ns": [
+        10961458
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 30,
+      "elapsed_ns": 65431875,
+      "latencies_ns": [
+        65424584
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 30,
+      "elapsed_ns": 1041416,
+      "latencies_ns": [
+        1036500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 30,
+      "elapsed_ns": 10889750,
+      "latencies_ns": [
+        10886167
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 30,
+      "elapsed_ns": 11612667,
+      "latencies_ns": [
+        11606042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 30,
+      "elapsed_ns": 1006583,
+      "latencies_ns": [
+        1003125
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 30,
+      "elapsed_ns": 65285208,
+      "latencies_ns": [
+        65277792
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 31,
+      "elapsed_ns": 59000833,
+      "latencies_ns": [
+        58997334
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 31,
+      "elapsed_ns": 1008208,
+      "latencies_ns": [
+        1003375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 31,
+      "elapsed_ns": 914375,
+      "latencies_ns": [
+        909875
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 31,
+      "elapsed_ns": 60659959,
+      "latencies_ns": [
+        60657041
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 31,
+      "elapsed_ns": 10716875,
+      "latencies_ns": [
+        10708959
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 31,
+      "elapsed_ns": 12965459,
+      "latencies_ns": [
+        12958250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 32,
+      "elapsed_ns": 1307292,
+      "latencies_ns": [
+        1302250
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 32,
+      "elapsed_ns": 54743042,
+      "latencies_ns": [
+        54736709
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 32,
+      "elapsed_ns": 12073208,
+      "latencies_ns": [
+        12065958
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 32,
+      "elapsed_ns": 10704584,
+      "latencies_ns": [
+        10701958
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 32,
+      "elapsed_ns": 970250,
+      "latencies_ns": [
+        965834
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 32,
+      "elapsed_ns": 68037333,
+      "latencies_ns": [
+        68029417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 33,
+      "elapsed_ns": 10878542,
+      "latencies_ns": [
+        10869959
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 33,
+      "elapsed_ns": 61242917,
+      "latencies_ns": [
+        61238333
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 33,
+      "elapsed_ns": 10542333,
+      "latencies_ns": [
+        10534959
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 33,
+      "elapsed_ns": 55127875,
+      "latencies_ns": [
+        55123750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 33,
+      "elapsed_ns": 1155292,
+      "latencies_ns": [
+        1150166
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 33,
+      "elapsed_ns": 1059250,
+      "latencies_ns": [
+        1053209
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 34,
+      "elapsed_ns": 53622292,
+      "latencies_ns": [
+        53614375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 34,
+      "elapsed_ns": 11589542,
+      "latencies_ns": [
+        11582625
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 34,
+      "elapsed_ns": 61108792,
+      "latencies_ns": [
+        61105834
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 34,
+      "elapsed_ns": 1081875,
+      "latencies_ns": [
+        1075875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 34,
+      "elapsed_ns": 955750,
+      "latencies_ns": [
+        950875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 34,
+      "elapsed_ns": 11041250,
+      "latencies_ns": [
+        11035041
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 35,
+      "elapsed_ns": 10576500,
+      "latencies_ns": [
+        10568958
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 35,
+      "elapsed_ns": 943584,
+      "latencies_ns": [
+        939250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 35,
+      "elapsed_ns": 908834,
+      "latencies_ns": [
+        905708
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 35,
+      "elapsed_ns": 11384958,
+      "latencies_ns": [
+        11376750
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 35,
+      "elapsed_ns": 54345334,
+      "latencies_ns": [
+        54341583
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 35,
+      "elapsed_ns": 56954625,
+      "latencies_ns": [
+        56940375
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 36,
+      "elapsed_ns": 60001584,
+      "latencies_ns": [
+        59997833
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 36,
+      "elapsed_ns": 12165917,
+      "latencies_ns": [
+        12159250
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 36,
+      "elapsed_ns": 58986917,
+      "latencies_ns": [
+        58983750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 36,
+      "elapsed_ns": 1016042,
+      "latencies_ns": [
+        1011209
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 36,
+      "elapsed_ns": 11120750,
+      "latencies_ns": [
+        11114417
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 36,
+      "elapsed_ns": 1007916,
+      "latencies_ns": [
+        1003333
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 37,
+      "elapsed_ns": 58387041,
+      "latencies_ns": [
+        58379417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 37,
+      "elapsed_ns": 18044458,
+      "latencies_ns": [
+        18032875
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 37,
+      "elapsed_ns": 64325542,
+      "latencies_ns": [
+        64318083
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 37,
+      "elapsed_ns": 1092458,
+      "latencies_ns": [
+        1088625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 37,
+      "elapsed_ns": 12048208,
+      "latencies_ns": [
+        12039375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 37,
+      "elapsed_ns": 1139167,
+      "latencies_ns": [
+        1134959
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 38,
+      "elapsed_ns": 63158791,
+      "latencies_ns": [
+        63154583
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 38,
+      "elapsed_ns": 12890583,
+      "latencies_ns": [
+        12882375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 38,
+      "elapsed_ns": 1081542,
+      "latencies_ns": [
+        1076708
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 38,
+      "elapsed_ns": 62897375,
+      "latencies_ns": [
+        62893792
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 38,
+      "elapsed_ns": 11168959,
+      "latencies_ns": [
+        11161042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 38,
+      "elapsed_ns": 1019083,
+      "latencies_ns": [
+        1014458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 39,
+      "elapsed_ns": 873292,
+      "latencies_ns": [
+        870167
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 39,
+      "elapsed_ns": 52962000,
+      "latencies_ns": [
+        52953750
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 39,
+      "elapsed_ns": 13162125,
+      "latencies_ns": [
+        13155708
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 39,
+      "elapsed_ns": 11875583,
+      "latencies_ns": [
+        11871750
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 39,
+      "elapsed_ns": 53630833,
+      "latencies_ns": [
+        53622041
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 39,
+      "elapsed_ns": 1115375,
+      "latencies_ns": [
+        1111083
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 40,
+      "elapsed_ns": 10452750,
+      "latencies_ns": [
+        10445292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 40,
+      "elapsed_ns": 12604500,
+      "latencies_ns": [
+        12597000
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 40,
+      "elapsed_ns": 61583125,
+      "latencies_ns": [
+        61579792
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 40,
+      "elapsed_ns": 58060417,
+      "latencies_ns": [
+        58057000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 40,
+      "elapsed_ns": 993416,
+      "latencies_ns": [
+        988791
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 40,
+      "elapsed_ns": 1123208,
+      "latencies_ns": [
+        1118333
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 41,
+      "elapsed_ns": 50625625,
+      "latencies_ns": [
+        50616292
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 41,
+      "elapsed_ns": 51694375,
+      "latencies_ns": [
+        51690958
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 41,
+      "elapsed_ns": 1156416,
+      "latencies_ns": [
+        1150958
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 41,
+      "elapsed_ns": 863291,
+      "latencies_ns": [
+        858500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 41,
+      "elapsed_ns": 13214208,
+      "latencies_ns": [
+        13207667
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 41,
+      "elapsed_ns": 11031833,
+      "latencies_ns": [
+        11024166
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 42,
+      "elapsed_ns": 49443459,
+      "latencies_ns": [
+        49436291
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 42,
+      "elapsed_ns": 1185833,
+      "latencies_ns": [
+        1181334
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 42,
+      "elapsed_ns": 12401291,
+      "latencies_ns": [
+        12393292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 42,
+      "elapsed_ns": 12292500,
+      "latencies_ns": [
+        12289458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 42,
+      "elapsed_ns": 950416,
+      "latencies_ns": [
+        946250
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 42,
+      "elapsed_ns": 59061583,
+      "latencies_ns": [
+        59054750
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 43,
+      "elapsed_ns": 49806500,
+      "latencies_ns": [
+        49803625
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 43,
+      "elapsed_ns": 1032333,
+      "latencies_ns": [
+        1026292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 43,
+      "elapsed_ns": 10574375,
+      "latencies_ns": [
+        10567042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 43,
+      "elapsed_ns": 11057458,
+      "latencies_ns": [
+        11051000
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 43,
+      "elapsed_ns": 72554750,
+      "latencies_ns": [
+        72550875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 43,
+      "elapsed_ns": 1164125,
+      "latencies_ns": [
+        1158500
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 44,
+      "elapsed_ns": 862292,
+      "latencies_ns": [
+        856750
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 44,
+      "elapsed_ns": 11173000,
+      "latencies_ns": [
+        11166542
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 44,
+      "elapsed_ns": 11285041,
+      "latencies_ns": [
+        11278458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 44,
+      "elapsed_ns": 1053583,
+      "latencies_ns": [
+        1049375
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 44,
+      "elapsed_ns": 60411791,
+      "latencies_ns": [
+        60391792
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 44,
+      "elapsed_ns": 57691041,
+      "latencies_ns": [
+        57687333
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 45,
+      "elapsed_ns": 11579292,
+      "latencies_ns": [
+        11572291
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 45,
+      "elapsed_ns": 1047916,
+      "latencies_ns": [
+        1042792
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 45,
+      "elapsed_ns": 58557917,
+      "latencies_ns": [
+        58555042
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 45,
+      "elapsed_ns": 53833208,
+      "latencies_ns": [
+        53826250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 45,
+      "elapsed_ns": 1238333,
+      "latencies_ns": [
+        1233208
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 45,
+      "elapsed_ns": 11301709,
+      "latencies_ns": [
+        11295250
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 46,
+      "elapsed_ns": 67917042,
+      "latencies_ns": [
+        67913416
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 46,
+      "elapsed_ns": 1174333,
+      "latencies_ns": [
+        1169000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 46,
+      "elapsed_ns": 10808333,
+      "latencies_ns": [
+        10800750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 46,
+      "elapsed_ns": 982042,
+      "latencies_ns": [
+        977459
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 46,
+      "elapsed_ns": 11151833,
+      "latencies_ns": [
+        11144625
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 46,
+      "elapsed_ns": 48519542,
+      "latencies_ns": [
+        48516750
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 47,
+      "elapsed_ns": 55980625,
+      "latencies_ns": [
+        55972042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 47,
+      "elapsed_ns": 12065708,
+      "latencies_ns": [
+        12057750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 47,
+      "elapsed_ns": 1129875,
+      "latencies_ns": [
+        1123209
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 47,
+      "elapsed_ns": 59267917,
+      "latencies_ns": [
+        59263708
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 47,
+      "elapsed_ns": 12343708,
+      "latencies_ns": [
+        12337083
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 47,
+      "elapsed_ns": 964125,
+      "latencies_ns": [
+        958375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 48,
+      "elapsed_ns": 13408917,
+      "latencies_ns": [
+        13401584
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 48,
+      "elapsed_ns": 1051667,
+      "latencies_ns": [
+        1047250
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 48,
+      "elapsed_ns": 56977666,
+      "latencies_ns": [
+        56974083
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 48,
+      "elapsed_ns": 56217959,
+      "latencies_ns": [
+        56211291
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 48,
+      "elapsed_ns": 11213750,
+      "latencies_ns": [
+        11210542
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 48,
+      "elapsed_ns": 986750,
+      "latencies_ns": [
+        981334
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 49,
+      "elapsed_ns": 11313625,
+      "latencies_ns": [
+        11305292
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 49,
+      "elapsed_ns": 57933500,
+      "latencies_ns": [
+        57926292
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 49,
+      "elapsed_ns": 1103959,
+      "latencies_ns": [
+        1099791
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 49,
+      "elapsed_ns": 10255541,
+      "latencies_ns": [
+        10247125
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 49,
+      "elapsed_ns": 1137542,
+      "latencies_ns": [
+        1132916
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 49,
+      "elapsed_ns": 49919416,
+      "latencies_ns": [
+        49915625
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 50,
+      "elapsed_ns": 1156417,
+      "latencies_ns": [
+        1150666
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 50,
+      "elapsed_ns": 64754875,
+      "latencies_ns": [
+        64751625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 50,
+      "elapsed_ns": 12676042,
+      "latencies_ns": [
+        12668375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 50,
+      "elapsed_ns": 12894375,
+      "latencies_ns": [
+        12887833
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 50,
+      "elapsed_ns": 1061000,
+      "latencies_ns": [
+        1055833
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 50,
+      "elapsed_ns": 62257500,
+      "latencies_ns": [
+        62248916
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 51,
+      "elapsed_ns": 12156750,
+      "latencies_ns": [
+        12153709
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 51,
+      "elapsed_ns": 11257958,
+      "latencies_ns": [
+        11250250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 51,
+      "elapsed_ns": 1068666,
+      "latencies_ns": [
+        1063000
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 51,
+      "elapsed_ns": 59914375,
+      "latencies_ns": [
+        59905958
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 51,
+      "elapsed_ns": 56459708,
+      "latencies_ns": [
+        56455417
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 51,
+      "elapsed_ns": 1263417,
+      "latencies_ns": [
+        1257666
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 52,
+      "elapsed_ns": 938417,
+      "latencies_ns": [
+        933541
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 52,
+      "elapsed_ns": 63731375,
+      "latencies_ns": [
+        63724334
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 52,
+      "elapsed_ns": 1192250,
+      "latencies_ns": [
+        1186417
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 52,
+      "elapsed_ns": 54779625,
+      "latencies_ns": [
+        54776375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 52,
+      "elapsed_ns": 11777875,
+      "latencies_ns": [
+        11770292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 52,
+      "elapsed_ns": 12240125,
+      "latencies_ns": [
+        12233041
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 53,
+      "elapsed_ns": 11029042,
+      "latencies_ns": [
+        11022417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 53,
+      "elapsed_ns": 11494833,
+      "latencies_ns": [
+        11487209
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 53,
+      "elapsed_ns": 1062000,
+      "latencies_ns": [
+        1057583
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 53,
+      "elapsed_ns": 59634875,
+      "latencies_ns": [
+        59631292
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 53,
+      "elapsed_ns": 1031166,
+      "latencies_ns": [
+        1026166
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 53,
+      "elapsed_ns": 64444459,
+      "latencies_ns": [
+        64441042
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 54,
+      "elapsed_ns": 62936875,
+      "latencies_ns": [
+        62930125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 54,
+      "elapsed_ns": 10970709,
+      "latencies_ns": [
+        10961958
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 54,
+      "elapsed_ns": 1115208,
+      "latencies_ns": [
+        1109291
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 54,
+      "elapsed_ns": 53235417,
+      "latencies_ns": [
+        53231708
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 54,
+      "elapsed_ns": 10837125,
+      "latencies_ns": [
+        10829208
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 54,
+      "elapsed_ns": 1068541,
+      "latencies_ns": [
+        1063292
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 55,
+      "elapsed_ns": 66408542,
+      "latencies_ns": [
+        66405084
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 55,
+      "elapsed_ns": 12546042,
+      "latencies_ns": [
+        12538209
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 55,
+      "elapsed_ns": 59840583,
+      "latencies_ns": [
+        59838125
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 55,
+      "elapsed_ns": 982084,
+      "latencies_ns": [
+        978500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 55,
+      "elapsed_ns": 12303167,
+      "latencies_ns": [
+        12296709
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 55,
+      "elapsed_ns": 1060750,
+      "latencies_ns": [
+        1056250
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 56,
+      "elapsed_ns": 54535375,
+      "latencies_ns": [
+        54526042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 56,
+      "elapsed_ns": 1306625,
+      "latencies_ns": [
+        1302959
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 56,
+      "elapsed_ns": 10523791,
+      "latencies_ns": [
+        10516792
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 56,
+      "elapsed_ns": 61126792,
+      "latencies_ns": [
+        61122583
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 56,
+      "elapsed_ns": 11160875,
+      "latencies_ns": [
+        11154875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 56,
+      "elapsed_ns": 1035583,
+      "latencies_ns": [
+        1029208
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 57,
+      "elapsed_ns": 969000,
+      "latencies_ns": [
+        964042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 57,
+      "elapsed_ns": 11581792,
+      "latencies_ns": [
+        11575167
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 57,
+      "elapsed_ns": 11344167,
+      "latencies_ns": [
+        11335125
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 57,
+      "elapsed_ns": 62953958,
+      "latencies_ns": [
+        62950709
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 57,
+      "elapsed_ns": 1015625,
+      "latencies_ns": [
+        1009875
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 57,
+      "elapsed_ns": 63041792,
+      "latencies_ns": [
+        63039125
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 58,
+      "elapsed_ns": 75292209,
+      "latencies_ns": [
+        75285083
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 58,
+      "elapsed_ns": 62448000,
+      "latencies_ns": [
+        62444084
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 58,
+      "elapsed_ns": 10722333,
+      "latencies_ns": [
+        10716417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 58,
+      "elapsed_ns": 11049167,
+      "latencies_ns": [
+        11042000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 58,
+      "elapsed_ns": 933541,
+      "latencies_ns": [
+        930041
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 58,
+      "elapsed_ns": 817958,
+      "latencies_ns": [
+        815083
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 59,
+      "elapsed_ns": 854167,
+      "latencies_ns": [
+        848875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 59,
+      "elapsed_ns": 865917,
+      "latencies_ns": [
+        859459
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 59,
+      "elapsed_ns": 11526750,
+      "latencies_ns": [
+        11520708
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 59,
+      "elapsed_ns": 54423833,
+      "latencies_ns": [
+        54420833
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 59,
+      "elapsed_ns": 11392167,
+      "latencies_ns": [
+        11385209
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 59,
+      "elapsed_ns": 62557709,
+      "latencies_ns": [
+        62554209
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 60,
+      "elapsed_ns": 1019042,
+      "latencies_ns": [
+        1014916
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 60,
+      "elapsed_ns": 11846416,
+      "latencies_ns": [
+        11837625
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 60,
+      "elapsed_ns": 62234917,
+      "latencies_ns": [
+        62228166
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 60,
+      "elapsed_ns": 66245000,
+      "latencies_ns": [
+        66241666
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 60,
+      "elapsed_ns": 1086916,
+      "latencies_ns": [
+        1081417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 60,
+      "elapsed_ns": 11668834,
+      "latencies_ns": [
+        11662333
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 61,
+      "elapsed_ns": 54545417,
+      "latencies_ns": [
+        54542458
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 61,
+      "elapsed_ns": 10827166,
+      "latencies_ns": [
+        10820458
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 61,
+      "elapsed_ns": 62535834,
+      "latencies_ns": [
+        62528500
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 61,
+      "elapsed_ns": 1057667,
+      "latencies_ns": [
+        1053083
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 61,
+      "elapsed_ns": 12262750,
+      "latencies_ns": [
+        12253667
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 61,
+      "elapsed_ns": 1156708,
+      "latencies_ns": [
+        1152333
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 62,
+      "elapsed_ns": 101330500,
+      "latencies_ns": [
+        101326417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 62,
+      "elapsed_ns": 15519291,
+      "latencies_ns": [
+        15515583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 62,
+      "elapsed_ns": 1179458,
+      "latencies_ns": [
+        1172667
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 62,
+      "elapsed_ns": 13472292,
+      "latencies_ns": [
+        13462459
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 62,
+      "elapsed_ns": 70881292,
+      "latencies_ns": [
+        70873167
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 62,
+      "elapsed_ns": 1290208,
+      "latencies_ns": [
+        1284500
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 63,
+      "elapsed_ns": 1145916,
+      "latencies_ns": [
+        1143583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 63,
+      "elapsed_ns": 979375,
+      "latencies_ns": [
+        974750
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 63,
+      "elapsed_ns": 11758875,
+      "latencies_ns": [
+        11749250
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 63,
+      "elapsed_ns": 11809959,
+      "latencies_ns": [
+        11802583
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 63,
+      "elapsed_ns": 61329708,
+      "latencies_ns": [
+        61320417
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 63,
+      "elapsed_ns": 58431042,
+      "latencies_ns": [
+        58426792
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 64,
+      "elapsed_ns": 11932750,
+      "latencies_ns": [
+        11924583
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 64,
+      "elapsed_ns": 70352292,
+      "latencies_ns": [
+        70348542
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 64,
+      "elapsed_ns": 1288667,
+      "latencies_ns": [
+        1282375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 64,
+      "elapsed_ns": 10870542,
+      "latencies_ns": [
+        10863709
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 64,
+      "elapsed_ns": 1295167,
+      "latencies_ns": [
+        1289917
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 64,
+      "elapsed_ns": 71852750,
+      "latencies_ns": [
+        71849542
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 65,
+      "elapsed_ns": 66038334,
+      "latencies_ns": [
+        66030917
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 65,
+      "elapsed_ns": 65292500,
+      "latencies_ns": [
+        65288541
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 65,
+      "elapsed_ns": 13120208,
+      "latencies_ns": [
+        13113208
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 65,
+      "elapsed_ns": 1124792,
+      "latencies_ns": [
+        1119542
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 65,
+      "elapsed_ns": 12873208,
+      "latencies_ns": [
+        12866041
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 65,
+      "elapsed_ns": 1055792,
+      "latencies_ns": [
+        1051667
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 66,
+      "elapsed_ns": 79003250,
+      "latencies_ns": [
+        78999625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 66,
+      "elapsed_ns": 12893333,
+      "latencies_ns": [
+        12886500
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 66,
+      "elapsed_ns": 61523833,
+      "latencies_ns": [
+        61520000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 66,
+      "elapsed_ns": 12203958,
+      "latencies_ns": [
+        12195167
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 66,
+      "elapsed_ns": 1281042,
+      "latencies_ns": [
+        1274958
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 66,
+      "elapsed_ns": 1010125,
+      "latencies_ns": [
+        1005291
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 67,
+      "elapsed_ns": 12036125,
+      "latencies_ns": [
+        12025834
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 67,
+      "elapsed_ns": 1225041,
+      "latencies_ns": [
+        1220333
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 67,
+      "elapsed_ns": 70724750,
+      "latencies_ns": [
+        70721250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 67,
+      "elapsed_ns": 1061458,
+      "latencies_ns": [
+        1056333
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 67,
+      "elapsed_ns": 12675292,
+      "latencies_ns": [
+        12668375
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 67,
+      "elapsed_ns": 58402208,
+      "latencies_ns": [
+        58392708
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 68,
+      "elapsed_ns": 1258500,
+      "latencies_ns": [
+        1253250
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 68,
+      "elapsed_ns": 56770875,
+      "latencies_ns": [
+        56767208
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 68,
+      "elapsed_ns": 62465292,
+      "latencies_ns": [
+        62461625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 68,
+      "elapsed_ns": 13641416,
+      "latencies_ns": [
+        13633334
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 68,
+      "elapsed_ns": 1090209,
+      "latencies_ns": [
+        1085125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 68,
+      "elapsed_ns": 12280792,
+      "latencies_ns": [
+        12273375
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 69,
+      "elapsed_ns": 77677250,
+      "latencies_ns": [
+        77672458
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 69,
+      "elapsed_ns": 14133917,
+      "latencies_ns": [
+        14126167
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 69,
+      "elapsed_ns": 1261167,
+      "latencies_ns": [
+        1253750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 69,
+      "elapsed_ns": 1196125,
+      "latencies_ns": [
+        1190583
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 69,
+      "elapsed_ns": 63753916,
+      "latencies_ns": [
+        63743667
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 69,
+      "elapsed_ns": 13198375,
+      "latencies_ns": [
+        13195667
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 70,
+      "elapsed_ns": 11325917,
+      "latencies_ns": [
+        11318709
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 70,
+      "elapsed_ns": 1070291,
+      "latencies_ns": [
+        1062666
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 70,
+      "elapsed_ns": 53263292,
+      "latencies_ns": [
+        53255458
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 70,
+      "elapsed_ns": 61089584,
+      "latencies_ns": [
+        61086000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 70,
+      "elapsed_ns": 12247875,
+      "latencies_ns": [
+        12241000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 70,
+      "elapsed_ns": 1133792,
+      "latencies_ns": [
+        1129041
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 71,
+      "elapsed_ns": 67028250,
+      "latencies_ns": [
+        67023542
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 71,
+      "elapsed_ns": 1307125,
+      "latencies_ns": [
+        1301209
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 71,
+      "elapsed_ns": 12911250,
+      "latencies_ns": [
+        12902667
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 71,
+      "elapsed_ns": 1072208,
+      "latencies_ns": [
+        1067375
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 71,
+      "elapsed_ns": 60018250,
+      "latencies_ns": [
+        60011292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 71,
+      "elapsed_ns": 11765709,
+      "latencies_ns": [
+        11757833
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 72,
+      "elapsed_ns": 66565292,
+      "latencies_ns": [
+        66561583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 72,
+      "elapsed_ns": 1302334,
+      "latencies_ns": [
+        1296542
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 72,
+      "elapsed_ns": 1066875,
+      "latencies_ns": [
+        1061833
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 72,
+      "elapsed_ns": 13480584,
+      "latencies_ns": [
+        13473250
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 72,
+      "elapsed_ns": 55855042,
+      "latencies_ns": [
+        55851542
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 72,
+      "elapsed_ns": 13634917,
+      "latencies_ns": [
+        13626001
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 73,
+      "elapsed_ns": 13179666,
+      "latencies_ns": [
+        13173167
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 73,
+      "elapsed_ns": 983916,
+      "latencies_ns": [
+        978291
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 73,
+      "elapsed_ns": 58744084,
+      "latencies_ns": [
+        58740375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 73,
+      "elapsed_ns": 11373250,
+      "latencies_ns": [
+        11366583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 73,
+      "elapsed_ns": 1047667,
+      "latencies_ns": [
+        1042959
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 73,
+      "elapsed_ns": 63839084,
+      "latencies_ns": [
+        63829875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 74,
+      "elapsed_ns": 1219791,
+      "latencies_ns": [
+        1215250
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 74,
+      "elapsed_ns": 52939291,
+      "latencies_ns": [
+        52935708
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 74,
+      "elapsed_ns": 60872167,
+      "latencies_ns": [
+        60869000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 74,
+      "elapsed_ns": 1264667,
+      "latencies_ns": [
+        1258750
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 74,
+      "elapsed_ns": 11221709,
+      "latencies_ns": [
+        11214542
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 74,
+      "elapsed_ns": 10835833,
+      "latencies_ns": [
+        10820917
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 75,
+      "elapsed_ns": 12347375,
+      "latencies_ns": [
+        12340042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 75,
+      "elapsed_ns": 10690500,
+      "latencies_ns": [
+        10681917
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 75,
+      "elapsed_ns": 1078708,
+      "latencies_ns": [
+        1073042
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 75,
+      "elapsed_ns": 63601250,
+      "latencies_ns": [
+        63597959
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 75,
+      "elapsed_ns": 54492416,
+      "latencies_ns": [
+        54485291
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 75,
+      "elapsed_ns": 1174625,
+      "latencies_ns": [
+        1168875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 76,
+      "elapsed_ns": 12590041,
+      "latencies_ns": [
+        12583708
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 76,
+      "elapsed_ns": 999209,
+      "latencies_ns": [
+        994500
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 76,
+      "elapsed_ns": 51953125,
+      "latencies_ns": [
+        51939875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 76,
+      "elapsed_ns": 958791,
+      "latencies_ns": [
+        953916
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 76,
+      "elapsed_ns": 12151958,
+      "latencies_ns": [
+        12134334
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 76,
+      "elapsed_ns": 54263625,
+      "latencies_ns": [
+        54260042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 77,
+      "elapsed_ns": 1183000,
+      "latencies_ns": [
+        1177250
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 77,
+      "elapsed_ns": 56597708,
+      "latencies_ns": [
+        56591334
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 77,
+      "elapsed_ns": 11353417,
+      "latencies_ns": [
+        11344334
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 77,
+      "elapsed_ns": 11060083,
+      "latencies_ns": [
+        11053042
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 77,
+      "elapsed_ns": 59747834,
+      "latencies_ns": [
+        59744667
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 77,
+      "elapsed_ns": 1052375,
+      "latencies_ns": [
+        1046459
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 78,
+      "elapsed_ns": 946667,
+      "latencies_ns": [
+        942375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 78,
+      "elapsed_ns": 12416084,
+      "latencies_ns": [
+        12409000
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 78,
+      "elapsed_ns": 53703958,
+      "latencies_ns": [
+        53700792
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 78,
+      "elapsed_ns": 11322833,
+      "latencies_ns": [
+        11316042
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 78,
+      "elapsed_ns": 58865334,
+      "latencies_ns": [
+        58856500
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 78,
+      "elapsed_ns": 1156708,
+      "latencies_ns": [
+        1151916
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 79,
+      "elapsed_ns": 881375,
+      "latencies_ns": [
+        876834
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 79,
+      "elapsed_ns": 11175667,
+      "latencies_ns": [
+        11169292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 79,
+      "elapsed_ns": 11856500,
+      "latencies_ns": [
+        11852917
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 79,
+      "elapsed_ns": 61725041,
+      "latencies_ns": [
+        61716667
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 79,
+      "elapsed_ns": 70904083,
+      "latencies_ns": [
+        70899458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 79,
+      "elapsed_ns": 1088833,
+      "latencies_ns": [
+        1084417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 80,
+      "elapsed_ns": 11800083,
+      "latencies_ns": [
+        11793833
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 80,
+      "elapsed_ns": 64072958,
+      "latencies_ns": [
+        64069292
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 80,
+      "elapsed_ns": 1138792,
+      "latencies_ns": [
+        1133625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 80,
+      "elapsed_ns": 12241000,
+      "latencies_ns": [
+        12231542
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 80,
+      "elapsed_ns": 62732333,
+      "latencies_ns": [
+        62724625
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 80,
+      "elapsed_ns": 1078291,
+      "latencies_ns": [
+        1073125
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 81,
+      "elapsed_ns": 65657625,
+      "latencies_ns": [
+        65654084
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 81,
+      "elapsed_ns": 12088250,
+      "latencies_ns": [
+        12080042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 81,
+      "elapsed_ns": 11904458,
+      "latencies_ns": [
+        11897000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 81,
+      "elapsed_ns": 945250,
+      "latencies_ns": [
+        939708
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 81,
+      "elapsed_ns": 58202125,
+      "latencies_ns": [
+        58199000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 81,
+      "elapsed_ns": 1180875,
+      "latencies_ns": [
+        1134084
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 82,
+      "elapsed_ns": 57923375,
+      "latencies_ns": [
+        57916500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 82,
+      "elapsed_ns": 12211958,
+      "latencies_ns": [
+        12208459
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 82,
+      "elapsed_ns": 1143375,
+      "latencies_ns": [
+        1137791
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 82,
+      "elapsed_ns": 11875208,
+      "latencies_ns": [
+        11867041
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 82,
+      "elapsed_ns": 876084,
+      "latencies_ns": [
+        873167
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 82,
+      "elapsed_ns": 61612958,
+      "latencies_ns": [
+        61603292
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 83,
+      "elapsed_ns": 1172625,
+      "latencies_ns": [
+        1167792
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 83,
+      "elapsed_ns": 48792750,
+      "latencies_ns": [
+        48788916
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 83,
+      "elapsed_ns": 11054667,
+      "latencies_ns": [
+        11048000
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 83,
+      "elapsed_ns": 60429209,
+      "latencies_ns": [
+        60425709
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 83,
+      "elapsed_ns": 1023083,
+      "latencies_ns": [
+        1018375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 83,
+      "elapsed_ns": 11047750,
+      "latencies_ns": [
+        11040709
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 84,
+      "elapsed_ns": 50346333,
+      "latencies_ns": [
+        50337208
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 84,
+      "elapsed_ns": 10396625,
+      "latencies_ns": [
+        10390666
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 84,
+      "elapsed_ns": 963459,
+      "latencies_ns": [
+        959166
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 84,
+      "elapsed_ns": 49655750,
+      "latencies_ns": [
+        49652625
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 84,
+      "elapsed_ns": 1142333,
+      "latencies_ns": [
+        1137125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 84,
+      "elapsed_ns": 12732750,
+      "latencies_ns": [
+        12725750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 85,
+      "elapsed_ns": 994083,
+      "latencies_ns": [
+        989792
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 85,
+      "elapsed_ns": 11086541,
+      "latencies_ns": [
+        11080042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 85,
+      "elapsed_ns": 9850667,
+      "latencies_ns": [
+        9841000
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 85,
+      "elapsed_ns": 72407416,
+      "latencies_ns": [
+        72404000
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 85,
+      "elapsed_ns": 62664917,
+      "latencies_ns": [
+        62656208
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 85,
+      "elapsed_ns": 1224041,
+      "latencies_ns": [
+        1218667
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 86,
+      "elapsed_ns": 58017041,
+      "latencies_ns": [
+        58013000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 86,
+      "elapsed_ns": 15621209,
+      "latencies_ns": [
+        15615000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 86,
+      "elapsed_ns": 1006042,
+      "latencies_ns": [
+        1000792
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 86,
+      "elapsed_ns": 864167,
+      "latencies_ns": [
+        859375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 86,
+      "elapsed_ns": 10569583,
+      "latencies_ns": [
+        10563042
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 86,
+      "elapsed_ns": 67795833,
+      "latencies_ns": [
+        67792667
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 87,
+      "elapsed_ns": 64515542,
+      "latencies_ns": [
+        64512834
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 87,
+      "elapsed_ns": 52268042,
+      "latencies_ns": [
+        52260667
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 87,
+      "elapsed_ns": 12750334,
+      "latencies_ns": [
+        12741291
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 87,
+      "elapsed_ns": 1069542,
+      "latencies_ns": [
+        1065875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 87,
+      "elapsed_ns": 863125,
+      "latencies_ns": [
+        859000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 87,
+      "elapsed_ns": 11064000,
+      "latencies_ns": [
+        11057458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 88,
+      "elapsed_ns": 840541,
+      "latencies_ns": [
+        836459
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 88,
+      "elapsed_ns": 1045875,
+      "latencies_ns": [
+        1040667
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 88,
+      "elapsed_ns": 62334625,
+      "latencies_ns": [
+        62331375
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 88,
+      "elapsed_ns": 57273334,
+      "latencies_ns": [
+        57269792
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 88,
+      "elapsed_ns": 10826958,
+      "latencies_ns": [
+        10820416
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 88,
+      "elapsed_ns": 10945041,
+      "latencies_ns": [
+        10938458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 89,
+      "elapsed_ns": 997917,
+      "latencies_ns": [
+        991125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 89,
+      "elapsed_ns": 11487542,
+      "latencies_ns": [
+        11482458
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 89,
+      "elapsed_ns": 62278916,
+      "latencies_ns": [
+        62275792
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 89,
+      "elapsed_ns": 1197750,
+      "latencies_ns": [
+        1190416
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 89,
+      "elapsed_ns": 63242500,
+      "latencies_ns": [
+        63235000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 89,
+      "elapsed_ns": 10100500,
+      "latencies_ns": [
+        10094375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 90,
+      "elapsed_ns": 12881625,
+      "latencies_ns": [
+        12876000
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 90,
+      "elapsed_ns": 63882708,
+      "latencies_ns": [
+        63878709
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 90,
+      "elapsed_ns": 10534625,
+      "latencies_ns": [
+        10517958
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 90,
+      "elapsed_ns": 906958,
+      "latencies_ns": [
+        903583
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 90,
+      "elapsed_ns": 57993834,
+      "latencies_ns": [
+        57990583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 90,
+      "elapsed_ns": 1065208,
+      "latencies_ns": [
+        1058958
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 91,
+      "elapsed_ns": 10220084,
+      "latencies_ns": [
+        10213250
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 91,
+      "elapsed_ns": 63151583,
+      "latencies_ns": [
+        63144875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 91,
+      "elapsed_ns": 1126250,
+      "latencies_ns": [
+        1122000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 91,
+      "elapsed_ns": 10297209,
+      "latencies_ns": [
+        10294000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 91,
+      "elapsed_ns": 916541,
+      "latencies_ns": [
+        911750
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 91,
+      "elapsed_ns": 65609166,
+      "latencies_ns": [
+        65602500
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 92,
+      "elapsed_ns": 1075042,
+      "latencies_ns": [
+        1071542
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 92,
+      "elapsed_ns": 11625667,
+      "latencies_ns": [
+        11617250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 92,
+      "elapsed_ns": 1119625,
+      "latencies_ns": [
+        1115375
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 92,
+      "elapsed_ns": 59802792,
+      "latencies_ns": [
+        59798584
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 92,
+      "elapsed_ns": 50089708,
+      "latencies_ns": [
+        50081834
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 92,
+      "elapsed_ns": 11504000,
+      "latencies_ns": [
+        11500292
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 93,
+      "elapsed_ns": 68254541,
+      "latencies_ns": [
+        68247416
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 93,
+      "elapsed_ns": 11037042,
+      "latencies_ns": [
+        11028458
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 93,
+      "elapsed_ns": 60100208,
+      "latencies_ns": [
+        60097375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 93,
+      "elapsed_ns": 1106875,
+      "latencies_ns": [
+        1101042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 93,
+      "elapsed_ns": 872416,
+      "latencies_ns": [
+        864542
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 93,
+      "elapsed_ns": 11558042,
+      "latencies_ns": [
+        11552292
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 94,
+      "elapsed_ns": 962792,
+      "latencies_ns": [
+        957250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 94,
+      "elapsed_ns": 901916,
+      "latencies_ns": [
+        897042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 94,
+      "elapsed_ns": 10566292,
+      "latencies_ns": [
+        10558334
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 94,
+      "elapsed_ns": 56408042,
+      "latencies_ns": [
+        56404292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 94,
+      "elapsed_ns": 11753917,
+      "latencies_ns": [
+        11747541
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 94,
+      "elapsed_ns": 54985791,
+      "latencies_ns": [
+        54979042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 95,
+      "elapsed_ns": 11713750,
+      "latencies_ns": [
+        11711416
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 95,
+      "elapsed_ns": 63430917,
+      "latencies_ns": [
+        63423583
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 95,
+      "elapsed_ns": 52495708,
+      "latencies_ns": [
+        52492875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 95,
+      "elapsed_ns": 12451875,
+      "latencies_ns": [
+        12444792
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 95,
+      "elapsed_ns": 1098875,
+      "latencies_ns": [
+        1094000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 95,
+      "elapsed_ns": 1102084,
+      "latencies_ns": [
+        1096292
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 96,
+      "elapsed_ns": 58062583,
+      "latencies_ns": [
+        58053375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 96,
+      "elapsed_ns": 1105334,
+      "latencies_ns": [
+        1101625
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 96,
+      "elapsed_ns": 52597833,
+      "latencies_ns": [
+        52593375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 96,
+      "elapsed_ns": 12178208,
+      "latencies_ns": [
+        12171208
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 96,
+      "elapsed_ns": 12602208,
+      "latencies_ns": [
+        12593625
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 96,
+      "elapsed_ns": 1184875,
+      "latencies_ns": [
+        1179417
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 97,
+      "elapsed_ns": 59374333,
+      "latencies_ns": [
+        59371375
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 97,
+      "elapsed_ns": 62424875,
+      "latencies_ns": [
+        62417583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 97,
+      "elapsed_ns": 1247625,
+      "latencies_ns": [
+        1242375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 97,
+      "elapsed_ns": 10786625,
+      "latencies_ns": [
+        10783167
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 97,
+      "elapsed_ns": 11191834,
+      "latencies_ns": [
+        11185250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 97,
+      "elapsed_ns": 943750,
+      "latencies_ns": [
+        939209
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 98,
+      "elapsed_ns": 910167,
+      "latencies_ns": [
+        905542
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 98,
+      "elapsed_ns": 11543625,
+      "latencies_ns": [
+        11537167
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 98,
+      "elapsed_ns": 913958,
+      "latencies_ns": [
+        911250
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 98,
+      "elapsed_ns": 10993458,
+      "latencies_ns": [
+        10978959
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 98,
+      "elapsed_ns": 63891750,
+      "latencies_ns": [
+        63887625
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 98,
+      "elapsed_ns": 69711291,
+      "latencies_ns": [
+        69703167
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "true",
+      "first": 99,
+      "elapsed_ns": 65854625,
+      "latencies_ns": [
+        65851042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 99,
+      "elapsed_ns": 1016584,
+      "latencies_ns": [
+        1011500
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 99,
+      "elapsed_ns": 884167,
+      "latencies_ns": [
+        880208
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 99,
+      "elapsed_ns": 10968750,
+      "latencies_ns": [
+        10959500
+      ]
+    },
+    {
+      "engine": "docker",
+      "workload": "shell",
+      "first": 99,
+      "elapsed_ns": 69565917,
+      "latencies_ns": [
+        69562125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 99,
+      "elapsed_ns": 10450542,
+      "latencies_ns": [
+        10443500
+      ]
+    }
+  ],
+  "complete": true
+}

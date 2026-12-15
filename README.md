@@ -7,7 +7,7 @@
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
 </p>
 <p align="center">
-  <a href="#linux-quick-start">Linux CLI</a> · <a href="#desktop-apps">Desktop apps</a> · <a href="docs/compatibility.md">Docker compatibility</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.12/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="#desktop-apps">Desktop apps</a> · <a href="docs/compatibility.md">Docker compatibility</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.13/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
@@ -23,7 +23,7 @@ Run a script, inspect its output and reuse it from history. Choose the app for y
 | System | How jobs run | Get started |
 | --- | --- | --- |
 | macOS on Apple Silicon | Disposable offline Alpine VM, or an existing Lima VM | [Build and open Bolt.app](docs/macos.md) |
-| Linux x86-64 | Local rootless engine | [Open Bolt for Linux](docs/desktop.md#linux) |
+| Linux x86-64 or ARM64 | Local rootless engine | [Open Bolt for Linux](docs/desktop.md#linux) |
 | Windows x86-64 | Linux containers inside a WSL 2 distribution | [Connect Bolt to WSL](docs/desktop.md#windows) |
 
 The [CI workflow](https://github.com/maqalaqil/bolt/actions/workflows/ci.yml?query=branch%3Amaster) builds Linux and Windows development archives with SHA-256 checksums. Open a successful run and download the artifact for your platform. These builds are unsigned. For a local build, follow the [desktop build guide](docs/desktop.md#build-and-check-a-package).
@@ -146,6 +146,22 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
+### Bolt 0.3.0-dev.13
+
+Bolt led **44/44 short-job comparisons against Kiri Lite** and **44/44 against Docker** in [three fresh guests](results/0.3-dev.13/stock/). Every guest and every two-guest subset had the same result. With eight API clients, no-op p99 was 9.15 ms for Bolt, 24.02 ms for Kiri and 116.01 ms for Docker.
+
+Longer blocks contained 1,200 jobs per engine. Each column counts strict leads across two commands at one, two, four and eight clients.
+
+| Sustained API load | Jobs/s | Median | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| vs Kiri Lite · three guests | 8/8 | 8/8 | 8/8 | 8/8 | 6/8 |
+| vs Docker · one guest | 8/8 | 8/8 | 8/8 | 8/8 | 8/8 |
+
+Kiri had a lower worst-case time in two no-op cases, at one and four clients. The sustained Docker test ran once. All ten guests ran on one Apple M4 Max with the default LinuxKit kernel, cached Alpine images and networking disabled. The [159,600-job report](results/0.3-dev.13/) includes raw samples, the prior-build controls, the two maximum-latency losses and an offline checker. Desktop startup and image downloads are outside the timings.
+
+<details>
+<summary>Earlier results from dev.12, dev.11 and previous builds</summary>
+
 ### Bolt 0.3.0-dev.12
 
 On default LinuxKit, Bolt led **44/44 pooled short-job comparisons** against Kiri Lite 0.3.3 across [five guests](results/0.3-dev.12/head-to-head/). The score stayed at 44/44 when we omitted any one guest. Pooled eight-client no-op p99 was 18.14 ms for Bolt and 31.57 ms for Kiri.
@@ -160,9 +176,6 @@ We also ran uninterrupted blocks of **1,200 jobs**. The table counts wins agains
 | Bolt dev.11 control | 8/8 | 8/8 | 7/8 | 2/8 |
 
 The new build recorded lower p99 in all eight cases, down 13% to 56% against dev.11. Throughput rose in five cases and fell in three, with the largest decline at 6.3% for the eight-client shell job. Kiri also ran faster in the dev.12 guests, so host conditions may explain some of the difference. See the [charts, raw observations and per-guest results](results/0.3-dev.12/). All trials ran on one Apple M4 Max. We timed only Bolt and Kiri for dev.12.
-
-<details>
-<summary>Earlier builds, including Docker and the tuned LinuxKit comparison</summary>
 
 ### Bolt 0.3.0-dev.11
 

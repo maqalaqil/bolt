@@ -4,15 +4,16 @@ Use the local Linux engine to run a shell script, choose an image or manage back
 
 ## Open the app
 
-Choose a package built for your system and compare its SHA-256 digest with the published checksum from a trusted source. The x86_64 archives contain the app and its Qt and Python libraries. Keep the extracted directory together. The app runs as your regular user.
+Choose a package built for your system and compare its SHA-256 digest with the published checksum from a trusted source. The archives contain the app and its Qt and Python libraries. Keep the extracted directory together. The app runs as your regular user.
 
 ### Linux
 
-Use a Linux desktop with glibc and the X11 or Wayland libraries needed by Qt. The engine needs GNU coreutils at `/usr/bin/timeout` and a kernel and distribution policy that allow rootless containers. See the [Linux setup guide](https://github.com/maqalaqil/bolt/blob/master/docs/operations.md) if containers fail to start.
+Choose the archive matching `uname -m`. The Linux builds target x86-64 and ARM64 (`aarch64`). Use a glibc-based desktop with X11 or Wayland libraries for Qt. The ARM64 package requires glibc 2.39 or later. The engine needs GNU coreutils at `/usr/bin/timeout` and a kernel and distribution policy that allow rootless containers. See the [Linux setup guide](https://github.com/maqalaqil/bolt/blob/master/docs/operations.md) if containers fail to start.
 
 ```sh
-sha256sum -c Bolt-linux-x86_64.tar.gz.sha256
-tar -xzf Bolt-linux-x86_64.tar.gz
+archive="Bolt-linux-$(uname -m).tar.gz"
+sha256sum -c "$archive.sha256"
+tar -xzf "$archive"
 ./Bolt/Bolt
 ```
 
@@ -65,6 +66,6 @@ python desktop/app.py
 
 The smoke check opens the interface offscreen with no job, download or WSL startup. On Linux, staging the CLI at `target/desktop-engine/bolt` enables a test against the real executable in a temporary store.
 
-To include the engine, set `BOLT_BIN` to the absolute path of a verified Linux x86_64 Bolt binary, including on Windows. Place its original `licenses` directory beside the binary. Omit the variable for a client that requires an installed engine. Run `python desktop/package.py`. It builds a directory with separate shared libraries, includes notices, tests the frozen app offscreen, then writes the archive and checksum under `target/desktop/`. Review the included `NOTICES.md` before redistribution.
+To include the engine, set `BOLT_BIN` to the absolute path of a verified Linux Bolt binary for the target CPU. Windows packages use the Linux x86-64 binary for WSL 2. Place its original `licenses` directory beside the binary. Omit the variable for a client that requires an installed engine. Run `python desktop/package.py`. It builds a directory with separate shared libraries, includes notices, tests the frozen app offscreen, then writes the archive and checksum under `target/desktop/`. Review the included `NOTICES.md` before redistribution.
 
 Before publishing, extract the archive on a clean desktop and follow the first-run steps above. Check an intentional nonzero exit, cancellation, service start and stop, and reconnecting after a missing engine. A headless test alone cannot establish support for a particular host kernel, display driver or WSL configuration.

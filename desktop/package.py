@@ -18,15 +18,29 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 OUT = ROOT / "target/desktop"
 WINDOWS = sys.platform == "win32"
+ELF_MACHINE = {"x86_64": 62, "aarch64": 183}
+
+
+def target_architecture() -> str:
+    machine = platform.machine().lower()
+    if machine in ("amd64", "x86_64"):
+        return "x86_64"
+    if not WINDOWS and machine in ("aarch64", "arm64"):
+        return "aarch64"
+    raise SystemExit("Build on Linux x86_64 or aarch64, or Windows x86_64.")
 
 
 def stage_engine(binary: Path, package: Path) -> None:
+    arch = target_architecture()
     if not binary.is_absolute() or not binary.is_file():
-        raise ValueError("BOLT_BIN must be an absolute path to the Linux x86_64 Bolt CLI.")
+        raise ValueError(f"BOLT_BIN must be an absolute path to the Linux {arch} Bolt CLI.")
     with binary.open("rb") as f:
-        header = f.read(20)
-    if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\x3e\x00":
-        raise ValueError("Expected a Linux x86_64 ELF executable.")
+        header = f.read(64)
+    # ELF64, little endian, version 1. Accept executable and PIE binaries.
+    if (len(header) != 64 or header[:7] != b"\x7fELF\x02\x01\x01"
+            or int.from_bytes(header[16:18], "little") not in (2, 3)
+            or int.from_bytes(header[18:20], "little") != ELF_MACHINE[arch]):
+        raise ValueError(f"Expected a Linux {arch} ELF executable.")
     licenses = binary.parent / "licenses"
     for name in ["Cargo.txt", "COPYRIGHT-library.html", "Apache-2.0.txt", "MIT.txt", "musl-1.2.5.txt"]:
         if not (licenses / name).is_file():
@@ -55,8 +69,7 @@ def notices(package: Path):
 def main():
     if not (WINDOWS or sys.platform.startswith("linux")):
         raise SystemExit("Build on Linux or Windows. Use macos/package.sh for the native Mac app.")
-    if platform.machine().lower() not in {"amd64", "x86_64"}:
-        raise SystemExit("These desktop archives target x86_64.")
+    arch = target_architecture()
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUT) as folder:
@@ -80,7 +93,7 @@ def main():
             stage_engine(Path(path), package)
         binary = package / ("Bolt.exe" if WINDOWS else "Bolt")
         subprocess.run([str(binary), "--smoke-test"], cwd=work, timeout=45, check=True)
-        name = "Bolt-windows-x86_64.zip" if WINDOWS else "Bolt-linux-x86_64.tar.gz"
+        name = "Bolt-windows-x86_64.zip" if WINDOWS else f"Bolt-linux-{arch}.tar.gz"
         archive = work / name
         if WINDOWS:
             with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:

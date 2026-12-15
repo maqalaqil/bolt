@@ -4,7 +4,7 @@
 
 - Redesign the Mac workspace with a clearer run action, starter scripts and a dedicated output panel. Add a quick start guide and keep the connected runtime visible.
 - Recompute sustained throughput and latency from raw samples with `bench/check_sustained.py`. The optional strict check includes maxima, ties, each guest and leave-one-out subsets.
-- Add desktop apps for Linux x86-64 and Windows x86-64 with WSL 2. Choose an image, try a starter script, review previous runs and manage local services.
+- Add desktop apps for Linux x86-64 and ARM64, and Windows x86-64 with WSL 2. Choose an image, try a starter script, review previous runs and manage local services.
 - Exercise Docker Compose project and service discovery on a private Bolt socket. See the [compatibility matrix](docs/compatibility.md) for the supported workflows.
 - Keep mount teardown off the API thread when the cleanup helper receives a descriptor before the sender closes its copy. Check all preparing workers for readiness, even when the oldest one is still starting.
 - Set container labels at creation and filter lists and events by label. Inspect and list responses preserve labels through renames.
