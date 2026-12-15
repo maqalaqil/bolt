@@ -177,7 +177,10 @@ fn isolated_prepared_jobs() {
         routes=$(ip route show)
         test -z "$routes"
         grep -q 'lo:' /proc/net/dev
-        grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status
+        expected=1
+        # Setuid programs need several identities. Otherwise they stay off.
+        if test "$(grep -c . /proc/self/uid_map)" -gt 1; then expected=0; fi
+        grep -q "^NoNewPrivs:[[:space:]]*$expected\$" /proc/self/status
     "#,
         0,
     );

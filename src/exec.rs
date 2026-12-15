@@ -19,9 +19,9 @@ use std::{
 
 const MAX_REQUEST: usize = 64 * 1024;
 const USAGE: &str =
-    "usage: bolt exec [-i] [-t] [-e NAME=VALUE] [-w /dir] [-u USER] NAME PROGRAM [args...]";
+    "usage: bolt exec [-i] [-t] [-e NAME=VALUE] [-w /dir] [-u USER] [--privileged] NAME PROGRAM [args...]";
 const COMPOSE_USAGE: &str =
-    "usage: bolt compose exec [-T | -t] [-i] [-e NAME=VALUE] [-w /dir] [-u USER] SERVICE PROGRAM [args...]";
+    "usage: bolt compose exec [-T | -t] [-i] [-e NAME=VALUE] [-w /dir] [-u USER] [--privileged] SERVICE PROGRAM [args...]";
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +32,8 @@ pub struct Options {
     // Older supervisors reject an unknown field instead of ignoring it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub privileged: bool,
     pub interactive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tty: Option<[u16; 2]>,
@@ -101,6 +103,7 @@ fn parse(args: Vec<OsString>, compose: bool) -> Result<(String, Options)> {
             "-e" | "--env" => options.env.push(args.next().context("missing NAME=VALUE")?),
             "-w" | "--workdir" => options.cwd = Some(args.next().context("missing workdir")?),
             "-u" | "--user" => options.user = Some(args.next().context("missing exec user")?),
+            "--privileged" => options.privileged = true,
             _ if arg.starts_with("--user=") => options.user = Some(arg[7..].into()),
             _ if arg.starts_with("--env=") => options.env.push(arg[6..].into()),
             _ if arg.starts_with("--workdir=") => options.cwd = Some(arg[10..].into()),
@@ -523,7 +526,7 @@ mod tests {
         assert_eq!(opts.cwd.as_deref(), Some("/"));
         for args in [
             &["-T", "svc", "echo"][..],
-            &["--privileged", "svc", "echo"],
+            &["--privileged=maybe", "svc", "echo"],
             &["-e", "HOME", "svc", "echo"],
             &["--env==bad", "svc", "echo"],
             &["-w", ".", "svc", "echo"],
@@ -534,6 +537,7 @@ mod tests {
         ] {
             assert!(options(args, false).is_err(), "{args:?}");
         }
+        assert!(options(&["--privileged", "svc", "echo"], true)?.privileged);
         for flag in ["-it", "-ti"] {
             let opts = options(&[flag, "app", "sh"], false)?;
             assert!(opts.interactive && opts.tty.is_some());

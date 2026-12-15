@@ -117,6 +117,11 @@ fn append_tree(tar: &mut tar::Builder<File>, dir: &Path) -> Result<()> {
                 append_tree(tar, &p)?;
             }
         } else if kind.is_symlink() || kind.is_file() {
+            if kind.is_file() {
+                if let Some((key, value)) = image::archived_capability(&p)? {
+                    tar.append_pax_extensions([(key, value.as_slice())])?;
+                }
+            }
             tar.append_path_with_name(&p, rel)?;
         } else {
             bail!("cannot snapshot special file {}", p.display());

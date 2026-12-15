@@ -164,3 +164,33 @@ fn docker_publishes_a_low_port_of_a_non_root_server() {
     docker(&server, &["rm", "-f", id.trim()]);
     server.shutdown();
 }
+
+#[test]
+#[ignore = "requires Docker CLI and native rootfs"]
+fn docker_capability_options_apply_to_run_and_exec() {
+    let mut server = Server::with_demo("capabilities");
+    if docker_command(&server, &[]).is_none() {
+        return;
+    }
+    let show = "sed -n 's/^CapBnd:[[:space:]]*0*//p' /proc/self/status";
+    let common = ["run", "-d", "--network", "none", "--pull", "never"];
+    let start = |options: &[&str]| {
+        let command = ["demo", "sleep", "300"];
+        docker(&server, &[&common[..], options, &command].concat())
+    };
+    let id = start(&["--cap-drop", "ALL", "--cap-add", "NET_ADMIN"]);
+    let id = id.trim();
+    assert_eq!(docker(&server, &["exec", id, "sh", "-c", show]), "1000\n");
+    let all = docker(&server, &["exec", "--privileged", id, "sh", "-c", show]);
+    assert!(all.len() > 9, "{all}");
+    let host = &server.call("GET", &format!("/containers/{id}/json"), 200)["HostConfig"];
+    assert_eq!(host["CapAdd"], serde_json::json!(["CAP_NET_ADMIN"]));
+    assert_eq!(host["CapDrop"], serde_json::json!(["ALL"]));
+    assert_eq!(host["Privileged"], false);
+    let other = start(&["--privileged", "--security-opt", "no-new-privileges"]);
+    let other = other.trim();
+    let check = "grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status && test -e /dev/kmsg";
+    docker(&server, &["exec", other, "sh", "-c", check]);
+    docker(&server, &["rm", "-f", id, other]);
+    server.shutdown();
+}

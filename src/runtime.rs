@@ -3,6 +3,7 @@
 //! This module assumes a single-threaded caller. The raw clone is fork-like
 //! (no CLONE_VM/CLONE_FILES). Never use this launcher from a thread pool.
 pub(crate) mod accounts;
+pub(crate) mod capabilities;
 mod exec;
 pub(crate) mod identity;
 mod layer;
@@ -19,7 +20,7 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     os::unix::{
         ffi::OsStrExt,
-        fs::{symlink, MetadataExt, PermissionsExt},
+        fs::{symlink, FileTypeExt, MetadataExt, PermissionsExt},
         process::CommandExt,
     },
     path::Path,
@@ -33,6 +34,7 @@ compile_error!("This prototype only supports Linux x86-64 and aarch64");
 pub struct Job {
     pub user: crate::config::User,
     pub groups: Vec<String>,
+    pub privileges: capabilities::Privileges,
     pub restart_layer: Option<layer::Layer>,
     pub args: Vec<OsString>,
     // None inherits the image entrypoint. Some([]) clears it. After
@@ -80,10 +82,9 @@ fn mount(
     .with_context(|| format!("mount {kind:?} at {dst:?}"))
 }
 
-/// Allocators and language runtimes read the CPU topology from sysfs. It is
-/// read-only and shows the devices of the job's own network namespace.
-fn mount_sys() -> Result<()> {
-    let flags = libc::MS_NODEV | libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_RDONLY;
+/// Allocators and language runtimes read the CPU topology from sysfs. It
+/// shows the devices of the job's own network namespace.
+fn mount_sys(flags: libc::c_ulong) -> Result<()> {
     let Err(error) = mount(c"sysfs", c"sys", c"sysfs", flags, None) else {
         return Ok(());
     };
@@ -100,6 +101,43 @@ fn mount_sys() -> Result<()> {
         Some(io::ErrorKind::PermissionDenied) if !identity::mapped() => Ok(()),
         _ => Err(error),
     }
+}
+
+/// Give a privileged container the host's device nodes. The launching
+/// account's own permissions still decide which of them can be opened.
+fn share_devices(host: &Path, target: &Path) -> Result<()> {
+    // Terminals and message queues belong to sessions outside the container.
+    const PRIVATE: [&str; 6] = ["pts", "ptmx", "shm", "mqueue", "console", "tty"];
+    for entry in fs::read_dir(host)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let kind = entry.file_type()?;
+        let path = target.join(&name);
+        let private = host == Path::new("/dev") && PRIVATE.iter().any(|p| name == *p);
+        if private || kind.is_symlink() || path.symlink_metadata().is_ok() {
+            continue;
+        }
+        if kind.is_dir() {
+            fs::create_dir(&path)?;
+            match share_devices(&entry.path(), &path) {
+                // For example a directory that only an administrator can list.
+                Err(e)
+                    if e.downcast_ref().map(io::Error::kind)
+                        == Some(io::ErrorKind::PermissionDenied) => {}
+                result => result?,
+            }
+        } else if kind.is_char_device() || kind.is_block_device() {
+            fs::File::create(&path)?;
+            mount(
+                &CString::new(entry.path().as_os_str().as_bytes())?,
+                &CString::new(path.as_os_str().as_bytes())?,
+                c"",
+                libc::MS_BIND,
+                None,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn setup_root(
@@ -122,6 +160,13 @@ fn setup_root(
     }
     let digest = std::str::from_utf8(sha)?;
     const SAFE: libc::c_ulong = libc::MS_NODEV | libc::MS_NOSUID;
+    // Setuid programs and file capabilities work in the image's own tree,
+    // once several identities exist. They never do on mounted host data.
+    let image_flags = if identity::mapped() && !job.privileges.no_new_privileges {
+        libc::MS_NODEV
+    } else {
+        SAFE
+    };
     let nameserver = job.network.resolver();
     if job.read_only && nameserver.is_none() {
         // A non-recursive private bind needs no tmpfs upper, work directories
@@ -153,7 +198,13 @@ fn setup_root(
                     fs::Permissions::from_mode(lower.mode() & 0o777),
                 )?;
             }
-            mount(c"overlay", c"launch/root", c"overlay", SAFE, Some(&overlay))?;
+            mount(
+                c"overlay",
+                c"launch/root",
+                c"overlay",
+                image_flags,
+                Some(&overlay),
+            )?;
         }
         if let Some(channel) = publish {
             layer::publish_root(channel, c"launch/root")?;
@@ -171,21 +222,27 @@ fn setup_root(
             c"none",
             c".",
             c"",
-            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | SAFE,
+            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | image_flags,
             None,
         )?;
     }
     if !job.mounts.is_empty() {
         crate::mounts::install(store, &job.mounts, job.read_only)?;
     }
+    // Privileged containers may change settings of their own namespaces.
+    let kernel_flags = if job.privileges.privileged {
+        0
+    } else {
+        libc::MS_RDONLY
+    };
     mount(
         c"proc",
         c"proc",
         c"proc",
-        SAFE | libc::MS_NOEXEC | libc::MS_RDONLY,
+        SAFE | libc::MS_NOEXEC | kernel_flags,
         None,
     )?;
-    mount_sys()?;
+    mount_sys(SAFE | libc::MS_NOEXEC | kernel_flags)?;
     mount(
         c"tmpfs",
         c"dev",
@@ -206,6 +263,9 @@ fn setup_root(
         // SAFETY: target is a live, NUL-terminated suffix of the host path.
         check(unsafe { libc::mknod(target.as_ptr(), libc::S_IFREG | 0o666, 0) })?;
         mount(&host, target, c"", libc::MS_BIND, None)?;
+    }
+    if job.privileges.privileged {
+        share_devices(Path::new("/dev"), Path::new("dev"))?;
     }
     for (link, target) in [
         ("dev/fd", "/proc/self/fd"),
@@ -336,7 +396,7 @@ fn run_payload(
         // merged filesystem only after *all* processes have exited. No host
         // directories or writable archive descriptors are given to the payload.
         close_unrelated(None, Some(&out))?;
-        privileges::confine(None)?;
+        privileges::confine(None, &job.privileges)?;
         unsafe {
             check(libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0))?;
         }
@@ -380,7 +440,7 @@ fn run_payload(
     } else {
         close_unrelated(gate.as_ref(), None)?;
     }
-    privileges::confine(Some(&account))?;
+    privileges::confine(Some(&account), &job.privileges)?;
     std::env::set_current_dir(&job.cwd).context("set working directory")?;
     if job.trace {
         eprintln!("bolt: pre-exec {:?}", start.elapsed());

@@ -16,7 +16,7 @@ mod runtime;
 mod snapshot;
 mod supervisor;
 use anyhow::{bail, ensure, Context, Result};
-use runtime::Job;
+use runtime::{capabilities, Job};
 use std::{
     env,
     ffi::OsString,
@@ -84,6 +84,10 @@ Run options (before tag)
   --entrypoint PATH     Replace image entrypoint and clear default arguments
   -u, --user USER[:GROUP]  Run as an image account or numeric IDs (default root)
   --group-add GROUP     Add a supplementary group by name or ID, repeatable
+  --cap-add NAME        Add a Linux capability or ALL, repeatable
+  --cap-drop NAME       Drop a Linux capability or ALL, repeatable
+  --privileged          All capabilities, host devices, writable /proc and /sys
+  --security-opt no-new-privileges  Keep setuid programs from raising privileges
   --hostname NAME       Container hostname (default bolt)
   --trace               Show elapsed time for launch stages
 
@@ -166,6 +170,7 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
         restart_layer: None,
         user: Default::default(),
         groups: vec![],
+        privileges: Default::default(),
         args: vec![],
         env: vec![],
         cwd: OsString::new(),
@@ -272,6 +277,17 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
             }
             "--group-add" => job.groups.push(config::group(&value()?)?),
             key if key.starts_with("--group-add=") => job.groups.push(config::group(&key[12..])?),
+            "--cap-add" => job.privileges.add.push(capabilities::name(&value()?)?),
+            "--cap-drop" => job.privileges.drop.push(capabilities::name(&value()?)?),
+            "--security-opt" => job.privileges.security(&value()?)?,
+            "--privileged" => job.privileges.privileged = true,
+            key if key.starts_with("--cap-add=") => {
+                job.privileges.add.push(capabilities::name(&key[10..])?)
+            }
+            key if key.starts_with("--cap-drop=") => {
+                job.privileges.drop.push(capabilities::name(&key[11..])?)
+            }
+            key if key.starts_with("--security-opt=") => job.privileges.security(&key[15..])?,
             "--hostname" => {
                 job.hostname = value()?;
                 ensure!((1..=64).contains(&job.hostname.len()), "invalid hostname");
@@ -528,7 +544,8 @@ mod tests {
     #[test]
     fn reject_unimplemented_or_unsafe_flags() {
         for s in [
-            "--privileged foo",
+            "--cap-add NET foo",
+            "--security-opt seccomp=unconfined foo",
             "--network host foo",
             "--network bridge --snapshot capture foo",
             "--snapshot capture --network slirp foo",

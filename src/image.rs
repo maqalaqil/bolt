@@ -4,7 +4,7 @@ mod owners;
 use crate::config::Defaults;
 use anyhow::{ensure, Context, Result};
 use flate2::read::MultiGzDecoder;
-pub(crate) use owners::claim as claim_owners;
+pub(crate) use owners::{archived_capability, claim as claim_owners};
 use sha2::{Digest, Sha256};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};
