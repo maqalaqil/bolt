@@ -13,6 +13,8 @@ A port mapping without a network selection enables private loopback. It never en
 
 Set [`user: "1001:1002"`](registry.md#run-as-a-non-root-user) on a service to run it with mapped IDs. For example, add that setting under `web` in the [native bridge example](../examples/bridge.yaml) and set `user: "1003:1004"` under `client`. The services can share DNS and still have different file permissions. Non-root users need the host mapping helpers. A setup failure stops startup before the first service runs.
 
+Every container user can listen on ports below 1024 in a connected container, so `nginx:alpine` keeps serving on port 80 and needs no configuration change. In an offline container this applies to root and to a user selected with `--user`. A user that an entrypoint switches to while offline still needs a port from 1024 up.
+
 ## Inspect networks with Docker
 
 Start [Bolt’s local API server](api.md#run-a-job), then point the Docker CLI at its socket.
