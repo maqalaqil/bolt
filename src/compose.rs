@@ -54,6 +54,13 @@ type NetworkAttachment = BTreeMap<NetworkOption, Vec<String>>;
 
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
+enum GroupId {
+    Id(u32),
+    Name(String),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
 enum PublishedPort {
     Target(u16),
     Mapping(String),
@@ -121,6 +128,8 @@ struct Service {
     hostname: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     user: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    group_add: Vec<GroupId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mem_limit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -319,6 +328,13 @@ impl Service {
             if let Some(value) = field {
                 args.extend([flag.into(), literal(value)?.into()]);
             }
+        }
+        for group in &self.group_add {
+            let group = match group {
+                GroupId::Id(id) => id.to_string(),
+                GroupId::Name(name) => literal(name)?,
+            };
+            args.extend(["--group-add".into(), group.into()]);
         }
         let mut from_files = env_file::load(dir, &self.env_file, env_budget)?;
         let mut names = BTreeSet::new();

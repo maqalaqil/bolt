@@ -68,13 +68,13 @@ The command prints a JSON array in request order. Each record contains `tag`, `i
 
 | Issue | What to do |
 | --- | --- |
-| `unsupported_user` | Use a verified numeric [UID and GID](#run-as-a-non-root-user) for the service. An unsupported name or incomplete identity fails at launch unless you explicitly choose a supported user. |
+| `unsupported_user` | The image's account files do not contain the saved user or group. Choose an existing name or a [number](#run-as-a-non-root-user) for the service. |
 | `command_required` | Supply an executable in the service configuration or on the command line. Raw imports have no saved command, even when `bolt run` can fall back to `/bin/sh`. |
 | `pending_pull` | Use `bolt image inspect TAG` to download the image, then check again. |
 | `missing_tag` | Check the local tag spelling or pull the image. |
 | `invalid_reference` | Check store permissions and restore or reimport the image if its record or filesystem is damaged. |
 
-The check covers saved user syntax and command settings. It does not verify host ID ranges, mapping helpers, stored ownership records, the executable, working directory, kernel features or application health. Test the workload before switching traffic.
+The check looks the saved user up in the image and covers command settings. It does not verify host ID ranges, mapping helpers, stored ownership records, the executable, working directory, kernel features or application health. Test the workload before switching traffic.
 
 ## Image settings and identity
 
@@ -97,30 +97,57 @@ A raw `bolt import` and tags from older Bolt versions have no retained defaults.
 
 ## Run as a non-root user
 
-Bolt accepts an explicit numeric `UID:GID` pair with both numbers from 1 to 65536. Use the image's intended IDs. For example, a service configured for `1001:1002` runs with UID 1001, primary GID 1002 and no supplementary groups. Its exec commands and health checks use the same identity. If neither the image nor the command sets a user, Bolt uses namespace root, mapped to the unprivileged launcher. Explicit `root`, `0` and pairs of those names are also supported. Account names other than root, single nonzero UIDs and mixed zero/nonzero pairs fail instead of guessing group membership.
-
-On the Linux host, run Bolt as a regular account listed in `/etc/passwd`. For a non-root payload, the host needs working system `/usr/bin/newuidmap` and `/usr/bin/newgidmap` helpers plus at least 65536 contiguous subordinate IDs delegated to that account in **each** of `/etc/subuid` and `/etc/subgid`. Have the host administrator allocate non-overlapping ranges using the distribution's account management tools. No mapping helpers are needed for the default root identity.
+Many service images start as root, take ownership of their data directory and then switch to an account of their own. The official Redis, PostgreSQL, MySQL, MariaDB, MongoDB and ClickHouse images work this way. They run with their default entrypoints once the host delegates a range of user IDs to your account.
 
 ```sh
-bolt run --user 1001:1002 base /bin/sh -ec 'id -u; id -g'
-bolt run --read-only -u 1001:1002 base id
+bolt run -d --name cache --network loopback redis
+bolt exec cache ps            # redis-server runs as the redis user
+bolt exec --user redis cache id
 ```
 
-A non-root launch maps container ID zero to the caller and IDs 1–65536 to the delegated ranges. Bolt verifies the mappings before startup. It restores file owners in the private overlay, including for a read-only job, and then drops groups, switches IDs and clears capabilities. This can consume scratch space for files copied into the overlay. The shared image and mounted host files retain their original host ownership. Grant the mapped account only the access it needs for persistent data. The default `HOME` for a non-root process is `/` unless the image or job supplies one.
+Select an identity with `--user USER[:GROUP]` on `bolt run` or `bolt exec`, `user` in Compose, Docker's `--user` option, or `USER` in the image. Both parts accept a name or a number.
 
-Set `user: "1001:1002"` on a Compose service or use Docker's `--user` option. With the [API server](api.md#run-a-job) running and `local:demo` imported in that store, the following command prints the mapped identity and removes the job on exit.
+| Setting | Identity inside the container |
+| --- | --- |
+| none | The image's `USER`, otherwise root |
+| `postgres` or `70` | That account from the container's `/etc/passwd`, with its primary and supplementary groups and its home directory |
+| `postgres:tape` or `70:26` | The same user with only the given group |
+| `1234` | A number without an account uses group 0 and home `/` |
+
+Add groups with `--group-add GROUP`, repeated as needed, or `group_add` in Compose. A name must exist in the container's account files. Numbers can be anything from 0 to 65536. `exec` uses the container's user unless you pass another one, and keeps the added groups.
+
+### Prepare the host
+
+Run Bolt as a regular account listed in `/etc/passwd`. The host needs working system `/usr/bin/newuidmap` and `/usr/bin/newgidmap` helpers, plus at least 65536 contiguous subordinate IDs for that account in **each** of `/etc/subuid` and `/etc/subgid`. On Debian and Ubuntu, install the `uidmap` package. New accounts usually receive a range automatically. Otherwise ask the host administrator to allocate non-overlapping ranges with the distribution's account management tools.
+
+Without a delegated range only root can run. Asking for any other user or group stops the launch with an error that names the missing piece, and an entrypoint that calls `chown` or switches users fails with the program's own message. `docker info` and the server log also report this state.
+
+### How identities map to the host
+
+Container ID 0 maps to your account and IDs 1–65536 map to the delegated range. Container root therefore has no more access to host files than you do. It receives Docker's default capability set, which applies only to resources inside the container's namespaces. Other users start without capabilities. Bolt sets `no_new_privs`, so setuid programs and file capabilities do not raise privileges.
+
+The first launch on an account starts one small idle process, `bolt __identity`, that keeps the mapping available to later launches. All containers of the account share it, like the pause process in other rootless engines. It uses no CPU and well under 1 MiB of memory. Stopping it is safe. The next launch starts another. It exits on its own after its record in `/run/user/UID` disappears.
+
+### File ownership
+
+Import, pull, build and snapshots keep numeric owners and the setuid, setgid and sticky bits. Bolt applies them to the stored image once, on its first launch with a delegated range. Later launches share the result without copying files. Files that containers write to [volumes and bind mounts](mounts.md) also keep their owner, so on the host they belong to an ID from your delegated range. Use the same mapping to inspect or delete such files:
+
+```sh
+bolt unshare ls -ln data
+bolt unshare rm -rf data
+```
+
+`bolt unshare PROGRAM` runs a host command as container root with every mapped ID. It provides no isolation.
+
+For an image imported by a version without ownership records, repeat the import, pull or build before selecting a non-root user. Archive owners above 65536 and ownership paths through symlinked directories are unsupported.
+
+With the [API server](api.md#run-a-job) running and `local:demo` imported in that store, the following command prints the mapped identity and removes the job on exit.
 
 ```sh
 socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
 docker -H "unix://$socket" run --rm --pull never --network none \
   --user 1001:1002 local:demo id
 ```
-
-### Ownership and networking limits
-
-Imports retain numeric ownership in `$BOLT_HOME/owners/`. The importer leaves setuid and setgid bits disabled. For an older image without this metadata, repeat the import, pull or build before launching as non-root. Missing mappings and unsupported ownership return a startup error. Archive owners outside the mapped range, non-root-owned hard links and ownership paths through symlinked directories are unsupported. Non-root jobs cannot create filesystem snapshots. For native CLI and Bolt Compose workloads, mapped users can join [a private network](networking.md). A networked stack with any non-root service requires delegated IDs before the supervisor starts its first job, including offline setup jobs.
-
-For Docker API clients, [internal bridge networks](networking.md) created with working ID mappings can also run non-root jobs. In the [two-service example](../examples/docker-bridge.yaml), add `user: "1001:1002"` under both `web` and `reader` and keep `internal: true`. Each job has a separate user namespace inside the bridge owner's namespace. Networks created without working mappings support only root jobs. If you add mappings later, remove the containers and recreate the network before starting non-root services.
 
 ## Offline integration test
 

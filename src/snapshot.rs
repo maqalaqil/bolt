@@ -112,7 +112,8 @@ fn append_tree(tar: &mut tar::Builder<File>, dir: &Path) -> Result<()> {
         let kind = entry.file_type()?;
         if kind.is_dir() {
             tar.append_dir(rel, &p)?;
-            if p != Path::new("/proc") && p != Path::new("/dev") {
+            // These hold the kernel's mounts, never image content.
+            if !["/proc", "/dev", "/sys"].iter().any(|m| p == Path::new(m)) {
                 append_tree(tar, &p)?;
             }
         } else if kind.is_symlink() || kind.is_file() {

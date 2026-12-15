@@ -2,8 +2,10 @@
 
 ## 0.3.0-dev.17 · Unreleased
 
+- Run unmodified service images such as Redis, PostgreSQL, MySQL, MongoDB and ClickHouse with their default entrypoints on [hosts with delegated IDs](docs/registry.md#run-as-a-non-root-user). Select users and groups by name, add groups with `--group-add` and pick a user for `exec`. File owners survive imports, builds, snapshots and volumes.
+- Container root now has Docker's default capabilities inside its own namespaces. Containers also see a read-only `/sys`.
+- Inspect or delete files owned by container users with [`bolt unshare`](docs/registry.md#file-ownership).
 - Connect Docker Compose services by name and alias on an [internal bridge](docs/networking.md#share-an-internal-bridge-with-docker). Publish TCP services on IPv4 localhost.
-- Run images, commands and Compose services as [numeric non-root users](docs/registry.md#run-as-a-non-root-user) on Linux hosts with delegated IDs.
 - [Restart an API container](docs/api.md#restart-a-container) with its existing ID, writable files and log history. Removing the record or stopping the server discards the writable layer.
 
 - Read the last N lines per service with [`bolt logs --tail N`](docs/services.md) and [`bolt compose logs --tail N`](docs/compose.md).

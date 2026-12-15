@@ -1,0 +1,136 @@
+//! The final, irreversible identity change before a payload runs.
+use super::{accounts::Account, check, die_with_parent, identity};
+use anyhow::{ensure, Context, Result};
+use std::io;
+
+// CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETPCAP,
+// NET_BIND_SERVICE, NET_RAW, SYS_CHROOT, MKNOD, AUDIT_WRITE and SETFCAP. This
+// is Docker's default set. Every one applies only to resources of the
+// container's own user namespace and never to the host.
+const DEFAULT: u64 = 0xa80425fb;
+
+fn bounding(keep: u64) -> Result<()> {
+    for cap in 0..64 {
+        if keep & (1 << cap) != 0 {
+            continue;
+        }
+        // SAFETY: documented integer arguments.
+        if let Err(e) = check(unsafe { libc::prctl(libc::PR_CAPBSET_DROP, cap, 0, 0, 0) }) {
+            if e.raw_os_error() == Some(libc::EINVAL) {
+                break;
+            }
+            return Err(e).context("reducing the capability bounding set");
+        }
+    }
+    Ok(())
+}
+
+// Linux capabilities v3: effective, permitted and inheritable, low word first.
+fn set_capabilities(set: u64) -> Result<()> {
+    #[repr(C)]
+    struct Header {
+        version: u32,
+        pid: i32,
+    }
+    let header = Header {
+        version: 0x20080522,
+        pid: 0,
+    };
+    let (low, high) = (set as u32, (set >> 32) as u32);
+    let data = [[low, low, 0], [high, high, 0]];
+    // SAFETY: the kernel reads the header and two three-word records.
+    check(unsafe { libc::syscall(libc::SYS_capset, &header, data.as_ptr()) } as i32)
+        .context("setting capabilities")?;
+    Ok(())
+}
+
+/// For trusted helpers that enter a container's namespaces but run no
+/// container code. SECURE_NOROOT plus its lock stops UID zero regaining any.
+pub(crate) fn drop_capabilities() -> Result<()> {
+    // SAFETY: documented integer arguments to prctl.
+    unsafe {
+        check(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))?;
+        check(libc::prctl(libc::PR_SET_SECUREBITS, 3, 0, 0, 0))?;
+    }
+    bounding(0)?;
+    set_capabilities(0)
+}
+
+/// Leave only the default capabilities and then take the payload's identity.
+/// Without an account the caller stays root, to supervise and archive a
+/// snapshot. Changing to another user clears every remaining capability.
+pub(super) fn confine(account: Option<&Account>) -> Result<()> {
+    // SAFETY: documented integer arguments to prctl.
+    check(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) })?;
+    bounding(DEFAULT)?;
+    if let Some(account) = account {
+        switch(account)?;
+    }
+    let root = account.is_none_or(|account| account.uid == 0);
+    set_capabilities(if root { DEFAULT } else { 0 })
+}
+
+fn switch(account: &Account) -> Result<()> {
+    let (uid, gid) = (account.uid, account.gid);
+    // With one mapped identity the kernel denies setgroups and there is no
+    // other ID to change to. The launcher already refused any other user.
+    if !identity::mapped() {
+        ensure!(
+            uid == 0 && gid == 0,
+            "only container root has a mapped identity"
+        );
+        return Ok(());
+    }
+    // SAFETY: a single-threaded process that owns its credentials, so the
+    // C library's signal-based synchronization across threads is unnecessary.
+    // Drop every host supplementary group and all saved root IDs.
+    unsafe {
+        check(libc::syscall(
+            libc::SYS_setgroups,
+            account.groups.len(),
+            account.groups.as_ptr(),
+        ) as i32)
+        .context("setting supplementary groups")?;
+        if gid != 0 {
+            check(libc::syscall(libc::SYS_setresgid, gid, gid, gid) as i32)
+                .context("setting container GID")?;
+        }
+        if uid != 0 {
+            check(libc::syscall(libc::SYS_setresuid, uid, uid, uid) as i32)
+                .context("setting container UID")?;
+        }
+        if uid != 0 || gid != 0 {
+            // Linux clears the parent-death signal when credentials change.
+            die_with_parent()?;
+        }
+    }
+    Ok(())
+}
+
+/// Let another user reopen its own output through /dev/stdout. Only for
+/// pipes and terminals that Bolt created, never for an inherited stream.
+pub(super) fn own_streams(account: &Account) -> Result<()> {
+    if account.uid == 0 || !identity::mapped() {
+        return Ok(());
+    }
+    for fd in 0..=2 {
+        // SAFETY: fstat initializes the buffer on success and fchown only
+        // takes integers.
+        unsafe {
+            let mut stat: libc::stat = std::mem::zeroed();
+            check(libc::fstat(fd, &mut stat))?;
+            let kind = stat.st_mode & libc::S_IFMT;
+            let terminal = kind == libc::S_IFCHR && libc::isatty(fd) == 1;
+            if (kind == libc::S_IFIFO || terminal) && libc::fchown(fd, account.uid, account.gid) < 0
+            {
+                // The host's tty group can be outside the mapped range. An
+                // open descriptor keeps working without this convenience.
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::EPERM) {
+                    return Err(error).context("passing streams to the user");
+                }
+            }
+        }
+    }
+    Ok(())
+}

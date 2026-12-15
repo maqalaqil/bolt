@@ -47,6 +47,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt ps [--json]                       List detached CLI jobs
   bolt logs [--id ID] [--tail N] NAME    Read captured output, optionally the last N lines
   bolt stop [-t SECONDS] [--id ID] NAME  Stop a detached job
+  bolt unshare PROGRAM [args...]         Run a host command with the container ID mapping
   bolt serve --socket PATH   Concurrent local lifecycle API
     [--allow-bind DIR | --allow-bind-ro DIR]...  Share selected host directories
     [--no-standby]          Disable advance preparation of offline jobs
@@ -81,7 +82,8 @@ Run options (before tag)
   -w, --workdir PATH    Override image working directory (fallback /)
   -e, --env NAME=VALUE  Pass a single explicit variable, repeatable
   --entrypoint PATH     Replace image entrypoint and clear default arguments
-  -u, --user UID:GID    Run with mapped numeric Linux IDs or root
+  -u, --user USER[:GROUP]  Run as an image account or numeric IDs (default root)
+  --group-add GROUP     Add a supplementary group by name or ID, repeatable
   --hostname NAME       Container hostname (default bolt)
   --trace               Show elapsed time for launch stages
 
@@ -163,6 +165,7 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
     let mut job = Job {
         restart_layer: None,
         user: Default::default(),
+        groups: vec![],
         args: vec![],
         env: vec![],
         cwd: OsString::new(),
@@ -267,6 +270,8 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
                 ensure!(!user.is_empty(), "expected a user");
                 job.user = config::User::parse(&user)?;
             }
+            "--group-add" => job.groups.push(config::group(&value()?)?),
+            key if key.starts_with("--group-add=") => job.groups.push(config::group(&key[12..])?),
             "--hostname" => {
                 job.hostname = value()?;
                 ensure!((1..=64).contains(&job.hostname.len()), "invalid hostname");
@@ -321,6 +326,11 @@ fn execute() -> Result<i32> {
         Some("--version" | "-V" | "version") => println!("bolt {}", env!("CARGO_PKG_VERSION")),
         // Private subprocess entry point for the API. Keeping a separate
         // process preserves the launcher's single-threaded clone contract.
+        Some("__identity") => {
+            let path = args.next().context("missing record path")?;
+            return runtime::identity::hold(path);
+        }
+        Some("unshare") => return runtime::identity::unshare(&store()?, args),
         Some("__mount-cleanup") if args.next().is_none() => return api::cleanup::run(),
         Some("--resolve-pending") => {
             let tag = args

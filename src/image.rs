@@ -4,7 +4,7 @@ mod owners;
 use crate::config::Defaults;
 use anyhow::{ensure, Context, Result};
 use flate2::read::MultiGzDecoder;
-pub(crate) use owners::restore_owners;
+pub(crate) use owners::claim as claim_owners;
 use sha2::{Digest, Sha256};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};
@@ -40,16 +40,21 @@ impl Reference {
     fn read(base: &Path, tag: &str) -> Result<Self> {
         validate_tag(tag)?;
         const LIMIT: usize = crate::config::MAX_CONFIG + 256;
-        let mut bytes = Vec::with_capacity(65);
         // The API event loop also reads these records. A malformed FIFO
         // or symlink in the store must not block it or redirect a lookup.
-        File::options()
+        let mut file = File::options()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(base.join("tags").join(tag))
-            .with_context(|| format!("cannot read local image {tag:?}, import it first"))?
-            .take((LIMIT + 1) as u64)
-            .read_to_end(&mut bytes)?;
+            .with_context(|| format!("cannot read local image {tag:?}, import it first"))?;
+        // Most records fit in one short read. Only the rest grow a buffer.
+        let mut first = [0; 4096];
+        let count = file.read(&mut first)?;
+        let mut bytes = first[..count].to_vec();
+        if count == first.len() {
+            file.take((LIMIT + 1 - count) as u64)
+                .read_to_end(&mut bytes)?;
+        }
         ensure!(
             bytes.len() <= LIMIT,
             "oversized image reference for {tag:?}"
@@ -109,6 +114,23 @@ impl Resolved {
 
     pub fn apply(&self, job: &mut crate::runtime::Job, allow_shell: bool) -> Result<()> {
         crate::config::apply(self.defaults(), job, allow_shell)
+    }
+
+    /// Look the configured user up in the image's own account files. This is
+    /// an offline estimate. A container resolves it again inside its root.
+    pub(crate) fn check_user(&self) -> Result<()> {
+        let Some(config) = self.defaults() else {
+            return Ok(());
+        };
+        let root = File::open(&self.root)?;
+        let read = |path| owners::read_account_file(&root, path);
+        crate::runtime::accounts::resolve(
+            &config.check_user()?,
+            &[],
+            &read(c"etc/passwd")?,
+            &read(c"etc/group")?,
+        )
+        .map(drop)
     }
 
     pub fn write_reference(&self, path: &Path) -> Result<()> {
@@ -270,7 +292,7 @@ pub(crate) fn import_in(
     let layer_ref = layers.join(&digest);
     let new_tree = !destination.try_exists()?;
     let owner_ref = owners.join(&digest);
-    if new_tree || !layer_ref.try_exists()? || !owner_ref.try_exists()? {
+    if new_tree || !layer_ref.try_exists()? || !owners::current(&owner_ref) {
         let index = stage.0.join("owners");
         let dir = stage.0.join("rootfs");
         let root = new_tree.then_some(dir.as_path());
@@ -289,6 +311,10 @@ pub(crate) fn import_in(
         fs::write(stage.0.join("diff"), diff)?;
         fs::rename(stage.0.join("diff"), layer_ref)?;
         fs::rename(index, owner_ref)?;
+        // Apply a rebuilt record on the next launch, even to an older tree.
+        if let Err(e) = fs::remove_file(owners.join(format!("{digest}.applied"))) {
+            ensure!(e.kind() == io::ErrorKind::NotFound, e);
+        }
         if new_tree {
             fs::rename(dir, &destination)?;
         }
@@ -313,7 +339,7 @@ mod tests {
     use super::*;
     use flate2::{write::GzEncoder, Compression};
     use std::io::Write;
-    use std::os::unix::fs::{symlink, MetadataExt};
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
     fn sample(dir: &Path) -> PathBuf {
         let root = dir.join("input");
@@ -349,14 +375,20 @@ mod tests {
         let data = builder.into_inner()?;
         let index = base.join("owners/example");
         owners::extract(&data[..], None, &index)?;
-        let error = restore_owners(base, "example", &root).unwrap_err();
+        fs::create_dir(base.join("images"))?;
+        fs::rename(&root, base.join("images/example"))?;
+        fs::set_permissions(base.join("images"), fs::Permissions::from_mode(0o755))?;
+        let restore = || claim_owners(base, "example", false);
+        let error = restore().unwrap_err();
+        assert_eq!(base.join("images").metadata()?.mode() & 0o777, 0o700);
         assert!(
             error.to_string().contains("opening image owner path"),
             "{error:#}"
         );
         let len = index.metadata()?.len();
         File::options().write(true).open(&index)?.set_len(len - 1)?;
-        assert!(restore_owners(base, "example", &root).is_err());
+        assert!(restore().is_err());
+        assert!(!base.join("owners/example.applied").exists());
         Ok(())
     }
 

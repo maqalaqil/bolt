@@ -708,6 +708,7 @@ pub fn start(
     wait: Option<Duration>,
     external_leases: Vec<File>,
 ) -> Result<i32> {
+    crate::runtime::identity::enter(base)?;
     if !detached {
         return run(base, key, tasks, None, exit_from, None, external_leases);
     }

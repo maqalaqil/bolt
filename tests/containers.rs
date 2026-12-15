@@ -63,7 +63,7 @@ fn disposable_containers() {
         test "$PWD" = /tmp
         test "$VALUE" = 'a b=c'
         test -z "${HOST_ONLY_SENTINEL+x}${BOLT_HOME+x}"
-        grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status
+        grep -q '^CapEff:[[:space:]]*00000000a80425fb$' /proc/self/status
         grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status
         # Some kernels create dormant tunnel devices in every new network
         # namespace. Verify the namespace, link state and routes directly.

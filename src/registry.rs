@@ -287,7 +287,7 @@ fn check_images(base: &Path, names: &[&str]) -> Result<i32> {
         if image.is_none() {
             issues.push(unresolved_issue(base, name));
         } else {
-            if config.is_some_and(|c| c.check_user().is_err()) {
+            if image.as_ref().is_some_and(|i| i.check_user().is_err()) {
                 issues.push("unsupported_user");
             }
             if has_command == Some(false) {

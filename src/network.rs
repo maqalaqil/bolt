@@ -30,7 +30,6 @@ enum Kind {
 
 #[derive(Default)]
 pub struct Mode {
-    pub(crate) mapped_parent: bool,
     requested: Option<Kind>,
     ports: Vec<Port>,
     names: Vec<String>,
@@ -282,12 +281,16 @@ fn private_loopback() -> Result<()> {
     // SAFETY: only the single-threaded, one-shot CLI calls this. All paths
     // after unshare, including errors, terminate in this private namespace.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } < 0 {
+    let flags = crate::runtime::identity::namespace_flag() | libc::CLONE_NEWNET;
+    if unsafe { libc::unshare(flags) } < 0 {
         return Err(io::Error::last_os_error()).context("creating private network");
     }
-    fs::write("/proc/self/uid_map", format!("0 {uid} 1\n"))?;
-    fs::write("/proc/self/setgroups", "deny\n")?;
-    fs::write("/proc/self/gid_map", format!("0 {gid} 1\n"))?;
+    // A launcher without delegated IDs needs its own namespace and one map.
+    if flags & libc::CLONE_NEWUSER != 0 {
+        fs::write("/proc/self/uid_map", format!("0 {uid} 1\n"))?;
+        fs::write("/proc/self/setgroups", "deny\n")?;
+        fs::write("/proc/self/gid_map", format!("0 {gid} 1\n"))?;
+    }
     bring_up_loopback()
 }
 
@@ -315,12 +318,6 @@ pub struct Session(Vec<(libc::pid_t, &'static str)>);
 
 impl Session {
     pub fn start<'a>(jobs: impl IntoIterator<Item = &'a mut crate::runtime::Job>) -> Result<Self> {
-        let mut jobs: Vec<_> = jobs.into_iter().collect();
-        let mapped = jobs.iter().any(|job| !job.user.is_root())
-            && jobs.iter().any(|job| job.network.enabled());
-        for job in &mut jobs {
-            job.network.mapped_parent = mapped;
-        }
         let mut modes: Vec<_> = jobs
             .into_iter()
             .map(|job| &mut job.network)
@@ -349,11 +346,7 @@ impl Session {
         } else {
             None
         };
-        if mapped {
-            project::mapped_loopback()?;
-        } else {
-            private_loopback()?;
-        }
+        private_loopback()?;
         if matches!(kind, Kind::Bridge | Kind::Slirp) {
             bridge::start(&mut session, plan.services, outbound)?;
         }

@@ -55,6 +55,14 @@ impl State {
             "Swarm": {"LocalNodeState": "inactive"},
             "Warnings": ["Bolt supports a subset of the Docker Engine API. CPU and memory totals describe the Linux host. Individual job limits may differ."]
         });
+        if let (Some(reason), Some(warnings)) = (
+            crate::runtime::identity::limitation(),
+            info["Warnings"].as_array_mut(),
+        ) {
+            warnings.push(json!(format!(
+                "Only the root user can run in containers, because this account has no subordinate IDs: {reason}"
+            )));
+        }
         if let Some(release) = kernel_release() {
             info["KernelVersion"] = json!(release);
         }

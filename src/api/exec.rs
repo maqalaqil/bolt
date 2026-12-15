@@ -76,10 +76,7 @@ impl Create {
             self.tty || self.console_size.is_none(),
             "ConsoleSize requires a TTY"
         );
-        ensure!(
-            !self.privileged && self.user.is_empty(),
-            "exec cannot change user or privileges"
-        );
+        ensure!(!self.privileged, "exec cannot change privileges");
         ensure!(
             self.detach_keys.is_empty(),
             "exec detach keys are unsupported"
@@ -92,6 +89,7 @@ impl Create {
             argv: self.cmd,
             env: self.env.unwrap_or_default(),
             cwd: (!self.working_dir.is_empty()).then_some(self.working_dir),
+            user: (!self.user.is_empty()).then_some(self.user),
             interactive: self.attach_stdin,
             tty: self
                 .tty
@@ -176,7 +174,8 @@ impl Record {
                 "OpenStdin": self.options.interactive, "OpenStdout": self.output[0], "OpenStderr": self.output[1],
                 "ProcessConfig": {
                     "entrypoint": self.options.argv[0], "arguments": &self.options.argv[1..],
-                    "privileged": false, "tty": self.options.tty.is_some(), "user": ""
+                    "privileged": false, "tty": self.options.tty.is_some(),
+                    "user": self.options.user.as_deref().unwrap_or_default()
                 }
             }),
         )
@@ -553,7 +552,7 @@ mod tests {
             ("Tty", json!(1)),
             ("Tty", json!(true)), // no terminal output selected
             ("ConsoleSize", json!([24, 80])),
-            ("User", json!("nobody")),
+            ("User", json!("a:b:c")),
             ("Privileged", json!(true)),
             ("AttachStdin", json!(1)),
             ("Detach", json!("true")),

@@ -8,7 +8,7 @@ use std::{
 #[test]
 fn invalid_users_fail_before_image_lookup() {
     let mut server = Server::start("bad-users");
-    for user in ["alice", "1", "1:0", "0:1", "-1:1", "1:65537", "1:2:3"] {
+    for user in ["-1:1", "1:65537", "65537", "1:2:3", ":", "a/b:1"] {
         let request = serde_json::json!({
             "Image": "missing", "User": user, "HostConfig":{"NetworkMode":"none"}
         });
@@ -85,6 +85,42 @@ fn docker_mapped_user_survives_exec_and_restart() {
             ],
         );
         assert_eq!(actual, format!("1001\n1002\n1001:1002\n{n}\n"));
+    }
+    docker(&server, &["rm", "-f", id]);
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires Docker CLI, native rootfs and delegated subordinate IDs"]
+fn docker_selects_named_users_and_extra_groups() {
+    if env::var("BOLT_TEST_USERMAP").as_deref() != Ok("1") {
+        return;
+    }
+    let mut server = Server::with_demo("user-names");
+    if docker_command(&server, &[]).is_none() {
+        return;
+    }
+    let run = ["run", "-d", "--name", "named", "--network", "none"];
+    let options = ["--pull", "never", "-u", "mail", "--group-add", "audio"];
+    let id = docker(
+        &server,
+        &[&run[..], &options, &["demo", "sleep", "300"]].concat(),
+    );
+    let id = id.trim();
+    let details = server.call("GET", &format!("/containers/{id}/json"), 200);
+    assert_eq!(details["Config"]["User"], "mail");
+    assert_eq!(
+        details["HostConfig"]["GroupAdd"],
+        serde_json::json!(["audio"])
+    );
+    for (options, expected) in [
+        (&[][..], "mail mail audio\n"),
+        (&["-u", "root"], "root root audio\n"),
+        (&["-u", "nobody:games"], "nobody games audio\n"),
+    ] {
+        let show = r#"echo "$(id -un) $(id -gn) $(id -Gn | tr ' ' '\n' | grep audio)""#;
+        let args = [&["exec"], options, &[id, "sh", "-c", show]].concat();
+        assert_eq!(docker(&server, &args), expected, "{options:?}");
     }
     docker(&server, &["rm", "-f", id]);
     server.shutdown();
