@@ -1,4 +1,5 @@
 """Strict, read-only checks of recorded performance against one other engine."""
+import copy
 import io
 import tempfile
 import unittest
@@ -56,3 +57,63 @@ class TestLead(unittest.TestCase):
                 with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
                     check.main([directory])
                 self.assertEqual(error.exception.code, 2)
+
+    def test_repeatability_keeps_entire_trials_and_reports_each_loss(self):
+        with tempfile.TemporaryDirectory() as d:
+            fixture(Path(d), ["bolt", "kiri"])
+            trial = check.load(Path(d))
+        trials = [copy.deepcopy(trial) for _ in range(3)]
+        for i, trial in enumerate(trials):
+            trial[0]["nonce"] = str(i)
+        # Produce a distinct API mean-of-middle-two median when leaving each
+        # guest out. The underlying samples must be pooled again each time.
+        for i, trial in enumerate(trials):
+            trial[1]["API"]["true"][0]["raw_ms"] = [1 + i, 1 + i]
+        cases = list(check.repeatability(trials, "kiri"))
+        self.assertEqual([title for title, _ in cases],
+                         ["Combined", "Trial 1", "Trial 2", "Trial 3",
+                          "Omit trial 1", "Omit trial 2", "Omit trial 3"])
+        self.assertEqual([rows[0][1] for _, rows in cases[-3:]], [2.5, 2, 1.5])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(check.show_repeatability(cases), 1)
+        self.assertIn("Omit trial 2", out.getvalue())
+        self.assertIn("Tie  No-op API serial median_ms", out.getvalue())
+        with self.assertRaisesRegex(ValueError, "at least three"):
+            list(check.repeatability(trials[:2], "kiri"))
+        with self.assertRaisesRegex(ValueError, "nonce"):
+            list(check.repeatability([trials[0]] * 3, "kiri"))
+
+    def test_repeatability_never_hides_an_individual_miss_behind_a_pooled_win(self):
+        rows = list(check.comparisons(self.serial, self.rates, "kiri"))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(check.show_repeatability([("Combined", rows)]), 0)
+            one_miss = [("No-op API serial p99_ms", 4, 3, False)] + rows[1:]
+            self.assertEqual(check.show_repeatability(
+                [("Combined", rows), ("Trial 1", one_miss)]), 1)
+        self.assertIn("API 38/38", out.getvalue())
+        self.assertIn("CLI 6/6", out.getvalue())
+        self.assertIn("43/44", out.getvalue())
+
+    def test_archived_dev6_confirmation_matches_published_counts(self):
+        # Recalculate from a fixed dataset. Live benchmarks may have other winners.
+        base = Path(__file__).resolve().parents[1] / "results/0.3-dev.6-confirmation"
+        trials = [check.load(base / f"trial-{i}") for i in range(1, 6)]
+        for matrix, serial, rates, digest, _ in trials:
+            self.assertEqual(matrix["engines"]["bolt"]["version"], "0.3.0-dev.6")
+            self.assertEqual(digest, "a61d9e31de45c30e276c562bae9410b332fed2feaf2565e7403a1c1d991cfd71")
+            self.assertEqual(matrix["host"]["kernel"], "6.12.76-linuxkit")
+            self.assertEqual(matrix["host"]["fb_tunnels_only_for_init_net"], 1)
+            single = sum(len(row["raw_ms"]) for work in serial.values()
+                         for rows in work.values() for row in rows)
+            matrix_jobs = sum(row["count"] for rows in rates.values() for row in rows)
+            self.assertEqual((single, matrix_jobs), (1200, 7200))
+        for peer in ("kiri", "docker"):
+            cases = list(check.repeatability(trials, peer))
+            self.assertEqual(len(cases), 11)
+            for title, rows in cases:
+                with self.subTest(peer=peer, case=title):
+                    self.assertEqual(len(rows), 44)
+                    self.assertEqual(sum(" API " in label for label, *_ in rows), 38)
+                    self.assertEqual([label for label, _, _, win in rows if not win], [])

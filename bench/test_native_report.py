@@ -140,6 +140,29 @@ class TestNativeReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "binary"):
             report.render(self.path, "test", [other])
 
+    def test_omission_table_and_client_labels(self):
+        paths = []
+        for i in range(3):
+            directory = self.path / str(i)
+            directory.mkdir()
+            fixture(directory, ["bolt", "kiri"])
+            path = directory / "throughput.json"
+            path.write_text(json.dumps(dict(json.loads(path.read_text()), nonce=str(i))))
+            path = directory / "cli.json"
+            data = json.loads(path.read_text())
+            data["engines"]["kiri"]["client"] = "Docker <test>"
+            path.write_text(json.dumps(data))
+            paths.append(directory)
+        self.assertNotIn("Trial left out", report.render(paths[0], "test", paths[1:2]))
+        html = report.render(paths[0], "test", paths[1:])
+        self.assertIn("Kiri Lite · Docker &lt;test&gt;", html)
+        self.assertIn("Trial left out", html)
+        self.assertIn("vs Kiri Lite", html)
+        self.assertNotIn("vs Docker", html)
+        # Bolt wins three latencies for each of two serial API rows. CLI
+        # and rates trail and matrix latency ties are excluded.
+        self.assertEqual(html.count("<td>6 / 28</td>"), 3)
+
     def test_same_kernel_different_tunnel_settings_stay_separate(self):
         def trial(n):
             for name in ("api.json", "api-shell.json", "cli.json", "throughput.json"):
@@ -168,6 +191,8 @@ class TestNativeReport(unittest.TestCase):
                 ("api-shell.json", lambda log: log["host"].update(cpus=8)),
                 ("cli.json", lambda log: log["engines"]["bolt"].update(image="unrelated")),
                 ("cli.json", lambda log: log["batches"].pop()),
+                ("cli.json", lambda log: log["batches"].append(dict(engine="extra", workload="true"))),
+                ("api.json", lambda log: log["iterations"].append(dict(engine="extra", elapsed_ms=1))),
                 ("throughput.json", lambda log: log["results"][0].update(jobs_per_sec=100000)),
                 ("throughput.json", lambda log: log["blocks"].pop())]:
             path = self.path / filename

@@ -1,6 +1,6 @@
 # Measuring concurrent API performance
 
-The native benchmark compares complete container lifecycles on a single Linux host. It records throughput, median, p95 and p99 latency for both a no-op and a shell job that checks for a clean filesystem, writes a unique token, reads it back and verifies the value.
+The native benchmark compares complete container lifecycles on a single Linux host. It records throughput, median, p95 and p99 latency for both a no-op and a shell job that checks that the target file is absent, writes a unique token, reads it back and verifies the value.
 
 ## Run the full comparison
 
@@ -69,6 +69,19 @@ python3 bench/native_report.py trial1 --combine trial2 trial3 --output combined.
 ```
 
 The report pools individual latencies for each matched row. It adds the durations of all measured blocks before computing jobs per second. It rejects duplicate trial IDs and changes to the recorded host, engine versions, Bolt digest, images or run settings. Keep VM resources, storage and kernel options identical as well. Inspect the individual reports for intermittent stalls that can disappear from a pooled p99.
+
+### Check repeatability before publishing
+
+Decide the trial count and machine configuration in advance. Start a fresh guest for each trial and retain the raw logs, including slow trials. Keep exploratory runs separate from subsequent confirmation runs. To check five new trials, run the following from Bash.
+
+```bash
+python3 bench/check_lead.py trial-{1,2,3,4,5} --peer kiri --repeatability
+python3 bench/check_lead.py trial-{1,2,3,4,5} --peer docker --repeatability
+```
+
+This mode requires at least three matching trials. It prints the combined score, every individual score and the score after omitting each whole trial in turn. Each omission recomputes percentiles and rates from the remaining samples. Exit 1 flags any tie or loss anywhere, even if the combined result is a clean sweep. Exit 2 means the input is invalid or insufficient. The regular checker without this flag still checks only the pooled result.
+
+The 38 API comparisons include ten rows of latency measurements and eight fixed-client rates. The six CLI comparisons cover latency for two commands. The Docker CLI drives both peers and Bolt uses its own CLI. The 44 comparisons share samples, so they are correlated. Omitting a trial tests dependence on a single run. This does not establish statistical significance or repeatability across machines. Publish results with the exact binary, guest settings, number of trials, workload, client count and any exceptions.
 
 ## Repeat just the API matrix
 

@@ -7,12 +7,12 @@
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
 </p>
 <p align="center">
-  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.6-linuxkit/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.6-confirmation/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
 
-**0.3.0-dev.6** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
+**0.3.0-dev.7** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
 
 Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
@@ -74,7 +74,7 @@ The client resolves `web` by name and prints `hello bridge`. Neither service has
 
 ### Docker compatibility
 
-On Linux, the [Docker CLI example](docs/api.md#use-the-docker-cli) runs a detached job against a Bolt socket, checks its status, reads its logs and removes it. Use a native local image, `--network none` and `--pull never`. Built and pulled images can supply the command. Bolt's own CLI and Compose support mounts and localhost publishing separately from the API.
+On Linux, the [Docker CLI example](docs/api.md#use-the-docker-cli) runs a named job against a Bolt socket, filters the list by name and status, renames the job, reads its logs and removes it. Use a native local image, `--network none` and `--pull never`. Built and pulled images can supply the command. Bolt's own CLI and Compose support mounts and localhost publishing separately from the API.
 
 Keep Docker for workflows that depend on multiple networks per service, non-root image users, interactive `docker exec`, attach, or the full Compose and Engine APIs. Bolt accepts a strict subset and rejects unsupported settings. The Mac app runs offline jobs only in its built-in guest. Run service commands on a Linux host or inside a Linux VM.
 
@@ -120,18 +120,18 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
-On LinuxKit 6.12.76 with `fb_tunnels=initns`, **Bolt led all 44 comparisons against both Kiri Lite and Docker** across [three combined trials](results/0.3-dev.6-linuxkit/). The individual trials scored 43/44, 44/44 and 44/44 against Kiri. The setting applied to every engine in the guest. It kept nine unused tunnel interfaces out of each new network namespace.
+**Bolt 0.3.0-dev.6 led all 44 comparisons against Kiri Lite and Docker in each of [five fresh trials](results/0.3-dev.6-confirmation/).** Every four-trial subset also scored 44/44. The 38 API comparisons and six CLI comparisons cover short offline jobs on one Apple M4 Max. All three engines shared LinuxKit 6.12.76 with `fb_tunnels=initns`. Dev.7 led 44/44 comparisons against Kiri and 44/44 against Docker in [one separate run](results/0.3-dev.7/).
 
-With the same kernel’s defaults, Bolt scored [38/44](results/0.3-dev.6-linuxkit/stock/) against Kiri, following [37/44 in the earlier trial](results/0.3-dev.6/linuxkit/). Kiri led the remaining p99 measurements. Bolt led all 44 comparisons against Docker in each trial. On the [bundled Alpine kernel](results/0.3-dev.6/), the earlier three combined trials scored 44/44 against both peers.
-
-| Tuned LinuxKit · 25,200 timed jobs | Bolt 0.3.0-dev.6 | Kiri Lite 0.3.3 | Docker 29.10.2 |
+| Tuned LinuxKit · 42,000 timed jobs | Bolt 0.3.0-dev.6 | Kiri Lite 0.3.3 | Docker 29.10.2 |
 | --- | ---: | ---: | ---: |
-| Single-client API, no-op median | 0.994 ms | 2.104 ms | 52.465 ms |
-| Single-client API, shell check median | 1.083 ms | 2.234 ms | 52.913 ms |
-| Eight clients, no-op jobs/s | 2,329.9 | 777.9 | 87.7 |
-| Eight clients, shell checks/s | 2,227.4 | 775.4 | 89.3 |
+| Serial API no-op median | 0.897 ms | 1.966 ms | 49.485 ms |
+| Serial API shell median | 0.988 ms | 2.070 ms | 50.078 ms |
+| Eight clients, no-op jobs/s | 2,762.2 | 905.2 | 101.4 |
+| Eight clients, shell jobs/s | 2,382.1 | 768.2 | 94.8 |
 
-Each trial used fresh containers, the same cached Alpine layer, disabled networking and RAM-backed storage on a four-vCPU ARM64 Linux VM. API timing includes creation through removal. These timings exclude VM startup, the Mac interface, pulls, builds, service readiness and network traffic. The engines offer different features and isolation controls. See the [method](docs/benchmarking.md), [guest configuration](docs/benchmarking.md#offline-linuxkit-guests) and [release candidate results](results/0.2-rc.2/).
+The earlier [three tuned trials](results/0.3-dev.6-linuxkit/) scored 43/44, 44/44 and 44/44 against Kiri. With LinuxKit defaults, Bolt scored [38/44](results/0.3-dev.6-linuxkit/stock/) after [37/44 in the first run](results/0.3-dev.6/linuxkit/). Kiri led the remaining p99 comparisons. On the [bundled Alpine kernel](results/0.3-dev.6/), the earlier three combined trials scored 44/44 against both peers.
+
+Every job used a fresh container with the same cached Alpine layer, disabled networking and RAM-backed storage on a four-vCPU ARM64 Linux VM. API timing covers creation through removal acknowledgement. CLI timing includes process startup and output capture. These figures exclude VM startup, the Mac interface, pulls, builds, service readiness and network traffic. The engines have different features and isolation controls. See the [method](docs/benchmarking.md), [guest configuration](docs/benchmarking.md#offline-linuxkit-guests) and [release candidate results](results/0.2-rc.2/).
 
 ## Run your own job
 
@@ -183,11 +183,12 @@ The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking e
 | --- | --- |
 | GET or HEAD /_ping | Negotiate the Docker API version |
 | GET /version | Report Bolt and API versions |
-| GET /containers/json | List running records, or include stopped jobs with ?all=1 |
+| GET /containers/json | List running records, include stopped jobs with `?all=1` or [filter by name, ID and status](docs/api.md#names-and-list-filters) |
 | GET /containers/{id}/json | Inspect the command, state, limits and exit code |
 | GET /containers/{id}/logs | Read retained stdout and stderr using Docker stream frames |
 | GET /images/{tag}/json | Return the local image ID, execution settings and flattened layer digest |
-| POST /containers/create | Require Image and HostConfig.NetworkMode set to none. Accept Cmd, Entrypoint, Env, Hostname, WorkingDir, ReadonlyRootfs and [cgroup limits](docs/api.md#create-options) |
+| POST /containers/create | Set an optional `?name=NAME`. Require Image and HostConfig.NetworkMode set to none. Accept Cmd, Entrypoint, Env, Hostname, WorkingDir, ReadonlyRootfs and [cgroup limits](docs/api.md#create-options) |
+| POST /containers/{id}/rename | Change the name with `?name=NEW` while keeping the original ID |
 | POST /containers/{id}/start | Launch the job. Setup and command errors appear in the wait status |
 | POST /containers/{id}/exec | Create an [exec command](docs/api.md#execute-a-command-in-a-running-container) for a running container |
 | POST /exec/{id}/start | Stream command output, optionally with piped input, or run detached |
@@ -196,7 +197,7 @@ The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking e
 | POST /containers/{id}/stop or /kill | Immediately send SIGKILL if still running |
 | DELETE /containers/{id} | Remove the record. Use ?force=1 to terminate a running child |
 
-Create requests must have Content-Length. Bolt checks request syntax before fetching a deferred image and verifies the resulting command and user after resolving the tag. An unknown local tag returns 404. A failed deferred pull returns 500. The daemon retains up to 256 KiB of output per job in memory. Inspect and logs expose potentially sensitive information to anyone with socket access. Use a private directory and redirect daemon stdin from /dev/null. The benchmark client's [source](bench/api_control.py) shows the complete request sequence.
+For container routes, use the full ID or exact current name. Exec session routes require the full exec ID. Create requests must have Content-Length. Bolt checks request syntax before fetching a deferred image and verifies the resulting command and user after resolving the tag. An unknown local tag returns 404. A failed deferred pull returns 500. The daemon retains up to 256 KiB of output per job in memory. Inspect and logs expose potentially sensitive information to anyone with socket access. Use a private directory and redirect daemon stdin from /dev/null. The benchmark client's [source](bench/api_control.py) shows the complete request sequence.
 
 ## Build and test
 

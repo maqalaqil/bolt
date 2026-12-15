@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0-dev.7 · Unreleased
+
+- Give a detached API container a name with `docker run --name`. Inspect, control and remove it by name. `docker rename` preserves its ID, existing waiters and exec sessions. Duplicate names return HTTP 409 until the original name is released.
+- Filter `docker ps` by name, ID or status. The [API guide](docs/api.md#names-and-list-filters) describes accepted expressions and how to select an exact name.
+- Check [benchmark repeatability](docs/benchmarking.md#check-for-a-strict-lead) across fresh guests. The checker lists every individual result and recomputes the comparison after omitting each whole trial. Mac build 3008 includes the dev.7 engine.
+
 ## 0.3.0-dev.6 · Unreleased
 
 - Mac build 3007 starts its disposable Linux guest with `fb_tunnels=initns`. The [LinuxKit instructions](docs/benchmarking.md#offline-linuxkit-guests) cover dedicated offline VMs. Benchmark reports record the tunnel policy and keep different settings separate.

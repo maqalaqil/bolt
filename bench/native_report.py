@@ -78,8 +78,11 @@ def load(directory):
     for name, info in engines.items():
         check(info["diff_ids"] == [layer] and layer in (cli["engines"][name]["image"] or ""),
               "different root filesystems")
+    check(all(b["engine"] in names and b["workload"] in WORKLOADS for b in cli["batches"]),
+          "unexpected CLI batch")
     serial = {"API": {}, "CLI": {}}
     for work, data in api.items():
+        check(len(data["iterations"]) == len(names) * count, "wrong number of API samples")
         check(data["workload"] == work and data["runs"] == count and data["api"] == API
               and set(data["names"]) == set(names)
               and data["warmups"] == cli["options"]["warmups"] == matrix["warmups_per_worker"]
@@ -217,6 +220,47 @@ trial’s p99 even when Bolt leads across the combined samples.</p>
 </tr></thead><tbody>{"".join(rows)}</tbody></table></div></article></section>"""
 
 
+def comparisons(serial, rates, peer):
+    """Yield the per-metric gaps without rounding or pooling client counts."""
+    for work, title in TITLES.items():
+        groups = [(f"{method} serial", rows[work]) for method, rows in serial.items()]
+        for level in sorted({r["level"] for r in rates[work]}):
+            groups.append((f"API clients={level}", [r for r in rates[work] if r["level"] == level]))
+        for label, rows in groups:
+            by_engine = {r["engine"]: r for r in rows}
+            bolt, other = by_engine["bolt"], by_engine[peer]
+            for key in ("median_ms", "p95_ms", "p99_ms", "jobs_per_sec"):
+                if key == "jobs_per_sec" and "level" not in bolt:
+                    continue
+                a, b = bolt[key], other[key]
+                ahead = a > b if key == "jobs_per_sec" else a < b
+                yield f"{title} {label} {key}", a, b, ahead
+
+
+def omission_check(trials):
+    """Show the effect of one whole guest on the combined comparison."""
+    if len(trials) < 3 or len(trials[0][0]["engines"]) < 2:
+        return ""
+    body = []
+    peers = [e for e in trials[0][0]["engines"] if e != "bolt"]
+    for i in range(len(trials)):
+        _, serial, rates, _, _ = combine(trials[:i] + trials[i + 1:])
+        cells = []
+        for peer in peers:
+            matches = list(comparisons(serial, rates, peer))
+            wins = sum(ahead for _, _, _, ahead in matches)
+            cells.append(f"<td>{wins} / {len(matches)}</td>")
+        body.append(f'<tr><th class="name" scope="row">Trial {i + 1}</th>{"".join(cells)}</tr>')
+    headings = "".join(f'<th scope="col">vs {LABELS[e]}</th>' for e in peers)
+    return f"""<section><h2>What changes if one trial is left out?</h2>
+<p>Each row counts Bolt’s strict wins after recalculating rates and percentiles from the
+other {len(trials) - 1} trials. These checks reuse the same jobs. They show sensitivity
+to one run and cannot establish performance on another machine.</p>
+<article class="standings"><div class="scroll" tabindex="0"><table>
+<thead><tr><th class="name" scope="col">Trial left out</th>{headings}</tr></thead>
+<tbody>{"".join(body)}</tbody></table></div></article></section>"""
+
+
 def matched_results(serial, rates, engines):
     """Count first places separately for each metric and matched workload."""
     if len(engines) < 2:
@@ -304,6 +348,11 @@ def render(directory, environment, additional=()):
                     "Engine order rotates. The client checks the exit status without collecting output."),
             ("CLI", "The timer includes process startup and output capture with removal requested. "
                     "The client verifies the shell token. Engine and workload order is shuffled.")]:
+        if method == "CLI":
+            clients = [f"{LABELS[e]} · {escape(v)}" for e, v in data.get("clients", {}).items()
+                       if isinstance(v, str) and v]
+            if clients:
+                description += " Client versions by engine are " + " / ".join(clients) + "."
         panels = "".join(table(w, serial[method][w]) for w in WORKLOADS)
         comparison += f"<section><h2>{method} latency <small>ms</small></h2><p>{description}</p><div class='pair'>{panels}</div></section>"
     matrix = "".join(table(w, rates[w], True) for w in WORKLOADS)
@@ -329,8 +378,9 @@ def render(directory, environment, additional=()):
 <div class="pair highlights">{cards}</div></section>
 {matched_results(serial, rates, engines)}
 {trial_breakdown(trials)}
+{omission_check(trials)}
 <p class="note">Each serial row covers {n:,} jobs per trial after {warmups} warmups. The no-op runs <code>/bin/true</code>.
-The shell job checks for a clean filesystem, writes a unique token, reads it back and verifies the value.</p>
+The shell job checks that the target file is absent, writes a unique token, reads it back and verifies the value.</p>
 {comparison}
 <section><h2>Concurrent API <small>jobs/s and ms</small></h2>
 <p>Each row covers {repeats} measured blocks of {n:,} jobs per trial, with {warmups} warmups per client before each block.
@@ -338,7 +388,7 @@ Each client starts a new job after the previous removal. Only one engine runs at
 <div class="pair">{matrix}</div></section>
 <footer><h2>How to read this trial</h2>
 <p>The client counts completed jobs and divides by the sum of block durations. Each block starts when clients
-are released together and ends after the final removal. Percentiles use nearest rank across individual jobs.
+are released together and ends after the final removal acknowledgement. The p95 and p99 columns use nearest rank across individual jobs.
 Small samples make p95 and p99 sensitive to a single slow job.</p>
 <p>All jobs use the same cached Alpine layer with external networking disabled. The engines provide different features
 and controls. These figures exclude daemon startup, image pulls, prewarmed dispatch and real service readiness.
