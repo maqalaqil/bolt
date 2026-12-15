@@ -14,9 +14,9 @@ private struct RailButton: View {
         Button(action: action) {
             HStack(spacing: 11) {
                 Image(systemName: icon).font(.system(size: 15, weight: .medium))
-                    .foregroundColor(selected ? .jade : tint).frame(width: 19)
+                    .foregroundColor(selected ? .accentInk : tint).frame(width: 19)
                 Text(text).font(.system(size: 13.5, weight: selected ? .semibold : .medium))
-                    .foregroundColor(selected ? .jade : .bodyText).lineLimit(1)
+                    .foregroundColor(selected ? .accentInk : .bodyText).lineLimit(1)
                 Spacer(minLength: 0)
                 if let count, count > 0 {
                     Text("\(count)").font(.system(size: 11, weight: .medium)).monospacedDigit()
@@ -25,7 +25,7 @@ private struct RailButton: View {
                 }
             }
             .padding(.horizontal, 12).frame(height: 39)
-            .background(selected ? Color.jade.opacity(0.12) : Color.muted.opacity(hovering ? 0.1 : 0),
+            .background(selected ? Color.accentInk.opacity(0.12) : Color.muted.opacity(hovering ? 0.1 : 0),
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { hovering = $0 }.accessibilityAddTraits(selected ? .isSelected : [])
@@ -66,7 +66,7 @@ struct Sidebar: View {
                         Text(session.runtime(instance).label)
                             .font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                         HStack(spacing: 5) {
-                            Circle().fill(session.busy ? Color.amber : session.ready ? .jade : .muted)
+                            Circle().fill(session.busy ? Color.amber : session.ready ? .healthy : .muted)
                                 .frame(width: 6, height: 6)
                             Text(session.starting ? "Starting…" : session.busy ? "Busy" : session.ready ? "Ready" : "Set up runtime")
                                 .font(.system(size: 11.5, weight: .medium)).foregroundColor(.muted)
@@ -158,7 +158,7 @@ struct RuntimeSettings: View {
                 }
             } else if session.ready {
                 Label("Ready · \(session.version)", systemImage: "checkmark.circle.fill")
-                    .foregroundColor(.jade).lineLimit(1)
+                    .foregroundColor(.healthy).lineLimit(1)
             } else if !session.output.isEmpty {
                 Text(verbatim: String(session.output.prefix(300))).textSelection(.enabled)
                     .font(.callout).foregroundColor(.danger).lineLimit(5)

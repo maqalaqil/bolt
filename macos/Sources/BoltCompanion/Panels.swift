@@ -21,7 +21,7 @@ struct Console: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "terminal").foregroundColor(.jade).font(.system(size: 14, weight: .medium))
+                Image(systemName: "terminal").foregroundColor(.accentInk).font(.system(size: 14, weight: .medium))
                 Text(title).font(.system(size: 13, weight: .semibold))
                 if let outcome {
                     Label(outcome.title, systemImage: outcome.icon).font(.system(size: 11.5, weight: .semibold))
@@ -85,7 +85,7 @@ struct Console: View {
                     } else {
                         HStack(spacing: 10) {
                             Text("❯").font(.system(size: 15, weight: .bold, design: .monospaced))
-                                .foregroundColor(.jade).accessibilityHidden(true)
+                                .foregroundColor(.accentInk).accessibilityHidden(true)
                             Text(validScript ? "Press ⌘ Return to run your script." : "Enter up to 16 KiB of shell commands.")
                                 .font(.system(size: 13.5, design: .monospaced)).foregroundColor(.muted)
                         }
@@ -128,7 +128,7 @@ struct History: View {
             Rule()
             if matches.isEmpty {
                 VStack(spacing: 10) {
-                    Image(systemName: "clock.arrow.circlepath").font(.system(size: 32)).foregroundColor(.jade)
+                    Image(systemName: "clock.arrow.circlepath").font(.system(size: 32)).foregroundColor(.accentInk)
                     Text(!session.rememberRuns ? "History is off" : (session.history.records.isEmpty ? "No runs yet" : "No matching runs"))
                         .font(.title3.weight(.semibold))
                     Text(!session.rememberRuns ? "Enable history in Settings to review jobs." :
@@ -259,7 +259,7 @@ struct QuickStart: View {
 
     private func step(_ icon: String, _ title: String, _ detail: String) -> some View {
         HStack(alignment: .top, spacing: 13) {
-            Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(Color.jade).frame(width: 24)
+            Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(Color.accentInk).frame(width: 24)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline)
                 Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

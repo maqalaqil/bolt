@@ -16,7 +16,7 @@ private final class LineNumbers: NSRulerView {
         let origin = editor.textContainerOrigin
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular),
-            .foregroundColor: NSColor.ink(0x93afa5, 0x70847c)
+            .foregroundColor: NSColor.ink(0xaeb0bb, 0x686b75)
         ]
         func draw(_ number: Int, at position: NSPoint) {
             let label = String(number) as NSString
@@ -47,7 +47,7 @@ private final class LineNumbers: NSRulerView {
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSBezierPath(rect: bounds).addClip()
-        NSColor.ink(0x192825, 0xffffff).setFill()
+        NSColor.ink(0x222327, 0xffffff).setFill()
         bounds.intersection(dirtyRect).fill()
         drawHashMarksAndLabels(in: dirtyRect)
     }
@@ -58,8 +58,8 @@ private final class LineNumbers: NSRulerView {
 private extension ShellToken {
     var color: NSColor {
         switch self {
-        case .comment: return .ink(0xa4bdba, 0x59716b)
-        case .string: return .ink(0x9ce7be, 0x126847)
+        case .comment: return .ink(0xa6a8b2, 0x626671)
+        case .string: return .ink(0xffbd94, 0x97411b)
         case .substitution: return .ink(0xffc186, 0x9e5011)
         case .command: return .ink(0x8dc7ff, 0x005db0)
         case .number: return .ink(0xffad89, 0xa13914)
@@ -114,8 +114,8 @@ struct ShellEditor: NSViewRepresentable {
         editor.isGrammarCheckingEnabled = false
         editor.usesFindBar = true
         editor.textContainerInset = NSSize(width: 5, height: 15)
-        editor.insertionPointColor = .ink(0x76ecc2, 0x006b4e)
-        editor.textColor = .ink(0xe0f2eb, 0x1b3731)
+        editor.insertionPointColor = .ink(0xff9267, 0xa3370b)
+        editor.textColor = .ink(0xe0e1e5, 0x24262b)
         editor.delegate = context.coordinator
         editor.setAccessibilityLabel("Shell script")
         let ruler = LineNumbers(scrollView: scroll, orientation: .verticalRuler)
@@ -147,7 +147,7 @@ struct ShellEditor: NSViewRepresentable {
             let all = NSRange(location: 0, length: (editor.string as NSString).length)
             editor.textStorage?.addAttribute(.paragraphStyle, value: paragraph, range: all)
             editor.typingAttributes = [.font: font, .paragraphStyle: paragraph,
-                                       .foregroundColor: NSColor.ink(0xe0f2eb, 0x1b3731)]
+                                       .foregroundColor: NSColor.ink(0xe0e1e5, 0x24262b)]
             context.coordinator.highlight(editor)
             context.coordinator.lastScheme = scheme
         }

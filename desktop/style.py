@@ -37,7 +37,7 @@ ICONS = {
 }
 
 
-def icon(name, color="#526560"):
+def icon(name, color="#595c66"):
     fill = color if name in ("play", "stop") else "none"
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
            f'fill="{fill}" stroke="{color}" stroke-width="1.8" stroke-linecap="round" '
@@ -51,31 +51,17 @@ def icon(name, color="#526560"):
 
 
 def container_art():
-    """The three layers of the Bolt mark, expanded into an empty container."""
-    svg = b'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 208 140">
-      <defs>
-        <linearGradient id="cap" x1="0" y1="0" x2="1" y2="1">
-          <stop stop-color="#dcfbe9"/><stop offset="1" stop-color="#aaf0cf"/>
-        </linearGradient>
-        <linearGradient id="side" x1="0" y1="0" x2="1" y2="1">
-          <stop stop-color="#40c595"/><stop offset="1" stop-color="#15916e"/>
-        </linearGradient>
-      </defs>
-      <g stroke-linejoin="round" stroke-linecap="round">
-        <path fill="#f1faf5" d="M29 90 104 51 179 90 104 129Z"/>
-        <path fill="none" stroke="#b7e0cd" stroke-dasharray="4 5" d="M13 90 104 43 195 90 104 137Z"/>
-        <path fill="#c4efda" d="M51 90 104 62 157 90 104 118Z"/>
-        <g stroke="#117457" stroke-width="2">
-          <path fill="#80dfb3" d="M58 38 104 62 104 108 58 84Z"/>
-          <path fill="url(#side)" d="M104 62 150 38 150 84 104 108Z"/>
-          <path fill="url(#cap)" d="M58 38 104 14 150 38 104 62Z"/>
-          <path fill="none" d="M81 26 127 50V66"/>
-        </g>
-        <path fill="#edfff6" d="M83 61 76 71 82 74 79 83 90 72 84 69 89 64Z"/>
-        <path fill="none" stroke="#69c89f" stroke-width="2" d="M32 39h10m-5-5v10m135 12h8m-4-4v8"/>
-        <circle cx="162" cy="22" r="3" fill="#a2e2c2"/>
-        <circle cx="35" cy="69" r="2" fill="#a2e2c2"/>
-      </g></svg>'''
+    """Match the steel container and orange corner stripes in the Mac app."""
+    svg = b'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="-104 -70 208 140">
+      <g stroke="#303239" stroke-width="1.6" stroke-linejoin="round">
+        <path fill="#c7c9d0" d="M-56 -23 13 -52 56 -34 -13 -5Z"/>
+        <path fill="#282a31" d="M-56 -23 -13 -5 -13 39 -56 21Z"/>
+        <path fill="#666a75" d="M-13 -5 56 -34 56 10 -13 39Z"/>
+      </g>
+      <path stroke="#484b54" stroke-width="4" stroke-linecap="round"
+            d="M-4 -2v30 M4 -5v30 M13 -9v30 M22 -13v30 M30 -16v30 M39 -20v30 M47 -23v30"/>
+      <path fill="#ff6b32" d="M-49 -20l5 2v44l-5 -2Z M-40 -16l5 2v44l-5 -2Z"/>
+    </svg>'''
     pixels = QPixmap(416, 280)
     pixels.fill(Qt.transparent)
     painter = QPainter(pixels)
@@ -109,7 +95,7 @@ def label(text, name="", wrap=False):
     return result
 
 
-def button(text, action, symbol="", kind="quiet", color="#405750"):
+def button(text, action, symbol="", kind="quiet", color="#34363d"):
     item = QPushButton(text)
     item.setObjectName(kind)
     if symbol:
@@ -140,7 +126,7 @@ class ShellColors(QSyntaxHighlighter):
             return
         pattern = r"""(#.*$)|("(?:\\.|[^"\\])*"|'[^']*')|(\b(?:echo|cat|exit|printf|test|uname|id|whoami|exec|sleep)\b)"""
         for match in re.finditer(pattern, line):
-            color = ("#64768a", "#08744f", "#245dc4")[match.lastindex - 1]
+            color = ("#595c66", "#97411b", "#245dc4")[match.lastindex - 1]
             # Qt indexes text in UTF-16 units.
             start = len(line[:match.start()].encode("utf-16-le")) // 2
             length = len(match[0].encode("utf-16-le")) // 2
@@ -181,11 +167,11 @@ def editor(name, *, output=False):
 
 
 STYLE = """
-QWidget { color:#192d29; font-size:14px; }
-QMainWindow, QDialog, QMessageBox { background:#f7f9f9; }
-QWidget#rail { background:#ffffff; border-right:1px solid #e0e7e5; }
-QWidget#card { background:white; border:1px solid #dce5e1; border-radius:12px; }
-QWidget#terminal { background:#152725; border:1px solid #152725; border-radius:13px; color:#ecf6f0; }
+QWidget { color:#18191c; font-size:14px; }
+QMainWindow, QDialog, QMessageBox { background:#f7f7f8; }
+QWidget#rail { background:#ffffff; border-right:1px solid #dcdde1; }
+QWidget#card { background:white; border:1px solid #dcdde1; border-radius:12px; }
+QWidget#terminal { background:#191a1e; border:1px solid #191a1e; border-radius:13px; color:#e8e9ee; }
 QLabel { background:transparent; }
 QLabel#brand { font-size:26px; font-weight:750; letter-spacing:-1px; }
 QLabel#heading { font-size:28px; font-weight:700; letter-spacing:-0.8px; }
@@ -193,73 +179,73 @@ QLabel#dialogTitle { font-size:22px; font-weight:650; letter-spacing:-0.4px; }
 QLabel#emptyTitle { font-size:21px; font-weight:650; letter-spacing:-0.4px; }
 QLabel#validationError { color:#a62432; font-size:13px; }
 QLabel#notice { color:#88520f; background:#fff3d8; padding:10px 13px; border-radius:7px; font-size:13px; }
-QLabel#caption { color:#536760; font-size:13px; }
-QLabel#small { color:#536760; font-size:12px; }
-QLabel#section { color:#596f66; font-size:11px; font-weight:650; letter-spacing:1.2px; }
+QLabel#caption { color:#595c66; font-size:13px; }
+QLabel#small { color:#595c66; font-size:12px; }
+QLabel#section { color:#595c66; font-size:11px; font-weight:650; letter-spacing:1.2px; }
 QLabel#strong { font-weight:600; }
-QLabel#status { color:#096948; font-size:13px; font-weight:600; }
-QLabel#screenTitle { color:#f3fbf6; font-weight:600; }
-QLabel#screenHint { color:#b8d0c7; font-size:13px; }
+QLabel#status { color:#12734b; font-size:13px; font-weight:600; }
+QLabel#screenTitle { color:#f6f6f7; font-weight:600; }
+QLabel#screenHint { color:#b9bbc6; font-size:13px; }
 QLabel#screenError { color:#ffa998; font-size:13px; font-weight:600; }
-QLabel#success { color:#88e9b3; font-size:13px; font-weight:600; }
+QLabel#success { color:#66d6a1; font-size:13px; font-weight:600; }
 QPushButton { border:1px solid transparent; border-radius:8px; font-weight:500; padding:7px 10px; background:transparent; }
-QPushButton:hover { background:#e4efea; }
-QPushButton:focus { border:1px solid #309c78; }
-QPushButton:pressed { background:#d4e7dd; }
-QPushButton:disabled { color:#87998f; }
-QPushButton#railButton { text-align:left; padding:11px 12px; color:#435b54; }
-QPushButton#railButton:checked { color:#056749; background:#dcf4e9; font-weight:650; }
-QPushButton#railButton:hover:!checked { background:#f2f6f4; }
-QPushButton#primary, QPushButton#stop { background:#096a4f; color:white; padding:11px 18px; font-weight:650; }
-QPushButton#primary:hover { background:#075a43; }
-QPushButton#primary:focus { border:1px solid #72c6a5; }
-QPushButton#primary:disabled { background:#d8e5df; color:#586e64; }
+QPushButton:hover { background:#e9eaed; }
+QPushButton:focus { border:1px solid #bc4514; }
+QPushButton:pressed { background:#dfe0e4; }
+QPushButton:disabled { color:#868993; }
+QPushButton#railButton { text-align:left; padding:11px 12px; color:#595c66; }
+QPushButton#railButton:checked { color:#a3370b; background:#ffe7da; font-weight:650; }
+QPushButton#railButton:hover:!checked { background:#f7f7f8; }
+QPushButton#primary, QPushButton#stop { background:#202125; color:white; padding:11px 18px; font-weight:650; }
+QPushButton#primary:hover { background:#383a41; }
+QPushButton#primary:focus { border:1px solid #ff9267; }
+QPushButton#primary:disabled { background:#dfe0e4; color:#595c66; }
 QPushButton#stop { background:#b23140; }
-QPushButton#surface { background:white; border:1px solid #cddbd3; font-weight:600; padding:9px 12px; }
-QPushButton#surface:hover { background:#eef7f0; border-color:#8ab59e; }
-QPushButton#screen { color:#dbede4; font-size:13px; padding:6px 8px; }
-QPushButton#screen:hover { background:#29433c; }
-QPushButton#screen:checked { background:#315047; color:#d1ffed; }
-QPushButton#screen:disabled { color:#8ca89d; }
+QPushButton#surface { background:white; border:1px solid #cdd0d5; font-weight:600; padding:9px 12px; }
+QPushButton#surface:hover { background:#f7f7f8; border-color:#9396a2; }
+QPushButton#screen { color:#e8e9ee; font-size:13px; padding:6px 8px; }
+QPushButton#screen:hover { background:#31333a; }
+QPushButton#screen:checked { background:#41434c; color:#f6f6f7; }
+QPushButton#screen:disabled { color:#9396a2; }
 QPushButton#danger { color:#ffb5ab; font-size:13px; padding:6px 8px; }
 QPushButton#danger:hover { background:#593631; }
 QPushButton#danger:disabled { color:#998b83; }
-QPushButton#follow { color:#c8dcd5; background:#263e39; font-size:13px; padding:6px 10px; border:1px solid #47645d; }
-QPushButton#follow:checked { color:#bdffdf; background:#1d4b3e; border-color:#407f69; }
-QPushButton#follow:hover, QPushButton#follow:focus { border-color:#8ce9ba; }
-QLineEdit#logSearch { color:#ebfaf2; background:#1f3732; border:1px solid #3a554d; padding:6px 10px; placeholder-text-color:#aec6bb; }
-QLineEdit#logSearch:focus { border-color:#73e1b1; }
-QTableWidget { background:white; border:none; selection-background-color:#dcefe5; selection-color:#075d44; }
-QTableWidget::item { border-bottom:1px solid #edf1ee; padding:4px 7px; }
-QTableWidget::item:hover:!selected { background:#eff7f3; }
-QHeaderView::section { color:#50655e; background:#f4f8f6; border:none; padding:7px 8px; font-size:12px; font-weight:600; }
+QPushButton#follow { color:#d2d4db; background:#292b31; font-size:13px; padding:6px 10px; border:1px solid #484b54; }
+QPushButton#follow:checked { color:#ffbb9e; background:#4b2e23; border-color:#c65b2b; }
+QPushButton#follow:hover, QPushButton#follow:focus { border-color:#ff9267; }
+QLineEdit#logSearch { color:#e8e9ee; background:#292b31; border:1px solid #484b54; padding:6px 10px; placeholder-text-color:#b9bbc6; }
+QLineEdit#logSearch:focus { border-color:#ff9267; }
+QTableWidget { background:white; border:none; selection-background-color:#fff0e8; selection-color:#18191c; }
+QTableWidget::item { border-bottom:1px solid #eeeef0; padding:4px 7px; }
+QTableWidget::item:hover:!selected { background:#f7f7f8; }
+QHeaderView::section { color:#595c66; background:#f4f4f6; border:none; padding:7px 8px; font-size:12px; font-weight:600; }
 QPushButton#small { padding:5px 8px; font-size:13px; }
-QPushButton#rowAction { color:#096a4f; margin:7px 5px; padding:3px 6px; font-weight:600; }
-QPushButton#rowAction:hover { background:#d6f0e4; }
+QPushButton#rowAction { color:#a3370b; margin:7px 5px; padding:3px 6px; font-weight:600; }
+QPushButton#rowAction:hover { background:#ffe7da; }
 QPushButton#small::menu-indicator { image:none; }
-QMenu { background:white; border:1px solid #d4dfda; padding:5px; }
+QMenu { background:white; border:1px solid #dcdde1; padding:5px; }
 QMenu::item { padding:8px 25px 8px 30px; border-radius:5px; }
-QMenu::item:selected { background:#dcf4e9; }
-QComboBox, QLineEdit { background:white; border:1px solid #cddbd3; border-radius:7px; padding:8px 11px; }
-QComboBox:focus, QLineEdit:focus { border:1px solid #18825f; }
+QMenu::item:selected { background:#ffe7da; }
+QComboBox, QLineEdit { background:white; border:1px solid #cdd0d5; border-radius:7px; padding:8px 11px; }
+QComboBox:focus, QLineEdit:focus { border:1px solid #bc4514; }
 QComboBox::drop-down { width:25px; border:none; }
 QComboBox::down-arrow { image:none; width:0; height:0; }
-QComboBox QAbstractItemView, QListWidget { background:white; color:#243b34; border:none; selection-background-color:#dcefe5; selection-color:#075d44; }
-QListWidget::item { border-bottom:1px solid #edf1ee; padding:14px 10px; }
-QListWidget::item:hover:!selected { background:#f0f6f2; }
-QPlainTextEdit { border:none; background:white; font-size:15px; padding:6px 8px; selection-background-color:#acdaca; selection-color:#122e24; }
-QPlainTextEdit#command { border:1px solid #cddbd3; border-radius:7px; font-size:13px; }
-QPlainTextEdit#command:focus { border-color:#18825f; }
-QPlainTextEdit#screen { background:#152725; color:#e3f5ed; placeholder-text-color:#b2cbc0; padding:5px 0; selection-background-color:#427965; selection-color:white; }
-QPlainTextEdit#screen:disabled { color:#c0d8cc; }
-QPlainTextEdit#screen QScrollBar:vertical { background:#203733; width:10px; border:none; border-radius:5px; margin:0; }
-QPlainTextEdit#screen QScrollBar::handle:vertical { background:#73968c; min-height:24px; border-radius:5px; }
-QPlainTextEdit#screen QScrollBar::handle:vertical:hover { background:#9cc2b6; }
+QComboBox QAbstractItemView, QListWidget { background:white; color:#34363d; border:none; selection-background-color:#fff0e8; selection-color:#18191c; }
+QListWidget::item { border-bottom:1px solid #eeeef0; padding:14px 10px; }
+QListWidget::item:hover:!selected { background:#f7f7f8; }
+QPlainTextEdit { border:none; background:white; font-size:15px; padding:6px 8px; selection-background-color:#ffceb8; selection-color:#18191c; }
+QPlainTextEdit#command { border:1px solid #cdd0d5; border-radius:7px; font-size:13px; }
+QPlainTextEdit#command:focus { border-color:#bc4514; }
+QPlainTextEdit#screen { background:#191a1e; color:#e8e9ee; placeholder-text-color:#b9bbc6; padding:5px 0; selection-background-color:#854123; selection-color:white; }
+QPlainTextEdit#screen:disabled { color:#d2d4db; }
+QPlainTextEdit#screen QScrollBar:vertical { background:#292b31; width:10px; border:none; border-radius:5px; margin:0; }
+QPlainTextEdit#screen QScrollBar::handle:vertical { background:#9396a2; min-height:24px; border-radius:5px; }
+QPlainTextEdit#screen QScrollBar::handle:vertical:hover { background:#b2b4bf; }
 QPlainTextEdit#screen QScrollBar::add-line:vertical, QPlainTextEdit#screen QScrollBar::sub-line:vertical { height:0; border:none; }
 QPlainTextEdit#screen QScrollBar::add-page:vertical, QPlainTextEdit#screen QScrollBar::sub-page:vertical { background:none; }
 QSplitter::handle { background:transparent; }
-QSplitter::handle:hover { background:#dce8e2; border-radius:4px; }
-QFrame#line { background:#e7eeea; border:none; }
-QFrame#screenLine { background:#2b413a; border:none; }
-QToolTip { background:white; color:#243b34; border:1px solid #bdd1c7; padding:5px; }
+QSplitter::handle:hover { background:#dcdde1; border-radius:4px; }
+QFrame#line { background:#e9eaed; border:none; }
+QFrame#screenLine { background:#31333a; border:none; }
+QToolTip { background:white; color:#34363d; border:1px solid #cdd0d5; padding:5px; }
 """

@@ -24,7 +24,7 @@ struct BuiltInContainers: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 13) {
-                Image(systemName: "desktopcomputer").foregroundColor(.jade)
+                Image(systemName: "desktopcomputer").foregroundColor(.accentInk)
                 Text("Isolated Linux").font(.headline)
                 if !records.isEmpty && !session.busy {
                     Button("Run live demo…") { confirmDemo = true }.disabled(!session.ready)
@@ -67,10 +67,10 @@ struct BuiltInContainers: View {
                                     Text(session.showingDemo ? "Live logs demo" : job.image).fontWeight(.semibold)
                                     Text(job.readOnly ? "Read only" : "Temporary writes").foregroundColor(.muted)
                                     Spacer()
-                                    Text(session.stopping == nil ? "Running" : "Stopping…").foregroundColor(.jade)
+                                    Text(session.stopping == nil ? "Running" : "Stopping…").foregroundColor(session.stopping == nil ? .healthy : .amber)
                                     if let start = session.started { Text(start, style: .timer).monospacedDigit().fixedSize() }
                                 }.padding(.horizontal, 16).frame(height: 43)
-                                    .background(record == nil ? Color.jade.opacity(0.11) : .clear)
+                                    .background(record == nil ? Color.accentInk.opacity(0.11) : .clear)
                                     .contentShape(Rectangle())
                             }.buttonStyle(.plain)
                             Rule()
@@ -85,7 +85,7 @@ struct BuiltInContainers: View {
                                     Text(item.outcome.title).foregroundColor(item.outcome.tone)
                                     Text(item.date, style: .time).foregroundColor(.muted)
                                 }.lineLimit(1).padding(.horizontal, 16).frame(height: 42)
-                                    .background(record?.id == item.id ? Color.jade.opacity(0.11) : .clear)
+                                    .background(record?.id == item.id ? Color.accentInk.opacity(0.11) : .clear)
                                     .contentShape(Rectangle())
                             }.buttonStyle(.plain)
                             Rule()

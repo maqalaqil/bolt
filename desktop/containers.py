@@ -105,13 +105,13 @@ class ContainerPage(QWidget):
         self.name = label("", "screenTitle")
         self.name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         header.addWidget(self.name, 1)
-        self.show_logs = button("Logs", lambda: self.tab(False), "terminal", "screen", "#c9ebde")
-        self.inspect = button("Inspect", lambda: self.tab(True), "chip", "screen", "#c9ebde")
+        self.show_logs = button("Logs", lambda: self.tab(False), "terminal", "screen", "#d2d4db")
+        self.inspect = button("Inspect", lambda: self.tab(True), "chip", "screen", "#d2d4db")
         for item in (self.show_logs, self.inspect):
             item.setCheckable(True)
             header.addWidget(item)
         self.show_logs.setChecked(True)
-        self.copy = button("Copy", self.copy_visible, "copy", "screen", "#bfd5cb")
+        self.copy = button("Copy", self.copy_visible, "copy", "screen", "#d2d4db")
         self.copy.setToolTip("Copy the visible log lines or inspection details")
         header.addWidget(self.copy)
         self.stop_button = button("Stop…", self.confirm_stop, "stop", "danger", "#ffb6a9")
@@ -132,7 +132,7 @@ class ContainerPage(QWidget):
         self.follow.setAccessibleName("Follow")
         self.follow.setCursor(Qt.PointingHandCursor)
         self.follow.setCheckable(True)
-        self.follow.setIcon(icon("check", "#a3f1d0"))
+        self.follow.setIcon(icon("check", "#ffbb9e"))
         self.follow.setToolTip("Refresh the log snapshot and scroll to the latest line every 3 seconds")
         self.follow.setChecked(True)
         self.follow.toggled.connect(self.follow_changed)
@@ -311,10 +311,10 @@ class ContainerPage(QWidget):
                         item = QTableWidgetItem(value)
                         item.setToolTip(value)
                         if j == 0:
-                            item.setIcon(icon("box", "#327e60"))
+                            item.setIcon(icon("box", "#34363d"))
                         if j == 2:
                             good = entry.status == "running" and entry.health in (None, "healthy")
-                            item.setForeground(QColor("#096849" if good else "#92531c"))
+                            item.setForeground(QColor("#12734b" if good else "#92531c"))
                         self.table.setItem(i, j, item)
             if index is None:
                 # An immediately exited job must not expose another
@@ -390,7 +390,7 @@ class ContainerPage(QWidget):
             self.refresh()
 
     def follow_changed(self, enabled):
-        self.follow.setIcon(icon("check" if enabled else "pause", "#a3f1d0" if enabled else "#c8dcd5"))
+        self.follow.setIcon(icon("check" if enabled else "pause", "#ffbb9e" if enabled else "#d2d4db"))
         if enabled:
             self.follow_tail()
             self.refresh()

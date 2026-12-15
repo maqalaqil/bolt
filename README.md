@@ -4,7 +4,7 @@
 <p align="center"><strong>Rootless Linux containers for long-running applications and one-off jobs.</strong></p>
 <p align="center">
   <a href="https://github.com/maqalaqil/bolt/actions/workflows/ci.yml"><img alt="Build and tests" src="https://github.com/maqalaqil/bolt/actions/workflows/ci.yml/badge.svg?branch=master"></a>
-  <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
+  <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-292b30"></a>
 </p>
 <p align="center">
   <a href="#linux-quick-start">Linux CLI</a> · <a href="#run-a-background-service">Services</a> · <a href="#desktop-apps">Desktop apps</a> · <a href="docs/compatibility.md">Docker compatibility</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.17/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>

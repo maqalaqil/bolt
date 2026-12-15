@@ -7,7 +7,7 @@ private extension Service {
     }
 
     var tone: Color {
-        status == "running" && (info?.health == nil || info?.health == "healthy") ? .jade : .amber
+        status == "running" && (info?.health == nil || info?.health == "healthy") ? .healthy : .amber
     }
 
     var canStop: Bool {
@@ -138,7 +138,7 @@ struct Containers: View {
                 ProgressView().controlSize(.small)
             } else {
                 HStack(spacing: 6) {
-                    Circle().fill(Color.jade).frame(width: 7, height: 7)
+                    Circle().fill(Color.healthy).frame(width: 7, height: 7)
                     Text(query.search.isEmpty ? "\(items.count) active" : "\(count) of \(items.count) active")
                         .font(.system(size: 12.5, weight: .medium)).monospacedDigit()
                 }.foregroundColor(.bodyText).help("The container list updates every three seconds.")
@@ -155,7 +155,7 @@ struct Containers: View {
                 if query.column == column {
                     Image(systemName: query.ascending ? "chevron.up" : "chevron.down").font(.system(size: 9))
                 }
-            }.foregroundColor(column == query.column ? .jade : .muted).contentShape(Rectangle())
+            }.foregroundColor(column == query.column ? .accentInk : .muted).contentShape(Rectangle())
         }.buttonStyle(.plain).help("Sort by \(column.rawValue.lowercased())")
             .accessibilityValue(query.column != column ? "Unsorted" : query.ascending ? "Ascending" : "Descending")
     }
@@ -195,7 +195,7 @@ struct Containers: View {
             Button { select(item) } label: {
                 HStack(spacing: 10) {
                     HStack(spacing: 10) {
-                        Tile(icon: "cube.fill", size: 32, tone: selected ? .jade : .muted)
+                        Tile(icon: "cube.fill", size: 32, tone: selected ? .accentInk : .muted)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(verbatim: item.name).fontWeight(.semibold).help(item.name)
                             Text(item.info.map { String($0.id.prefix(12)) } ?? "Legacy engine")
@@ -231,9 +231,9 @@ struct Containers: View {
                 Tool("stop.fill", "Stop \(item.name)…") { stopTarget = item }
                     .disabled(changes.busy || !item.canStop)
             }.frame(width: 64)
-        }.padding(.horizontal, 16).background(selected ? Color.jade.opacity(0.08) : .clear)
+        }.padding(.horizontal, 16).background(selected ? Color.accentInk.opacity(0.08) : .clear)
             .overlay(alignment: .leading) {
-                if selected { Rectangle().fill(Color.jade).frame(width: 3).allowsHitTesting(false) }
+                if selected { Rectangle().fill(Color.signal).frame(width: 3).allowsHitTesting(false) }
             }
     }
 

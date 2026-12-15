@@ -88,7 +88,7 @@ struct RunContainer: View {
                 }.buttonStyle(ActionStyle()).disabled(!valid)
             }
         }.padding(24).frame(width: 520).fixedSize(horizontal: false, vertical: true)
-            .background(Color.base).foregroundColor(.title).tint(.jade)
+            .background(Color.base).foregroundColor(.title).tint(.accentInk)
             .task(id: "\(launch.image)/\(retry)") { await inspect(launch.image) }
     }
 

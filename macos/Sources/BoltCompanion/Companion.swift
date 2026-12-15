@@ -151,7 +151,7 @@ struct Dashboard: View {
         .ignoresSafeArea(.container, edges: .top)
         .disabled(session.terminating)
         .foregroundColor(.title).background(Color.base.ignoresSafeArea())
-        .tint(.jade)
+        .tint(.accentInk)
         .focusedSceneValue(\.workspace, WorkspaceActions(
             new: { replace(Draft()) }, open: open, save: { _ = save() },
             show: { page = $0 }, runtime: { showingRuntime = true },
@@ -300,7 +300,7 @@ struct Dashboard: View {
                 if !expanded {
                     VStack(spacing: 0) {
                         HStack(spacing: 10) {
-                            Image(systemName: "chevron.left.forwardslash.chevron.right").foregroundColor(.jade)
+                            Image(systemName: "chevron.left.forwardslash.chevron.right").foregroundColor(.accentInk)
                                 .font(.system(size: 14, weight: .semibold))
                             Text(draft.name).font(.system(size: 13, weight: .medium, design: .monospaced))
                                 .lineLimit(1).truncationMode(.middle).help(draft.name)

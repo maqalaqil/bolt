@@ -13,20 +13,22 @@ extension NSColor {
 
 extension Color {
     static func ink(_ dark: Int, _ light: Int) -> Color { Color(nsColor: .ink(dark, light)) }
-    static let base = ink(0x101917, 0xf6f9f7)
-    static let rail = ink(0x14211e, 0xecf3ef)
-    static let surface = ink(0x192825, 0xffffff)
-    static let console = ink(0x112420, 0x172a26)
-    static let line = ink(0x31453f, 0xd4e1db)
-    static let title = ink(0xf0f8f5, 0x182e28)
-    static let bodyText = ink(0xd8e8e2, 0x2b4740)
-    static let muted = ink(0xa5bdb5, 0x506c62)
-    static let jade = ink(0x76ecc2, 0x006548)
-    static let action = ink(0x78ecbe, 0x006b4e)
-    static let amber = ink(0xffb979, 0xb25214)
-    static let danger = ink(0xff8f97, 0xb0243a)
-    static let sky = ink(0x82bcff, 0x2769aa)
-    static let lilac = ink(0xc3abff, 0x7752ba)
+    static let base = ink(0x151619, 0xf7f7f8)
+    static let rail = ink(0x1b1c20, 0xefeff1)
+    static let surface = ink(0x222327, 0xffffff)
+    static let console = ink(0x141518, 0x191a1e)
+    static let line = ink(0x393b42, 0xdcdde1)
+    static let title = ink(0xf6f6f7, 0x18191c)
+    static let bodyText = ink(0xe0e1e5, 0x34363d)
+    static let muted = ink(0xb2b4bf, 0x595c66)
+    static let accentInk = ink(0xff9267, 0xa3370b)
+    static let signal = ink(0xff6b32, 0xff6b32)
+    static let action = ink(0xff8050, 0x202125)
+    static let healthy = ink(0x66d6a1, 0x12734b)
+    static let amber = ink(0xf3c56f, 0x875600)
+    static let danger = ink(0xff929a, 0xb0243a)
+    static let sky = ink(0x94baf4, 0x335e9b)
+    static let lilac = ink(0xc2b3ef, 0x6e52a3)
 }
 
 extension Outcome {
@@ -41,7 +43,7 @@ extension Outcome {
 
     var tone: Color {
         switch self {
-        case .exited(0): return .jade
+        case .exited(0): return .healthy
         case .cancelled: return .muted
         case .timedOut: return .amber
         default: return .danger
@@ -98,7 +100,7 @@ struct ActionStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 13, weight: .semibold))
-            .foregroundColor(enabled ? (destructive ? .white : Color.ink(0x072a20, 0xffffff)) : .muted)
+            .foregroundColor(enabled ? (destructive ? .white : Color.ink(0x18191c, 0xffffff)) : .muted)
             .padding(.horizontal, 17).frame(height: 38)
             .background(enabled ? (destructive ? Color.ink(0xb52f42, 0xb52f42) : .action) : Color.muted.opacity(0.15),
                         in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -135,9 +137,9 @@ struct Brand: View {
                     .resizable().frame(width: 44, height: 44).accessibilityHidden(true)
             } else {
                 // Swift Package Manager launches the companion without an app icon.
-                Image(systemName: "bolt.fill").font(.system(size: 22))
-                    .foregroundColor(Color.ink(0xb4ff95, 0xb4ff95))
-                    .frame(width: 36, height: 36).background(Color.ink(0x104637, 0x104637), in: RoundedRectangle(cornerRadius: 9))
+                Text("B").font(.system(size: 25, weight: .black)).italic()
+                    .foregroundColor(.ink(0x18191c, 0x18191c))
+                    .frame(width: 36, height: 36).background(Color.signal, in: RoundedRectangle(cornerRadius: 9))
                     .padding(4).accessibilityHidden(true)
             }
             Text("Bolt").font(.system(size: 25, weight: .bold)).kerning(-0.8).foregroundColor(.title)
@@ -145,60 +147,23 @@ struct Brand: View {
     }
 }
 
-/// A stack of translucent guest disks, drawn at display resolution.
 struct GuestStack: View {
     var body: some View {
-        Canvas { context, size in
-            context.translateBy(x: size.width / 2, y: size.height / 2)
-            let scale = min(size.width / 156, size.height / 86)
-            context.scaleBy(x: scale, y: scale)
-            for i in -7...7 {
-                for j in -3...3 where abs(i) + abs(j) < 10 {
-                    let p = CGRect(x: CGFloat(11 * i) - 1, y: CGFloat(11 * j) - 1, width: 2, height: 2)
-                    context.fill(Path(ellipseIn: p), with: .color(.muted.opacity(0.34 - Double(abs(i)) * 0.032)))
-                }
-            }
-            for i in [2, 1, 0] {
-                let y = CGFloat(i * 13 - 14)
-                let plate = Path { p in
-                    p.move(to: CGPoint(x: -36, y: y - 3))
-                    p.addLine(to: CGPoint(x: -5, y: y - 19))
-                    p.addQuadCurve(to: CGPoint(x: 5, y: y - 19), control: CGPoint(x: 0, y: y - 22))
-                    p.addLine(to: CGPoint(x: 36, y: y - 3))
-                    p.addQuadCurve(to: CGPoint(x: 36, y: y + 3), control: CGPoint(x: 41, y: y))
-                    p.addLine(to: CGPoint(x: 5, y: y + 19))
-                    p.addQuadCurve(to: CGPoint(x: -5, y: y + 19), control: CGPoint(x: 0, y: y + 22))
-                    p.addLine(to: CGPoint(x: -36, y: y + 3))
-                    p.addQuadCurve(to: CGPoint(x: -36, y: y - 3), control: CGPoint(x: -41, y: y))
-                }
-                context.fill(plate, with: .color(.console))
-                context.fill(plate, with: .linearGradient(Gradient(colors: [.jade.opacity(i == 0 ? 0.35 : 0.16), .jade.opacity(0.03)]),
-                                                           startPoint: .init(x: -14, y: y - 15), endPoint: .init(x: 16, y: y + 17)))
-                context.stroke(plate, with: .color(.jade.opacity(0.95 - Double(i) * 0.28)), lineWidth: 1.3)
-            }
-            let bolt = Path { p in
-                p.move(to: .init(x: 2, y: -26))
-                for (x, y) in [(12,-26), (3,-16), (16,-16), (-10,-2), (-5,-13), (-17,-13)] {
-                    p.addLine(to: .init(x: x, y: y))
-                }
-                p.closeSubpath()
-            }
-            context.fill(bolt, with: .color(.jade))
-        }.frame(width: 156, height: 86).accessibilityHidden(true)
+        Image(systemName: "server.rack").font(.system(size: 46, weight: .regular))
+            .foregroundColor(.muted).frame(width: 156, height: 86).accessibilityHidden(true)
     }
 }
 
 struct Tile: View {
     let icon: String
     var size: CGFloat = 34
-    var tone: Color = .jade
+    var tone: Color = .accentInk
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
         Image(systemName: icon).font(.system(size: size * 0.46, weight: .medium))
             .foregroundColor(tone).frame(width: size, height: size)
-            .background(LinearGradient(colors: [tone.opacity(0.14), tone.opacity(0.05)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing), in: shape)
+            .background(tone.opacity(0.09), in: shape)
             .overlay(shape.strokeBorder(tone.opacity(0.14))).accessibilityHidden(true)
     }
 }
@@ -210,28 +175,17 @@ struct ContainerArt: View {
             context.translateBy(x: size.width / 2, y: size.height / 2)
             let scale = min(size.width / 218, size.height / 130)
             context.scaleBy(x: scale, y: scale)
-            for x in -8...8 {
-                for y in -4...4 where abs(x) + abs(y) < 11 {
-                    let p = CGRect(x: CGFloat(12 * x) - 1, y: CGFloat(12 * y) - 1, width: 2, height: 2)
-                    context.fill(Path(ellipseIn: p), with: .color(.muted.opacity(0.43 - Double(abs(x)) * 0.04)))
-                }
-            }
             func plane(_ points: [(CGFloat, CGFloat)]) -> Path {
                 Path { path in
                     path.addLines(points.map { CGPoint(x: $0.0, y: $0.1) })
                     path.closeSubpath()
                 }
             }
-            let base = plane([(-69, 21), (15, -13), (70, 12), (-14, 49)])
-            context.translateBy(x: 0, y: 10)
-            context.fill(base, with: .color(.jade.opacity(0.07)))
-            context.stroke(base, with: .color(.jade.opacity(0.31)), style: StrokeStyle(lineWidth: 1.1, dash: [3, 4]))
-            context.translateBy(x: 0, y: -10)
-            let outline = Color.ink(0x73e4bd, 0x0c634d)
+            let outline = Color.ink(0xa4a7af, 0x303239)
             let faces: [(Path, Color)] = [
-                (plane([(-56,-23), (13,-52), (56,-34), (-13,-5)]), .ink(0x50ba95, 0x68d7af)),
-                (plane([(-56,-23), (-13,-5), (-13,39), (-56,21)]), .ink(0x0b493b, 0x0b493b)),
-                (plane([(-13,-5), (56,-34), (56,10), (-13,39)]), .ink(0x12614e, 0x178067))
+                (plane([(-56,-23), (13,-52), (56,-34), (-13,-5)]), .ink(0x969aa4, 0xc7c9d0)),
+                (plane([(-56,-23), (-13,-5), (-13,39), (-56,21)]), .ink(0x282a31, 0x282a31)),
+                (plane([(-13,-5), (56,-34), (56,10), (-13,39)]), .ink(0x4e515b, 0x666a75))
             ]
             for (path, color) in faces {
                 context.fill(path, with: .color(color))
@@ -247,8 +201,11 @@ struct ContainerArt: View {
                                style: StrokeStyle(lineWidth: 4.3, lineCap: .round))
                 context.stroke(ridge.offsetBy(dx: 1.6, dy: 0), with: .color(.white.opacity(0.23)), lineWidth: 1.2)
             }
-            let bolt = plane([(-33,-9), (-25,-6), (-36,6), (-26,10), (-43,25), (-37,10), (-46,6)])
-            context.fill(bolt, with: .color(Color.ink(0xc0ff99, 0xc0ff99)))
+            for x in [-49, -40] {
+                let x = CGFloat(x)
+                let y = -23 + (x + 56) * 18 / 43
+                context.fill(plane([(x,y), (x+5,y+2.1), (x+5,y+46.1), (x,y+44)]), with: .color(.signal))
+            }
         }.frame(width: 218, height: 130).accessibilityHidden(true)
     }
 }
