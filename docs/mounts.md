@@ -4,6 +4,8 @@ Use a **bind mount** to expose an existing Linux directory to a job. Use a **nam
 
 **Share only directories you trust the job to access.** Writable mounts let the job change and delete real files as your Linux user. Read-only mounts still expose file contents and may contain live Unix sockets. Keep credentials, runtime sockets and private data out of shared trees. Use a dedicated account and review every mount in a Compose file. See the [security policy](../SECURITY.md).
 
+The [Docker API](api.md#use-named-volumes) uses the same volume store. An API container holds a lease from creation until its record is removed, including while stopped. To pass a host directory through the socket, first [grant access to the directory](api.md#share-a-host-directory) when starting `bolt serve`.
+
 ## Give a job read-only input and persistent output
 
 Start on Linux with an imported Alpine tag named `local:demo`. Choose a fresh volume name for each independent run. The following commands hash a host file, then read the result from another job.

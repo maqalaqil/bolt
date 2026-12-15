@@ -1,6 +1,6 @@
 # Connect Linux jobs and services
 
-Bolt starts jobs offline. Choose the least access your workload needs. These modes apply to the Linux CLI and [Compose](compose.md#networking). The built-in Mac guest, worker pools and Docker API jobs keep isolated networking.
+Bolt starts jobs offline. Choose the least access your workload needs. The modes in the table apply to the Linux CLI and [Compose](compose.md#networking). The built-in Mac guest and worker pools stay offline. The [Docker API](api.md#publish-a-local-tcp-port) accepts `none` or `bolt-loopback`. Each API job gets its own network namespace, including when it publishes a localhost port.
 
 | Mode | Service address | Outbound IPv4 | Setup on Linux |
 | --- | --- | --- | --- |

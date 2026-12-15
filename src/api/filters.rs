@@ -34,7 +34,7 @@ enum Values {
     Array(Vec<String>),
 }
 
-fn values<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+pub(super) fn values<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     use serde::de::Error;
     let items = match Values::deserialize(d)? {
         Values::Array(items) => items,
@@ -56,17 +56,19 @@ struct Query {
     id: Vec<String>,
     #[serde(deserialize_with = "values")]
     status: Vec<String>,
+    #[serde(deserialize_with = "values")]
+    volume: Vec<String>,
 }
 
 // Only fixed-width ASCII expressions. No backtracking or repetition.
-struct Pattern {
+pub(super) struct Pattern {
     start: bool,
     end: bool,
     bytes: Vec<u8>, // NUL denotes any single byte. Names and IDs never contain NUL.
 }
 
 impl Pattern {
-    fn parse(value: String) -> Result<Self> {
+    pub(super) fn parse(value: String) -> Result<Self> {
         let start = value.starts_with('^');
         let end = value.ends_with('$');
         let value = value.strip_prefix('^').unwrap_or(&value);
@@ -84,7 +86,7 @@ impl Pattern {
         Ok(Self { start, end, bytes })
     }
 
-    fn matches(&self, text: &str) -> bool {
+    pub(super) fn matches(&self, text: &str) -> bool {
         let n = self.bytes.len();
         text.as_bytes().windows(n).enumerate().any(|(i, window)| {
             (!self.start || i == 0)
@@ -103,6 +105,7 @@ pub(super) struct Filters {
     names: Vec<Pattern>,
     ids: Vec<Pattern>,
     states: Vec<String>,
+    volumes: Vec<String>,
 }
 
 impl Filters {
@@ -114,6 +117,12 @@ impl Filters {
         // Serde struct deserialization also accepts positional arrays.
         ensure!(raw.trim_start().starts_with('{'), "expected filters object");
         let query: Query = serde_json::from_str(&raw)?;
+        for value in &query.volume {
+            ensure!(
+                !value.is_empty() && !value.contains('\0'),
+                "invalid volume filter"
+            );
+        }
         for state in &query.status {
             ensure!(
                 matches!(
@@ -141,7 +150,18 @@ impl Filters {
                 .map(Pattern::parse)
                 .collect::<Result<_>>()?,
             states: query.status,
+            volumes: query.volume,
         })
+    }
+
+    pub(super) fn matches_mounts(&self, entries: &[crate::mounts::Mount]) -> bool {
+        self.volumes.is_empty()
+            || entries.iter().any(|entry| {
+                self.volumes.iter().any(|v| {
+                    entry.volume_name() == Some(v.as_str())
+                        || entry.target().to_str() == Some(v.as_str())
+                })
+            })
     }
 
     pub(super) fn matches(&self, id: &str, name: &str, state: &str, all: bool) -> bool {

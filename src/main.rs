@@ -43,6 +43,7 @@ const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
   bolt port NAME [CONTAINER_PORT[/tcp]]
   bolt ps | logs NAME | stop [-t SECONDS] NAME    Manage detached CLI jobs
   bolt serve --socket PATH   Concurrent local lifecycle API
+    [--allow-bind DIR | --allow-bind-ro DIR]...  Share selected host directories
   bolt --version
 
 Stop and down options
@@ -375,8 +376,7 @@ fn execute() -> Result<i32> {
                 "expected --socket PATH"
             );
             let socket = args.next().context("missing socket path")?;
-            ensure!(args.next().is_none(), "too many arguments");
-            api::serve(&store()?, Path::new(&socket))?;
+            api::serve(&store()?, Path::new(&socket), args)?;
         }
         Some("exec") => return exec::execute(&store()?, None, args.collect()),
         Some("port") => return supervisor::port(&store()?, None, args),

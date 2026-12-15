@@ -45,6 +45,7 @@ impl Config {
 pub(super) struct Stop {
     deadline: Option<Instant>,
     pub(super) done: Rc<Cell<Option<bool>>>,
+    pub(super) requested: bool,
 }
 
 fn signal(value: &str) -> Result<i32> {
@@ -144,7 +145,10 @@ impl Container {
         // timeout or implicitly kill exec sessions for a plain signal request.
         if !stop && !force {
             return Ok(match child.signal(sig) {
-                Ok(()) => Http(204, Value::Null),
+                Ok(()) => {
+                    self.events.signal(sig);
+                    Http(204, Value::Null)
+                }
                 Err(_) => error(500, "could not signal container"),
             });
         }
@@ -154,13 +158,16 @@ impl Container {
             if child.signal(signal).is_err() {
                 return Ok(error(500, "could not signal container"));
             }
+            self.events.signal(signal);
         }
         let active = self.stopping.get_or_insert_with(|| Stop {
+            requested: stop,
             deadline,
             done: Rc::default(),
         });
         // Concurrent stops join the first one and can only shorten its grace.
         // None means SIGKILL has already been sent, pending the final reap.
+        active.requested |= stop;
         active.deadline = active.deadline.min(deadline);
         Ok(Reply::Wait(Pending::Stopped(active.done.clone())))
     }
@@ -185,6 +192,8 @@ impl Container {
             active.done.set(Some(false));
             self.stopping = None;
             *timeout = 0;
+        } else {
+            self.events.signal(libc::SIGKILL);
         }
     }
 }

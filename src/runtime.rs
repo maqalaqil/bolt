@@ -167,7 +167,7 @@ fn setup_root(image: &Path, job: &Job, private_session: bool) -> Result<()> {
     Ok(())
 }
 
-fn restrict(gate: Option<&crate::pool::Gate>, archive: Option<&fs::File>) -> Result<()> {
+pub(crate) fn drop_capabilities() -> Result<()> {
     // Linux capabilities v3. Clear effective, permitted, inheritable, bounding
     // and ambient sets. SECURE_NOROOT + lock stops UID zero regaining them.
     #[repr(C)]
@@ -210,6 +210,14 @@ fn restrict(gate: Option<&crate::pool::Gate>, archive: Option<&fs::File>) -> Res
             }
         }
         check(libc::syscall(libc::SYS_capset, &header, empty.as_ptr()) as i32)?;
+    }
+    Ok(())
+}
+
+fn restrict(gate: Option<&crate::pool::Gate>, archive: Option<&fs::File>) -> Result<()> {
+    drop_capabilities()?;
+    // SAFETY: the cloned child has a private file descriptor table.
+    unsafe {
         // Supervised commands keep one O_CLOEXEC acknowledgement pipe.
         // A pooled job also retains a release pipe until dispatch.
         let mut first = 3u32;
@@ -265,6 +273,7 @@ fn child(
     fs::write("/proc/self/uid_map", format!("0 {uid} 1\n")).context("map caller uid")?;
     fs::write("/proc/self/setgroups", "deny\n").context("deny setgroups")?;
     fs::write("/proc/self/gid_map", format!("0 {gid} 1\n")).context("map caller gid")?;
+    job.network.configure_api_loopback()?;
     if let Some(link) = link {
         link.configure()?;
     }

@@ -1,8 +1,10 @@
 //! Host listeners are bound before unshare. The relay and DNS run entirely
 //! inside the private project network. Only explicit slirp uses a host helper.
+mod api;
 mod bridge;
 mod dns;
 use anyhow::{bail, ensure, Context, Result};
+pub(crate) use api::{bind_api_ports, Bindings};
 pub use bridge::Link;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,6 +21,7 @@ use std::{
 enum Kind {
     None,
     Loopback,
+    ApiLoopback,
     Bridge,
     Slirp,
 }
@@ -36,6 +39,16 @@ struct Port {
     // the actual port while the listening socket stays open.
     host: u16,
     target: u16,
+}
+
+impl Port {
+    fn bind(&mut self, address: Ipv4Addr) -> Result<(TcpListener, SocketAddrV4)> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, self.host))
+            .with_context(|| format!("binding 127.0.0.1:{}", self.host))?;
+        listener.set_nonblocking(true)?;
+        self.host = listener.local_addr()?.port();
+        Ok((listener, SocketAddrV4::new(address, self.target)))
+    }
 }
 
 fn port_number(s: &str) -> Result<u16> {
@@ -121,6 +134,11 @@ impl Mode {
     }
 
     pub fn clone_flags(&self) -> Result<i32> {
+        // Only a CLI loopback job can inherit the launcher's namespace,
+        // after Session::start has already created and configured it.
+        if self.kind() == Kind::ApiLoopback {
+            return Ok(libc::CLONE_NEWNET);
+        }
         ensure!(
             !self.enabled() || self.address.is_some(),
             "private network is not initialized"
@@ -201,6 +219,10 @@ fn layout<'a>(modes: impl IntoIterator<Item = &'a Mode>) -> Result<Layout> {
     for mode in modes.into_iter().filter(|m| m.enabled()) {
         let kind = mode.kind();
         ensure!(
+            kind != Kind::ApiLoopback,
+            "API jobs require a per-job network"
+        );
+        ensure!(
             *plan.kind.get_or_insert(kind) == kind,
             "choose one network mode for connected services (loopback, bridge or slirp)"
         );
@@ -253,6 +275,10 @@ fn private_loopback() -> Result<()> {
     fs::write("/proc/self/uid_map", format!("0 {uid} 1\n"))?;
     fs::write("/proc/self/setgroups", "deny\n")?;
     fs::write("/proc/self/gid_map", format!("0 {gid} 1\n"))?;
+    bring_up_loopback()
+}
+
+fn bring_up_loopback() -> Result<()> {
     let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     // SAFETY: the kernel reads a NUL-terminated interface name and returns
     // flags in the ifreq union. No other interface is brought up.
@@ -291,11 +317,7 @@ impl Session {
                     if (port.host == 0) != dynamic {
                         continue;
                     }
-                    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port.host))
-                        .with_context(|| format!("binding 127.0.0.1:{}", port.host))?;
-                    listener.set_nonblocking(true)?;
-                    port.host = listener.local_addr()?.port();
-                    listeners.push((listener, SocketAddrV4::new(addr, port.target)));
+                    listeners.push(port.bind(addr)?);
                 }
             }
         }
@@ -413,12 +435,21 @@ impl Drop for Session {
     }
 }
 
-// Called only in a fresh fork. Keep descriptors in ascending order.
-fn isolate(parent: u32, keep: impl IntoIterator<Item = i32>) -> Result<()> {
-    // SAFETY: private descriptor table, before any helper threads start.
+fn guard_parent(parent: u32) -> Result<()> {
+    // SAFETY: integer arguments only. Recheck the parent after arming to
+    // cover a launcher exit immediately before the prctl.
     unsafe {
         ensure!(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) == 0);
         ensure!(libc::getppid() as u32 == parent);
+    }
+    Ok(())
+}
+
+// Called only in a fresh fork. Keep descriptors in ascending order.
+fn isolate(parent: u32, keep: impl IntoIterator<Item = i32>) -> Result<()> {
+    guard_parent(parent)?;
+    // SAFETY: private descriptor table, before any helper threads start.
+    unsafe {
         let mut first = 3u32;
         for fd in keep {
             let fd = fd as u32;
@@ -462,6 +493,10 @@ fn forward(mut client: TcpStream, target: SocketAddrV4) -> io::Result<()> {
 
 fn relay(parent: u32, listeners: Vec<(TcpListener, SocketAddrV4)>) -> Result<()> {
     isolate(parent, listeners.iter().map(|(l, _)| l.as_raw_fd()))?;
+    relay_loop(listeners)
+}
+
+fn relay_loop(listeners: Vec<(TcpListener, SocketAddrV4)>) -> Result<()> {
     let mut fds: Vec<_> = listeners
         .iter()
         .map(|(l, _)| libc::pollfd {

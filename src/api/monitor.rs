@@ -1,7 +1,7 @@
 //! Read-only Docker metadata for the live, in-memory job table.
 use super::{boolean, query_args, Container, Http, Reply, State};
 use anyhow::{ensure, Result};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn seconds(t: SystemTime) -> u64 {
@@ -65,6 +65,13 @@ impl Container {
         }
     }
 
+    fn mount_points(&self) -> &[Value] {
+        self.options
+            .mounts
+            .as_ref()
+            .map_or(&[], |info| info.points.as_slice())
+    }
+
     pub(super) fn inspect(&self, id: &str, query: &str) -> Result<Reply> {
         ensure!(
             query.is_empty() || query == "size=0",
@@ -96,6 +103,7 @@ impl Container {
                 },
                 "Config":{
                     "Image":self.tag, "Hostname":job.hostname, "Env":env,
+                    "ExposedPorts":self.options.ports.as_ref().map(|p|p.exposed()),
                     "AttachStdout":self.options.attach[0], "AttachStderr":self.options.attach[1], "AttachStdin":self.options.stdio.attach,
                     "OpenStdin":self.options.stdio.open, "StdinOnce":self.options.stdio.once,
                     "StopSignal":self.options.stop.signal.as_deref().unwrap_or_default(),
@@ -105,7 +113,10 @@ impl Container {
                     "WorkingDir":job.cwd.to_string_lossy(), "Tty":self.options.stdio.terminal.is_some(), "Labels":{}
                 },
                 "HostConfig":{
-                    "NetworkMode":"none", "ReadonlyRootfs":job.read_only,
+                    "NetworkMode":self.network_mode(), "ReadonlyRootfs":job.read_only,
+                    "PortBindings":self.options.ports.as_ref().map(|p|p.bindings()),
+                    "Binds":self.options.mounts.as_ref().map(|info|&info.binds),
+                    "Mounts":self.options.mounts.as_ref().map(|info|&info.mounts),
                     "AutoRemove":self.options.auto_remove,
                     "ConsoleSize":self.options.stdio.terminal.unwrap_or_default(),
                     "Memory":job.limits.memory_mb.unwrap_or_default() << 20,
@@ -113,7 +124,7 @@ impl Container {
                     "NanoCpus":(job.limits.cpus.unwrap_or_default() * 1_000_000_000.0).round() as u64,
                     "LogConfig":{"Type":"local","Config":{}}
                 },
-                "Mounts":[], "NetworkSettings":{"Ports":{},"Networks":{}},
+                "Mounts":self.mount_points(), "NetworkSettings":{"Ports":self.port_map(),"Networks":{}},
                 "BoltLogsTruncated":self.logs.truncated
             }),
         ))
@@ -138,6 +149,9 @@ impl State {
             .jobs
             .iter()
             .filter_map(|(id, c)| {
+                if !filters.matches_mounts(&c.job.mounts) {
+                    return None;
+                }
                 let name = c.name(id);
                 filters
                     .matches(id, &name, c.state(), all || limit != 0)
@@ -167,8 +181,8 @@ impl State {
                 json!({
                     "Id":id, "Names":[name], "Image":c.tag, "ImageID":c.image_id,
                     "Command":command, "Created":seconds(c.created), "State":c.state(),
-                    "Status":c.status(), "Labels":{}, "Ports":[], "Mounts":[],
-                    "HostConfig":{"NetworkMode":"none"}, "NetworkSettings":{"Networks":{}}
+                    "Status":c.status(), "Labels":{}, "Ports":c.summary_ports(), "Mounts":c.mount_points(),
+                    "HostConfig":{"NetworkMode":c.network_mode()}, "NetworkSettings":{"Networks":{}}
                 })
             })
             .collect();

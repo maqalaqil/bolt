@@ -1,13 +1,17 @@
 //! Small Unix-only Docker lifecycle API for trusted, local batch clients.
-//! One nonblocking HTTP/1.1 loop owns all child processes. No managed networking,
-//! arbitrary mounts or persistent container state.
+//! One nonblocking HTTP/1.1 loop owns all child processes, terminal I/O,
+//! local port reservations and the in-memory container table.
 mod docker;
+mod events;
 mod exec;
 mod filters;
 pub(crate) mod logs;
 mod monitor;
+mod mounts;
+mod ports;
 mod signals;
 mod stdio;
+mod volumes;
 use crate::{image::Resolved, job_from, registry, runtime};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -38,9 +42,12 @@ struct CreateOptions {
     stdio: stdio::Config,
     stop: signals::Config,
     auto_remove: bool,
+    mounts: Option<Box<mounts::Info>>,
+    ports: Option<Box<ports::Config>>,
 }
 
 struct Container {
+    events: events::Publisher,
     sequence: u64,
     custom_name: Option<Box<str>>,
     options: CreateOptions,
@@ -55,6 +62,7 @@ struct Container {
     job: runtime::Job,
     child: Option<runtime::Child>,
     pidfd: Option<OwnedFd>,
+    ports: Option<Box<ports::Active>>,
     exit: Exit,
     startup: Option<crate::supervisor::Startup>,
     ready: bool,
@@ -110,19 +118,39 @@ impl ChildWatch {
 impl Container {
     // The ready byte is sent only after the job has entered its root and
     // dropped capabilities. EOF then confirms exec closed the ack descriptor.
-    fn refresh_startup(&mut self) {
+    fn refresh_startup(&mut self) -> Result<()> {
         if let Some(startup) = &mut self.startup {
             match startup.executed() {
-                Ok(false) => return,
+                Ok(false) => return Ok(()),
                 Ok(true) => self.ready = true,
                 Err(_) => {} // Startup failure goes through the usual wait path.
             }
             self.startup = None;
+            if self.ready {
+                if let Some(ports) = self.ports.as_mut() {
+                    if let Err(e) = ports.start(self.pidfd.as_ref()) {
+                        self.relay_failed(e)?;
+                    }
+                }
+            }
         }
+        Ok(())
+    }
+
+    fn relay_failed(&mut self, error: anyhow::Error) -> Result<()> {
+        // A short job can exit between its exec acknowledgement and setns.
+        // Preserve that result instead of reporting a relay failure.
+        if self.reap(false)?.is_some() {
+            return Ok(());
+        }
+        eprintln!("bolt: job lost its localhost relay: {error:#}");
+        self.ready = false;
+        self.reap(true)?;
+        Ok(())
     }
 
     fn can_exec(&mut self) -> Result<bool> {
-        self.refresh_startup();
+        self.refresh_startup()?;
         Ok(self.ready
             && self.stopping.is_none()
             && self.exit.get().is_none()
@@ -136,13 +164,19 @@ impl Container {
         } else {
             child.try_wait()?
         };
-        if code.is_some() && self.exit.get().is_none() {
+        if let Some(status) = code.filter(|_| self.exit.get().is_none()) {
             self.startup = None;
+            self.ports = None;
             self.logs.drain(None);
-            self.finished = Some(SystemTime::now());
+            let finished = SystemTime::now();
+            self.finished = Some(finished);
+            self.events.exit(status, finished);
             self.pidfd = None;
             self.exit.set(code);
             if let Some(stop) = self.stopping.take() {
+                if stop.requested {
+                    self.events.record("stop", finished);
+                }
                 stop.done.set(Some(true));
             }
         }
@@ -160,14 +194,19 @@ enum Pending {
     Stopped(Rc<Cell<Option<bool>>>),
     Pull(PullStatus),
     Logs(logs::Follower),
+    Events(Box<events::Stream>),
 }
 
 impl Pending {
-    fn ready(&self) -> bool {
-        match self {
+    fn wake(&self, timeout: &mut i32) {
+        let ready = match self {
             Self::Job(exit) | Self::NextExit(exit) => exit.get().is_some(),
             Self::Pull(status) | Self::Stopped(status) => status.get().is_some(),
             Self::Logs(stream) => stream.ready(),
+            Self::Events(stream) => return stream.wake(timeout),
+        };
+        if ready {
+            *timeout = 0;
         }
     }
 }
@@ -280,6 +319,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "Cmd"
                 | "Entrypoint"
                 | "HostConfig"
+                | "ExposedPorts"
                 | "WorkingDir"
                 | "Env"
                 | "Hostname"
@@ -296,10 +336,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
         anyhow::bail!("unsupported create option {field:?}");
     }
     let host = v["HostConfig"].as_object().context("HostConfig required")?;
-    ensure!(
-        v["HostConfig"]["NetworkMode"] == "none",
-        "HostConfig must specify NetworkMode none"
-    );
+    options.ports = ports::Config::parse(&v)?;
     if let Some(field) = host.keys().find(|k| {
         !matches!(
             k.as_str(),
@@ -310,6 +347,10 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "PidsLimit"
                 | "AutoRemove"
                 | "ConsoleSize"
+                | "Binds"
+                | "Mounts"
+                | "VolumeDriver"
+                | "PortBindings"
         )
     }) {
         anyhow::bail!("unsupported HostConfig option {field:?}");
@@ -360,9 +401,13 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
         }
     }
     job.entrypoint = entrypoint;
+    if let Some(config) = &options.ports {
+        config.configure(&mut job.network)?;
+    }
     if host.len() == 1 {
         return Ok((tag, job, options));
     }
+    options.mounts = mounts::Info::parse(&v["HostConfig"], &mut job.mounts)?;
     if let Some(value) = host.get("AutoRemove") {
         options.auto_remove = value.as_bool().context("AutoRemove must be a boolean")?;
     }
@@ -466,6 +511,8 @@ struct State {
     // Drop order matters. Reap every exec before waiting on namespace PID 1.
     execs: HashMap<String, exec::Record>,
     jobs: HashMap<String, Container>,
+    events: events::Journal,
+    shares: mounts::Shares,
     auto_remove: Vec<(String, Exit)>,
     pulls: HashMap<String, Pull>,
     next: u64,
@@ -482,7 +529,8 @@ impl State {
             if exit.get().is_none() {
                 return true;
             }
-            if self.jobs.remove(id).is_some() {
+            if let Some(c) = self.jobs.remove(id) {
+                c.events.record("destroy", SystemTime::now());
                 self.execs.retain(|_, r| r.owner != *id);
             }
             false
@@ -584,6 +632,9 @@ impl State {
             .strip_prefix("/v1.44/")
             .or_else(|| path.strip_prefix('/'))
             .unwrap_or(path);
+        if path == "volumes" || path.starts_with("volumes/") {
+            return self.volume_request(base, method, path, query, body);
+        }
         if let Some(tail) = path.strip_prefix("exec/") {
             return self.exec_request(method, tail, query, body, upgrade);
         }
@@ -607,6 +658,7 @@ impl State {
                 });
             }
             ("GET", "containers/json") => return self.list(query),
+            ("GET", "events") => return self.events.subscribe(query),
             ("GET", "version") => {
                 ensure!(query.is_empty(), "unsupported version query");
                 let ver = env!("CARGO_PKG_VERSION");
@@ -651,7 +703,10 @@ impl State {
                 if self.jobs.len() >= 64 {
                     return Ok(error(409, "remove containers before creating more"));
                 }
-                let (tag, mut job, options) = parse_create(body)?;
+                let (tag, mut job, mut options) = parse_create(body)?;
+                if options.mounts.is_some() {
+                    self.shares.authorize(base, &job.mounts)?;
+                }
                 let image = match self.lookup(base, &tag) {
                     Ok(p) => p,
                     Err(reply) => return Ok(reply),
@@ -660,9 +715,15 @@ impl State {
                 if options.stdio.terminal.is_some() && !job.env.iter().any(|(k, _)| k == "TERM") {
                     job.env.push(("TERM".into(), "xterm".into()));
                 }
+                if let Some(info) = &mut options.mounts {
+                    info.prepare(base, &job.mounts, |name| self.events.volume(name, "create"))?;
+                }
                 let created = SystemTime::now();
                 let id = self.new_id(created);
                 let c = Container {
+                    events: self
+                        .events
+                        .container(&id, custom_name.as_deref(), &tag, created),
                     sequence: self.next,
                     custom_name,
                     logs: logs::Logs::new(options.stdio),
@@ -677,6 +738,7 @@ impl State {
                     job,
                     child: None,
                     pidfd: None,
+                    ports: None,
                     exit: Exit::default(),
                     startup: None,
                     ready: false,
@@ -736,15 +798,30 @@ impl State {
                     return Ok(error(409, "container name is already in use"));
                 }
                 // Keep the record and immutable ID used by execs and waiters.
-                self.jobs.get_mut(id).unwrap().custom_name = Some(name);
+                let c = self.jobs.get_mut(id).unwrap();
+                c.events.rename(&name);
+                c.custom_name = Some(name);
             }
             ("POST", "start") => {
                 ensure!(query.is_empty(), "unsupported start query");
                 if c.child.is_some() {
                     return Ok(error(409, "already started"));
                 }
-                let mut child = match crate::pool::Gate::immediate().and_then(|(gate, ack)| {
-                    let child = c.logs.spawn_gated(&c.image, &c.job, Some(gate))?;
+                let child = match crate::pool::Gate::immediate().and_then(|(mut gate, ack)| {
+                    // Reserve first so a collision can never run the user's command.
+                    let ports = ports::Active::reserve(c.options.ports.as_deref())?;
+                    // With clone + pidfd_open the second syscall can fail after
+                    // spawn. A retryable start error must never run the payload.
+                    let release = ports.as_ref().map(|_| gate.hold()).transpose()?;
+                    let mut child = c.logs.spawn_gated(&c.image, &c.job, Some(gate))?;
+                    c.pidfd = if let Some(release) = release {
+                        let pidfd = child.pidfd()?;
+                        crate::pool::Gate::release(release)?;
+                        Some(pidfd)
+                    } else {
+                        child.pidfd().ok()
+                    };
+                    c.ports = ports;
                     c.startup = Some(crate::supervisor::Startup { ack, ready: false });
                     Ok(child)
                 }) {
@@ -757,9 +834,9 @@ impl State {
                         return Ok(error(500, "could not launch job, check daemon logs"));
                     }
                 };
-                // A syscall policy can disable pidfds. Keep a working waitpid fallback.
-                c.pidfd = child.pidfd().ok();
-                c.started = Some(SystemTime::now());
+                let started = SystemTime::now();
+                c.started = Some(started);
+                c.events.record("start", started);
                 c.child = Some(child);
             }
             ("POST", "wait") => {
@@ -791,14 +868,21 @@ impl State {
             }
             ("POST", "stop" | "kill") => return c.control(action == "stop", query),
             ("DELETE", "") => {
-                ensure!(
-                    query.is_empty() || query == "force=1",
-                    "unsupported delete query"
-                );
-                if query == "force=1" {
+                let force = if query.is_empty() {
+                    false
+                } else {
+                    let mut args = query_args(query)?;
+                    let force = boolean(args.remove("force"))?;
+                    // Docker rm -v only removes anonymous volumes. All Bolt
+                    // volumes are explicitly named and survive job removal.
+                    boolean(args.remove("v"))?;
+                    ensure!(args.is_empty(), "unsupported delete query");
+                    force
+                };
+                if force {
                     exec::stop_for(&mut self.execs, id)?;
                 }
-                if c.child.is_some() && c.reap(query == "force=1")?.is_none() {
+                if c.child.is_some() && c.reap(force)?.is_none() {
                     return Ok(error(409, "still running"));
                 }
                 if c.child.is_none() {
@@ -808,6 +892,7 @@ impl State {
                     removed.set(c.exit.get());
                 }
                 self.execs.retain(|_, r| r.owner != id);
+                c.events.record("destroy", SystemTime::now());
                 self.jobs.remove(id);
             }
             _ => return Ok(error(404, "unsupported operation")),
@@ -978,9 +1063,7 @@ impl Client {
         } else if !self.output.is_empty() {
             libc::POLLOUT
         } else if let Some(pending) = &self.waiting {
-            if pending.ready() {
-                *timeout = 0;
-            }
+            pending.wake(timeout);
             // poll still reports a disconnected peer while the job runs.
             0
         } else {
@@ -1015,6 +1098,12 @@ impl Client {
                 write!(self.output, "HTTP/1.1 {status}\r\nContent-Type: application/vnd.docker.{kind}-stream\r\n\r\n")?;
                 self.attached = Some(attached);
                 self.close = true;
+                return Ok(());
+            }
+            Reply::Wait(Pending::Events(stream)) => {
+                self.close = true;
+                self.output.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+                self.waiting = Some(Pending::Events(stream));
                 return Ok(());
             }
             Reply::Wait(Pending::Logs(mut stream)) => {
@@ -1114,9 +1203,20 @@ impl Client {
             } else if events & libc::POLLOUT == 0 {
                 return Ok(true);
             }
-        } else if let Some(pending @ (Pending::NextExit(_) | Pending::Logs(_))) = &self.waiting {
+        } else if let Some(
+            pending @ (Pending::NextExit(_) | Pending::Logs(_) | Pending::Events(_)),
+        ) = &mut self.waiting
+        {
             if self.output.is_empty() {
                 match pending {
+                    Pending::Events(stream) => {
+                        if !stream.advance(&mut self.output)? {
+                            self.waiting = None;
+                        }
+                        if self.output.is_empty() {
+                            return Ok(self.waiting.is_some());
+                        }
+                    }
                     Pending::Logs(stream) => {
                         if !stream.advance(&mut self.output)? {
                             self.waiting = None;
@@ -1262,8 +1362,11 @@ extern "C" fn shutdown(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
 }
 
-fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
-    let mut state = State::default();
+fn run_loop(base: &Path, listener: &UnixListener, shares: mounts::Shares) -> Result<()> {
+    let mut state = State {
+        shares,
+        ..State::default()
+    };
     let mut clients: Vec<Client> = Vec::new();
     let mut fds = Vec::with_capacity(MAX_CLIENTS + 4 * 64 + 1);
     while !STOP.load(Ordering::Relaxed) {
@@ -1342,7 +1445,13 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
                     continue;
                 }
                 if c.watch.startup_ready(&fds) {
-                    c.refresh_startup();
+                    c.refresh_startup()?;
+                }
+                if let Some(ports) = &mut c.ports {
+                    if let Err(e) = ports.check() {
+                        c.relay_failed(e)?;
+                        continue;
+                    }
                 }
                 c.logs.drain(Some(&fds));
             }
@@ -1391,7 +1500,7 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
     Ok(())
 }
 
-pub fn serve(base: &Path, socket: &Path) -> Result<()> {
+pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>) -> Result<()> {
     ensure!(
         socket.is_absolute(),
         "provide an absolute socket path in a private directory"
@@ -1412,10 +1521,11 @@ pub fn serve(base: &Path, socket: &Path) -> Result<()> {
             }
         }
     }
+    let shares = mounts::Shares::parse(base, socket, options)?;
     let (listener, bound) = crate::supervisor::private_listener(socket)?;
     let result = (|| {
         listener.set_nonblocking(true)?;
-        run_loop(base, &listener)
+        run_loop(base, &listener, shares)
     })();
     // Do not remove a replacement socket if the original was moved or unlinked.
     if fs::symlink_metadata(socket).is_ok_and(|m| (m.dev(), m.ino()) == (bound.dev(), bound.ino()))

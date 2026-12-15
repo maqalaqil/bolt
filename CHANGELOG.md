@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0-dev.10 · Unreleased
+
+- Follow container and volume activity through `docker events`, with filters, time bounds and replay of the latest 256 entries.
+- Create, list, inspect and remove local volumes through the Docker socket. Mount them with `-v` or `--mount`. Existing and stopped jobs protect their volumes until removal. Only empty, unused volumes can be deleted.
+- Allow the daemon to share specific host directories with `--allow-bind` or `--allow-bind-ro`. Bind mounts remain disabled by default.
+- Publish IPv4 TCP services with `--network bolt-loopback -p 127.0.0.1::8080` and check the address with `docker port`. Each job has private loopback and an independent relay.
+- Mac build 3011 includes the new engine. Docker socket features are available on Linux. The bundled Mac guest remains offline.
+
 ## 0.3.0-dev.9 · Unreleased
 
 - Use `docker run -i` for binary input and `docker run -it` for a shell. Resize the terminal, detach with Ctrl-P then Ctrl-Q, and resume with `docker attach`. `docker exec -it` opens a separate terminal in a running job.

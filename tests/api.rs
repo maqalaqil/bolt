@@ -1,14 +1,24 @@
 //! The socket tests run without user namespaces. Lifecycle tests additionally
 //! need BOLT_TEST_ROOTFS and support for launching rootless containers.
 mod common;
+#[path = "api/events.rs"]
+mod events;
+#[path = "api/mounts.rs"]
+mod mounts;
+#[path = "api/ports.rs"]
+mod ports;
 #[path = "api/primary.rs"]
 mod primary;
+#[path = "api/relay.rs"]
+mod relay;
 #[path = "api/signals.rs"]
 mod signals;
 #[path = "api/terminal.rs"]
 mod terminal;
 #[path = "common/tty.rs"]
 mod tty;
+#[path = "api/volumes.rs"]
+mod volumes;
 
 use serde_json::{json, Value};
 use std::{
@@ -37,6 +47,41 @@ fn docker_command(server: &Server, args: &[&str]) -> Option<Command> {
     Some(cli)
 }
 
+// These commands produce only a few lines. Bound the wait so a failed
+// foreground attach cannot leave the test runner blocked on Docker.
+fn docker(server: &Server, args: &[&str]) -> String {
+    let mut child = tty::Client(
+        docker_command(server, args)
+            .unwrap()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let status = child
+        .wait()
+        .unwrap_or_else(|| panic!("Docker stalled: {args:?}"));
+    let mut err = String::new();
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    assert!(status.success(), "{args:?}: {err}");
+    let mut out = String::new();
+    child
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    out
+}
+
 struct Server {
     base: PathBuf,
     process: Child,
@@ -44,6 +89,9 @@ struct Server {
 
 impl Server {
     fn start(name: &str) -> Self {
+        Self::start_options(name, &[])
+    }
+    fn start_options(name: &str, options: &[&str]) -> Self {
         let base = env::temp_dir().join(format!("bolt-api-{name}-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
         let socket = base.join("api.sock");
@@ -52,6 +100,7 @@ impl Server {
             .env_remove("BOLT_CGROUP_PARENT")
             .args(["serve", "--socket"])
             .arg(&socket)
+            .args(options)
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
@@ -383,7 +432,10 @@ fn deferred_pulls_are_bounded_shared_and_cancellable() {
 
 impl Server {
     fn with_demo(name: &str) -> Self {
-        let server = Server::start(name);
+        Self::with_demo_options(name, &[])
+    }
+    fn with_demo_options(name: &str, options: &[&str]) -> Self {
+        let server = Server::start_options(name, options);
         let status = Command::new(env!("CARGO_BIN_EXE_bolt"))
             .env("BOLT_HOME", &server.base)
             .args(["import", "demo"])

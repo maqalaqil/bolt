@@ -19,6 +19,24 @@ pub struct Mount {
     read_only: bool,
 }
 
+impl Mount {
+    pub(crate) fn volume_name(&self) -> Option<&str> {
+        (!self.source.starts_with('/')).then_some(self.source.as_str())
+    }
+
+    pub(crate) fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub(crate) fn target(&self) -> &Path {
+        &self.target
+    }
+
+    pub(crate) fn read_only(&self) -> bool {
+        self.read_only
+    }
+}
+
 pub fn validate_name(name: &str) -> Result<()> {
     ensure!(
         name.len() <= 128
@@ -42,7 +60,7 @@ fn check_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn new(source: &str, target: &str, read_only: bool) -> Result<Mount> {
+pub(crate) fn new(source: &str, target: &str, read_only: bool) -> Result<Mount> {
     check_path(target)?;
     if source.starts_with('/') {
         check_path(source)?;
@@ -137,10 +155,10 @@ pub fn validate(mounts: &[Mount]) -> Result<()> {
     Ok(())
 }
 
-fn private_dir(path: &Path, create: bool) -> io::Result<()> {
+fn private_dir(path: &Path, create: bool) -> io::Result<bool> {
     if create {
         match DirBuilder::new().mode(0o700).create(path) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(true),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
             Err(e) => return Err(e),
         }
@@ -151,10 +169,10 @@ fn private_dir(path: &Path, create: bool) -> io::Result<()> {
             "expected a real volume directory",
         ));
     }
-    Ok(())
+    Ok(false)
 }
 
-fn volume(store: &Path, name: &str, create: bool, remove: bool) -> Result<File> {
+fn volume(store: &Path, name: &str, create: bool, exclusive: bool) -> Result<(File, bool)> {
     validate_name(name)?;
     let root = store.join("volumes");
     if create {
@@ -165,12 +183,16 @@ fn volume(store: &Path, name: &str, create: bool, remove: bool) -> Result<File> 
     }
     private_dir(&root, create)?;
     let path = root.join(name);
-    private_dir(&path, create).with_context(|| format!("opening volume {name:?}"))?;
+    let created = private_dir(&path, create).with_context(|| format!("opening volume {name:?}"))?;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(&path)?;
-    let mode = if remove { libc::LOCK_EX } else { libc::LOCK_SH };
+    let mode = if exclusive {
+        libc::LOCK_EX
+    } else {
+        libc::LOCK_SH
+    };
     // SAFETY: the lock stays with this open file description until close.
     if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error()).with_context(|| format!("volume {name:?} is busy"));
@@ -181,16 +203,103 @@ fn volume(store: &Path, name: &str, create: bool, remove: bool) -> Result<File> 
         (before.dev(), before.ino()) == (after.dev(), after.ino()),
         "volume {name:?} changed while opening"
     );
-    Ok(file)
+    Ok((file, created))
 }
 
 pub fn hold_volumes(store: &Path, mounts: &[Mount]) -> Result<Vec<File>> {
+    hold_volumes_with(store, mounts, |_| {})
+}
+
+pub(crate) fn hold_volumes_with(
+    store: &Path,
+    mounts: &[Mount],
+    mut on_create: impl FnMut(&str),
+) -> Result<Vec<File>> {
     validate(mounts)?;
-    mounts
-        .iter()
-        .filter(|m| !m.source.starts_with('/'))
-        .map(|m| volume(store, &m.source, true, false))
-        .collect()
+    let mut held = Vec::new();
+    for (index, entry) in mounts.iter().enumerate() {
+        let Some(name) = entry.volume_name() else {
+            continue;
+        };
+        // A job can mount a volume more than once. One shared lease per
+        // name suffices, even for different destinations and access modes.
+        if mounts[..index]
+            .iter()
+            .any(|m| m.volume_name() == Some(name))
+        {
+            continue;
+        }
+        let (lease, created) = volume(store, name, true, false)?;
+        if created {
+            on_create(name);
+        }
+        held.push(lease);
+    }
+    Ok(held)
+}
+
+pub(crate) fn volume_names(store: &Path, limit: usize) -> Result<Vec<String>> {
+    let root = store.join("volumes");
+    if let Err(e) = private_dir(&root, false) {
+        if e.kind() == io::ErrorKind::NotFound {
+            return Ok(Vec::new());
+        }
+        return Err(e.into());
+    }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&root)? {
+        ensure!(names.len() < limit, "too many local volumes to list");
+        let entry = entry?;
+        ensure!(
+            entry.file_type()?.is_dir(),
+            "expected a real volume directory"
+        );
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("invalid volume name"))?;
+        validate_name(&name)?;
+        names.push(name);
+    }
+    names.sort_unstable();
+    Ok(names)
+}
+
+pub(crate) fn volume_info(
+    store: &Path,
+    name: &str,
+    create: bool,
+) -> Result<(serde_json::Value, bool)> {
+    let (_lease, created) = volume(store, name, create, false)?;
+    let path = store.join("volumes").join(name).canonicalize()?;
+    Ok((
+        serde_json::json!({
+            "Name":name, "Driver":"local", "Scope":"local",
+            "Mountpoint":path.to_str().context("expected a UTF-8 store path")?,
+            "Labels":{}, "Options":{}
+        }),
+        created,
+    ))
+}
+
+pub(crate) fn volume_in_use(store: &Path, name: &str) -> Result<bool> {
+    // A temporary exclusive lock also detects CLI jobs and other daemons.
+    match volume(store, name, false, true) {
+        Ok(_) => Ok(false),
+        Err(e)
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::WouldBlock) =>
+        {
+            Ok(true)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn remove_volume(store: &Path, name: &str) -> Result<()> {
+    let _lease = volume(store, name, false, true)?;
+    fs::remove_dir(store.join("volumes").join(name))
+        .context("only empty, unused volumes can be removed")
 }
 
 pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
@@ -198,31 +307,9 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
         .iter()
         .map(|arg| arg.to_str().context("expected a UTF-8 volume name"))
         .collect::<Result<Vec<_>>>()?;
-    let root = store.join("volumes");
     match args.as_slice() {
         ["ls"] => {
-            if let Err(e) = private_dir(&root, false) {
-                if e.kind() == io::ErrorKind::NotFound {
-                    return Ok(0);
-                }
-                return Err(e.into());
-            }
-            let mut names = vec![];
-            for entry in fs::read_dir(&root)? {
-                let entry = entry?;
-                ensure!(
-                    entry.file_type()?.is_dir(),
-                    "expected a real volume directory"
-                );
-                let name = entry
-                    .file_name()
-                    .into_string()
-                    .map_err(|_| anyhow::anyhow!("invalid volume name"))?;
-                validate_name(&name)?;
-                names.push(name);
-            }
-            names.sort_unstable();
-            for name in names {
+            for name in volume_names(store, usize::MAX)? {
                 println!("{name}");
             }
         }
@@ -231,19 +318,11 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
             println!("{name}");
         }
         ["inspect", name] => {
-            let _lease = volume(store, name, false, false)?;
-            let path = root.join(name).canonicalize()?;
-            println!(
-                "{}",
-                serde_json::json!([{
-                    "Name": name, "Driver": "local", "Scope": "local",
-                    "Mountpoint": path.to_str().context("expected a UTF-8 store path")?,
-                }])
-            );
+            let (info, _) = volume_info(store, name, false)?;
+            println!("{}", serde_json::json!([info]));
         }
         ["rm", name] => {
-            let _lease = volume(store, name, false, true)?;
-            fs::remove_dir(root.join(name)).context("only empty, unused volumes can be removed")?;
+            remove_volume(store, name)?;
             println!("{name}");
         }
         _ => bail!("usage: bolt volume create NAME | ls | inspect NAME | rm NAME"),
@@ -338,7 +417,7 @@ fn mount_id(file: &File) -> Result<u64> {
     Ok(value.trim().parse()?)
 }
 
-fn bind_source(path: &Path, store: &Path) -> Result<File> {
+pub(crate) fn bind_source(path: &Path, store: &Path) -> Result<File> {
     ensure!(!overlap(path, store), "bind source overlaps the Bolt store");
     let source = walk(File::open("/")?, path, false)
         .with_context(|| format!("opening bind source {path:?} without symlinks"))?;

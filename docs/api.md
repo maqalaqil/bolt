@@ -1,6 +1,6 @@
 # Running concurrent jobs over the local API
 
-Use a dedicated, unprivileged Linux account and trusted callers. Anyone who can connect can start jobs, run commands inside them, and stop or remove any container in the daemon. Keep the Unix socket in a private directory. The daemon has no TCP listener, user authentication or per-client ownership.
+Use a dedicated, unprivileged Linux account and trusted callers. Anyone who can connect can start jobs, run commands inside them, stop or remove any container, read event history and mount the store’s volumes and any shared host directories. Keep the Unix socket in a private directory. The control API listens only on the Unix socket. There is no user authentication or per-client ownership. Clients can publish a job’s TCP service to other users of this Linux host.
 
 ## Run a job
 
@@ -34,7 +34,7 @@ In a second terminal, use the same store and send a create, start, wait and remo
 
 ## Use the Docker CLI
 
-With the same server and imported `local:demo` image, target Bolt explicitly for each command. This leaves your Docker context untouched. The Docker client negotiates API v1.44 with `HEAD /_ping`. With the Linux Docker CLI 28.5.1 and 29.10.2, we tested foreground and detached runs, automatic removal, logs, piped input, interactive run and exec, terminal resizing, detach and reattach, signal forwarding and graceful stop. Earlier detached runs without names or filters also worked with 27.5.1 and 28.0.4.
+With the same server and imported `local:demo` image, target Bolt explicitly for each command. This leaves your Docker context untouched. The Docker client negotiates API v1.44 with `HEAD /_ping`. With the Linux Docker CLI 28.5.1 and 29.10.2, we tested foreground and detached runs, automatic removal, logs, piped input, interactive run and exec, terminal resizing, detach and reattach, signal forwarding, graceful stop, filtered events, volumes, bind mounts and localhost port publishing. Earlier detached runs without names or filters also worked with 27.5.1 and 28.0.4.
 
 ```bash
 (
@@ -60,7 +60,7 @@ docker -H "unix://$socket" image inspect --format '{{json .Config}}' app:demo
 docker -H "unix://$socket" run -d --pull never --network none app:demo
 ```
 
-The CLI adapter recognizes [specific default fields](../src/api/detached-defaults.json) sent by Docker, including zero for an unspecified resource limit. Explicit non-default values still have to pass the same checks as a direct API request. Image pulls through Docker, host mounts and network access through this API remain unsupported.
+The CLI adapter recognizes [specific default fields](../src/api/detached-defaults.json) sent by Docker, including zero for an unspecified resource limit. Explicit non-default values still have to pass the same checks as a direct API request. Use a local tag or prepare the image with [Bolt’s registry commands](registry.md) first. The Docker adapter supports [named volumes](#use-named-volumes) by default. [Bind mounts](#share-a-host-directory) require a grant from the daemon owner.
 
 ### Run in the foreground or follow a service
 
@@ -118,9 +118,134 @@ Use `POST /containers/create?name=report-job` or pass `--name report-job` to `do
 
 - `POST /containers/report-job/rename?name=report-done` returns 204 on success. The previous name immediately becomes available. The ID, process, hostname, logs, pending waits and existing exec records stay with the same container.
 - A name stays taken after exit until removal or rename. A conflicting name returns 409. Invalid names and renaming to the same name return 400. Names live only in the current daemon. A later request by name can refer to a replacement job, so use the full ID for cleanup as in the example above.
-- The [Docker list filters](https://docs.docker.com/reference/cli/docker/container/ls/#filtering---filter) supported here are `name`, `id` and `status`. Combine keys to narrow a result. Multiple values for one key match any of those values. Filters apply before the limit. A positive limit or an explicit status includes non-running records. Without those options use `-a` to see stopped jobs.
+- The [Docker list filters](https://docs.docker.com/reference/cli/docker/container/ls/#filtering---filter) supported here are `name`, `id`, `status` and `volume`. Combine keys to narrow a result. Multiple values for one key match any of those values. Filters apply before the limit. A positive limit or an explicit status includes non-running records. Without those options use `-a` to see stopped jobs.
 - Name and ID expressions match substrings. Use `^` and `$` to anchor the start and end. A dot matches one character, and `\.` matches a literal dot. For example, `--filter 'name=^/worker\.1$'` selects only `worker.1`. Bolt supports these fixed-width patterns and rejects other regex operators. Name matching checks both the bare and slash-prefixed forms. Bolt reports `created`, `running` and `exited`. The other Docker statuses match no jobs.
+- `docker -H "unix://$socket" ps -a --filter volume=cache` matches the exact name of a mounted volume. Use `--filter volume=/data` to match an exact mount destination for either a volume or a bind mount. A host source path does not select containers.
 - Send the URL-encoded `filters` JSON object to `GET /containers/json`. Both `{"name":["worker"],"status":["running"]}` and Docker's `{"name":{"worker":true},"status":{"running":true}}` are accepted. Supply 1 to 64 values per key. Unknown keys or invalid expressions return 400.
+
+## Watch lifecycle events
+
+This command replays recent starts and exits, then follows new ones. Run a job in a second terminal and press Ctrl-C to stop watching.
+
+```bash
+socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+docker -H "unix://$socket" events --since 5m --filter type=container \
+  --filter event=start --filter event=die \
+  --format '{{.Action}} {{.Actor.Attributes.name}}'
+```
+
+`GET /events` returns HTTP 200 with chunked `application/json`. Decode the HTTP chunks and read one JSON object per line. Each event includes `Type`, `Action`, `Actor.ID`, `Actor.Attributes`, `scope`, `time` in Unix seconds and `timeNano` in Unix nanoseconds.
+
+- Without time parameters you receive only new events. Setting `since` or `until` also searches the latest 256 events in this daemon. Both bounds are inclusive. Use Unix seconds with up to nine fractional digits in API requests. The Docker CLI converts relative times such as `5m`. The stream closes at `until` once matching records have drained.
+- Container actions include `create`, `start`, `rename`, `kill`, `die`, `stop` and `destroy`. Attributes preserve the name and image at the time of the event. Rename includes `oldName`, kill includes `signal` and die includes `exitCode`. A kill event records a signal request and a die event records the actual exit.
+- Volume actions are `create` and `destroy`. The actor ID is the volume name. Explicit and implicit creation through this daemon emit one event for each new volume. Changes from another daemon or the standalone Bolt CLI are outside the journal.
+- Use the same URL-encoded arrays or sets as [container list filters](#names-and-list-filters). `type`, `event`, `scope` and `image` use exact matches. `container` matches an ID or name prefix and `volume` matches a volume name prefix. Values for a key are alternatives. All supplied keys must match. Each key accepts 1–64 nonempty values of up to 128 bytes. Exec, network and image lifecycle events and label filtering are unsupported.
+- The journal clears on restart. A reader that falls behind the retained history gets an incomplete HTTP stream. Reconnect using `since` and deduplicate records at the inclusive boundary. If records aged out, refresh your view with list and inspect.
+
+## Use named volumes
+
+The Docker adapter and `bolt volume` share [local storage](mounts.md) under the same `BOLT_HOME`. This example creates a fresh volume, writes one file and reads it from another job. The last two commands remove the example file and the empty volume.
+
+```bash
+(
+  set -eu
+  socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+  client() { docker -H "unix://$socket" "$@"; }
+  cache=$(client volume create)
+  client run --rm --network none --pull never -v "$cache:/data" \
+    local:demo sh -ec 'echo saved > /data/message'
+  client run --rm --network none --pull never \
+    --mount "type=volume,src=$cache,target=/data,readonly,volume-nocopy" \
+    local:demo cat /data/message
+  client volume inspect "$cache"
+  client run --rm --network none --pull never -v "$cache:/data" \
+    local:demo rm /data/message
+  client volume rm "$cache"
+)
+```
+
+| Request | Result |
+| --- | --- |
+| `POST /volumes/create` | Send `{"Name":"cache","Driver":"local"}` to create or reuse a volume. An empty object generates a persistent 64-character name. Returns 201 with the volume record. |
+| `GET /volumes` | List volumes in the store. Use `filters` with `name`, `driver` or `dangling`. The scan limit is 1,024 entries. For larger stores, use `bolt volume ls` or inspect by name. |
+| `GET /volumes/{name}` | Inspect a volume, including its local driver, scope and absolute Linux mountpoint. A missing name returns 404. |
+| `DELETE /volumes/{name}` | Remove an empty, unused volume. Returns 204 on success or 409 if leased or nonempty. `?force=1` tolerates a missing name. It never bypasses leases or deletes files recursively. |
+
+`docker -H "unix://$socket" volume ls --filter driver=local --filter dangling=true` selects unused volumes. The `name` filter supports the [fixed-width patterns](#names-and-list-filters) used by container lists. `driver` matches exactly. `dangling` takes one boolean and checks for a lease, including leases held by other Bolt processes using this store. An unused volume can still contain data.
+
+Volume names start with an ASCII letter or digit and may contain letters, digits, dots, underscores and hyphens, up to 128 bytes. Only the local driver is supported. Labels and driver options are unsupported.
+
+Bolt creates missing named volumes when the API creates a container, including for a read-only mount. A volume stays leased until the record is removed, even before start and after exit. `--rm` and `docker rm -v` leave named volumes intact. Every mount needs an explicit source. To generate a name, run `docker volume create` first as in the example.
+
+**New volumes start empty.** Mounting one hides the target’s existing contents. Bolt never copies files from the image into a volume. Use `volume-nocopy` or `:nocopy` to make this behavior explicit.
+
+## Share a host directory
+
+The daemon denies host binds by default. To test a read-only grant, start a second server with a separate socket. In the first terminal, use a fresh directory and a store that contains `local:demo`.
+
+```bash
+(
+  set -eu
+  export BOLT_HOME="${BOLT_HOME:-$HOME/.local/share/bolt}"
+  mkdir -p -m 700 "$BOLT_HOME/run"
+  share="$HOME/bolt-input-example"
+  mkdir -m 700 "$share"
+  printf '%s\n' 'read-only input' > "$share/message"
+  bolt serve --socket "$BOLT_HOME/run/share.sock" --allow-bind-ro "$share"
+)
+```
+
+In a second terminal on the same Linux host, using the same account and store, request read-only access explicitly.
+
+```bash
+socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/share.sock"
+docker -H "unix://$socket" run --rm --network none --pull never \
+  -v "$HOME/bolt-input-example:/input:ro" local:demo cat /input/message
+```
+
+Stop the second server with Ctrl-C and remove the example file and directory when finished. A grant covers the directory and its descendants. `--allow-bind-ro DIR` rejects write requests. `--allow-bind DIR` permits both read-only and writable access. All socket clients share those grants. Keep secrets, live sockets and sensitive files outside the shared trees. Even a read-only bind can expose a Unix socket.
+
+Choose up to 64 existing, non-overlapping absolute directories. The shares cannot overlap the Bolt store or expose the API socket. Bolt checks bind sources at create and walks them again without following symlinks at launch. Missing host directories are never created.
+
+### Mount options
+
+- Supply a total of at most 64 mounts in `HostConfig.Binds` and `HostConfig.Mounts`. Each target must be an absolute directory path and targets cannot overlap. On a read-only root, targets must already exist. A writable mount can still change persistent data on a read-only root.
+- `Binds` accepts strings such as `cache:/data:rw,nocopy` and `/srv/project:/input:ro`. `rw` is the default. `nocopy` applies only to volumes.
+- `Mounts` accepts objects such as `{"Type":"bind","Source":"/srv/project","Target":"/input","ReadOnly":true}`. Set `Type` to `volume` for a named volume. `VolumeOptions.NoCopy` may be true. Bind mounts are private and non-recursive. Shared propagation, file mounts, anonymous mounts and volume subpaths are unsupported.
+- Mounts require [Linux 5.12 or newer and the mount syscalls](mounts.md#manage-local-volumes). Bolt rejects symlink components, the filesystem root, paths under `/dev`, `/proc` or `/sys`, and empty, `.` or `..` components.
+- List and inspect show effective `Mounts` including the source, destination and `RW` flag. Inspect also preserves the requested forms in `HostConfig.Binds` and `HostConfig.Mounts`.
+
+## Publish a local TCP port
+
+Use `--network bolt-loopback` for a service that needs a private loopback interface. Each job gets its own network namespace. Jobs can listen on the same internal port without seeing one another. This mode does not add a route to the host or the internet.
+
+This Bash example uses the Alpine `local:demo` image, BusyBox `nc` and curl on the Linux host. It requests a free host port, checks the service and removes the job on exit. The readiness loop gives the application time to start listening.
+
+```bash
+(
+  set -eu
+  socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+  client() { docker -H "unix://$socket" "$@"; }
+  id=$(client run -d --network bolt-loopback --pull never \
+    -p 127.0.0.1::8080 local:demo sh -ec '
+      while :; do
+        printf "HTTP/1.0 200 OK\r\n\r\nhello from Bolt\n" | nc -l -p 8080 >/dev/null
+      done')
+  trap 'client rm -f "$id" >/dev/null' EXIT
+  endpoint=$(client port "$id" 8080/tcp)
+  for attempt in {1..30}; do
+    if curl --noproxy "*" -fsS --max-time 2 "http://$endpoint/"; then exit 0; fi
+    sleep 0.1
+  done
+  exit 1
+)
+```
+
+For a fixed host port, use `-p 127.0.0.1:18080:8080`. An empty host port or `0` requests a free one. Specify the address explicitly. The API accepts individual TCP port numbers only. Bolt rejects wildcard addresses, bare `-p 8080`, UDP, `-P` and bindings with `--network none`. The limit is 32 exposed TCP ports and 32 bindings per job. `--expose 9000` records a port without opening it.
+
+The daemon reserves ports before launching the job. A collision fails start, leaving the record available for retry. The relay requires Linux 5.8 or newer with pidfds and `setns` enabled. It starts after the job executes, connects only inside the job’s network namespace and releases host listeners on exit. If the relay fails while the service is running, Bolt stops that job. Other jobs continue. See the [connection limits](services.md#publish-a-local-tcp-port).
+
+In API requests, use `"ExposedPorts":{"8080/tcp":{}}` at the top level and `"PortBindings":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]}` in `HostConfig`. Inspect preserves the request in `HostConfig.PortBindings` and reports assigned addresses under `NetworkSettings.Ports`. An exposed port with no active binding has a null value. The container list shows mappings in `Ports`.
 
 ## Execute a command in a running container
 
@@ -172,7 +297,7 @@ The daemon permits 32 simultaneous exec commands and retains up to 128 exec reco
 | `POST /containers/{id}/attach?stream=1&stdout=1&stderr=1` | Subscribe before start or while running. Select at least one of `stdin`, `stdout` and `stderr`. Use `stdin=1` only if created with `OpenStdin`. |
 | `POST /containers/{id}/resize?h=42&w=113` | Resize the main terminal and update `HostConfig.ConsoleSize` in inspect. Returns 200 on success, 400 without a TTY or 409 if the terminal job is inactive. |
 
-All container operations accept the full ID or the exact current name, including generated names. Inspect, logs, attach, resize and exec creation also accept a unique ID prefix of at least 12 characters. Disk size reporting, timestamps on output and events are unsupported.
+All container operations accept the full ID or the exact current name, including generated names. Inspect, logs, attach, resize and exec creation also accept a unique ID prefix of at least 12 characters. Disk size reporting and timestamps on log output are unsupported. Use [events](#watch-lifecycle-events) for lifecycle timestamps.
 
 When the host provides `/dev/tty`, terminal programs inside API jobs can open it directly. A process without a controlling terminal cannot use it to reach the daemon’s terminal.
 
@@ -197,10 +322,10 @@ Removing the record or stopping the daemon discards its logs. Anyone with socket
 ## Scheduling and cleanup
 
 - Use a separate Unix connection per concurrent caller. Each connection supports HTTP/1.1 keep-alive and receives responses in request order. A pending wait delays subsequent requests on that connection. Other connections can start, wait on, stop or remove jobs while it waits.
-- The single-threaded launcher accepts up to 128 active connections and stores up to 64 container records. Each request has a 16 KiB header limit, a 64 KiB body limit and a 15-second read deadline. Responses have a 15-second write deadline. Up to 96 connections can wait for running jobs, deferred images, live logs or attached streams. At capacity, further pending waits and streams receive HTTP 503. Stop and kill requests can use additional slots until 112 requests are pending. A job wait has no deadline. Disconnecting a wait client leaves the main job or shared pull active.
+- The single-threaded launcher accepts up to 128 active connections and stores up to 64 container records. Each request has a 16 KiB header limit, a 64 KiB body limit and a 15-second read deadline. Responses have a 15-second write deadline. Up to 96 connections can wait for running jobs, deferred images, live logs, event subscriptions or attached streams. At capacity, further pending waits and streams receive HTTP 503. Stop and kill requests can use additional slots until 112 requests are pending. A job wait has no deadline. Disconnecting a wait client leaves the main job or shared pull active.
 - The server reaps finished children even when no client calls wait. Linux process descriptors notify the event loop of exits. If the kernel denies a process descriptor, the server polls that child with nonblocking waitpid. Exit codes remain available until removal. A successful wait returns HTTP 200 even for a failed job, so check `StatusCode`.
-- Delete returns 409 while a job runs unless the caller supplies `?force=1`. Existing waiters still receive the final status after forced removal. Future calls for a removed ID return 404.
-- Container creation, exec creation and exec start accept request bodies. Use `POST /containers/{id}/wait?condition=not-running` for a wait that allows connection reuse. A pending wait with no query sends headers immediately. Its JSON body uses chunked encoding on persistent connections and ends at EOF when the caller requests close. The same handshake lets a client register `?condition=next-exit` or `?condition=removed` before starting a job. The former completes on exit, the latter when the record is removed. A failed start releases next-exit waiters with status 125. Deleting a job before start also reports 125.
+- Container deletion returns 409 while a job runs unless the caller supplies `?force=1`. The optional `v` boolean from `docker rm -v` leaves named volumes intact. Existing waiters still receive the final status after forced removal. Future calls for a removed ID return 404.
+- Container creation, volume creation, exec creation and exec start accept request bodies. Use `POST /containers/{id}/wait?condition=not-running` for a wait that allows connection reuse. A pending wait with no query sends headers immediately. Its JSON body uses chunked encoding on persistent connections and ends at EOF when the caller requests close. The same handshake lets a client register `?condition=next-exit` or `?condition=removed` before starting a job. The former completes on exit, the latter when the record is removed. A failed start releases next-exit waiters with status 125. Deleting a job before start also reports 125.
 - Create and image inspection wait for a deferred image in a separate process. The daemon runs up to four concurrent pulls and shares a single pull across requests for the same tag. A fifth distinct cold tag receives HTTP 503. Each pull has a five-minute deadline, including time spent waiting on a store lock. Failure or timeout returns HTTP 500. Callers can retry. Other connections can continue to inspect cached images and control jobs while a pull runs. Materialize images before a latency-sensitive batch. See [the concurrent benchmark](benchmarking.md) for a same-host comparison.
 - SIGINT and SIGTERM shut down the server, terminate jobs and pull process groups, reap the direct children and remove the staging directories and socket it created. Records live only in memory. Abrupt termination can leave a socket path. Verify that no live daemon owns the socket before removing it.
 
@@ -217,6 +342,7 @@ Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.co
 | `OpenStdin` | Set to true to allow input over an upgraded attach connection. Defaults to false. |
 | `StdinOnce` | Set to true to close piped stdin when the first input writer finishes. Requires `OpenStdin`. Defaults to false. |
 | `Tty` | Set to true for a private terminal. Bolt supplies `TERM=xterm` if the image and request leave it unset. Defaults to false. |
+| `ExposedPorts` | A map from `PORT/tcp` to `{}`. This alone does not publish a port. |
 | `StopSignal` | Default stop signal as a string, for example `"HUP"` or `"1"`. Defaults to `SIGTERM`. |
 | `StopTimeout` | Default grace period in whole seconds from 0 to 600. Defaults to one second. |
 | `WorkingDir` | An absolute path overrides the image directory. The fallback is `/`. |
@@ -227,9 +353,12 @@ Container inspect shows the effective `Config.Entrypoint` and `Config.Cmd` separ
 
 | HostConfig field | Accepted value |
 | --- | --- |
-| NetworkMode | Required. Only `"none"` is supported. |
+| NetworkMode | Required. Use `"none"` or `"bolt-loopback"`. |
+| PortBindings | Explicit [localhost TCP bindings](#publish-a-local-tcp-port) for `bolt-loopback` jobs. |
 | ConsoleSize | Initial terminal size in rows and columns, for example `[30, 100]`. A nonzero size requires `Tty`. |
 | ReadonlyRootfs | Boolean, false by default. |
+| Binds, Mounts | Optional arrays of [mount specifications](#mount-options). Use strings for `Binds` and objects for `Mounts`. |
+| VolumeDriver | Omit, leave empty or use `local`. |
 | AutoRemove | Boolean, false by default. Removes the record and frees the name after exit or a failed start. Existing subscriptions keep the final output and status. |
 | Memory | Positive integer bytes in whole MiB, for example 67108864 for 64 MiB. The byte count must fit in a signed 64-bit integer. |
 | NanoCpus | Integer in increments of 10,000 from 10,000,000 to 100,000,000,000,000. For example 375,000,000 grants 0.375 CPU. |

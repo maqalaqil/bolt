@@ -45,6 +45,20 @@ impl Gate {
         }
         Ok((gate, rx))
     }
+    /// Delay exec until the parent has secured every required process handle.
+    /// Closing the writer without releasing the child cancels the launch.
+    pub fn hold(&mut self) -> Result<File> {
+        let (rx, release) = pipe()?;
+        ensure!(
+            rx.as_raw_fd() >= 3,
+            "gate requires open standard descriptors"
+        );
+        self.release = Some(rx);
+        Ok(release)
+    }
+    pub fn release(mut writer: File) -> io::Result<()> {
+        writer.write_all(b"G")
+    }
     pub fn descriptors(&self) -> impl Iterator<Item = u32> {
         let ack = self.ack.as_raw_fd() as u32;
         let release = self.release.as_ref().map(|r| r.as_raw_fd() as u32);
@@ -117,7 +131,7 @@ impl Slot {
             None
         };
         let start = Instant::now();
-        self.release.write_all(b"G")?;
+        Gate::release(self.release)?;
         Ok(Running {
             child: self.child,
             ack: Some(self.ack),
@@ -368,6 +382,25 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn held_launch_requires_explicit_release() {
+        for allow in [false, true] {
+            let (mut gate, mut ack) = Gate::immediate().unwrap();
+            let release = gate.hold().unwrap();
+            let child = std::thread::spawn(move || gate.park());
+            wait_for_event(&mut [watch(ack.as_raw_fd())]).unwrap();
+            let mut byte = [0];
+            ack.read_exact(&mut byte).unwrap();
+            assert_eq!(byte, *b"R");
+            assert!(!child.is_finished());
+            if allow {
+                Gate::release(release).unwrap();
+            } else {
+                drop(release);
+            }
+            assert_eq!(child.join().unwrap().is_ok(), allow);
+        }
+    }
     #[test]
     fn option_bounds_and_forwarding() {
         let opts = |s: &str| options(s.split_whitespace().map(OsString::from).collect());

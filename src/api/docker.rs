@@ -60,9 +60,9 @@ mod tests {
         for (key, value) in [
             ("NetworkMode", json!("bridge")),
             ("Privileged", json!(true)),
-            ("Binds", json!(["/src:/dst"])),
+            ("Binds", json!(["/src:/dst:shared"])),
             ("CapAdd", json!(["NET_ADMIN"])),
-            ("Mounts", json!([])),
+            ("Mounts", json!([{"Type":"tmpfs","Target":"/tmp"}])),
             ("Memory", json!(1)),
             ("Memory", json!(null)),
             ("PidsLimit", json!(-1)),

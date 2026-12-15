@@ -12,7 +12,7 @@
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
 
-**0.3.0-dev.9** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
+**0.3.0-dev.10** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
 
 Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
@@ -88,7 +88,9 @@ docker -H "unix://$socket" run --rm -it --network none --pull never local:demo /
 
 Exit the shell with `exit` or Ctrl-D. To reconnect later, give the job a name with `--name lab` before the image tag, detach with Ctrl-P followed by Ctrl-Q, then use `docker -H "unix://$socket" attach lab`.
 
-Keep Docker for workflows that need multiple networks per service, non-root image users or the full Compose and Engine APIs. Use Bolt's own CLI or Compose for mounts, port publishing and private networking. The current Docker adapter requires a native local tag and `--network none`.
+You can also [watch container and volume events](docs/api.md#watch-lifecycle-events), [reuse a named volume](docs/api.md#use-named-volumes) or [share selected host directories](docs/api.md#share-a-host-directory). For a local web server, use `--network bolt-loopback -p 127.0.0.1::8080` and look up its address with [`docker port`](docs/api.md#publish-a-local-tcp-port).
+
+The adapter requires a native local tag and an explicit network mode. Choose `none` for offline jobs or `bolt-loopback` for a private local listener. Use Bolt Compose for a project bridge, service DNS or outbound networking. Keep Docker for workflows that need multiple networks per service, non-root image users or the full Compose and Engine APIs.
 
 ### Run an image with its defaults
 
@@ -177,7 +179,7 @@ By default the CLI discards changes on exit. Use --snapshot TAG to save a succes
 ## What the runtime does
 
 1. Import hashes the archive, validates the required paths, extracts it once, then atomically updates the tag. File ownership is flattened to the importing user. Tags use letters, digits, underscore, period, colon and dash. Use a private local filesystem for the store.
-2. By default a fork-like Linux clone creates a new child and six namespaces. Monitored jobs request a process descriptor with clone3 and fall back to clone plus pidfd_open when necessary. Loopback services share a network namespace. Bridged services keep separate namespaces connected by virtual Ethernet interfaces. UID 0 and GID 0 inside map to the caller outside. The job becomes PID 1, except during snapshot capture when the archive supervisor takes that role.
+2. By default a fork-like Linux clone creates a new child and six namespaces. Monitored jobs request a process descriptor with clone3 and fall back to clone plus pidfd_open when necessary. Loopback services in one Compose project share a network namespace. Each API job has its own network namespace. Bridged services keep separate namespaces connected by virtual Ethernet interfaces. UID 0 and GID 0 inside map to the caller outside. The job becomes PID 1, except during snapshot capture when the archive supervisor takes that role.
 3. The child makes mount propagation private. Writable jobs use OverlayFS with fresh tmpfs upper and work directories. The writable layer defaults to 128 MiB. Read-only jobs use a private read-only bind mount, except when a bridge needs a disposable overlay for DNS configuration. It adds read-only procfs and selected devices.
 4. The child changes root with pivot_root, detaches the old root, clears capabilities, sets no_new_privs, closes inherited file descriptors above 2 and executes the command. The parent waits for it. The kernel releases private mounts with the namespace.
 
@@ -193,18 +195,22 @@ mkdir -p -m 700 "$BOLT_HOME/run"
 bolt serve --socket "$BOLT_HOME/run/bolt.sock" </dev/null
 ```
 
-The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking event loop. Use separate connections for overlapping jobs. Up to 96 connections can wait for exit, pull an image or stream output while other clients continue to start, stop or remove jobs. Up to four first-use image pulls run outside the event loop. Requests for the same tag share one pull. Each pull has a five-minute deadline. Preload images before timing. The server retains up to 64 records until removal. Restarting clears them. SIGINT and SIGTERM stop children and remove the socket. After an abrupt crash, verify that the old daemon exited before removing a stale socket. The prefix /v1.44 is optional.
+The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking event loop. Use separate connections for overlapping jobs. Up to 96 connections can wait for exit, pull an image or stream events or output while other clients continue to start, stop or remove jobs. Up to four first-use image pulls run outside the event loop. Requests for the same tag share one pull. Each pull has a five-minute deadline. Preload images before timing. The server retains up to 64 records until removal. Restarting clears them. SIGINT and SIGTERM stop children and remove the socket. After an abrupt crash, verify that the old daemon exited before removing a stale socket. The prefix /v1.44 is optional.
 
 | Request | Behavior |
 | --- | --- |
 | GET or HEAD /_ping | Negotiate the Docker API version |
 | GET /version | Report Bolt and API versions |
-| GET /containers/json | List running records, include stopped jobs with `?all=1` or [filter by name, ID and status](docs/api.md#names-and-list-filters) |
+| GET /events | Stream lifecycle events and replay up to 256 recent entries with time and object filters |
+| GET /volumes or /volumes/{name} | List or inspect local named volumes |
+| POST /volumes/create | Create or reuse a local volume |
+| DELETE /volumes/{name} | Remove an empty, unused volume |
+| GET /containers/json | List running records, include stopped jobs with `?all=1` or [filter by name, ID, status and volume](docs/api.md#names-and-list-filters) |
 | GET /containers/{id}/json | Inspect the command, state, limits and exit code |
 | GET /containers/{id}/logs | Read retained stdout and stderr, or stream new output with `follow=1` |
 | POST /containers/{id}/attach | Stream live output and optionally send input. Interactive terminals merge stdout and stderr |
 | GET /images/{tag}/json | Return the local image ID, execution settings and flattened layer digest |
-| POST /containers/create | Set an optional `?name=NAME`. Require Image and HostConfig.NetworkMode set to none. Set the command, environment, terminal, stdin, stop defaults, root filesystem mode, automatic removal and [cgroup limits](docs/api.md#create-options) |
+| POST /containers/create | Set an optional `?name=NAME`. Set `Image` and `HostConfig.NetworkMode` to a local tag and either `none` or `bolt-loopback`. Configure [mounts, ports, command, stdin, terminal, stop settings and limits](docs/api.md#create-options) |
 | POST /containers/{id}/rename | Change the name with `?name=NEW` while keeping the original ID |
 | POST /containers/{id}/start | Launch the job. Setup and command errors appear in the wait status |
 | POST /containers/{id}/exec | Create an [exec command](docs/api.md#execute-a-command-in-a-running-container) for a running container |
