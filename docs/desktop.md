@@ -17,6 +17,8 @@ tar -xzf "$archive"
 ./Bolt/Bolt
 ```
 
+If the app connects but launching a job reports `Operation not permitted`, check the host’s policy for unprivileged user namespaces. On Ubuntu 24.04, an administrator can grant the [documented AppArmor permission](https://documentation.ubuntu.com/release-notes/24.04/) to a trusted, root-owned installation of the Linux Bolt CLI. Select that executable in **Runtime**. Keep the system-wide restrictions enabled. The desktop app never installs a profile or modifies host policy.
+
 Bolt checks `~/.local/bin/bolt`, `/usr/local/bin/bolt`, `/usr/bin/bolt`, then your PATH and the engine included with the package. To choose a different trusted executable, open **Runtime**, select **Browse** and click **Connect**. The connected path and version appear on this page.
 
 ### Windows

@@ -211,9 +211,35 @@ jobs:
         run: |
           source bench/alpine.sh
           work=$(mktemp -d)
-          trap 'rm -rf -- "$work"' EXIT
+          engine="$PWD/target/desktop-engine/bolt"
+          policy_dir=
+          active=false
+          cleanup() {
+            if "$active"; then sudo apparmor_parser -R "$policy_dir/profile"; fi
+            if [[ -n $policy_dir ]]; then
+              sudo rm -f -- "$policy_dir/profile" "$policy_dir/bolt"
+              sudo rmdir -- "$policy_dir"
+            fi
+            rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+          # Ubuntu 24.04 restricts unprivileged namespaces by default. Apply
+          # its per-program permission to one root-owned copy in this VM.
+          # Keep the machine-wide policy intact and run all jobs as the runner.
+          restriction=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -r $restriction && $(cat "$restriction") == 1 ]]; then
+            policy_dir=$(sudo mktemp -d /opt/bolt-ci.XXXXXXXX)
+            sudo chmod 0755 "$policy_dir"
+            sudo install -o root -g root -m 0755 "$engine" "$policy_dir/bolt"
+            cmp "$engine" "$policy_dir/bolt"
+            engine="$policy_dir/bolt"
+            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+              "$engine flags=(unconfined) {" '  userns,' '}' | sudo tee "$policy_dir/profile"
+            sudo apparmor_parser -a "$policy_dir/profile"
+            active=true
+          fi
           prepare_alpine "$work"
-          BOLT_FIXTURE="$work/alpine.tgz" BOLT_BIN="$PWD/target/desktop-engine/bolt" \
+          BOLT_FIXTURE="$work/alpine.tgz" BOLT_BIN="$engine" \
             timeout 180s python desktop/tests/live_linux.py
       - name: Package and launch the desktop app offscreen
         env:
