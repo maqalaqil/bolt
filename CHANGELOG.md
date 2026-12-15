@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0-dev.6 · Unreleased
+
+- The API checks each container and exec process for exit when its own process descriptor signals. It skips idle log pipes and waits for the startup pipe to close before checking for an exec failure. Kernels without process descriptors retain timed checks.
+- Every job still has a fresh filesystem and private namespaces. The daemon drains final output before publishing an exit code.
+
 ## 0.3.0-dev.5 · Unreleased
 
 - Start a [Compose stack](docs/compose.md) with `up --wait` and gate dependents on `service_healthy`. The [counter example](examples/stack/) checks the worker’s last committed update and a real HTTP response.

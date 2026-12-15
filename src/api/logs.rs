@@ -20,6 +20,13 @@ struct Reader {
     slot: usize,
 }
 
+impl Reader {
+    fn ready(&self, fds: &[libc::pollfd]) -> bool {
+        fds.get(self.slot)
+            .is_some_and(|fd| fd.fd == self.file.as_raw_fd() && fd.revents != 0)
+    }
+}
+
 // Make only the daemon's end nonblocking. The payload sees an ordinary
 // blocking pipe regardless of which direction the bytes travel.
 pub(super) fn output_pipe() -> io::Result<(File, OwnedFd)> {
@@ -69,7 +76,12 @@ impl Logs {
         let (out, stdout) = output_pipe()?;
         let (err, stderr) = output_pipe()?;
         let child = runtime::spawn_captured(image, job, stdout, stderr, gate)?;
-        self.readers = [out, err].map(|file| Some(Reader { file, slot: 0 }));
+        self.readers = [out, err].map(|file| {
+            Some(Reader {
+                file,
+                slot: usize::MAX,
+            })
+        });
         Ok(child)
     }
 
@@ -81,6 +93,16 @@ impl Logs {
     }
 
     pub(crate) fn drain(&mut self, events: Option<&[libc::pollfd]>) {
+        // Most daemon turns concern another container or a client socket.
+        // Skip the 16 KiB buffer and leave both pipes untouched in that case.
+        if !self
+            .readers
+            .iter()
+            .flatten()
+            .any(|r| events.is_none_or(|fds| r.ready(fds)))
+        {
+            return;
+        }
         let mut buf = [0u8; 16 * 1024];
         for stream in 0..2 {
             let Some(mut reader) = self.readers[stream].take() else {
@@ -90,7 +112,7 @@ impl Logs {
             // After waitpid, the PID namespace has exited. Drain final pipe
             // contents before making the exit status observable to clients.
             let mut remaining = match events {
-                Some(fds) if fds[reader.slot].revents == 0 => 0,
+                Some(fds) if !reader.ready(fds) => 0,
                 Some(_) => 4,
                 None => usize::MAX,
             };
@@ -197,6 +219,33 @@ impl Logs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unrelated_poll_events_leave_logs_pending_until_ready_or_final_drain() -> Result<()> {
+        use std::io::Write;
+        let mut logs = Logs::default();
+        let (file, writer) = output_pipe()?;
+        let mut writer = File::from(writer);
+        logs.readers[0] = Some(Reader { file, slot: 0 });
+        let mut fds = vec![pollfd(writer.as_raw_fd(), libc::POLLOUT)];
+        fds[0].revents = libc::POLLOUT;
+        writer.write_all(b"pending")?;
+        // Ignore a stale slot, a previously empty table and an idle reader.
+        logs.drain(Some(&fds));
+        logs.drain(Some(&[]));
+        logs.watch(&mut fds);
+        logs.drain(Some(&fds));
+        assert!(logs.bytes.is_empty());
+        fds[1].revents = libc::POLLIN;
+        logs.drain(Some(&fds));
+        assert_eq!(logs.bytes.make_contiguous(), b"pending");
+        writer.write_all(b" at exit")?;
+        drop(writer);
+        logs.drain(None);
+        assert_eq!(logs.bytes.make_contiguous(), b"pending at exit");
+        assert!(logs.readers[0].is_none());
+        Ok(())
+    }
 
     #[test]
     fn selected_stream_tail_counts_partial_lines_and_preserves_binary() -> Result<()> {

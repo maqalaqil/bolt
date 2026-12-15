@@ -1,6 +1,6 @@
 //! Docker's exec instances are single-use. Every record pins a container ID,
 //! never a caller-supplied PID. An attached stream follows one command only.
-use super::{error, logs, pollfd, Container, Exit, Http, Reply, State};
+use super::{error, logs, pollfd, ChildWatch, Container, Exit, Http, Reply, State};
 use crate::{exec::Options, runtime};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
@@ -71,16 +71,22 @@ pub(super) struct Record {
     output: [bool; 2],
     process: Option<runtime::Child>,
     pidfd: Option<OwnedFd>,
+    watch: ChildWatch,
     exit: Exit,
 }
 
 impl Record {
-    pub(super) fn watch(&self, fds: &mut Vec<libc::pollfd>, timeout: &mut i32) {
-        if let Some(fd) = &self.pidfd {
-            fds.push(pollfd(fd.as_raw_fd(), libc::POLLIN));
-        } else if self.process.is_some() {
-            *timeout = (*timeout).min(5);
+    pub(super) fn watch(&mut self, fds: &mut Vec<libc::pollfd>, timeout: &mut i32) {
+        if self.process.is_some() {
+            self.watch = ChildWatch::register(fds, None, self.pidfd.as_ref(), timeout, 5);
         }
+    }
+
+    pub(super) fn reap_ready(&mut self, fds: &[libc::pollfd]) -> Result<()> {
+        if self.process.is_some() && self.watch.should_reap(fds) {
+            self.reap(false)?;
+        }
+        Ok(())
     }
 
     pub(super) fn reap(&mut self, stop: bool) -> Result<()> {
@@ -201,6 +207,7 @@ impl State {
                 output,
                 process: None,
                 pidfd: None,
+                watch: ChildWatch::default(),
                 exit: Exit::default(),
             },
         );

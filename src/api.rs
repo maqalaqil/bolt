@@ -43,6 +43,52 @@ struct Container {
     exit: Exit,
     startup: Option<crate::supervisor::Startup>,
     ready: bool,
+    watch: ChildWatch,
+}
+
+// Built afresh before poll and consumed before dispatching any new requests.
+// A log or startup event must not trigger waitpid on every running job.
+#[derive(Default)]
+struct ChildWatch {
+    startup: Option<usize>,
+    pidfd: Option<usize>,
+}
+
+impl ChildWatch {
+    fn register(
+        fds: &mut Vec<libc::pollfd>,
+        startup: Option<&crate::supervisor::Startup>,
+        pidfd: Option<&OwnedFd>,
+        timeout: &mut i32,
+        fallback_ms: i32,
+    ) -> Self {
+        let mut add = |fd, events| {
+            let slot = fds.len();
+            fds.push(pollfd(fd, events));
+            slot
+        };
+        // Up to two bytes (ready, then possibly failure) fit in the pipe.
+        // Only the close-on-exec hangup completes startup. An exec request
+        // can also check the nonblocking pipe directly via can_exec().
+        let startup = startup.map(|s| add(s.ack.as_raw_fd(), 0));
+        let pidfd = pidfd.map(|fd| add(fd.as_raw_fd(), libc::POLLIN));
+        if pidfd.is_none() {
+            *timeout = (*timeout).min(fallback_ms);
+        }
+        Self { startup, pidfd }
+    }
+
+    fn startup_ready(&self, fds: &[libc::pollfd]) -> bool {
+        self.startup
+            .and_then(|slot| fds.get(slot))
+            .is_some_and(|fd| fd.revents != 0)
+    }
+
+    fn should_reap(&self, fds: &[libc::pollfd]) -> bool {
+        self.pidfd
+            .and_then(|slot| fds.get(slot))
+            .is_none_or(|fd| fd.revents != 0)
+    }
 }
 
 impl Container {
@@ -495,6 +541,7 @@ impl State {
                     exit: Exit::default(),
                     startup: None,
                     ready: false,
+                    watch: ChildWatch::default(),
                 };
                 self.jobs.insert(id.clone(), c);
                 return Ok(Http(201, json!({"Id":id,"Warnings":[]})));
@@ -954,7 +1001,7 @@ extern "C" fn shutdown(_: libc::c_int) {
 fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
     let mut state = State::default();
     let mut clients: Vec<Client> = Vec::new();
-    let mut fds = Vec::with_capacity(MAX_CLIENTS + 3 * 64 + 1);
+    let mut fds = Vec::with_capacity(MAX_CLIENTS + 4 * 64 + 1);
     while !STOP.load(Ordering::Relaxed) {
         // Bound the idle tick for timeouts and signals just before poll.
         let mut timeout = if state.pulls.is_empty() { 500 } else { 20 };
@@ -983,20 +1030,19 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
                 );
             }
         }
-        for record in state.execs.values() {
+        for record in state.execs.values_mut() {
             record.watch(&mut fds, &mut timeout);
         }
         for c in state.jobs.values_mut() {
             if c.child.is_some() && c.exit.get().is_none() {
-                if let Some(startup) = &c.startup {
-                    fds.push(pollfd(startup.ack.as_raw_fd(), libc::POLLIN));
-                }
+                c.watch = ChildWatch::register(
+                    &mut fds,
+                    c.startup.as_ref(),
+                    c.pidfd.as_ref(),
+                    &mut timeout,
+                    1,
+                );
                 c.logs.watch(&mut fds);
-                if let Some(fd) = &c.pidfd {
-                    fds.push(pollfd(fd.as_raw_fd(), libc::POLLIN));
-                } else {
-                    timeout = timeout.min(1);
-                }
             }
         }
         // SAFETY: the single owner keeps all descriptors open across poll.
@@ -1015,14 +1061,18 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
             state.pulls.retain(|tag, pull| pull.running(tag, now));
         }
         for record in state.execs.values_mut() {
-            record.reap(false)?;
+            record.reap_ready(&fds)?;
         }
-        let ready = fds[first_child..].iter().any(|fd| fd.revents != 0);
         for c in state.jobs.values_mut() {
-            if (ready || c.pidfd.is_none()) && c.child.is_some() && c.exit.get().is_none() {
-                c.refresh_startup();
+            if c.child.is_some() && c.exit.get().is_none() {
+                if c.watch.should_reap(&fds) && c.reap(false)?.is_some() {
+                    // reap already drained the final output and closed the ack.
+                    continue;
+                }
+                if c.watch.startup_ready(&fds) {
+                    c.refresh_startup();
+                }
                 c.logs.drain(Some(&fds));
-                c.reap(false)?;
             }
         }
         let mut events = fds[1..first_child].iter();
@@ -1147,6 +1197,62 @@ mod tests {
         assert_eq!(timeout, 0);
         assert!(client.advance(path, &mut state, 0, true)?);
         assert!(client.waiting.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn only_ack_close_completes_startup_and_only_own_exit_triggers_reap() -> Result<()> {
+        let (ack, writer) = logs::output_pipe()?;
+        let mut startup = crate::supervisor::Startup { ack, ready: false };
+        let mut writer = fs::File::from(writer);
+        // Two pipe readers stand in for two independently pollable pidfds.
+        let (first, _hold) = logs::output_pipe()?;
+        let (second, signal) = logs::output_pipe()?;
+        let (first, second) = (OwnedFd::from(first), OwnedFd::from(second));
+        let mut signal = fs::File::from(signal);
+        let mut fds = Vec::new();
+        let mut timeout = 500;
+        let a = ChildWatch::register(&mut fds, Some(&startup), Some(&first), &mut timeout, 1);
+        let b = ChildWatch::register(&mut fds, None, Some(&second), &mut timeout, 1);
+        assert_eq!(timeout, 500);
+        writer.write_all(b"R")?;
+        // SAFETY: the file descriptors and the poll array are live throughout.
+        let poll = |fds: &mut [libc::pollfd], ms| unsafe {
+            libc::poll(fds.as_mut_ptr(), fds.len() as _, ms)
+        };
+        assert_eq!(poll(&mut fds, 0), 0);
+        drop(writer);
+        assert_eq!(poll(&mut fds, 1000), 1);
+        assert!(a.startup_ready(&fds));
+        assert!(startup.executed()?);
+        assert!(!a.should_reap(&fds) && !b.should_reap(&fds));
+        signal.write_all(b"X")?;
+        assert_eq!(poll(&mut fds, 0), 2);
+        assert!(!a.should_reap(&fds) && b.should_reap(&fds));
+        let fallback = ChildWatch::register(&mut fds, None, None, &mut timeout, 1);
+        assert!(fallback.should_reap(&fds));
+        assert_eq!(timeout, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_exec_is_detected_even_if_both_bytes_arrive_before_poll() -> Result<()> {
+        let (mut gate, ack) = crate::pool::Gate::immediate()?;
+        let mut startup = crate::supervisor::Startup { ack, ready: false };
+        let mut fds = Vec::new();
+        let mut timeout = 500;
+        let watch = ChildWatch::register(&mut fds, Some(&startup), None, &mut timeout, 5);
+        assert_eq!(timeout, 5);
+        gate.park()?;
+        gate.failed();
+        drop(gate);
+        // SAFETY: the registered pipe and descriptor array are still live.
+        assert_eq!(
+            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 0) },
+            1
+        );
+        assert!(watch.startup_ready(&fds));
+        assert!(startup.executed().is_err());
         Ok(())
     }
 
