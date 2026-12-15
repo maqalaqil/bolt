@@ -82,6 +82,12 @@ impl Worker {
         })
     }
 
+    // Cancellation is only available before dispatch, which consumes the
+    // Worker. Child still owns the PID and reaps it, even if signalling fails.
+    pub(crate) fn cancel(&self) {
+        let _ = self.child.signal(libc::SIGKILL);
+    }
+
     pub(crate) fn pid(&self) -> libc::pid_t {
         self.child.pid()
     }

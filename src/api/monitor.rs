@@ -1,5 +1,5 @@
 //! Read-only Docker metadata for the live, in-memory job table.
-use super::{boolean, query_args, Container, Http, Reply, State};
+use super::{boolean, error, query_args, Container, Http, Reply, State};
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -146,11 +146,28 @@ impl State {
             !boolean(args.remove("size"))? && args.is_empty(),
             "unsupported list query"
         );
+        // Resolve both anchors against the full table before applying any
+        // other predicate. Sequence is unique even within a clock tick.
+        let resolve = |name: &str| {
+            self.jobs
+                .get(self.expand_id(name, true).as_ref())
+                .map(|c| c.sequence)
+                .ok_or(())
+        };
+        let (Ok(before), Ok(since)) = (
+            filters.before.as_deref().map(resolve).transpose(),
+            filters.since.as_deref().map(resolve).transpose(),
+        ) else {
+            return Ok(error(404, "unknown or ambiguous container in list filter"));
+        };
         let mut jobs: Vec<_> = self
             .jobs
             .iter()
             .filter_map(|(id, c)| {
-                if !filters.matches_labels(&c.options.labels)
+                if before.is_some_and(|upper| c.sequence >= upper)
+                    || since.is_some_and(|lower| c.sequence <= lower)
+                    || !filters.matches_exit(c.exit.get())
+                    || !filters.matches_labels(&c.options.labels)
                     || !filters.matches_mounts(&c.job.mounts)
                 {
                     return None;

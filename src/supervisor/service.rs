@@ -317,6 +317,31 @@ impl<'a> Service<'a> {
         writeln!(out)?;
         Ok(())
     }
+
+    pub fn inspect(
+        &self,
+        identity: &super::Identity<'_>,
+        stopping: bool,
+    ) -> Result<serde_json::Value> {
+        let (status, exit_code) = match &self.phase {
+            Phase::Pending => ("pending", None),
+            Phase::Backoff { code, .. } => ("restarting", Some(*code)),
+            Phase::Exited(code) => ("exited", Some(*code)),
+            Phase::Active(a) if a.executed.is_none() => ("starting", None),
+            Phase::Active(_) if stopping => ("stopping", None),
+            Phase::Active(_) => ("running", None),
+        };
+        let job = &self.task.job;
+        let ports = job.network.published(None)?;
+        Ok(serde_json::json!({
+            "name": self.task.name, "id": identity.id, "image": identity.tag,
+            "started_at": identity.started_at, "pid": self.live().map(runtime::Child::pid),
+            "status": status, "exit_code": exit_code, "restarts": self.restarts,
+            "health": self.health.as_ref().filter(|_| status == "running").map(Monitor::status),
+            "network": job.network.mode_name(), "ports": ports.lines().collect::<Vec<_>>(),
+            "read_only": job.read_only,
+        }))
+    }
 }
 
 #[cfg(test)]

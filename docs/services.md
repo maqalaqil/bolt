@@ -18,12 +18,40 @@ Place all options before the image tag. A detached job uses the same [image defa
 | Command | What to expect |
 | --- | --- |
 | `bolt ps` | List active detached CLI jobs in the current store. Use `bolt compose ps` for a project. |
+| `bolt ps --json` | Return one JSON array of detached CLI jobs with stable IDs, state and local port mappings. An empty store returns `[]`. |
 | `bolt port NAME [CONTAINER_PORT[/tcp]]` | List all TCP mappings or print only the loopback addresses for a specific container port. |
-| `bolt logs NAME` | Print a snapshot of captured standard output and error. Early calls may return no data if the program has yet to write or flush it. |
+| `bolt logs [--id ID] NAME` | Print a snapshot of captured standard output and error. Early calls may return no data if the program has yet to write or flush it. |
 | `bolt exec NAME PROGRAM [args...]` | Run a second process in an active job and return its exit status. |
-| `bolt stop [-t SECONDS] NAME` | Request shutdown, wait for cleanup and release the name. The default grace period is one second. |
+| `bolt stop [-t SECONDS] [--id ID] NAME` | Request shutdown, wait for cleanup and release the name. The default grace period is one second. |
 
 Use the same Linux account and `BOLT_HOME` for all commands. `--detach` is equivalent to `-d`. The `--name` option requires detached mode. Detached jobs cannot produce filesystem snapshots. For an exit code or output from a short command, use foreground `bolt run`.
+
+## Track a service across retries
+
+Use the ID when a script or desktop app will act on a service after displaying its name. This example uses `jq` and assumes the `clock` service above is running.
+
+```sh
+(
+  set -eu
+  id=$(bolt ps --json | jq -er '.[] | select(.name == "clock") | .id')
+  bolt logs --id "$id" clock
+  bolt stop --id "$id" clock
+)
+```
+
+The supervisor checks the ID on the same connection that reads logs or requests shutdown. A service can restart with a new PID and keep its ID. Stopping it and creating another `clock` assigns a fresh ID. A stale ID returns status 125 without printing the replacement's logs or stopping it. Without `--id`, the command targets whichever service owns that name at connection time. Anyone with access to the store can read the ID.
+
+`bolt ps --json` sorts by name and queries each supervisor separately. A job may change state while the list is being collected. Each record contains these fields.
+
+| Fields | Meaning |
+| --- | --- |
+| `name`, `id`, `image` | Service name, 32 lowercase hexadecimal digits identifying this supervisor, and the local image tag used at launch. The tag can later point to another image. |
+| `started_at`, `restarts` | Supervisor creation time in Unix seconds and the number of new attempts after the initial launch. |
+| `status`, `pid`, `exit_code` | State is `pending`, `starting`, `running`, `restarting`, `stopping` or `exited`. PID is a number only for an executed, live attempt. Exit code is a number during backoff or after exit. Unavailable values are `null`. |
+| `health` | `starting`, `healthy` or `unhealthy` on a running job with a configured check, otherwise `null`. |
+| `read_only`, `network`, `ports` | Root filesystem policy as a boolean, network mode and an array of mappings such as `["8080/tcp -> 127.0.0.1:49152"]`. |
+
+The JSON omits command arguments, environment variables, health commands, mount paths and captured output. It has no historical records after supervisor exit. Older supervisors can still answer the text commands. If any active service lacks JSON support, the list command fails without printing a partial array. Guarded actions also fail on older supervisors. Refresh the list after restarting those services with the current CLI.
 
 ## Run a command inside a service
 

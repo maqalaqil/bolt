@@ -70,6 +70,179 @@ impl Drop for Store {
     }
 }
 
+#[test]
+fn standalone_metadata_and_guarded_actions_fail_closed_with_older_supervisors() {
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixListener,
+    };
+    let s = Store::new("legacy");
+    assert_eq!(s.call(&["ps", "--json"], 0), "[]\n");
+    assert_eq!(s.call(&["ps"], 0), "NAME\tPID\tSTATUS\n");
+    for args in [
+        &["ps", "--json", "--json"][..],
+        &["logs", "--id", "abc", "app"],
+        &["stop", "--id", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:", "app"],
+    ] {
+        assert!(s.call(args, 125).is_empty());
+    }
+
+    let path = s.0.join("store/services/run-app");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&path)
+        .unwrap();
+    let socket = UnixListener::bind(path.join("control.sock")).unwrap();
+    let id = "a".repeat(32);
+    let expected = [
+        "inspect-job :json".to_owned(),
+        format!("logs-id {id}:"),
+        format!("stop-id {id}:timeout=1"),
+    ];
+    let legacy = thread::spawn(move || {
+        for header in expected {
+            let (mut peer, _) = socket.accept().unwrap();
+            let mut input = String::new();
+            peer.read_to_string(&mut input).unwrap();
+            assert_eq!(input, header);
+            // An older supervisor rejects the colon in the service selector.
+            peer.write_all(b"\x01unknown or pending service").unwrap();
+        }
+        // An unguarded fallback would send a second request here.
+        for (header, reply) in [
+            ("list ", "\0app\t123\trunning\n"),
+            ("logs app", "\0legacy output\n"),
+        ] {
+            let (mut peer, _) = socket.accept().unwrap();
+            let mut input = String::new();
+            peer.read_to_string(&mut input).unwrap();
+            assert_eq!(input, header);
+            peer.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    assert!(s.call(&["ps", "--json"], 125).is_empty());
+    assert!(s.call(&["logs", "--id", &id, "app"], 125).is_empty());
+    assert!(s.call(&["stop", "--id", &id, "app"], 125).is_empty());
+    assert!(s.call(&["ps"], 0).contains("app\t123\trunning\n"));
+    assert_eq!(s.call(&["logs", "app"], 0), "legacy output\n");
+    legacy.join().unwrap();
+}
+
+#[test]
+#[ignore = "requires Linux namespaces, mount_setattr and BOLT_TEST_ROOTFS"]
+fn standalone_id_survives_retries_and_protects_a_reused_name() {
+    use serde_json::{json, Value};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let s = Store::fixture("identity");
+    let inspect = || {
+        let output = s.call(&["ps", "--json"], 0);
+        assert!(!output.contains("private-marker"));
+        let mut rows: Vec<Value> = serde_json::from_str(&output).unwrap();
+        assert_eq!(rows.len(), 1);
+        rows.pop().unwrap()
+    };
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let before = now();
+    s.call(
+        &[
+            "run",
+            "-d",
+            "--name",
+            "app",
+            "--restart=on-failure:1",
+            "--health-cmd",
+            "true",
+            "--health-interval=50ms",
+            "--read-only",
+            "-e",
+            "TOKEN=private-marker",
+            "-v",
+            "private-marker:/tmp",
+            "-p",
+            "8080",
+            "demo",
+            "sh",
+            "-ec",
+            r#"if [ ! -e /tmp/retry ]; then
+                 echo first-private-marker
+                 until test -e /tmp/retry; do sleep .05; done
+                 exit 23
+               fi
+               echo recovered
+               exec sleep 60"#,
+        ],
+        0,
+    );
+    s.wait_for(&["ps"], "running (healthy)");
+    let first = inspect();
+    let id = first["id"].as_str().unwrap();
+    assert!(
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
+    assert_eq!(first["name"], "app");
+    assert_eq!(first["image"], "demo");
+    assert_eq!(first["status"], "running");
+    assert_eq!(first["health"], "healthy");
+    assert_eq!(first["restarts"], 0);
+    assert!(first["pid"].as_u64().unwrap() > 0);
+    assert!(first["exit_code"].is_null());
+    assert!((before..=now()).contains(&first["started_at"].as_u64().unwrap()));
+    assert_eq!(first["network"], "loopback");
+    assert_eq!(first["read_only"], true);
+    assert_eq!(
+        first["ports"],
+        json!([s.call(&["port", "app"], 0).trim_end()])
+    );
+    fs::write(s.0.join("store/volumes/private-marker/retry"), "go").unwrap();
+    s.wait_for(&["ps"], "running (healthy) [restarts=1]");
+    let retried = inspect();
+    assert_eq!(retried["id"], id);
+    assert_eq!(retried["started_at"], first["started_at"]);
+    assert_eq!(retried["restarts"], 1);
+    assert_eq!(
+        s.wait_for(&["logs", "--id", id, "app"], "recovered"),
+        "first-private-marker\nrecovered\n"
+    );
+    s.call(&["stop", "-t", "0", "--id", id, "app"], 0);
+    assert_eq!(s.call(&["ps", "--json"], 0), "[]\n");
+
+    s.call(
+        &[
+            "run",
+            "-d",
+            "--name",
+            "app",
+            "demo",
+            "sh",
+            "-ec",
+            "echo replacement; exec sleep 60",
+        ],
+        0,
+    );
+    let replacement = inspect();
+    let new_id = replacement["id"].as_str().unwrap();
+    assert_ne!(new_id, id);
+    assert_eq!(replacement["network"], "none");
+    assert_eq!(replacement["ports"], json!([]));
+    assert!(replacement["health"].is_null());
+    assert!(s.call(&["logs", "--id", id, "app"], 125).is_empty());
+    assert!(s.call(&["stop", "--id", id, "app"], 125).is_empty());
+    assert_eq!(
+        s.wait_for(&["logs", "--id", new_id, "app"], "replacement"),
+        "replacement\n"
+    );
+    s.call(&["stop", "--id", new_id, "-t", "0", "app"], 0);
+}
+
 const GATED: &str = r#"
 volumes:
   shared: {}

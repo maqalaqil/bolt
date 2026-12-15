@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0-dev.14 · Unreleased
+
+- Find jobs with Docker `ps` filters for exit codes and creation order. Combine `exited`, `since` and `before` with labels and result limits.
+- Start a ready offline API job before preparing its replacement. Cancel unused standby workers together on idle shutdown, then reap them all.
+- List detached containers with `bolt ps --json`. Use `bolt logs --id ID NAME` or `bolt stop --id ID NAME` to keep a reused name from redirecting an action to a different container.
+
 ## 0.3.0-dev.13 · Unreleased
 
 - Redesign the Mac workspace with a clearer run action, starter scripts and a dedicated output panel. Add a quick start guide and keep the connected runtime visible.

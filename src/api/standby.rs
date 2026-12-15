@@ -40,6 +40,17 @@ struct Batch {
     ready: VecDeque<Worker>,
     preparing: VecDeque<Worker>,
 }
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        // Start every unused worker's teardown before waiting on any one
+        // namespace. Dropping the queues then reaps all owned children.
+        for worker in self.ready.iter().chain(&self.preparing) {
+            worker.cancel();
+        }
+    }
+}
+
 impl Batch {
     fn new(image: &Path, job: &Job, capacity: usize, now: Instant) -> Self {
         Self {
@@ -259,25 +270,26 @@ impl Reserve {
                 return None;
             }
         };
-        let refill_failed = batch.fill(image, job).is_err();
-        if refill_failed {
+        // Let a ready PID 1 begin executing while we create its replacement.
+        // After the descriptor handoff, even a failed refill must return the
+        // committed child: falling back to another launch would run it twice.
+        let launched = if let Some(spare) = spare {
+            let pin = self.cleanup.pin(spare.pid());
+            match spare.dispatch(image, job, capture, gate) {
+                Ok(child) => Some((child, pin)),
+                Err(_) => {
+                    // No descriptor handoff succeeded, so a retry is safe.
+                    self.pause();
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
+        if batch.fill(image, job).is_err() {
             self.pause();
         }
-        let spare = spare?;
-        let pin = if refill_failed {
-            None
-        } else {
-            self.cleanup.pin(spare.pid())
-        };
-        match spare.dispatch(image, job, capture, gate) {
-            Ok(child) => Some((child, pin)),
-            Err(_) => {
-                // No descriptor handoff succeeded. The failed spare has
-                // been reaped and cannot execute a command on this path.
-                self.pause();
-                None
-            }
-        }
+        launched
     }
 }
 
@@ -343,6 +355,35 @@ mod tests {
         assert!(batch.take()?.is_some());
         assert!(batch.preparing.is_empty());
         assert!(batch.take()?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn discarding_a_batch_only_closes_unassigned_workers() -> anyhow::Result<()> {
+        use crate::runtime::standby::tests::fixture;
+        use std::io::{Read, Write};
+
+        let (selected, mut caller, job) = fixture()?;
+        let (unused, mut ready, _) = fixture()?;
+        let (starting, mut pending, _) = fixture()?;
+        let mut batch = Batch::new(Path::new("image"), &job, 8, Instant::now());
+        batch.preparing.extend([selected, unused, starting]);
+        caller.write_all(b"R")?;
+        ready.write_all(b"R")?;
+        let selected = batch.take()?.unwrap();
+        assert_eq!((batch.ready.len(), batch.preparing.len()), (1, 1));
+        drop(batch);
+        for peer in [&mut ready, &mut pending] {
+            peer.set_nonblocking(true)?;
+            assert_eq!(peer.read(&mut [0])?, 0);
+        }
+        caller.set_nonblocking(true)?;
+        assert_eq!(
+            caller.read(&mut [0]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(selected);
+        assert_eq!(caller.read(&mut [0])?, 0);
         Ok(())
     }
 

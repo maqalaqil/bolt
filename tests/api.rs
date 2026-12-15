@@ -3,6 +3,8 @@
 mod common;
 #[path = "api/events.rs"]
 mod events;
+#[path = "api/filters.rs"]
+mod filters;
 #[path = "api/labels.rs"]
 mod labels;
 #[path = "api/mounts.rs"]

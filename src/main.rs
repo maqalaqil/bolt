@@ -41,7 +41,9 @@ const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
   bolt compose [-f FILE] exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]
   bolt compose [-f FILE] port SERVICE CONTAINER_PORT[/tcp]
   bolt port NAME [CONTAINER_PORT[/tcp]]
-  bolt ps | logs NAME | stop [-t SECONDS] NAME    Manage detached CLI jobs
+  bolt ps [--json]                       List detached CLI jobs
+  bolt logs [--id ID] NAME               Read captured output
+  bolt stop [-t SECONDS] [--id ID] NAME  Stop a detached job
   bolt serve --socket PATH   Concurrent local lifecycle API
     [--allow-bind DIR | --allow-bind-ro DIR]...  Share selected host directories
     [--no-standby]          Disable advance preparation of offline jobs
@@ -383,28 +385,15 @@ fn execute() -> Result<i32> {
         Some("exec") => return exec::execute(&store()?, None, args.collect()),
         Some("port") => return supervisor::port(&store()?, None, args),
         Some("ps") => {
-            ensure!(args.next().is_none(), "usage: bolt ps");
-            return supervisor::list(&store()?);
+            let json = args.next();
+            ensure!(
+                json.as_ref().is_none_or(|flag| flag == "--json") && args.next().is_none(),
+                "usage: bolt ps [--json]"
+            );
+            return supervisor::list(&store()?, json.is_some());
         }
         Some(action @ ("logs" | "stop")) => {
-            let mut args = args.peekable();
-            let grace = if action == "stop" {
-                supervisor::stop_timeout(&mut args)?
-            } else {
-                None
-            };
-            let name = args
-                .next()
-                .and_then(|s| s.into_string().ok())
-                .context("expected job name")?;
-            ensure!(args.next().is_none(), "expected one job name");
-            mounts::validate_name(&name)?;
-            let key = format!("run-{name}");
-            return if action == "stop" {
-                supervisor::stop(&store()?, &key, grace)
-            } else {
-                supervisor::request(&store()?, &key, action, Some(&name))
-            };
+            return supervisor::service_request(&store()?, action, args);
         }
         Some("run") => {
             let mut opts = RunOptions::default();
@@ -419,6 +408,7 @@ fn execute() -> Result<i32> {
                     .unwrap_or_else(|| format!("bolt-{}", std::process::id()));
                 let task = supervisor::Task {
                     name: &name,
+                    identity: Some(supervisor::Identity::new(&tag)?),
                     image: image.root,
                     job,
                     completed: vec![],

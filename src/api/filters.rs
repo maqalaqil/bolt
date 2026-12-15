@@ -83,10 +83,28 @@ pub(super) fn values<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Strin
     Ok(items)
 }
 
+// A creation-order boundary identifies one record, never a name pattern.
+fn boundary<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let items = values(d)?;
+    let [value] = items.as_slice() else {
+        return Err(de::Error::custom("expected one container name or ID"));
+    };
+    let name = value.strip_prefix('/').unwrap_or(value);
+    crate::mounts::validate_name(name)
+        .map_err(|_| de::Error::custom("invalid container name or ID"))?;
+    Ok(Some(name.to_owned()))
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Query {
     label: super::labels::Filter,
+    #[serde(deserialize_with = "boundary")]
+    before: Option<String>,
+    #[serde(deserialize_with = "boundary")]
+    since: Option<String>,
+    #[serde(deserialize_with = "values")]
+    exited: Vec<String>,
     #[serde(deserialize_with = "values")]
     name: Vec<String>,
     #[serde(deserialize_with = "values")]
@@ -139,6 +157,9 @@ impl Pattern {
 
 #[derive(Default)]
 pub(super) struct Filters {
+    pub(super) before: Option<String>,
+    pub(super) since: Option<String>,
+    exit_codes: Vec<i64>,
     labels: super::labels::Filter,
     names: Vec<Pattern>,
     ids: Vec<Pattern>,
@@ -177,6 +198,13 @@ impl Filters {
             );
         }
         Ok(Self {
+            before: query.before,
+            since: query.since,
+            exit_codes: query
+                .exited
+                .iter()
+                .map(|value| value.parse().context("invalid exited filter"))
+                .collect::<Result<_>>()?,
             labels: query.label,
             names: query
                 .name
@@ -191,6 +219,11 @@ impl Filters {
             states: query.status,
             volumes: query.volume,
         })
+    }
+
+    pub(super) fn matches_exit(&self, code: Option<i32>) -> bool {
+        self.exit_codes.is_empty()
+            || code.is_some_and(|code| self.exit_codes.contains(&i64::from(code)))
     }
 
     pub(super) fn matches_labels(&self, labels: &super::labels::Labels) -> bool {
@@ -253,6 +286,21 @@ mod tests {
     }
 
     #[test]
+    fn creation_boundaries_are_literals_and_exit_codes_are_alternatives() -> Result<()> {
+        let f = Filters::parse(Some(
+            r#"{"before":{"/web.1":true},"since":["abc123"],"exited":{"0":true,"137":true}}"#,
+        ))?;
+        assert_eq!(f.before.as_deref(), Some("web.1"));
+        assert_eq!(f.since.as_deref(), Some("abc123"));
+        assert!(f.matches_exit(Some(137)));
+        assert!(f.matches_exit(Some(0)));
+        assert!(!f.matches_exit(Some(1)));
+        assert!(!f.matches_exit(None));
+        assert!(Filters::default().matches_exit(None));
+        Ok(())
+    }
+
+    #[test]
     fn reject_invalid_filters_without_widening_a_list() {
         for raw in [
             "%",
@@ -268,6 +316,15 @@ mod tests {
             r#"{"name":{"foo":false}}"#,
             r#"{"name":[".*"]}"#,
             r#"{"status":["started"]}"#,
+            r#"{"exited":[1]}"#,
+            r#"{"exited":["1","oops"]}"#,
+            r#"{"exited":["9223372036854775808"]}"#,
+            r#"{"since":[""]}"#,
+            r#"{"since":["//first"]}"#,
+            r#"{"before":["^web"]}"#,
+            r#"{"before":["one","two"]}"#,
+            r#"{"since":{"one":true,"one":true}}"#,
+            r#"{"before":["one"],"before":["two"]}"#,
             r#"{"unsupported":["foo"]}"#,
             r#"{"name":["a"],"name":["b"]}"#,
             r#"{"id":"abc"}"#,

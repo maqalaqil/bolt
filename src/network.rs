@@ -92,6 +92,15 @@ impl Mode {
         self.kind() != Kind::None
     }
 
+    pub(crate) fn mode_name(&self) -> &'static str {
+        match self.kind() {
+            Kind::None => "none",
+            Kind::Loopback | Kind::ApiLoopback => "loopback",
+            Kind::Bridge => "bridge",
+            Kind::Slirp => "slirp",
+        }
+    }
+
     pub fn bridged(&self) -> bool {
         matches!(self.kind(), Kind::Bridge | Kind::Slirp)
     }

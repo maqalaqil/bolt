@@ -2,6 +2,7 @@
 //! Unix socket, never a PID read from disk. Services do not survive teardown.
 mod service;
 mod shutdown;
+mod standalone;
 use crate::{health, network, runtime};
 use anyhow::{ensure, Context, Result};
 pub use service::Restart;
@@ -9,6 +10,7 @@ use service::Service;
 use sha2::{Digest, Sha256};
 use shutdown::Shutdown;
 pub use shutdown::{stop, stop_timeout};
+pub use standalone::{service_request, Identity};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, DirBuilder, File},
@@ -28,6 +30,7 @@ use std::{
 
 pub struct Task<'a> {
     pub name: &'a str,
+    pub identity: Option<Identity<'a>>,
     pub image: PathBuf,
     pub job: runtime::Job,
     pub completed: Vec<&'a str>,
@@ -130,24 +133,31 @@ impl Drop for Control {
     }
 }
 
-pub fn list(base: &Path) -> Result<i32> {
+pub fn list(base: &Path, json: bool) -> Result<i32> {
     let dir = base.join("services");
-    println!("NAME\tPID\tSTATUS");
-    if !dir.try_exists()? {
-        return Ok(0);
+    let mut records = Vec::new();
+    if !json {
+        println!("NAME\tPID\tSTATUS");
     }
     let mut keys = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if let Ok(key) = entry.file_name().into_string() {
-            if key.starts_with("run-") && entry.file_type()?.is_dir() {
-                keys.push(key);
+    if dir.try_exists()? {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if let Ok(key) = entry.file_name().into_string() {
+                if key.starts_with("run-") && entry.file_type()?.is_dir() {
+                    keys.push(key);
+                }
             }
         }
     }
     keys.sort();
     for key in keys {
-        if let Err(e) = request(base, &key, "list", None) {
+        let result = if json {
+            standalone::inspect(base, &key).map(|row| records.push(row))
+        } else {
+            request(base, &key, "list", None).map(|_| ())
+        };
+        if let Err(e) = result {
             // A service may have exited after the directory scan.
             if !e.downcast_ref::<io::Error>().is_some_and(|e| {
                 matches!(
@@ -158,6 +168,9 @@ pub fn list(base: &Path) -> Result<i32> {
                 return Err(e);
             }
         }
+    }
+    if json {
+        println!("{}", serde_json::Value::Array(records));
     }
     Ok(0)
 }
@@ -217,6 +230,12 @@ fn published(filter: &str, jobs: &BTreeMap<&str, Service<'_>>) -> Result<String>
 }
 
 fn send(base: &Path, key: &str, header: &str, grace: Duration) -> Result<i32> {
+    let mut client = response(base, key, header, grace)?;
+    io::copy(&mut client, &mut io::stdout())?;
+    Ok(0)
+}
+
+fn response(base: &Path, key: &str, header: &str, grace: Duration) -> Result<UnixStream> {
     let mut client = connect(base, key)?;
     let timeout = Duration::from_secs(10);
     client.set_read_timeout(Some(timeout + grace))?;
@@ -230,8 +249,7 @@ fn send(base: &Path, key: &str, header: &str, grace: Duration) -> Result<i32> {
         client.take(4096).read_to_string(&mut message)?;
         anyhow::bail!("{message}")
     }
-    io::copy(&mut client, &mut io::stdout())?;
-    Ok(0)
+    Ok(client)
 }
 
 pub(crate) struct Startup {
@@ -334,6 +352,46 @@ fn handle(
     client.set_write_timeout(timeout)?;
     let command = control_header(&mut client)?;
     let (action, filter) = command.split_once(' ').context("invalid command")?;
+    let (action, filter) = if matches!(action, "inspect-job" | "stop-id" | "logs-id") {
+        let Some((service, identity)) = jobs
+            .values()
+            .next()
+            .and_then(|s| s.task.identity.as_ref().map(|id| (s, id)))
+        else {
+            client.write_all(b"\x01expected a standalone job")?;
+            return Ok(None);
+        };
+        if action == "inspect-job" {
+            if filter != ":json" {
+                client.write_all(b"\x01unsupported job inspection format")?;
+                return Ok(None);
+            }
+            let info = service.inspect(identity, commands.is_none())?;
+            let mut reply = vec![0];
+            serde_json::to_writer(&mut reply, &info)?;
+            client.write_all(&reply)?;
+            return Ok(None);
+        }
+        let Some((id, option)) = filter.split_once(':') else {
+            client.write_all(b"\x01invalid job identity request")?;
+            return Ok(None);
+        };
+        if id != identity.id {
+            client.write_all(b"\x01job identity changed, refresh the service list")?;
+            return Ok(None);
+        }
+        // Continue on this same connection, with no second name lookup.
+        if action == "stop-id" {
+            ("shutdown", option)
+        } else if !option.is_empty() {
+            client.write_all(b"\x01unexpected logs option")?;
+            return Ok(None);
+        } else {
+            ("logs", service.task.name)
+        }
+    } else {
+        (action, filter)
+    };
     if matches!(action, "exec" | "exec-tty") {
         let Some(commands) = commands else {
             client.write_all(b"\x01project is stopping")?;

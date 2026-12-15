@@ -695,6 +695,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
                     .collect();
                 tasks.push(supervisor::Task {
                     name: s.name,
+                    identity: None,
                     image: images[s.image].root.clone(),
                     job: s.job,
                     completed: s.completed,
