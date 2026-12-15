@@ -52,6 +52,15 @@ class BridgeTests(unittest.TestCase):
             engine.wsl_prefix("--exec")
         with self.assertRaises(ValueError):
             engine.Engine("bolt").service("exec", "test")
+        with self.assertRaises(ValueError):
+            engine.Engine("bolt").job("alpine", "exit 37", True, "")
+
+    def test_wsl_output_settings_are_scoped_to_client(self):
+        with patch.object(engine, "WINDOWS", True), patch.dict(os.environ, {"WSL_UTF8": "0", "WSL_DISABLE_WARNINGS": "0"}):
+            child = engine.child_environment(engine.wsl_prefix("Debian")[0])
+            self.assertEqual((child["WSL_UTF8"], child["WSL_DISABLE_WARNINGS"]), ("1", "1"))
+            self.assertEqual(engine.child_environment("other.exe")["WSL_DISABLE_WARNINGS"], "0")
+            self.assertEqual(os.environ["WSL_UTF8"], "0")
 
     def test_parse_lists(self):
         self.assertEqual(engine.images(f"alpine:demo {HASH}\n"), {"alpine:demo": HASH})

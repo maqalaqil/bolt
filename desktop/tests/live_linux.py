@@ -36,9 +36,11 @@ class LiveWorkspace(unittest.TestCase):
                 self.assertIsNotNone(window.engine, window.connection_info.text())
                 self.assertEqual(window.pages.currentIndex(), 2)
                 with patch.object(app.QFileDialog, "getOpenFileName", return_value=(str(archive), "")), \
-                     patch.object(app.QInputDialog, "getText", return_value=("alpine:demo", True)):
+                     patch.object(app.QInputDialog, "getText", return_value=("alpine:demo", True)), \
+                     patch.object(app, "dialog", return_value=True) as confirm:
                     window.import_image()
-                    settle()
+                    self.assertIn("pending lazy pull", confirm.call_args.args[2])
+                settle()
                 self.assertEqual(window.image.currentText(), "alpine:demo")
                 for index, (output, code) in enumerate([
                     ("Hello from Bolt!", 0), ("Temporary data", 0),

@@ -203,6 +203,13 @@ jobs:
           BOLT_BIN: ${{ github.workspace }}/target/desktop-engine/bolt
           QT_QPA_PLATFORM: offscreen
         run: python desktop/package.py
+      - name: Exercise the Windows desktop with a temporary WSL 2 distribution
+        if: runner.os == 'Windows'
+        timeout-minutes: 6
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./desktop/tests/live_wsl.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Bolt-${{ matrix.platform }}-x86_64

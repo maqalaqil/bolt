@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -68,6 +69,31 @@ class WindowTests(unittest.TestCase):
             time.sleep(.01)
         self.assertIsNone(w.task)
         self.assertEqual(values[0].text.strip(), "42")
+
+    def test_fixed_width_script_and_output(self):
+        for editor in (self.win.script, self.win.output, self.win.logs, self.win.details):
+            metrics = editor.fontMetrics()
+            self.assertEqual(metrics.horizontalAdvance("iiii"), metrics.horizontalAdvance("WWWW"))
+
+    def test_service_requires_a_name(self):
+        w = self.win
+        w.connected((engine.Engine("/bin/bolt"), "bolt test", {"test": "sha256:" + "a"*64}))
+        with patch.object(app.QInputDialog, "getText", return_value=("", True)), \
+                patch.object(app, "dialog", return_value=True) as confirm:
+            w.launch_service()
+            self.assertEqual(confirm.call_args.args[1], "Check the service name")
+            self.assertIsNone(w.task)
+
+    def test_import_needs_explicit_confirmation(self):
+        w = self.win
+        w.connected((engine.Engine("/bin/bolt"), "bolt test", {}))
+        with patch.object(app.QFileDialog, "getOpenFileName", return_value=(__file__, "")), \
+                patch.object(app.QInputDialog, "getText", return_value=("local:tag", True)), \
+                patch.object(app, "dialog", return_value=False) as confirm:
+            for import_image in (w.import_image, w.get_alpine):
+                import_image()
+                self.assertIn("pending lazy pull", confirm.call_args.args[2])
+                self.assertIsNone(w.task)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPixmap, QSyntaxHighlighter
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPixmap, QSyntaxHighlighter
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QLabel, QPushButton
 
@@ -68,7 +68,13 @@ def button(text, action, symbol="", kind="quiet", color="#405750"):
 
 
 def code_font():
-    font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+    # Qt's generic "monospace" alias can resolve to a proportional UI font,
+    # especially with an offscreen display. Prefer an installed fixed face.
+    available = QFontDatabase.families()
+    preferred = ["Cascadia Mono", "Consolas", "DejaVu Sans Mono", "Liberation Mono", "Menlo", "Courier New"]
+    name = next((n for n in [*preferred, *available] if n in available and QFontDatabase.isFixedPitch(n)), None)
+    font = QFont(name) if name else QFontDatabase.systemFont(QFontDatabase.FixedFont)
+    font.setStyleHint(QFont.Monospace)
     font.setPixelSize(15)
     return font
 
@@ -131,7 +137,7 @@ QComboBox::drop-down { width:25px; border:none; }
 QComboBox QAbstractItemView, QListWidget { background:white; color:#243b34; border:none; selection-background-color:#dcefe5; selection-color:#075d44; }
 QListWidget::item { border-bottom:1px solid #edf1ee; padding:14px 10px; }
 QListWidget::item:hover:!selected { background:#f0f6f2; }
-QPlainTextEdit { border:none; background:white; font-family:"Cascadia Mono", "DejaVu Sans Mono", "Menlo", monospace; font-size:15px; padding:6px 8px; selection-background-color:#acdaca; selection-color:#122e24; }
+QPlainTextEdit { border:none; background:white; font-size:15px; padding:6px 8px; selection-background-color:#acdaca; selection-color:#122e24; }
 QPlainTextEdit#screen { background:#152725; color:#e3f5ed; padding:5px 0; selection-background-color:#427965; selection-color:white; }
 QPlainTextEdit#screen:disabled { color:#c0d8cc; }
 QSplitter::handle { background:transparent; }

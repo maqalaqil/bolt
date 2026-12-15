@@ -54,6 +54,9 @@ def editor(name, *, output=False):
     view.setReadOnly(output)
     if output:
         view.setObjectName("screen")
+        palette = view.palette()
+        palette.setColor(QPalette.PlaceholderText, QColor("#b0cac0"))
+        view.setPalette(palette)
     view.setMinimumHeight(80)
     return view
 
@@ -531,7 +534,8 @@ class Window(QMainWindow):
         current = self.engine
         if dialog(self, "Add Alpine Linux to this engine?",
                   f"Download Alpine 3.22.8 for {current.arch} from dl-cdn.alpinelinux.org, verify its SHA-256 "
-                  f"checksum and import it as alpine:demo in {current.label}. No script will run.",
+                  f"checksum and import it as alpine:demo in {current.label}. No script will run.\n\n"
+                  "This import replaces any pending lazy pull for alpine:demo.",
                   "Download and import"):
             self.begin(current.starter, lambda items: self.imported(items, "alpine:demo"),
                        "Downloading and verifying Alpine")
@@ -542,8 +546,17 @@ class Window(QMainWindow):
         if not path:
             return
         tag, ok = QInputDialog.getText(self, "Import image", "New local tag", text="alpine:demo")
-        if ok:
-            current = self.engine
+        if not ok:
+            return
+        current = self.engine
+        try:
+            engine.valid_name(tag, image=True)
+        except ValueError as error:
+            dialog(self, "Check the image tag", str(error))
+            return
+        if dialog(self, f"Import {tag} into {current.label}?",
+                  f"{path}\n\nOnly import trusted archives. This replaces any pending lazy pull for {tag}.",
+                  "Import image"):
             self.begin(lambda runner: current.import_image(runner, Path(path), tag),
                        lambda items: self.imported(items, tag), "Importing image")
 

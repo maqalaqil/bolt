@@ -114,14 +114,7 @@ class Runner:
             pass
 
     def run(self, argv: list[str], seconds: float = 15) -> Result:
-        env = os.environ.copy()
-        # PyInstaller prepends its own native libraries. The installed CLI,
-        # timeout and WSL must see the host's normal dynamic loader paths.
-        if getattr(sys, "frozen", False) and not WINDOWS:
-            if "LD_LIBRARY_PATH_ORIG" in env:
-                env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
-            else:
-                env.pop("LD_LIBRARY_PATH", None)
+        env = child_environment(argv[0])
         with self._lock:
             if self._cancel.is_set():
                 return Result(-1, "", cancelled=True)
@@ -161,6 +154,21 @@ class Runner:
         if len(data) > MAX_OUTPUT:
             text += "\n… Output capped at 256 KiB."
         return Result(process.returncode, text, self._cancel.is_set(), expired)
+
+
+def child_environment(program: str) -> dict[str, str]:
+    env = os.environ.copy()
+    if WINDOWS and Path(program).name.casefold() == "wsl.exe":
+        # WSL diagnostics default to UTF-16 and startup warnings on stderr can
+        # corrupt machine-readable UTF-8 output. Only configure this client.
+        env.update(WSL_UTF8="1", WSL_DISABLE_WARNINGS="1")
+    elif getattr(sys, "frozen", False) and not WINDOWS:
+        # Undo PyInstaller's library search path before launching host tools.
+        if "LD_LIBRARY_PATH_ORIG" in env:
+            env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+    return env
 
 
 def executable(candidate: Path) -> bool:
@@ -209,10 +217,10 @@ class Engine:
         # A guest-side deadline still applies if a Windows client disconnects.
         return [*self.prefix, "/usr/bin/timeout", "-k", "2s", f"{timeout}s", self.cli, *args]
 
-    def job(self, image: str, script: str, read_only: bool, name: str = "") -> list[str]:
+    def job(self, image: str, script: str, read_only: bool, name: str | None = None) -> list[str]:
         check_script(script)
         valid_name(image, image=True)
-        mode = ["-d", "--name", valid_name(name)] if name else ["--rm"]
+        mode = ["--rm"] if name is None else ["-d", "--name", valid_name(name)]
         access = ["--read-only"] if read_only else []
         return self.arguments("run", *mode, "--network", "none", *access,
                               "--entrypoint", "/bin/sh", image, "-ec", script)

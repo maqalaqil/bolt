@@ -38,8 +38,9 @@ If your drive disallows execution, install the verified Linux CLI in `~/.local/b
 ## First run
 
 1. Open **Images**. Select **Get Alpine** to download Alpine Linux 3.22.8 from the Alpine CDN. Bolt checks its SHA-256 digest before importing it as `alpine:demo`. For offline setup, choose **Import archive** and select a trusted Linux root filesystem tar or gzip-compressed tar with `/bin/sh` for the engine architecture. Give it an unused local tag.
-2. Choose an image and click **Use in workspace**. Review the **Environment** starter and select **Run script** or press Ctrl+Enter. A successful run shows the Linux kernel, user details and exit code 0.
-3. Try **Temporary file** and then **Clean filesystem**. The first script allows temporary writes. The second checks that the file disappeared.
+2. Review the tag before confirming. An import replaces any pending lazy pull for that tag, including `alpine:demo` for **Get Alpine**. The app checks the local image list for an existing tag. Avoid concurrent changes to that tag while importing.
+3. Choose an image and click **Use in workspace**. Review the **Environment** starter and select **Run script** or press Ctrl+Enter. A successful run shows the Linux kernel, user details and exit code 0.
+4. Try **Temporary file** and then **Clean filesystem**. The first script allows temporary writes. The second checks that the file disappeared.
 
 **Run history** keeps up to 20 runs in memory. Search the script, image or output, then select **Use script** to review a copy. Check the engine, image and file access before running. Clear history or quit to discard these records. Use Ctrl+N, Ctrl+O and Ctrl+S to create, open or save a script. Ctrl+1 through Ctrl+5 switch pages. F1 opens Quick start.
 

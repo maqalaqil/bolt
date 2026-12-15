@@ -93,6 +93,18 @@ This mode requires at least three matching trials. It prints the combined score,
 
 The 38 API comparisons include ten rows of latency measurements and eight fixed-client rates. The six CLI comparisons cover latency for two commands. The Docker CLI drives both peers and Bolt uses its own CLI. The 44 comparisons share samples, so they are correlated. Omitting a trial tests dependence on a single run. This does not establish statistical significance or repeatability across machines. Publish results with the exact binary, guest settings, number of trials, workload, client count and any exceptions.
 
+### Recalculate sustained results
+
+For published sustained runs, point the [offline checker](../bench/check_sustained.py) at each guest directory for a single Bolt build. These directories contain the settings and raw observations. Run this from the source checkout with Bash.
+
+```bash
+python3 bench/check_sustained.py --peer kiri results/0.3-dev.12/stress/pair-*/dev12
+```
+
+Each block holds 1,200 consecutive jobs. The checker compares the median, p95, p99, maximum and jobs per second for each of eight workload and client combinations. It pools raw times and divides the job count by the sum of block durations. It also shows each guest separately and, from three guests onward, recalculates after omitting each guest. The subsets overlap. They measure sensitivity to one guest.
+
+The default exit code reports data validity. Add `--strict` to return status 1 on **any** tie or loss, including the slowest observed job and each subset. Invalid or incomplete inputs return status 2. Verify the supplied SHA-256 manifests separately. A matching checksum confirms file identity, while a repeat run on a different host tests how well the findings generalize.
+
 ## Repeat just the API matrix
 
 With the same tag already loaded and all selected daemons running, specify their Unix sockets directly.
