@@ -17,6 +17,7 @@ export BOLT_HOME="${BOLT_HOME:-$HOME/.local/share/bolt}"
 socket="unix://$BOLT_HOME/run/bolt.sock"
 docker --host "$socket" volume create --label project=demo --label cache demo-cache
 docker --host "$socket" volume ls --filter label=project=demo --filter label=cache
+docker --host "$socket" volume ls --format '{{.Labels}}'
 docker --host "$socket" volume inspect demo-cache
 ```
 
@@ -37,6 +38,8 @@ Bolt allows up to 64 unique label keys and 8 KiB of compact JSON per volume. Key
 ## Storage and deletion
 
 Back up both `$BOLT_HOME/volumes/` and `$BOLT_HOME/volume-labels/` together. The second directory appears when the first labeled volume is created. Only the data directory is mounted into a container. Existing volumes without a metadata file still work.
+
+If a label file is malformed or repeats a key, Bolt refuses to inspect, remove or prune that volume. Stop clients writing to the store and restore the matching label file from a trusted backup. Check the result with `bolt volume inspect NAME` before retrying cleanup. Deleting the label file would remove any protection provided by label filters.
 
 Only the local driver without driver options is supported. An unused **empty** volume can be removed with `docker --host "$socket" volume rm demo-cache` or `bolt volume rm demo-cache`. Both remove its labels. A failed removal of a busy or nonempty volume preserves its data and labels, even with `--force`. Stopped containers can still hold a volume until they are removed. Generated names do not trigger automatic cleanup.
 

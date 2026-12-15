@@ -20,11 +20,14 @@ pub(super) fn strip_defaults(body: &mut Value) {
         return;
     }
     let allowed = defaults();
-    // Compose omits endpoint configuration in network_mode: none, and
+    // Compose omits endpoint configuration for explicit modes, and
     // represents unset values differently from docker run. Never infer a
     // network mode or drop nonempty settings from either client.
     let compose = body.get("NetworkingConfig").is_none()
-        && body["HostConfig"]["NetworkMode"] == "none"
+        && matches!(
+            body["HostConfig"]["NetworkMode"].as_str(),
+            Some("none" | "bolt-loopback")
+        )
         && body["HostConfig"]["LogConfig"] == json!({"Type":"","Config":null});
     if !compose
         && (body["NetworkingConfig"] != allowed["NetworkingConfig"]
@@ -85,7 +88,7 @@ mod tests {
     use crate::api::parse_create;
 
     #[test]
-    fn compose_defaults_are_limited_to_offline_services() {
+    fn compose_defaults_require_an_explicit_supported_network() {
         let mut create = defaults().clone();
         create.as_object_mut().unwrap().remove("NetworkingConfig");
         create["Image"] = json!("local:demo");
@@ -108,6 +111,16 @@ mod tests {
         }
         let parse = |v: &Value| parse_create(v.to_string().as_bytes());
         assert_eq!(parse(&create).unwrap().2.attach, [true, true]);
+        let mut web = create.clone();
+        web["HostConfig"]["NetworkMode"] = json!("bolt-loopback");
+        web["HostConfig"]["PortBindings"] =
+            json!({"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]});
+        assert!(parse(&web).is_ok());
+        web["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostIp"] = json!("0.0.0.0");
+        assert!(parse(&web).is_err());
+        web["HostConfig"]["NetworkMode"] = json!("none");
+        web["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostIp"] = json!("127.0.0.1");
+        assert!(parse(&web).is_err());
         for (key, value) in [
             ("NetworkMode", json!("bridge")),
             (

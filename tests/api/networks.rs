@@ -80,7 +80,7 @@ fn docker_networks_track_live_jobs_across_rename_and_exit() {
         &server,
         &[
             "network",
-            "ls",
+            "list",
             "--format",
             "{{.Name}}",
             "--filter",

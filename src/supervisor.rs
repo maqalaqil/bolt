@@ -1,10 +1,12 @@
 //! One local, single-threaded supervisor per project. Control uses a private
 //! Unix socket, never a PID read from disk. Services do not survive teardown.
+mod logs;
 mod service;
 mod shutdown;
 mod standalone;
 use crate::{health, network, runtime};
 use anyhow::{ensure, Context, Result};
+pub use logs::compose_logs;
 pub use service::Restart;
 use service::Service;
 use sha2::{Digest, Sha256};
@@ -352,7 +354,7 @@ fn handle(
     client.set_write_timeout(timeout)?;
     let command = control_header(&mut client)?;
     let (action, filter) = command.split_once(' ').context("invalid command")?;
-    let (action, filter) = if matches!(action, "inspect-job" | "stop-id" | "logs-id") {
+    let (action, filter, log_option) = if matches!(action, "inspect-job" | "stop-id" | "logs-id") {
         let Some((service, identity)) = jobs
             .values()
             .next()
@@ -382,15 +384,34 @@ fn handle(
         }
         // Continue on this same connection, with no second name lookup.
         if action == "stop-id" {
-            ("shutdown", option)
-        } else if !option.is_empty() {
-            client.write_all(b"\x01unexpected logs option")?;
-            return Ok(None);
+            ("shutdown", option, None)
         } else {
-            ("logs", service.task.name)
+            (
+                "logs",
+                service.task.name,
+                (!option.is_empty()).then_some(option),
+            )
         }
+    } else if action == "logs-tail" {
+        let Some((name, option)) = filter.split_once(':') else {
+            client.write_all(b"\x01expected service and log tail")?;
+            return Ok(None);
+        };
+        ("logs", name, Some(option))
     } else {
-        (action, filter)
+        (action, filter, None)
+    };
+    let tail = if let Some(option) = log_option {
+        let Some(count) = option
+            .strip_prefix("tail=")
+            .and_then(|s| logs::count(s).ok())
+        else {
+            client.write_all(b"\x01invalid log tail")?;
+            return Ok(None);
+        };
+        Some(count)
+    } else {
+        None
     };
     if matches!(action, "exec" | "exec-tty") {
         let Some(commands) = commands else {
@@ -468,6 +489,10 @@ fn handle(
             }
         }
         "logs" => {
+            // Resolve identity and validate the service even for --tail 0.
+            if tail == Some(0) {
+                return Ok(None);
+            }
             for (name, job) in jobs {
                 if !filter.is_empty() && *name != filter {
                     continue;
@@ -475,11 +500,12 @@ fn handle(
                 if filter.is_empty() {
                     writeln!(client, "== {name} ==")?;
                 }
-                if job.logs.truncated {
+                if tail.is_none() && job.logs.truncated {
                     writeln!(client, "[earlier output truncated]")?;
                 }
                 let data: Vec<_> = job.logs.raw().collect();
-                client.write_all(&data)?;
+                let data = tail.map_or(data.as_slice(), |n| logs::last_lines(&data, n));
+                client.write_all(data)?;
                 if filter.is_empty() && !data.ends_with(b"\n") {
                     writeln!(client)?;
                 }

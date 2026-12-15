@@ -365,6 +365,10 @@ fn docker_volume_lifecycle_and_filters() {
         "dev.cache"
     );
     assert!(call(&["ls", "-q", "-f", "label=project=other"]).is_empty());
+    let labels = call(&["ls", "--format", "{{.Labels}}"]);
+    let mut labels = labels.split(',').collect::<Vec<_>>();
+    labels.sort_unstable();
+    assert_eq!(labels, ["flag=", "project=example"]);
     let inspected: Value = serde_json::from_str(&call(&["inspect", "dev.cache"])).unwrap();
     assert_eq!(
         inspected[0]["Labels"],
@@ -572,6 +576,34 @@ fn volume_label_files_are_never_followed_or_mounted() {
     fs::remove_file(&file).unwrap();
     fs::write(&file, b"broken").unwrap();
     server.call("GET", "/volumes/cache", 500);
+    server.shutdown();
+}
+
+#[test]
+fn duplicate_stored_labels_cannot_bypass_prune_protection() {
+    let mut server = Server::start("vol-label-dupe");
+    let info = create(
+        &server,
+        json!({"Name":"cache","Labels":{"keep":"yes"}}),
+        201,
+    );
+    let file = server.base.join("volume-labels/cache");
+    let original = fs::read(&file).unwrap();
+    let prune = r#"/volumes/prune?filters={"all":["true"],"label!":["keep=yes"]}"#;
+    for invalid in [
+        r#"{"keep":"yes","keep":"no"}"#,
+        r#"{"keep":"yes","\u006beep":"no"}"#,
+    ] {
+        fs::write(&file, invalid).unwrap();
+        server.call("GET", "/volumes/cache", 500);
+        server.call("DELETE", "/volumes/cache?force=1", 500);
+        server.call("POST", prune, 500);
+        assert!(server.base.join("volumes/cache").is_dir());
+        assert_eq!(fs::read_to_string(&file).unwrap(), invalid);
+    }
+    fs::write(file, original).unwrap();
+    assert_eq!(server.call("POST", prune, 200)["VolumesDeleted"], json!([]));
+    assert_eq!(server.call("GET", "/volumes/cache", 200), info);
     server.shutdown();
 }
 

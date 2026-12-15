@@ -1,0 +1,23 @@
+services:
+  prepare:
+    image: local:demo
+    network_mode: none
+    volumes: ["site:/data"]
+    command: [sh, -ec, 'echo "hello Bolt" > /data/message']
+  web:
+    image: local:demo
+    network_mode: bolt-loopback
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+    volumes: ["site:/data:ro"]
+    ports: ["127.0.0.1::8080"]
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        while true; do
+          { printf 'HTTP/1.0 200 OK\r\nContent-Length: 11\r\n\r\n'; cat /data/message; } | nc -l -p 8080 >/dev/null
+        done
+volumes:
+  site: {}

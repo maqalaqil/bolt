@@ -37,7 +37,7 @@ cleanup() {
     fi
     rm -rf -- "$work"
     if ((status == 0)); then
-        echo "Verified Docker Compose ls, up, ps, logs, exec, run and down against the private Bolt socket."
+        echo "Verified Docker Compose ls, up, ps, logs, exec, run, port and down against the private Bolt socket."
     fi
     exit "$status"
 }
@@ -194,3 +194,51 @@ after=$(inventory)
 # The named volume must remain readable after all of its services are gone.
 client run --rm --pull never --network none -v bolt-lifecycle_cache:/data:ro \
     local:demo grep -qx bolt-ready /data/status
+
+# An explicit loopback mode supports TCP publication without creating a
+# project bridge. Keep this separate from the fully offline example.
+cp "$repo/examples/compose-localhost.yaml" localhost.yaml
+local_web() {
+    client compose -f "$work/localhost.yaml" -p bolt-localhost "$@"
+}
+local_web up -d --pull never --no-build --wait --wait-timeout 10
+check_web() {
+    local address
+    address=$(local_web port web 8080)
+    python3 -I - "$address" <<'PY'
+import http.client
+import sys
+import time
+
+host, separator, port = sys.argv[1].partition(":")
+if host != "127.0.0.1" or not separator or not port.isdecimal() or not 0 < int(port) <= 65535:
+    raise SystemExit(f"Expected a localhost TCP mapping, got {sys.argv[1]!r}")
+
+# Compose waits for the process. The example has no HTTP health check.
+deadline = time.monotonic() + 10
+while True:
+    client = http.client.HTTPConnection(host, int(port), timeout=2)
+    try:
+        client.request("GET", "/")
+        response = client.getresponse()
+        if response.status != 200 or response.read(64) != b"hello Bolt\n":
+            raise SystemExit("Unexpected response from the published service")
+        break
+    except (OSError, http.client.HTTPException):
+        if time.monotonic() >= deadline:
+            raise
+        time.sleep(0.1)
+    finally:
+        client.close()
+PY
+}
+check_web
+previous=$(local_web ps --quiet web)
+[[ -n $previous ]] || fail "the web service is missing"
+local_web stop -t 1 web
+local_web up -d --force-recreate --pull never --no-build --wait --wait-timeout 10
+current=$(local_web ps --quiet web)
+[[ -n $current && $current != "$previous" ]] || fail "Compose did not recreate the service"
+check_web
+local_web down -t 1
+[[ $(inventory) == "$before" ]] || fail "localhost project changed other containers"

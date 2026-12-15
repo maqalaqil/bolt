@@ -1,6 +1,6 @@
 //! Standalone service generations persist through retries but never through
 //! removal and recreation. A generation is a concurrency guard, not a secret.
-use super::{request, response, send, shutdown, stop, stop_timeout};
+use super::{logs, response, send, shutdown, stop, stop_timeout};
 use anyhow::{ensure, Context, Result};
 use std::{
     ffi::OsString,
@@ -49,6 +49,7 @@ pub fn service_request(
     let mut args = args.peekable();
     let mut grace = None;
     let mut id = None;
+    let mut tail = None;
     loop {
         if args.peek().is_some_and(|arg| arg == "--id") {
             ensure!(id.is_none(), "duplicate --id");
@@ -65,6 +66,11 @@ pub fn service_request(
                 "expected the 32-character ID from bolt ps --json"
             );
             id = Some(value);
+        } else if action == "logs" && tail.is_none() {
+            tail = logs::tail_option(&mut args)?;
+            if tail.is_none() {
+                break;
+            }
         } else if action == "stop" && grace.is_none() {
             grace = stop_timeout(&mut args)?;
             if grace.is_none() {
@@ -81,21 +87,18 @@ pub fn service_request(
     ensure!(args.next().is_none(), "expected one job name");
     crate::mounts::validate_name(&name)?;
     let key = format!("run-{name}");
+    if action == "logs" {
+        return logs::snapshot(base, &key, &name, id.as_deref(), tail);
+    }
+    ensure!(action == "stop", "unknown service operation");
     if let Some(id) = id {
-        if action == "stop" {
-            let timeout = grace.unwrap_or(shutdown::DEFAULT_GRACE);
-            return send(
-                base,
-                &key,
-                &format!("stop-id {id}:timeout={}", timeout.as_secs()),
-                timeout,
-            );
-        }
-        return send(base, &key, &format!("logs-id {id}:"), Duration::ZERO);
+        let timeout = grace.unwrap_or(shutdown::DEFAULT_GRACE);
+        return send(
+            base,
+            &key,
+            &format!("stop-id {id}:timeout={}", timeout.as_secs()),
+            timeout,
+        );
     }
-    if action == "stop" {
-        stop(base, &key, grace)
-    } else {
-        request(base, &key, action, Some(&name))
-    }
+    stop(base, &key, grace)
 }

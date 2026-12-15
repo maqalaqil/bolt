@@ -71,6 +71,24 @@ impl Drop for Store {
 }
 
 #[test]
+fn invalid_log_tail_is_rejected_before_connecting() {
+    let s = Store::new("bad-tail");
+    s.project("services: {}");
+    for args in [
+        &["logs", "--tail", "-1", "app"][..],
+        &["logs", "--tail=262145", "app"],
+        &["compose", "logs", "--tail", "+1"],
+        &["compose", "logs", "--tail="],
+        &["compose", "logs", "--tail"],
+    ] {
+        let out = s.cli().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(125));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("expected --tail"));
+    }
+}
+
+#[test]
 fn standalone_metadata_and_guarded_actions_fail_closed_with_older_supervisors() {
     use std::{
         io::{Read, Write},
@@ -98,6 +116,8 @@ fn standalone_metadata_and_guarded_actions_fail_closed_with_older_supervisors() 
     let expected = [
         "inspect-job :json".to_owned(),
         format!("logs-id {id}:"),
+        format!("logs-id {id}:tail=0"),
+        "logs-tail app:tail=1".to_owned(),
         format!("stop-id {id}:timeout=1"),
     ];
     let legacy = thread::spawn(move || {
@@ -123,6 +143,10 @@ fn standalone_metadata_and_guarded_actions_fail_closed_with_older_supervisors() 
     });
     assert!(s.call(&["ps", "--json"], 125).is_empty());
     assert!(s.call(&["logs", "--id", &id, "app"], 125).is_empty());
+    assert!(s
+        .call(&["logs", "--tail=0", "--id", &id, "app"], 125)
+        .is_empty());
+    assert!(s.call(&["logs", "--tail", "1", "app"], 125).is_empty());
     assert!(s.call(&["stop", "--id", &id, "app"], 125).is_empty());
     assert!(s.call(&["ps"], 0).contains("app\t123\trunning\n"));
     assert_eq!(s.call(&["logs", "app"], 0), "legacy output\n");
@@ -212,6 +236,11 @@ fn standalone_id_survives_retries_and_protects_a_reused_name() {
         s.wait_for(&["logs", "--id", id, "app"], "recovered"),
         "first-private-marker\nrecovered\n"
     );
+    assert_eq!(
+        s.call(&["logs", "--id", id, "--tail", "1", "app"], 0),
+        "recovered\n"
+    );
+    assert!(s.call(&["logs", "--tail=0", "app"], 0).is_empty());
     s.call(&["stop", "-t", "0", "--id", id, "app"], 0);
     assert_eq!(s.call(&["ps", "--json"], 0), "[]\n");
 
@@ -235,6 +264,11 @@ fn standalone_id_survives_retries_and_protects_a_reused_name() {
     assert_eq!(replacement["ports"], json!([]));
     assert!(replacement["health"].is_null());
     assert!(s.call(&["logs", "--id", id, "app"], 125).is_empty());
+    for limit in ["0", "1"] {
+        assert!(s
+            .call(&["logs", "--tail", limit, "--id", id, "app"], 125)
+            .is_empty());
+    }
     assert!(s.call(&["stop", "--id", id, "app"], 125).is_empty());
     assert_eq!(
         s.wait_for(&["logs", "--id", new_id, "app"], "replacement"),
@@ -304,6 +338,39 @@ fn validate_health_dependencies_and_policies_without_images() {
         s.call(&["compose", "config"], 125);
     }
     assert!(!s.0.join("store").exists());
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn compose_logs_tail_is_per_service_and_preserves_partial_lines() {
+    let s = Store::fixture("compose-tail");
+    s.project(
+        r#"
+services:
+  db:
+    image: demo
+    command: ["sh", "-ec", "echo first; echo ready; exec sleep 60"]
+  worker:
+    image: demo
+    command: ["sh", "-ec", "echo second; printf working; exec sleep 60"]
+"#,
+    );
+    s.call(&["compose", "up", "-d"], 0);
+    s.wait_for(&["compose", "logs", "db"], "ready");
+    s.wait_for(&["compose", "logs", "worker"], "working");
+    assert_eq!(
+        s.call(&["compose", "logs", "--tail", "1"], 0),
+        "== db ==\nready\n== worker ==\nworking\n"
+    );
+    assert_eq!(
+        s.call(&["compose", "logs", "--tail=1", "worker"], 0),
+        "working"
+    );
+    assert!(s.call(&["compose", "logs", "--tail", "0"], 0).is_empty());
+    assert!(s
+        .call(&["compose", "logs", "--tail", "0", "missing"], 125)
+        .is_empty());
+    s.call(&["compose", "down", "-t", "0"], 0);
 }
 
 #[test]

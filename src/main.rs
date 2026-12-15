@@ -38,14 +38,14 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt clone SOURCE NEW_TAG [--count N]
   bolt pool [--size N] [--parallel N] [--runs N] [run options] TAG [program [args...]]
   bolt compose [-f FILE] config [--services | --images | --volumes | --quiet | -q] | build | pull | up [--build] [-d] [--wait] [--wait-timeout SECONDS]
-  bolt compose [-f FILE] ps | logs [SERVICE] | down [-t SECONDS]
+  bolt compose [-f FILE] ps | logs [--tail N] [SERVICE] | down [-t SECONDS]
   bolt run [options] <tag> [program [args...]]
   bolt exec [-i] [-t] [-e NAME=VALUE] [-w PATH] NAME PROGRAM [args...]
   bolt compose [-f FILE] exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]
   bolt compose [-f FILE] port SERVICE CONTAINER_PORT[/tcp]
   bolt port NAME [CONTAINER_PORT[/tcp]]
   bolt ps [--json]                       List detached CLI jobs
-  bolt logs [--id ID] NAME               Read captured output
+  bolt logs [--id ID] [--tail N] NAME    Read captured output, optionally the last N lines
   bolt stop [-t SECONDS] [--id ID] NAME  Stop a detached job
   bolt serve --socket PATH   Concurrent local lifecycle API
     [--allow-bind DIR | --allow-bind-ro DIR]...  Share selected host directories

@@ -213,9 +213,7 @@ fn read_labels(store: &Path, name: &str) -> Result<VolumeLabels> {
     let mut bytes = Vec::new();
     file.take(8193).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= 8192, "oversized volume labels");
-    let labels: VolumeLabels = serde_json::from_slice(&bytes)?;
-    labels::validate(&labels)?;
-    Ok(labels)
+    labels::from_stored(&bytes)
 }
 
 fn forget_labels(store: &Path, name: &str) -> Result<()> {

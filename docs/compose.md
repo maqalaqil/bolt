@@ -34,7 +34,7 @@ Install [BuildKit and crane](build.md) first. The builder needs access to the pi
   sleep 2
   curl -fsS http://127.0.0.1:18080/
   bolt compose exec -T -w /data worker /bin/ls -l counter.db
-  bolt compose logs web
+  bolt compose logs --tail 20 web
 )
 ```
 
@@ -59,9 +59,11 @@ Use `bolt compose -f FILE COMMAND` or `--file FILE`. Without a path Bolt looks i
 | `up --exit-code-from SERVICE` | Run in the foreground and stop the stack when that service exits. A failing sibling can also end the run. Use this for integration tests. |
 | `ps` | List pending, running, restarting and exited services with health and retry counts while the supervisor is active. |
 | `port SERVICE CONTAINER_PORT[/tcp]` | Read the active supervisor’s published loopback addresses for a service port, one per line. |
-| `logs [SERVICE]` | Read the in-memory output tail of one or all detached services. Foreground output goes directly to the terminal. |
+| `logs [--tail N] [SERVICE]` | Read captured output for one or all detached services. Foreground output goes directly to the terminal. |
 | `exec [-T or -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]` | Run a command inside one running service. Use `-it` for an interactive terminal or `-i` for piped input. `-T` explicitly selects the default pipe mode. |
 | `down [-t SECONDS]` | Send SIGTERM to all running services and allow one second by default before SIGKILL. Use `-t` or `--timeout` with 0–600 whole seconds for the [shared shutdown deadline](services.md#graceful-shutdown). Zero forces immediate cleanup. Images and named volumes remain. |
+
+`bolt compose logs --tail 20` prints up to 20 retained lines **per service**, grouped under service names. Add a service name to read just its output without a heading. The [log retention and line limits](services.md#supervision-and-cleanup) match `bolt logs`. Zero still checks the target and prints nothing, including headings.
 
 Choose at most one `config` flag. Every mode validates the entire project, including referenced environment files, before producing output. Use `bolt compose config -q` in CI to avoid printing inline environment values. Validation runs without fetching or building images or creating volumes.
 

@@ -104,7 +104,7 @@ Use the interface that started a container to manage it. Each has its own list o
 | `bolt compose up -d` | `bolt compose ps` | `bolt compose logs SERVICE` | `bolt compose down` |
 | Docker CLI on the Bolt socket | `docker -H "unix://$socket" ps` | `docker -H "unix://$socket" logs NAME` | `docker -H "unix://$socket" stop NAME` |
 
-The [Docker Compose plugin](docs/compatibility.md#run-a-docker-compose-project-offline) can start, inspect, log and remove offline services on the Bolt socket. The example shares data through a named volume. Use [Bolt Compose](docs/compose.md) for a shared bridge, service DNS and health gates. Before migrating, run [`bolt image check`](docs/registry.md#check-image-compatibility-offline) on your local tags to find unsupported image users and missing startup commands.
+The [Docker Compose plugin](docs/compatibility.md#run-a-docker-compose-project-offline) can start, inspect, log and remove offline services on the Bolt socket. It can also [publish a web service on localhost](docs/compatibility.md#publish-a-web-service-with-docker-compose). Use [Bolt Compose](docs/compose.md) for a shared bridge, service DNS and health gates. Before migrating, run [`bolt image check`](docs/registry.md#check-image-compatibility-offline) on your local tags to find unsupported image users and missing startup commands.
 
 ## Local API
 

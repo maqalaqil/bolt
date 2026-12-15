@@ -6,7 +6,7 @@ Choose the interface before migrating a script.
 
 - **Docker CLI** means `docker --host "unix://$socket" …` against a private [Bolt API socket](api.md#use-the-docker-cli). The server negotiates a subset of Engine API v1.44. Its jobs live only in that server, and stopping it stops them.
 - **Native Bolt** means `bolt run`, `bolt compose` or another Bolt command. The native supervisor manages a separate set of services. Pointing a Docker client at Bolt does not make those services appear in `docker ps`.
-- **Docker Compose** means the external `docker compose` plugin. It can [manage offline services](#run-a-docker-compose-project-offline) through the same socket as the Docker CLI.
+- **Docker Compose** means the external `docker compose` plugin. It can [manage offline services](#run-a-docker-compose-project-offline) and [publish a local web service](#publish-a-web-service-with-docker-compose) through the same socket as the Docker CLI.
 
 ## Run and inspect jobs
 
@@ -16,6 +16,7 @@ Choose the interface before migrating a script.
 | Run a command and collect its result | Docker CLI foreground and detached `run`, `--rm`, `wait`, `ps`, `inspect`, `rename` and `rm`. Native `bolt run` also works without a daemon. | Docker CLI needs a local tag, `--pull never` for offline use and an explicit network mode. A writable root disappears at exit. The API holds up to 64 container records. | [API lifecycle](../tests/api.rs), [disposable roots](../tests/containers.rs) |
 | Pipe data or open a shell | Docker CLI `run -i`, `run -it`, `attach`, detach, reattach, resize and `exec`. Native `bolt exec` and `bolt compose exec` target supervised services. | A TTY merges output streams. Use plain `-i` for binary data. Exec shares the running job's namespaces, files and limits. | [Standard streams](../tests/api/primary.rs), [terminals](../tests/api/terminal.rs), [native exec](../tests/exec.rs) |
 | Read and follow logs | Docker CLI `logs -f`, `--tail`, `--since`, `--until` and [`--timestamps`](docker-cli.md#container-log-timestamps) work together. Timestamps record when Bolt read each line. | Raw history holds up to 256 KiB and 1,024 stream runs per job until removal. Timestamped and time-filtered requests cover up to 1,024 reads and 264 KiB encoded. No `--details`. | [Log streams](../tests/api.rs), [timestamp replay and follow](../tests/api/log_timestamps.rs) |
+| Read recent native service output | [`bolt logs --tail N NAME`](services.md) and [`bolt compose logs --tail N [SERVICE]`](compose.md) return up to N lines per service. | Snapshot from retained output. A running supervisor must support the option. | [Service lifecycle](../tests/lifecycle.rs) |
 | Watch and stop a service | Docker CLI filtered `events`, `kill -s` and `stop -t`. | The daemon keeps 256 recent container and volume events in memory. | [Signals](../tests/api/signals.rs), [events](../tests/api/events.rs) |
 | Identify jobs by labels | Docker CLI `run --label`, inspect, list and event filters. All requested label conditions must match. [Label rules](api.md#find-containers-by-label) cover empty values and reserved event attributes. | Up to 64 keys and 8 KiB of compact JSON per container. Bolt stores labels supplied at creation. Images do not supply labels. [Volume labels](volumes.md) belong to the volume itself. | [Docker labels](../tests/api/labels.rs), [event history](../tests/api/events.rs) |
 | Find failed jobs in a batch | Docker CLI `ps -a --filter exited=17`, repeated exit codes and [creation-order filters](api.md#names-and-list-filters) using `since` and `before`. Combine with labels or a result limit. | Each boundary refers to one retained container. Both boundaries are excluded. Removed jobs, including completed `--rm` jobs, are absent. | [Job history and Docker CLI](../tests/api/filters.rs) |
@@ -27,7 +28,8 @@ Choose the interface before migrating a script.
 
 | Workflow | What works | Boundary | Checks |
 | --- | --- | --- | --- |
-| Run an offline Docker Compose project | The plugin supports `ls`, `up -d`, `ps`, `logs`, `exec -T`, `run -T --rm` and `down` with [local images and a named volume](#run-a-docker-compose-project-offline). | Each service needs `network_mode: none`. Use short `depends_on` for start order. No plugin-managed bridge, build, pull or health gating. | [Real CLI and Compose check](../scripts/check-compose-discovery.sh), [project filters](../tests/api/labels.rs) |
+| Run an offline Docker Compose project | The plugin supports `ls`, `up -d`, `ps`, `logs`, `exec -T`, `run -T --rm` and `down` with [local images and a named volume](#run-a-docker-compose-project-offline). | Use `network_mode: none` for offline services. Use short `depends_on` for start order. No plugin-managed bridge, build, pull or health gating. | [Real CLI and Compose check](../scripts/check-compose-discovery.sh), [project filters](../tests/api/labels.rs) |
+| Publish a Docker Compose service | [`docker compose port`](#publish-a-web-service-with-docker-compose) shows the localhost TCP port assigned to a running service. | Use `network_mode: bolt-loopback` and explicitly bind `127.0.0.1`. Each service has its own loopback. | [Local HTTP check](../scripts/check-compose-discovery.sh) |
 | Check images before migration | [`bolt image check TAG [TAG ...]`](registry.md#check-image-compatibility-offline) reports startup issues as JSON without pulling or executing images. | Only checks local references, configured users and default commands. Non-root image users remain unsupported. | [Image checks](../tests/registry.rs) |
 | Inspect API networks | [`docker network ls` and `inspect`](networking.md#inspect-networks-with-docker) show the two built-in modes and live endpoints. | No network creation or membership changes. Jobs in the same mode remain isolated. | [Networks](../tests/api/networks.rs) |
 | Clean up volumes | [`docker volume prune --all`](volumes.md#prune-empty-volumes) accepts label filters. | Only empty, unused volumes are eligible. Without `--all` every volume is preserved. | [Volume lifecycle](../tests/api/volumes.rs) |
@@ -68,6 +70,34 @@ Look for `writer-ready` and `reader-ready`. The writer starts first. The reader 
 
 Both example processes sleep for five minutes after printing their messages. They stop earlier if you run `down` or shut down the Bolt server. The named volume `bolt-lifecycle_cache` survives both operations. Use [native Bolt Compose](compose.md) if your project needs a private bridge, DNS, health checks or restart policies. Projects that omit `network_mode` normally request a default Docker network, which this API cannot create.
 
+## Publish a web service with Docker Compose
+
+With the same Linux server and Alpine tag, run the [localhost example](../examples/compose-localhost.yaml). Use an unused project name. An offline setup job writes a message to the `site` volume. The web service depends on that job with `condition: service_completed_successfully`, mounts the result read-only and listens on port 8080 in the Bolt-specific `network_mode: bolt-loopback`. Bolt assigns an available TCP port on the Linux host.
+
+```bash
+socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+local_web() {
+  docker --host "unix://$socket" compose -p bolt-localhost -f examples/compose-localhost.yaml "$@"
+}
+local_web up -d --pull never --no-build --wait --wait-timeout 10
+address=$(local_web port web 8080)
+curl --noproxy '*' --retry 3 --retry-connrefused -fsS "http://$address/"
+```
+
+Expect `hello Bolt`. With no health check, `--wait` confirms that the process is running. The HTTP request verifies that it can serve traffic. The web service runs until it exits, you take the project down or the server stops. The named volume `bolt-localhost_site` survives `down`. Running the setup job again overwrites the example message.
+
+**An exited API container cannot start again in place.** To run the setup job again, recreate the containers. This replaces their IDs, discards writable container files and can assign a different host port. Keep persistent data in named volumes or approved bind mounts. The following commands recreate the demo, check the new endpoint and stop the project.
+
+```bash
+local_web stop -t 1 web
+local_web up -d --force-recreate --pull never --no-build --wait --wait-timeout 10
+address=$(local_web port web 8080)
+curl --noproxy '*' --retry 3 --retry-connrefused -fsS "http://$address/"
+local_web down -t 1
+```
+
+Use an explicit IPv4 localhost address for each binding. Wildcard addresses and UDP are unsupported. Other users of the same Linux host may be able to reach the published port. For a shared network between services, use [native Compose networking](networking.md#try-the-private-bridge).
+
 ## Verify Docker Compose offline
 
 This check uses an existing Linux Bolt binary, a real Docker CLI and the Docker Compose plugin. It requires an unprivileged x86-64 or ARM64 Linux host that can run rootless Bolt jobs, Bash, Python 3, gzip and GNU coreutils. Supply the native Alpine 3.22.8 minirootfs **tar.gz** used by the [pinned fixture](../bench/alpine.sh). The check verifies its SHA-256 before importing it and never downloads a replacement.
@@ -80,8 +110,8 @@ BOLT_FIXTURE="/path/to/alpine-minirootfs-3.22.8-$(uname -m).tar.gz" \
   bash scripts/check-compose-discovery.sh
 ```
 
-The two-service check passed on Linux ARM64 with Docker CLI 28.5.1 and 29.10.2, each paired with Compose 2.40.3, 5.1.1 and 5.8.1. Linux CI uses Compose 5.1.1.
+The offline and localhost checks passed on Linux ARM64 with Docker CLI 28.5.1 and 29.10.2, each paired with Compose 2.40.3, 5.1.1 and 5.8.1. Linux CI uses Compose 5.1.1.
 
 The script starts an isolated Bolt store and Unix socket. It supplies a fresh Docker configuration and targets that socket explicitly for every Docker command. Set `BOLT_TEST_DOCKER_CLI` to select a particular Docker binary. For a plugin installed only in your home directory, set `BOLT_COMPOSE_PLUGIN` to the plugin executable. The check does not read the active Docker context, start a VM or require a Docker daemon.
 
-The fixture uses `docker run` to assign Compose metadata to jobs in two projects and adds an unrelated job bearing only a project label. It checks that `docker compose ls` excludes the unrelated job and that `docker compose ps` selects the right container IDs, names, states and exit status for one project. The script stops the temporary daemon and removes its store on exit. It also runs the two-service example, checks that a second launch reuses the same containers, reads both logs, tests `exec` and a disposable `run`, and verifies that the data and unrelated jobs survive `down`. For the native project lifecycle, use the separate [web stack check](../examples/stack/README.md).
+The fixture uses `docker run` to assign Compose metadata to jobs in two projects and adds an unrelated job bearing only a project label. It checks that `docker compose ls` excludes the unrelated job and that `docker compose ps` selects the right container IDs, names, states and exit status for one project. The localhost check verifies the HTTP status and body before and after a forced recreation and checks that the web container ID changed. The script stops the temporary daemon and removes its store on exit. It also runs the two-service example, checks that a second launch reuses the same containers, reads both logs, tests `exec` and a disposable `run`, and verifies that the data and unrelated jobs survive `down`. For the native project lifecycle, use the separate [web stack check](../examples/stack/README.md).

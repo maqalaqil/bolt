@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "bolt compose [-f FILE] config [--services | --images | --volumes | --quiet | -q] | build | pull | up [-d] [--build] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] | ps | logs [SERVICE] | port SERVICE CONTAINER_PORT[/tcp] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down [-t|--timeout SECONDS]";
+const USAGE: &str = "bolt compose [-f FILE] config [--services | --images | --volumes | --quiet | -q] | build | pull | up [-d] [--build] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] | ps | logs [--tail N] [SERVICE] | port SERVICE CONTAINER_PORT[/tcp] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down [-t|--timeout SECONDS]";
 
 enum ConfigOutput {
     Services,
@@ -594,6 +594,9 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     if action == "port" {
         return supervisor::port(base, Some(&key), args);
     }
+    if action == "logs" {
+        return supervisor::compose_logs(base, &key, args);
+    }
     if action == "down" {
         let grace = supervisor::stop_timeout(&mut args)?;
         ensure!(args.next().is_none(), USAGE);
@@ -605,7 +608,6 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     let mut timeout = None;
     let mut rebuild = false;
     let mut exit_from = None;
-    let mut log_service = None;
     while let Some(arg) = args.next() {
         match (action.as_str(), arg.to_str()) {
             ("config", Some(flag)) if config_output.is_none() => {
@@ -640,9 +642,6 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
                         .context(USAGE)?,
                 );
             }
-            ("logs", Some(name)) if !name.starts_with('-') && log_service.is_none() => {
-                log_service = Some(name.to_string())
-            }
             _ => anyhow::bail!(USAGE),
         }
     }
@@ -652,8 +651,8 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         !detached || exit_from.is_none(),
         "--exit-code-from requires foreground mode"
     );
-    if matches!(action.as_str(), "ps" | "logs") {
-        return supervisor::request(base, &key, &action, log_service.as_deref());
+    if action == "ps" {
+        return supervisor::request(base, &key, &action, None);
     }
     ensure!(
         matches!(action.as_str(), "config" | "pull" | "build" | "up"),

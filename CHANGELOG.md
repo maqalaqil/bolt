@@ -2,6 +2,8 @@
 
 ## 0.3.0-dev.17 · Unreleased
 
+- Read the last N lines per service with [`bolt logs --tail N`](docs/services.md) and [`bolt compose logs --tail N`](docs/compose.md).
+- [Publish localhost services through Docker Compose](docs/compatibility.md#publish-a-web-service-with-docker-compose). Reject ambiguous duplicate labels in restored volume metadata before cleanup.
 - Start and remove [offline Docker Compose projects](docs/compatibility.md#run-a-docker-compose-project-offline) on the Bolt socket with local images, ordered startup and shared named volumes.
 - [Inspect API networks](docs/networking.md#inspect-networks-with-docker) and [filter container logs by time](docs/docker-cli.md#container-log-timestamps) through the Docker CLI.
 - [Check local images](docs/registry.md#check-image-compatibility-offline) before migration and [prune empty, unused volumes](docs/volumes.md#prune-empty-volumes) with Docker label filters.

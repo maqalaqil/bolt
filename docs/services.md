@@ -21,7 +21,7 @@ Leave the clock running for the next example, or finish with `bolt stop clock`. 
 | `bolt ps` | List active detached CLI jobs in the current store. Use `bolt compose ps` for a project. |
 | `bolt ps --json` | Return one JSON array of detached CLI jobs with stable IDs, state and local port mappings. An empty store returns `[]`. |
 | `bolt port NAME [CONTAINER_PORT[/tcp]]` | List all TCP mappings or print only the loopback addresses for a specific container port. |
-| `bolt logs [--id ID] NAME` | Print a snapshot of captured standard output and error. Early calls may return no data if the program has yet to write or flush it. |
+| `bolt logs [--id ID] [--tail N] NAME` | Print a snapshot of captured standard output and error. Early calls may return no data if the program has yet to write or flush it. |
 | `bolt exec NAME PROGRAM [args...]` | Run a second process in an active job and return its exit status. |
 | `bolt stop [-t SECONDS] [--id ID] NAME` | Request shutdown, wait for cleanup and release the name. The default grace period is one second. |
 
@@ -35,7 +35,7 @@ Use the ID when a script or desktop app will act on a service after displaying i
 (
   set -eu
   id=$(bolt ps --json | jq -er '.[] | select(.name == "clock") | .id')
-  bolt logs --id "$id" clock
+  bolt logs --id "$id" --tail 10 clock
   bolt stop --id "$id" clock
 )
 ```
@@ -148,7 +148,9 @@ Control uses a private Unix socket under `$BOLT_HOME/services`. Keep the store p
 
 Detached startup fails if setup or execution fails. The supervisor cancels a pending launch if its starter disconnects before acknowledgement. A very short job may finish before it can detach. Run such jobs in the foreground.
 
-The supervisor keeps up to 256 KiB of combined output per detached service in memory. Frequent switching between streams can shorten that history. Truncated logs carry a marker. Logs disappear when the supervisor exits. Save important results to a [named volume or writable bind mount](mounts.md).
+The supervisor keeps up to 256 KiB of combined output per detached service in memory. Frequent switching between streams can shorten that history. A full snapshot includes a marker when older output was discarded. Logs disappear when the supervisor exits. Save important results to a [named volume or writable bind mount](mounts.md).
+
+`bolt logs --tail 20 clock` prints up to 20 of the most recent retained lines without a truncation marker. The supervisor counts an unfinished final line and preserves its bytes. Use `--tail N` or `--tail=N` before the name with a whole number from 0 to 262144. Zero checks the target and optional ID without printing output. An invalid count or a supervisor that predates this option returns status 125. For an older supervisor, omit the option to read its full retained snapshot.
 
 ## Graceful shutdown
 

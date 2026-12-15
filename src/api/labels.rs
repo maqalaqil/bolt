@@ -26,6 +26,13 @@ pub(crate) fn validate(map: &Map) -> Result<()> {
     Ok(())
 }
 
+// A duplicate key in restored metadata must never change a pruning decision.
+pub(crate) fn from_stored(bytes: &[u8]) -> Result<Map> {
+    let UniqueMap(map) = serde_json::from_slice(bytes)?;
+    validate(&map)?;
+    Ok(map)
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Labels(Option<Rc<Map>>);
 
