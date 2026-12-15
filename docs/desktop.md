@@ -1,6 +1,6 @@
 # Bolt Desktop for Linux and Windows
 
-Start and inspect containers from local images. Use Scripts for short shell jobs and History for their output. The desktop opens no web server and needs no account. On Apple silicon, use the [native Mac app](https://github.com/maqalaqil/bolt/blob/master/docs/macos.md).
+Use **Containers** for long-running applications. Select a running container to inspect it, read logs or stop it. Use Scripts for short shell jobs and History for their output. The desktop opens no web server and needs no account. On Apple silicon, use the [native Mac app](https://github.com/maqalaqil/bolt/blob/master/docs/macos.md).
 
 ## Open the app
 

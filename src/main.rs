@@ -24,7 +24,7 @@ use std::{
     process::ExitCode,
 };
 
-const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
+const HELP: &str = "Bolt — rootless Linux containers for long-running applications and one-off jobs
   bolt import [--if-absent] <tag> <rootfs.tar|rootfs.tar.gz>
   bolt images | image ls
   bolt image inspect TAG

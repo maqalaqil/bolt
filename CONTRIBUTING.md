@@ -31,3 +31,9 @@ Run `swift test --package-path macos`. For UI or guest changes, follow the [app 
 ## Review expectations
 
 Keep the namespace launcher single-threaded. Explain process ownership, timeouts, shutdown and cleanup for changes involving children, descriptors or temporary files. Document any new public options. Include the host configuration, image identity and raw samples with [performance claims](docs/benchmarking.md). Never commit private images, environment files, signing material or run logs with secrets.
+
+## Keep documentation current
+
+Update the relevant guide and examples in the same change as the behavior. Follow the [repository documentation rules](AGENTS.md). Check the README, command help, and [Docker compatibility matrix](docs/compatibility.md) for affected claims. Explain what you tested, including setup and cleanup for services.
+
+Run `python3 scripts/check-docs.py` from the repository root to check local links and headings in the current guides. Historical results remain tied to the build that produced them.

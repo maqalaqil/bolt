@@ -1,6 +1,6 @@
 # Run a Compose project
 
-Bolt supports two workflows in one Compose file format. **Batch mode** runs finite commands one at a time. **Service mode** runs independent commands concurrently under a local supervisor. Both require trusted images, commands and callers on Linux. Review build contexts, published ports and writable mounts before starting a project.
+Use `bolt compose up -d` for long-running applications. Check the project with `bolt compose ps` and stop it with `bolt compose down`. **Batch mode** runs finite commands one at a time. **Service mode** runs independent commands concurrently under a local supervisor. Both require trusted images, commands and callers on Linux. Review build contexts, published ports and writable mounts before starting a project.
 
 When moving a Docker Compose project, start with `bolt compose config`. Check how each service uses [image defaults](#image-defaults-and-overrides). Declare a [project bridge](networking.md) for service-name addresses. Review each service’s network policy, readiness checks and retry budget. Recreate a running project with `down` followed by `up`.
 

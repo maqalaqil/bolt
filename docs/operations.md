@@ -78,3 +78,22 @@ Older executables cannot read the new tag format. Use a separate `BOLT_HOME` for
 4. Run the preflight, read-only job and API probes again. On failure, stop the new version and select the previous executable and its matching store backup. Never restore onto a live store.
 
 After an unclean shutdown, first confirm that the old process and workers are gone. Inspect any stale socket, staging directories and [cgroup leaves](limits.md) before cleanup. Preserve logs and a copy of the store for diagnosis. Reimport damaged layers from verified archives.
+
+## What the runtime does
+
+1. Import hashes the archive, validates the required paths, extracts it once, then atomically updates the tag. File ownership is flattened to the importing user. Tags use letters, digits, underscore, period, colon and dash. Use a private local filesystem for the store.
+2. By default a fork-like Linux clone creates a new child and six namespaces. Monitored jobs request a process descriptor with clone3 and fall back to clone plus pidfd_open when necessary. Loopback services in one Compose project share a network namespace. Each API job has its own network namespace. Bridged services keep separate namespaces connected by virtual Ethernet interfaces. UID 0 and GID 0 inside map to the caller outside. The job becomes PID 1, except during snapshot capture when the archive supervisor takes that role.
+3. The child makes mount propagation private. Writable jobs use OverlayFS with fresh tmpfs upper and work directories. The writable layer defaults to 128 MiB. Read-only jobs use a private read-only bind mount, except when a bridge needs a disposable overlay for DNS configuration. It adds read-only procfs and selected devices.
+4. The child changes root with pivot_root, detaches the old root, clears capabilities, sets no_new_privs, closes inherited file descriptors above 2 and executes the command. The parent waits for it. The kernel releases private mounts with the namespace.
+
+The runtime uses a single-threaded parent. Do not call the raw clone path from a multithreaded server. For a service, keep the main application in the foreground inside the container. Use `bolt run -d` to detach the launcher. When PID 1 exits, Linux terminates remaining processes in that PID namespace. The payload must handle its own PID 1 duties. There is no independent init process. For detached CLI jobs and Compose projects, [graceful shutdown](services.md#graceful-shutdown) sends SIGTERM to running services and waits one second by default. Set `--timeout` on `bolt stop` or `bolt compose down` to choose a different deadline.
+
+## Foreground exit codes
+
+| Outcome | Exit code |
+| --- | --- |
+| Command finished | Command exit code |
+| Terminated by signal | 128 plus the signal number |
+| Launcher or setup error | 125 |
+| Could not execute program | 126 |
+| Program not found | 127 |

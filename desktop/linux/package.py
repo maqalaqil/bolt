@@ -85,7 +85,7 @@ Priority: optional
 Homepage: https://github.com/maqalaqil/bolt
 Installed-Size: {size}
 Depends: {', '.join(deps)}
-Description: Desktop for disposable, rootless Linux containers
+Description: Rootless Linux containers for services and one-off jobs
  Run scripts, inspect logs and manage containers locally with Bolt.
  Includes the native engine and a verified offline Alpine image.
 """

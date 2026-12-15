@@ -1,4 +1,6 @@
-# Running concurrent jobs over the local API
+# Run applications and jobs over the local API
+
+The server manages foreground jobs and long-running containers until they exit or the server stops. For services independent of this server, use [the native supervisor](services.md). See [Docker commands](docker-cli.md) for image management, server information and timestamped logs.
 
 Use a dedicated, unprivileged Linux account and trusted callers. Anyone who can connect can start jobs, run commands inside them, stop or remove any container, read event history and mount the store’s volumes and any shared host directories. Keep the Unix socket in a private directory. The control API listens only on the Unix socket. There is no user authentication or per-client ownership. Clients can publish a job’s TCP service to other users of this Linux host.
 
@@ -325,10 +327,10 @@ The daemon permits 32 simultaneous exec commands and retains up to 128 exec reco
 | Request | Result |
 | --- | --- |
 | `HEAD /_ping` or `GET /_ping` | API version and OS headers. GET also returns `OK`. |
-| `GET /info` | [Inspect this server](engine-info.md) with Docker. Includes container counts by state, unique local images and Linux system measurements. |
-| `GET /images/json` | [List materialized local images](image-list.md) by ID with matching tags and container counts. Supports `reference` and `dangling` filters. |
-| `POST /images/{name}/tag?repo=app&tag=dev` | [Tag a local image](image-list.md#tag-a-local-image) by name or unique ID. The destination tag defaults to `latest`. Conflicting destinations return 409. |
-| `GET /images/{name}/json` | Look up a local name or [unique image ID](image-list.md#tag-a-local-image). Returns the resolved ID, flattened root filesystem layer digest and saved execution defaults in `Config`. |
+| `GET /info` | [Inspect this server](docker-cli.md#inspect-a-bolt-server) with Docker. Includes container counts by state, unique local images and Linux system measurements. |
+| `GET /images/json` | [List materialized local images](docker-cli.md#list-and-tag-local-images-through-the-docker-cli) by ID with matching tags and container counts. Supports `reference` and `dangling` filters. |
+| `POST /images/{name}/tag?repo=app&tag=dev` | [Tag a local image](docker-cli.md#tag-a-local-image) by name or unique ID. The destination tag defaults to `latest`. Conflicting destinations return 409. |
+| `GET /images/{name}/json` | Look up a local name or [unique image ID](docker-cli.md#tag-a-local-image). Returns the resolved ID, flattened root filesystem layer digest and saved execution defaults in `Config`. |
 | `POST /containers/prune` | [Remove completed records](#remove-completed-containers) with optional label and age filters. |
 | `GET /containers/json` | Running jobs, newest first. Set `all=1` for all records and `limit=N` for the newest N. |
 | `GET /containers/{id}/json` | Effective entrypoint, command, environment, labels, working directory, image ID, limits, state, timestamps, running PID, exit code and log truncation flag. |
@@ -336,7 +338,7 @@ The daemon permits 32 simultaneous exec commands and retains up to 128 exec reco
 | `POST /containers/{id}/attach?stream=1&stdout=1&stderr=1` | Subscribe before start or while running. Select at least one of `stdin`, `stdout` and `stderr`. Use `stdin=1` only if created with `OpenStdin`. |
 | `POST /containers/{id}/resize?h=42&w=113` | Resize the main terminal and update `HostConfig.ConsoleSize` in inspect. Returns 200 on success, 400 without a TTY or 409 if the terminal job is inactive. |
 
-All container operations accept the full ID or the exact current name, including generated names. Inspect, logs, attach, resize and exec creation also accept a unique ID prefix of at least 12 characters. Disk size reporting is unsupported. Request [log timestamps](log-timestamps.md) with `timestamps=1` or Docker `logs --timestamps`. Use [events](#watch-lifecycle-events) for lifecycle timestamps.
+All container operations accept the full ID or the exact current name, including generated names. Inspect, logs, attach, resize and exec creation also accept a unique ID prefix of at least 12 characters. Disk size reporting is unsupported. Request [log timestamps](docker-cli.md#container-log-timestamps) with `timestamps=1` or Docker `logs --timestamps`. Use [events](#watch-lifecycle-events) for lifecycle timestamps.
 
 When the host provides `/dev/tty`, terminal programs inside API jobs can open it directly. A process without a controlling terminal cannot use it to reach the daemon’s terminal.
 

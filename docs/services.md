@@ -1,5 +1,7 @@
 # Run a background service on Linux
 
+A detached application can run until you stop it, its main process exits without another retry, or its supervisor or Linux environment shuts down. There is no fixed job duration. Restart policies do not restore services after a host reboot. [Try a web server](../README.md#run-a-background-service) or [run a multi-service project](compose.md).
+
 Use `bolt run -d` for a trusted, noninteractive command that should outlive the launching terminal. A local supervisor manages the job. It needs no running `bolt serve` daemon. [Compose projects](compose.md) and [API jobs](api.md) have separate controls.
 
 ## Start, inspect and stop
@@ -10,10 +12,9 @@ With a local Alpine tag named `alpine:demo`, start a process that prints one lin
 bolt run -d --name clock alpine:demo /bin/sh -ec 'while true; do date; sleep 5; done'
 bolt ps
 bolt logs clock
-bolt stop clock
 ```
 
-Place all options before the image tag. A detached job uses the same [image defaults and overrides](registry.md#image-settings-and-identity) as a foreground run. The command prints the job name after launch. Omit `--name` for a generated name such as `bolt-1234`. Names must start with an ASCII letter or digit and contain only letters, digits, dots, underscores and hyphens, up to 128 bytes. A name must be unique among active detached CLI jobs in the same store.
+Leave the clock running for the next example, or finish with `bolt stop clock`. Place all options before the image tag. A detached job uses the same [image defaults and overrides](registry.md#image-settings-and-identity) as a foreground run. The command prints the job name after launch. Omit `--name` for a generated name such as `bolt-1234`. Names must start with an ASCII letter or digit and contain only letters, digits, dots, underscores and hyphens, up to 128 bytes. A name must be unique among active detached CLI jobs in the same store.
 
 | Command | What to expect |
 | --- | --- |
