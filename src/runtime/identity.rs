@@ -126,6 +126,13 @@ impl Delegation {
     }
 }
 
+/// Check the helpers and the delegated ranges without starting a keeper.
+pub(crate) fn delegated() -> Result<()> {
+    // SAFETY: these calls have no arguments or failure mode.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    Delegation::prepare(uid, gid).map(drop)
+}
+
 /// True once this process and all of its children can use every container ID.
 pub(crate) fn mapped() -> bool {
     JOINED.load(Ordering::Relaxed)

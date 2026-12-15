@@ -4,6 +4,7 @@ mod api;
 mod build;
 mod compose;
 mod config;
+mod doctor;
 mod exec;
 mod health;
 mod image;
@@ -50,6 +51,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt logs [--id ID] [--tail N] NAME    Read captured output, optionally the last N lines
   bolt stop [-t SECONDS] [--id ID] NAME  Stop a detached job
   bolt unshare PROGRAM [args...]         Run a host command with the container ID mapping
+  bolt doctor [--json]       Check that Bolt works here and how to fix it
+  bolt diag report [-o FILE] Write a report without secrets to attach to a bug
   bolt serve --socket PATH   Concurrent local lifecycle API
     [--allow-bind DIR | --allow-bind-ro DIR]...  Share selected host directories
     [--no-standby]          Disable advance preparation of offline jobs
@@ -431,6 +434,8 @@ fn execute() -> Result<i32> {
             let socket = args.next().context("missing socket path")?;
             api::serve(&store()?, Path::new(&socket), args)?;
         }
+        Some("doctor") => return doctor::execute(&store()?, args.collect()),
+        Some("diag") => return doctor::diag::execute(&store()?, args.collect()),
         Some("exec") => return exec::execute(&store()?, None, args.collect()),
         Some("port") => return supervisor::port(&store()?, None, args),
         Some("ps") => {
