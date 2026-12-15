@@ -7,7 +7,7 @@
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
 </p>
 <p align="center">
-  <a href="#linux-quick-start">Linux CLI</a> · <a href="#desktop-apps">Desktop apps</a> · <a href="docs/compatibility.md">Docker compatibility</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.15/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="#desktop-apps">Desktop apps</a> · <a href="docs/compatibility.md">Docker compatibility</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.16/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
@@ -152,6 +152,26 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
+### Bolt 0.3.0-dev.16
+
+Bolt led **82 of 84 pooled comparisons against Kiri Lite** and **84 of 84 against Docker**. Each score combines three guests per series. The individual results varied.
+
+Each column counts strict leads for sustained traffic across two commands at one, two, four and eight concurrent API clients.
+
+| Peer | Jobs/s | Median | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Kiri Lite | 8/8 | 8/8 | 8/8 | 8/8 | 7/8 |
+| Docker | 8/8 | 8/8 | 8/8 | 8/8 | 8/8 |
+
+Bolt had the lower two-client no-op maximum in all three guests. Across 3,600 requests per engine, the slowest took **12.902 ms for Bolt** and **19.101 ms for Kiri**. In dev.15, Kiri led that comparison.
+
+Kiri won two pooled comparisons. The four-client shell p99 was 15.914 ms for Kiri and 43.632 ms for Bolt in the short tests. The sustained single-client no-op maximum was 15.378 ms for Kiri and 22.616 ms for Bolt. Docker won one comparison in the first short-job guest.
+
+The [140,400-job report](results/0.3-dev.16/) includes raw timings, results for each guest and an offline verifier. We tested the packaged Linux ARM64 engine on one Apple M4 Max in nine fresh LinuxKit 6.12.76 guests with cached Alpine images and job networking disabled. Image imports, VM boot and desktop startup are outside the timings.
+
+<details>
+<summary>Earlier results from dev.15, dev.14 and previous builds</summary>
+
 ### Bolt 0.3.0-dev.15
 
 Bolt led **44/44 short-job comparisons against Kiri Lite** and **44/44 against Docker**. Under sustained load, Bolt led **39/40 against Kiri Lite** and **40/40 against Docker**. These scores pool three fresh guests per series. The individual sustained results against Kiri were 38/40, 38/40 and 39/40.
@@ -166,9 +186,6 @@ Each column counts strict leads for sustained traffic across two commands at one
 Kiri led on the slowest two-client no-op at **11.032 ms** against Bolt’s **20.074 ms**. The previous loss on the two-client shell workload did not repeat. A single delay can decide a maximum. The dev.15 import changes are outside the timed workload.
 
 The [140,400-job report](results/0.3-dev.15/) includes raw timings, results for each guest and an offline verifier. We tested the packaged Linux ARM64 engine on one Apple M4 Max in nine fresh LinuxKit 6.12.76 guests with cached Alpine images and job networking disabled. Image imports, VM boot and desktop startup are outside the timings.
-
-<details>
-<summary>Earlier results from dev.14, dev.13 and previous builds</summary>
 
 ### Bolt 0.3.0-dev.14
 

@@ -1,6 +1,6 @@
 # Benchmark results
 
-Open the [dev.15 comparison](0.3-dev.15/) for 140,400 Linux ARM64 jobs against Kiri Lite and Docker. It includes [charts](0.3-dev.15/index.html), raw samples and a [verifier](0.3-dev.15/verify.py). The [previous dev.14 series](0.3-dev.14/) used the same workload and guest settings.
+Open the [dev.16 comparison](0.3-dev.16/) for 140,400 Linux ARM64 jobs against Kiri Lite and Docker. It includes [charts](0.3-dev.16/index.html), raw samples and a [verifier](0.3-dev.16/verify.py). The [previous dev.15 series](0.3-dev.15/) used the same workload and guest settings.
 
 ## Historical results for 0.1.0
 

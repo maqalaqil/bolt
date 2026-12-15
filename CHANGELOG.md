@@ -2,6 +2,7 @@
 
 ## 0.3.0-dev.16 · Unreleased
 
+- [Compare the packaged engine with Kiri and Docker](results/0.3-dev.16/) across 140,400 timed jobs. The two-client no-op maximum favored Bolt in all three guests. Kiri led two other comparisons in the pooled results.
 - Respond to repeated slow foreground launches by preparing single-use workers earlier during sustained offline traffic. Keep the existing resource checks and total reserve limit.
 - List local images with Docker, find jobs by image, network or TCP port, and [prune completed jobs](docs/api.md#remove-completed-containers) by label and age. Running and never-started jobs remain intact.
 - Create and filter [persistent volume labels](docs/volumes.md) from Docker or Bolt. Add [local image tags](docs/registry.md#tag-a-local-image) without pulling or duplicating a filesystem.
