@@ -17,7 +17,7 @@ use std::{
     io::{self, Read, Write},
     os::fd::{AsRawFd, OwnedFd},
     os::unix::{
-        fs::{MetadataExt, PermissionsExt},
+        fs::MetadataExt,
         net::{UnixListener, UnixStream},
         process::CommandExt,
     },
@@ -1083,11 +1083,8 @@ pub fn serve(base: &Path, socket: &Path) -> Result<()> {
             }
         }
     }
-    let listener =
-        UnixListener::bind(socket).context("binding Unix socket (path must be unused)")?;
-    let bound = fs::symlink_metadata(socket)?;
+    let (listener, bound) = crate::supervisor::private_listener(socket)?;
     let result = (|| {
-        fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
         run_loop(base, &listener)
     })();

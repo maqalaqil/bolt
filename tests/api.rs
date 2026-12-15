@@ -156,6 +156,9 @@ fn partial_clients_do_not_block_keep_alive_or_shutdown() {
 #[test]
 fn shutdown_preserves_replaced_socket_path() {
     let mut server = Server::start("replace");
+    // A connect can complete in the kernel before the daemon has recorded
+    // its socket inode. Replace the path only after it has served a request.
+    server.call("GET", "/version", 200);
     let path = server.base.join("api.sock");
     fs::remove_file(&path).unwrap();
     fs::write(&path, "replacement").unwrap();

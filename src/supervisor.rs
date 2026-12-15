@@ -11,7 +11,7 @@ use std::{
         fd::{AsRawFd, OwnedFd},
         unix::{
             ffi::OsStrExt,
-            fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
+            fs::{DirBuilderExt, FileTypeExt, MetadataExt},
             net::{UnixListener, UnixStream},
         },
     },
@@ -62,6 +62,26 @@ impl Endpoint {
     }
 }
 
+// UnixListener::bind starts listening before returning. Set the creation
+// mask up front so even the first successful connection sees mode 0600.
+// Both callers are dedicated single-threaded launchers. Restore their mask
+// before any service, helper or API job can inherit it.
+pub(crate) fn private_listener(path: &Path) -> Result<(UnixListener, fs::Metadata)> {
+    // SAFETY: no concurrent filesystem or thread creation in this process.
+    let previous = unsafe { libc::umask(0o177) };
+    let listener = UnixListener::bind(path);
+    unsafe {
+        libc::umask(previous);
+    }
+    let listener = listener.context("binding Unix socket (path must be unused)")?;
+    let bound = fs::symlink_metadata(path)?;
+    ensure!(
+        bound.file_type().is_socket() && bound.mode() & 0o777 == 0o600,
+        "expected a private control socket"
+    );
+    Ok((listener, bound))
+}
+
 struct Control {
     endpoint: Endpoint,
     listener: UnixListener,
@@ -81,10 +101,8 @@ impl Control {
             );
             fs::remove_file(&endpoint.path)?;
         }
-        let listener = UnixListener::bind(&endpoint.path)?;
-        fs::set_permissions(&endpoint.path, fs::Permissions::from_mode(0o600))?;
+        let (listener, bound) = private_listener(&endpoint.path)?;
         listener.set_nonblocking(true)?;
-        let bound = endpoint.path.symlink_metadata()?;
         Ok(Self {
             endpoint,
             listener,

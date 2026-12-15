@@ -5,7 +5,7 @@ mod common;
 use std::{
     env, fs,
     io::{BufRead, BufReader, Write},
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
     sync::mpsc,
@@ -44,6 +44,11 @@ impl Store {
 
     fn start(&self) {
         self.call(&["run", "-d", "--name", "app", "demo", "sleep", "60"], 0);
+        let socket = self.0.join("store/services/run-app/control.sock");
+        assert_eq!(
+            fs::metadata(socket).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 }
 
