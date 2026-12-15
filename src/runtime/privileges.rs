@@ -1,13 +1,22 @@
 //! The final, irreversible identity change before a payload runs.
-use super::{accounts::Account, check, die_with_parent, identity};
+use super::{
+    accounts::Account,
+    capabilities::{Privileges, ALL},
+    check, die_with_parent, identity,
+};
 use anyhow::{ensure, Context, Result};
 use std::io;
 
-// CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETPCAP,
-// NET_BIND_SERVICE, NET_RAW, SYS_CHROOT, MKNOD, AUDIT_WRITE and SETFCAP. This
-// is Docker's default set. Every one applies only to resources of the
-// container's own user namespace and never to the host.
-const DEFAULT: u64 = 0xa80425fb;
+// Capabilities added after the oldest supported kernel.
+const UNCERTAIN: u64 = ALL & !((1 << 38) - 1);
+
+fn known() -> u64 {
+    // SAFETY: documented integer arguments.
+    let supported = |cap: &u32| unsafe { libc::prctl(libc::PR_CAPBSET_READ, *cap, 0, 0, 0) } >= 0;
+    (0..64)
+        .take_while(supported)
+        .fold(0, |set, cap| set | 1 << cap)
+}
 
 fn bounding(keep: u64) -> Result<()> {
     for cap in 0..64 {
@@ -56,18 +65,26 @@ pub(crate) fn drop_capabilities() -> Result<()> {
     set_capabilities(0)
 }
 
-/// Leave only the default capabilities and then take the payload's identity.
+/// Leave only the requested capabilities and then take the payload's identity.
 /// Without an account the caller stays root, to supervise and archive a
 /// snapshot. Changing to another user clears every remaining capability.
-pub(super) fn confine(account: Option<&Account>) -> Result<()> {
-    // SAFETY: documented integer arguments to prctl.
-    check(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) })?;
-    bounding(DEFAULT)?;
+pub(super) fn confine(account: Option<&Account>, privileges: &Privileges) -> Result<()> {
+    // With one mapped identity no setuid program can gain anything useful.
+    if privileges.no_new_privileges || !identity::mapped() {
+        // SAFETY: documented integer arguments to prctl.
+        check(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) })?;
+    }
+    let set = match privileges.set() {
+        // Older kernels know fewer capabilities than this program.
+        set if set & UNCERTAIN != 0 => set & known(),
+        set => set,
+    };
+    bounding(set)?;
     if let Some(account) = account {
         switch(account)?;
     }
     let root = account.is_none_or(|account| account.uid == 0);
-    set_capabilities(if root { DEFAULT } else { 0 })
+    set_capabilities(if root { set } else { 0 })
 }
 
 fn switch(account: &Account) -> Result<()> {

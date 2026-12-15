@@ -123,7 +123,10 @@ fn exec_joins_the_live_container_and_inherits_the_launch_configuration() {
         test "$(hostname):$HOSTNAME" = inside:inside
         test "$MODE:$KEEP:$PWD" = job:a=b:/tmp
         test -z "${HOST_ONLY_SENTINEL+x}${BOLT_HOME+x}"
-        grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status
+        expected=1
+        # Setuid programs need several identities. Otherwise they stay off.
+        if test "$(grep -c . /proc/self/uid_map)" -gt 1; then expected=0; fi
+        grep -q "^NoNewPrivs:[[:space:]]*$expected\$" /proc/self/status
         # Root keeps Docker's default capabilities, limited to this namespace.
         for cap in Eff Prm Bnd; do
             grep -q "^Cap$cap:[[:space:]]*00000000a80425fb$" /proc/self/status
@@ -225,7 +228,7 @@ fn invalid_exec_and_payload_failures_leave_the_service_alive() {
         &["exec", "unknown", "true"],
         &["exec", "../run-app", "true"],
         &["exec", "-it", "app", "true"],
-        &["exec", "--privileged", "app", "true"],
+        &["exec", "--privileged=maybe", "app", "true"],
         &["exec", "-e", "HOST_ONLY_SENTINEL", "app", "true"],
         &["exec", "--workdir", "relative", "app", "true"],
         &["exec", "-w", "/missing", "app", "true"],

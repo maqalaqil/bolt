@@ -133,7 +133,7 @@ mod tests {
             ("Devices", json!([{}])),
             ("MemorySwappiness", json!(30)),
             ("ExtraHosts", json!(["host:127.0.0.1"])),
-            ("Privileged", json!(true)),
+            ("Privileged", json!("true")),
             ("Unknown", Value::Null),
         ] {
             let mut bad = create.clone();
@@ -177,9 +177,9 @@ mod tests {
         assert_eq!(parse(&foreground).unwrap().2.attach, [true, false]);
         for (key, value) in [
             ("NetworkMode", json!("bridge")),
-            ("Privileged", json!(true)),
+            ("Privileged", json!("true")),
             ("Binds", json!(["/src:/dst:shared"])),
-            ("CapAdd", json!(["NET_ADMIN"])),
+            ("CapAdd", json!(["NET"])),
             ("Mounts", json!([{"Type":"tmpfs","Target":"/tmp"}])),
             ("Memory", json!(1)),
             ("Memory", json!(null)),

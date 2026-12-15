@@ -376,6 +376,10 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "VolumeDriver"
                 | "PortBindings"
                 | "GroupAdd"
+                | "CapAdd"
+                | "CapDrop"
+                | "Privileged"
+                | "SecurityOpt"
         )
     }) {
         anyhow::bail!("unsupported HostConfig option {field:?}");
@@ -439,12 +443,22 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     if let Some(value) = host.get("AutoRemove") {
         options.auto_remove = value.as_bool().context("AutoRemove must be a boolean")?;
     }
-    if let Some(groups) = host.get("GroupAdd").filter(|v| !v.is_null()) {
-        for group in groups.as_array().context("GroupAdd must be an array")? {
-            let group = group.as_str().context("GroupAdd entries must be strings")?;
-            job.groups.push(crate::config::group(group)?);
-        }
-        ensure!(job.groups.len() <= 256, "too many supplementary groups");
+    for group in strings(host, "GroupAdd")? {
+        job.groups.push(crate::config::group(group)?);
+    }
+    for name in strings(host, "CapAdd")? {
+        let name = runtime::capabilities::name(name)?;
+        job.privileges.add.push(name);
+    }
+    for name in strings(host, "CapDrop")? {
+        let name = runtime::capabilities::name(name)?;
+        job.privileges.drop.push(name);
+    }
+    for option in strings(host, "SecurityOpt")? {
+        job.privileges.security(option)?;
+    }
+    if let Some(value) = host.get("Privileged") {
+        job.privileges.privileged = value.as_bool().context("Privileged must be a boolean")?;
     }
     if let Some(value) = host.get("ReadonlyRootfs") {
         job.read_only = value
@@ -976,6 +990,24 @@ impl State {
         }
         Ok(Http(204, Value::Null))
     }
+}
+
+/// An optional array of strings. The total request size already has a limit.
+fn strings<'a>(host: &'a serde_json::Map<String, Value>, field: &str) -> Result<Vec<&'a str>> {
+    let Some(values) = host.get(field).filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let values = values
+        .as_array()
+        .filter(|values| values.len() <= 256)
+        .with_context(|| format!("{field} must be a short array"))?;
+    values
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .with_context(|| format!("{field} entries must be strings"))
+        })
+        .collect()
 }
 
 fn exited(code: i32) -> Reply {
@@ -2029,7 +2061,7 @@ mod tests {
         let base = Path::new("/no_bolt_store");
         for body in [
             r#"{"HostConfig":{"NetworkMode":"host"}}"#,
-            r#"{"HostConfig":{"NetworkMode":"none","Privileged":true}}"#,
+            r#"{"HostConfig":{"NetworkMode":"none","IpcMode":"host"}}"#,
         ] {
             let e = state
                 .dispatch(base, "POST", "/v1.44/containers/create", body.as_bytes())

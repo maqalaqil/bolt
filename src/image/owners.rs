@@ -19,10 +19,16 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-// Version 1 has no mode word before each path.
-const LEGACY: &[u8; 8] = b"BOLTOWN1";
-const MAGIC: &[u8; 8] = b"BOLTOWN2";
+// Version 1 has no mode word before each path. Version 2 has no file
+// capabilities. Their length is in the upper half of the mode word and their
+// bytes follow the path.
+const VERSIONS: [&[u8; 8]; 3] = [b"BOLTOWN1", b"BOLTOWN2", MAGIC];
+const MAGIC: &[u8; 8] = b"BOLTOWN3";
 const SPECIAL: u32 = 0o7000;
+// Where tar archives keep the attribute and what the kernel calls it.
+const ARCHIVED: &str = "SCHILY.xattr.security.capability";
+const CAPABILITY: &CStr = c"security.capability";
+const MAX_CAPABILITY: usize = 24;
 
 /// An index written by this version. Older ones are rebuilt on import.
 pub(super) fn current(index: &Path) -> bool {
@@ -76,15 +82,20 @@ pub(super) fn extract(reader: impl Read, root: Option<&Path>, index: &Path) -> R
         } else {
             header.mode()? & SPECIAL
         };
-        if (ids == (0, 0) && special == 0) || kind.is_hard_link() {
+        let capability = if kind.is_file() {
+            file_capability(&mut entry)?
+        } else {
+            Vec::new()
+        };
+        if (ids == (0, 0) && special == 0 && capability.is_empty()) || kind.is_hard_link() {
             owners.remove(&path);
         } else {
-            owners.insert(path, (ids.0, ids.1, special));
+            owners.insert(path, (ids.0, ids.1, special, capability));
         }
         if let Some(root) = root {
             // As in Archive::unpack, delay directory permissions until all
             // children have been extracted and keep ownership changes off.
-            if header.entry_type().is_dir() {
+            if kind.is_dir() {
                 directories.push(entry);
             } else {
                 entry.unpack_in(root)?;
@@ -101,13 +112,14 @@ pub(super) fn extract(reader: impl Read, root: Option<&Path>, index: &Path) -> R
     file.write_all(MAGIC)?;
     file.write_all(&root_mode.to_le_bytes())?;
     file.write_all(&(owners.len() as u64).to_le_bytes())?;
-    for (name, (uid, gid, special)) in owners {
+    for (name, (uid, gid, special, capability)) in owners {
         let path = name.as_os_str().as_bytes();
         file.write_all(&u32::try_from(path.len())?.to_le_bytes())?;
         file.write_all(&uid.to_le_bytes())?;
         file.write_all(&gid.to_le_bytes())?;
-        file.write_all(&special.to_le_bytes())?;
+        file.write_all(&(special | (capability.len() as u32) << 16).to_le_bytes())?;
         file.write_all(path)?;
+        file.write_all(&capability)?;
     }
     file.flush()?;
     Ok(())
@@ -167,10 +179,7 @@ fn apply(index: &Path, root: &Path) -> Result<()> {
     ensure!(index.metadata()?.is_file(), "invalid ownership index");
     let mut file = BufReader::new(index);
     let magic = read::<8>(&mut file)?;
-    ensure!(
-        &magic == MAGIC || &magic == LEGACY,
-        "invalid image ownership record"
-    );
+    ensure!(VERSIONS.contains(&&magic), "invalid image ownership record");
     let root_mode = u32::from_le_bytes(read(&mut file)?);
     ensure!(root_mode <= 0o777, "invalid image root mode");
     let root = File::open(root)?;
@@ -181,16 +190,20 @@ fn apply(index: &Path, root: &Path) -> Result<()> {
         let len = u32::from_le_bytes(read(&mut file)?) as usize;
         let uid = u64::from_le_bytes(read(&mut file)?);
         let gid = u64::from_le_bytes(read(&mut file)?);
-        let special = if &magic == MAGIC {
-            u32::from_le_bytes(read(&mut file)?)
-        } else {
+        let mode = if &magic == VERSIONS[0] {
             0
+        } else {
+            u32::from_le_bytes(read(&mut file)?)
         };
+        let (special, extra) = (mode & 0xffff, (mode >> 16) as usize);
         ensure!(special & !SPECIAL == 0, "invalid image file mode");
         ensure!((1..4096).contains(&len), "invalid image owner path");
         let mut path = vec![0; len];
         file.read_exact(&mut path)?;
         let path = CString::new(path)?;
+        ensure!(extra <= MAX_CAPABILITY, "invalid image file capability");
+        let mut capability = vec![0; extra];
+        file.read_exact(&mut capability)?;
         let ids = u64::from(crate::runtime::identity::IDS);
         if uid > ids || gid > ids {
             unmapped += 1;
@@ -223,6 +236,12 @@ fn apply(index: &Path, root: &Path) -> Result<()> {
             )
             .with_context(|| format!("restoring image mode at {path:?}"))?;
         }
+        if !capability.is_empty() && meta.is_file() {
+            // Linux ties the attribute to the namespace that sets it, so it
+            // has no effect for a process outside this account's containers.
+            set_capability(&target, &capability)
+                .with_context(|| format!("restoring file capabilities at {path:?}"))?;
+        }
     }
     ensure!(
         file.fill_buf()?.is_empty(),
@@ -232,6 +251,67 @@ fn apply(index: &Path, root: &Path) -> Result<()> {
         eprintln!("bolt: {unmapped} image files have owners above the mapped ID range and stay owned by root");
     }
     Ok(())
+}
+
+fn file_capability(entry: &mut tar::Entry<impl Read>) -> Result<Vec<u8>> {
+    let Some(extensions) = entry.pax_extensions()? else {
+        return Ok(Vec::new());
+    };
+    for extension in extensions {
+        let extension = extension?;
+        if extension.key_bytes() == ARCHIVED.as_bytes() {
+            let value = extension.value_bytes();
+            ensure!(
+                matches!(value.len(), 12 | 20 | 24),
+                "invalid file capability in archive"
+            );
+            return Ok(value.to_vec());
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn set_capability(target: &File, value: &[u8]) -> std::io::Result<()> {
+    let path = CString::new(format!("/proc/self/fd/{}", target.as_raw_fd()))?;
+    // SAFETY: terminated strings and a buffer with its exact length. procfs
+    // resolves the pinned descriptor.
+    let code = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            CAPABILITY.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    if code < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Read a file's capabilities in the form that archives use, for snapshots.
+pub(crate) fn archived_capability(path: &Path) -> Result<Option<(&'static str, Vec<u8>)>> {
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    let mut value = vec![0u8; MAX_CAPABILITY];
+    // SAFETY: terminated strings and a writable buffer of the given length.
+    let size = unsafe {
+        libc::lgetxattr(
+            name.as_ptr(),
+            CAPABILITY.as_ptr(),
+            value.as_mut_ptr().cast(),
+            value.len(),
+        )
+    };
+    if size < 0 {
+        let error = std::io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
+            _ => Err(error).with_context(|| format!("reading capabilities of {path:?}")),
+        };
+    }
+    value.truncate(size as usize);
+    Ok(Some((ARCHIVED, value)))
 }
 
 // Open only pinned entries of the image tree. Refuse symlinked parents, magic

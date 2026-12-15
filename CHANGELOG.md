@@ -4,6 +4,7 @@
 
 - Run unmodified service images such as Redis, PostgreSQL, MySQL, MongoDB and ClickHouse with their default entrypoints on [hosts with delegated IDs](docs/registry.md#run-as-a-non-root-user). Select users and groups by name, add groups with `--group-add` and pick a user for `exec`. File owners survive imports, builds, snapshots and volumes.
 - Container root now has Docker's default capabilities inside its own namespaces. Containers also see a read-only `/sys`.
+- Change capabilities with [`--cap-add`, `--cap-drop` and `--privileged`](docs/registry.md#change-capabilities), also for `exec` and in Compose. Setuid programs and file capabilities in images now work on hosts with delegated IDs. Turn them off with `--security-opt no-new-privileges`.
 - Listen on [ports below 1024](docs/networking.md) as any container user. Images such as `nginx:alpine` run on their standard port.
 - Inspect or delete files owned by container users with [`bolt unshare`](docs/registry.md#file-ownership).
 - Connect Docker Compose services by name and alias on an [internal bridge](docs/networking.md#share-an-internal-bridge-with-docker). Publish TCP services on IPv4 localhost.

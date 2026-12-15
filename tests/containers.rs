@@ -64,7 +64,10 @@ fn disposable_containers() {
         test "$VALUE" = 'a b=c'
         test -z "${HOST_ONLY_SENTINEL+x}${BOLT_HOME+x}"
         grep -q '^CapEff:[[:space:]]*00000000a80425fb$' /proc/self/status
-        grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status
+        expected=1
+        # Setuid programs need several identities. Otherwise they stay off.
+        if test "$(grep -c . /proc/self/uid_map)" -gt 1; then expected=0; fi
+        grep -q "^NoNewPrivs:[[:space:]]*$expected\$" /proc/self/status
         # Some kernels create dormant tunnel devices in every new network
         # namespace. Verify the namespace, link state and routes directly.
         test "$(readlink /proc/self/ns/net)" != "$HOST_NETNS"

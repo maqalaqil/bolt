@@ -130,6 +130,14 @@ struct Service {
     user: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     group_add: Vec<GroupId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cap_add: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cap_drop: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    security_opt: Vec<String>,
+    #[serde(default)]
+    privileged: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     mem_limit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -326,6 +334,18 @@ impl Service {
             ("--user", &self.user),
         ] {
             if let Some(value) = field {
+                args.extend([flag.into(), literal(value)?.into()]);
+            }
+        }
+        if self.privileged {
+            args.push("--privileged".into());
+        }
+        for (flag, values) in [
+            ("--cap-add", &self.cap_add),
+            ("--cap-drop", &self.cap_drop),
+            ("--security-opt", &self.security_opt),
+        ] {
+            for value in values {
                 args.extend([flag.into(), literal(value)?.into()]);
             }
         }

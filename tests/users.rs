@@ -75,6 +75,7 @@ fn service_image(path: &PathBuf) {
         Box::new(Cursor::new(source))
     };
     let mut output = tar::Builder::new(fs::File::create(path).unwrap());
+    let mut reader = Vec::new();
     for entry in tar::Archive::new(input).entries().unwrap() {
         let mut entry = entry.unwrap();
         let name = entry.path().unwrap().into_owned();
@@ -87,6 +88,9 @@ fn service_image(path: &PathBuf) {
             if name.ends_with(file) {
                 data.extend_from_slice(line.as_bytes());
             }
+        }
+        if name.ends_with("usr/bin/iconv") {
+            reader.clone_from(&data);
         }
         let mut header = entry.header().clone();
         header.set_size(data.len() as u64);
@@ -125,6 +129,24 @@ fn service_image(path: &PathBuf) {
         output
             .append_data(&mut header, name, data.as_bytes())
             .unwrap();
+    }
+    // Three copies of a program that prints a file. One runs as its owner and
+    // one carries CAP_DAC_OVERRIDE, encoded as Linux and other tools store it.
+    assert!(!reader.is_empty(), "the fixture has no iconv program");
+    let capability = [1u32 | 0x0200_0000, 1 << 1, 0, 0, 0].map(u32::to_le_bytes);
+    for (name, mode) in [("plain", 0o755), ("setuid", 0o4755), ("capable", 0o755)] {
+        if name == "capable" {
+            let value = capability.concat();
+            output
+                .append_pax_extensions([("SCHILY.xattr.security.capability", &value[..])])
+                .unwrap();
+        }
+        let mut header = tar::Header::new_gnu();
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_mode(mode);
+        header.set_size(reader.len() as u64);
+        output.append_data(&mut header, name, &reader[..]).unwrap();
     }
     output.finish().unwrap();
 }
@@ -276,6 +298,98 @@ fn every_user_can_listen_on_ports_below_1024() {
         store.ok(&["run", "-u", "1234", "service", "sh", "-c", listen]),
         "listening\n"
     );
+}
+
+const BOUNDING: &str = "sed -n 's/^CapBnd:[[:space:]]*0*//p' /proc/self/status";
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and delegated subordinate IDs"]
+fn capability_options_select_the_bounding_set() {
+    let Some(store) = Store::new("capabilities") else {
+        return;
+    };
+    for (options, expected) in [
+        (&[][..], "a80425fb"),
+        (&["--cap-add", "NET_ADMIN"], "a80435fb"),
+        (&["--cap-drop=chown", "--cap-drop=CAP_FOWNER"], "a80425f2"),
+        (
+            &["--cap-drop", "ALL", "--cap-add", "net_bind_service"],
+            "400",
+        ),
+        (&["--cap-drop", "ALL"], ""),
+    ] {
+        let args = [&["run"], options, &["service", "sh", "-c", BOUNDING]].concat();
+        assert_eq!(store.ok(&args), format!("{expected}\n"), "{options:?}");
+    }
+    store.fails(
+        &["run", "--cap-add", "NET", "service", "true"],
+        "unknown capability",
+    );
+    store.fails(
+        &["run", "--security-opt", "seccomp=x", "service", "true"],
+        "unsupported security option",
+    );
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and delegated subordinate IDs"]
+fn setuid_programs_and_file_capabilities_work_unless_disabled() {
+    let Some(store) = Store::new("setuid") else {
+        return;
+    };
+    store.ok(&["snapshot", "service", "copy", "true"]);
+    let read = r#"
+        for program in plain setuid capable; do
+            /$program /etc/shadow >/dev/null 2>&1 && echo $program
+        done
+        true
+    "#;
+    for image in ["service", "copy"] {
+        for (options, expected) in [
+            (&[][..], "setuid\ncapable\n"),
+            (&["--read-only"], "setuid\ncapable\n"),
+            (&["--security-opt", "no-new-privileges"], ""),
+            (&["--cap-drop", "DAC_OVERRIDE"], "setuid\n"),
+        ] {
+            let args = [
+                &["run", "-u", "service"],
+                options,
+                &[image, "sh", "-c", read],
+            ]
+            .concat();
+            assert_eq!(store.ok(&args), expected, "{image} {options:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and delegated subordinate IDs"]
+fn privileged_containers_can_administer_their_own_namespaces() {
+    let Some(store) = Store::new("privileged") else {
+        return;
+    };
+    let administer = r#"
+        mount -t tmpfs none /mnt 2>/dev/null && echo mount
+        ip link set lo down 2>/dev/null && echo network
+        (echo 1 >/proc/sys/net/ipv4/ip_forward) 2>/dev/null && echo sysctl
+        test -e /dev/kmsg && echo devices
+        true
+    "#;
+    let run = ["run", "--network", "loopback"];
+    let command = ["service", "sh", "-c", administer];
+    for (options, expected) in [
+        (&[][..], ""),
+        (&["--cap-add=NET_ADMIN"], "network\n"),
+        (&["--privileged"], "mount\nnetwork\nsysctl\ndevices\n"),
+    ] {
+        let args = [&run[..], options, &command].concat();
+        assert_eq!(store.ok(&args), expected, "{options:?}");
+    }
+    store.ok(&["run", "-d", "--name", "app", "service", "sleep", "60"]);
+    let exec =
+        |options: &[&str]| store.ok(&[&["exec"], options, &["app", "sh", "-c", BOUNDING]].concat());
+    assert_eq!(exec(&[]), "a80425fb\n");
+    assert!(exec(&["--privileged"]).len() > 9);
 }
 
 #[test]

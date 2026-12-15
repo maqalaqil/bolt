@@ -346,7 +346,16 @@ fn payload(
     };
     let account = accounts::lookup(user, &job.groups)?;
     privileges::own_streams(&account)?;
-    privileges::confine(Some(&account))?;
+    let elevated = super::capabilities::Privileges {
+        privileged: true,
+        ..Default::default()
+    };
+    let privileges = if options.privileged {
+        &elevated
+    } else {
+        &job.privileges
+    };
+    privileges::confine(Some(&account), privileges)?;
     let cwd = options.cwd.as_deref().map(OsStr::new).unwrap_or(&job.cwd);
     std::env::set_current_dir(cwd).context("set working directory")?;
     let mut command = process_for(job, &account, OsStr::new(&options.argv[0]));

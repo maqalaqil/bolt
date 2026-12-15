@@ -124,13 +124,26 @@ Without a delegated range only root can run. Asking for any other user or group 
 
 ### How identities map to the host
 
-Container ID 0 maps to your account and IDs 1–65536 map to the delegated range. Container root therefore has no more access to host files than you do. It receives Docker's default capability set, which applies only to resources inside the container's namespaces. Other users start without capabilities. Bolt sets `no_new_privs`, so setuid programs and file capabilities do not raise privileges.
+Container ID 0 maps to your account and IDs 1–65536 map to the delegated range. Container root therefore has no more access to host files than you do. It receives Docker's default capability set, which applies only to resources inside the container's namespaces. Other users start without capabilities. Setuid programs and file capabilities in the image work as they do in Docker. They never apply to files on volumes or bind mounts, and they stay off on a host without a delegated range.
 
 The first launch on an account starts one small idle process, `bolt __identity`, that keeps the mapping available to later launches. All containers of the account share it, like the pause process in other rootless engines. It uses no CPU and well under 1 MiB of memory. Stopping it is safe. The next launch starts another. It exits on its own after its record in `/run/user/UID` disappears.
 
+### Change capabilities
+
+| Option | Compose | Effect |
+| --- | --- | --- |
+| `--cap-add NAME` | `cap_add` | Add a capability such as `NET_ADMIN`, or `ALL` |
+| `--cap-drop NAME` | `cap_drop` | Remove a capability, or `ALL` |
+| `--security-opt no-new-privileges` | `security_opt` | Turn off setuid programs and file capabilities |
+| `--privileged` | `privileged` | Grant every capability, make `/proc` and `/sys` writable and add the host's device nodes |
+
+The options work with `bolt run` and the Docker CLI. `exec --privileged` gives one command every capability without changing the container. Names are accepted with or without the `CAP_` prefix. Bolt rejects unknown names and other security options instead of ignoring them.
+
+Capabilities apply only inside the container's namespaces, so no option makes a container root on the host. A privileged container can mount a tmpfs or configure its own network. It cannot load kernel modules, set the clock, change host-wide kernel settings, create device nodes or open devices that your account cannot open.
+
 ### File ownership
 
-Import, pull, build and snapshots keep numeric owners and the setuid, setgid and sticky bits. Bolt applies them to the stored image once, on its first launch with a delegated range. Later launches share the result without copying files. Files that containers write to [volumes and bind mounts](mounts.md) also keep their owner, so on the host they belong to an ID from your delegated range. Use the same mapping to inspect or delete such files:
+Import, pull, build and snapshots keep numeric owners, file capabilities and the setuid, setgid and sticky bits. Bolt applies them to the stored image once, on its first launch with a delegated range. Later launches share the result without copying files. Files that containers write to [volumes and bind mounts](mounts.md) also keep their owner, so on the host they belong to an ID from your delegated range. Use the same mapping to inspect or delete such files:
 
 ```sh
 bolt unshare ls -ln data
@@ -139,7 +152,7 @@ bolt unshare rm -rf data
 
 `bolt unshare PROGRAM` runs a host command as container root with every mapped ID. It provides no isolation.
 
-For an image imported by a version without ownership records, repeat the import, pull or build before selecting a non-root user. Archive owners above 65536 and ownership paths through symlinked directories are unsupported.
+For an image imported by an older version, repeat the import, pull or build before selecting a non-root user or relying on file capabilities. Archive owners above 65536 and ownership paths through symlinked directories are unsupported.
 
 With the [API server](api.md#run-a-job) running and `local:demo` imported in that store, the following command prints the mapped identity and removes the job on exit.
 

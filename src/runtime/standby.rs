@@ -34,6 +34,7 @@ fn validate(job: &Job) -> Result<()> {
     ensure!(
         job.user.is_root()
             && job.groups.is_empty()
+            && job.privileges.is_default()
             && !job.network.enabled()
             && job.mounts.is_empty()
             && job.limits.settings()?.is_empty()
@@ -251,6 +252,7 @@ fn serve(
         args,
         user: Default::default(),
         groups: Vec::new(),
+        privileges: Default::default(),
         env,
         cwd,
         hostname,

@@ -76,7 +76,7 @@ impl Create {
             self.tty || self.console_size.is_none(),
             "ConsoleSize requires a TTY"
         );
-        ensure!(!self.privileged, "exec cannot change privileges");
+
         ensure!(
             self.detach_keys.is_empty(),
             "exec detach keys are unsupported"
@@ -90,6 +90,7 @@ impl Create {
             env: self.env.unwrap_or_default(),
             cwd: (!self.working_dir.is_empty()).then_some(self.working_dir),
             user: (!self.user.is_empty()).then_some(self.user),
+            privileged: self.privileged,
             interactive: self.attach_stdin,
             tty: self
                 .tty
@@ -553,7 +554,7 @@ mod tests {
             ("Tty", json!(true)), // no terminal output selected
             ("ConsoleSize", json!([24, 80])),
             ("User", json!("a:b:c")),
-            ("Privileged", json!(true)),
+            ("Privileged", json!(1)),
             ("AttachStdin", json!(1)),
             ("Detach", json!("true")),
             ("DetachKeys", json!("ctrl-x")),
