@@ -414,3 +414,33 @@ fn a_host_without_subordinate_ids_runs_root_and_explains_the_rest() {
         assert_failed(&output, "need 65536 subordinate UIDs and GIDs");
     }
 }
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and delegated subordinate IDs"]
+fn a_host_without_the_mapping_helpers_names_them_and_stays_quiet_otherwise() {
+    let Some(store) = Store::new("helpers") else {
+        return;
+    };
+    // Hide one helper from this process only, with a runtime directory that
+    // has no record of the account's keeper.
+    let run = |args: &[&str]| {
+        Command::new("unshare")
+            .args(["--user", "--map-current-user", "--keep-caps", "--mount"])
+            .args(["sh", "-ec"])
+            .arg(
+                r#"mount --bind /dev/null /usr/bin/newgidmap
+                mount -t tmpfs none "/run/user/$(id -u)"
+                exec "$@""#,
+            )
+            .args(["sh", env!("CARGO_BIN_EXE_bolt")])
+            .args(args)
+            .env("BOLT_HOME", store.0.join("store"))
+            .output()
+            .unwrap()
+    };
+    let root = run(&["run", "service", "id", "-u"]);
+    assert_eq!(root.stdout, b"0\n", "{root:?}");
+    assert!(root.stderr.is_empty(), "{root:?}");
+    let named = run(&["run", "-u", "service", "service", "id"]);
+    assert_failed(&named, "missing /usr/bin/newgidmap");
+}
