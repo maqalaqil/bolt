@@ -25,24 +25,17 @@ def check_containers(gui, window, configured=None):
             if errors or page.list_error or page.log_error:
                 raise RuntimeError("\n".join(errors) or page.list_error or page.log_error)
             if not window.task and not page.worker and predicate():
+                print(f"Verified {operation}", flush=True)
                 return
             time.sleep(.02)
         raise RuntimeError(f"Timed out during {operation}. {page.summary.text()}")
 
     def launch(button, name, command=None, image="alpine:demo", argv=None):
         """Drive the production modal, including its real asynchronous image lookup."""
-        deadline = time.monotonic() + 25
+        execute = app.RunDialog.exec
+        opened = False
 
-        def fill():
-            sheet = gui.activeModalWidget()
-            if not isinstance(sheet, app.RunDialog):
-                errors.append("Run container review was not shown.")
-                if sheet:
-                    sheet.close()
-                return
-            if sheet.worker and time.monotonic() < deadline:
-                QTimer.singleShot(25, fill)
-                return
+        def fill(sheet):
             expected = "Image command" if argv else "Keep running"
             if (sheet.image.currentText() != image or not sheet.read_only.isChecked()
                     or sheet.mode.currentText() != expected or not sheet.run.isEnabled()):
@@ -64,8 +57,45 @@ def check_containers(gui, window, configured=None):
                 return
             sheet.run.click()
 
-        QTimer.singleShot(0, fill)
-        button.click()
+        def review(sheet):
+            # Bind to the actual review dialog. Platform focus can still be
+            # on the main window when the nested Qt event loop starts.
+            nonlocal opened
+            opened = True
+            poll = QTimer(sheet)
+            timeout = QTimer(sheet)
+            timeout.setSingleShot(True)
+
+            def drive():
+                if sheet.worker or not sheet.isVisible():
+                    return
+                poll.stop()
+                try:
+                    fill(sheet)
+                except Exception as exc:
+                    # A Python exception in a timer slot does not unwind exec().
+                    errors.append(f"Could not review {name}. {exc!r}")
+                    sheet.reject()
+
+            def expired():
+                errors.append(f"Timed out reviewing {name}. {sheet.feedback.text()}")
+                sheet.reject()
+
+            poll.timeout.connect(drive)
+            timeout.timeout.connect(expired)
+            timeout.start(25_000)
+            poll.start(25)
+            try:
+                return execute(sheet)
+            finally:
+                poll.stop()
+                timeout.stop()
+
+        print(f"Launching {name} from {image}", flush=True)
+        with patch.object(app.RunDialog, "exec", review):
+            button.click()
+        if not opened:
+            errors.append(f"Run container review did not open for {name}.")
         if errors:
             raise RuntimeError("\n".join(errors))
 

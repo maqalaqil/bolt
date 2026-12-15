@@ -1,4 +1,5 @@
 """Hosted Windows acceptance. The real packaged app provisions its own WSL guest."""
+import faulthandler
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,7 @@ def workspace(package: Path, name: str):
     # distro, create an account, install packages or replace the runtime bridge.
     with patch.object(engine, "APP_DIR", package), patch.object(engine, "BUNDLED", package / "engine/bolt"), \
             patch.object(sys, "frozen", True, create=True), patch.object(app, "dialog", dialog):
+        print("Connecting the desktop to the installed guest", flush=True)
         window = app.Window()
         window.show()
         settle()
@@ -62,6 +64,7 @@ def workspace(package: Path, name: str):
             ("Hello from Bolt!", 0), ("Temporary data", 0),
             ("Clean filesystem confirmed", 0), ("Example error", 37),
         ]):
+            print(f"Running desktop example {index}", flush=True)
             window.example(index)
             window.run_button.click()
             settle()
@@ -88,6 +91,7 @@ def main():
         raise SystemExit("The live test requires a clean, disposable runner.")
     with tempfile.TemporaryDirectory(prefix="Bolt check ") as work:
         report = Path(work) / "result.txt"
+        print("Checking the installed executable and first WSL launch", flush=True)
         first = subprocess.run([package / "Bolt.exe", "--check-install", report],
                                stdin=subprocess.DEVNULL, timeout=450)
         status = report.read_text(encoding="utf-8").strip() if report.is_file() else ""
@@ -99,7 +103,11 @@ def main():
     before = json.loads(record.read_text(encoding="ascii"))
     if before["ready"] is not True:
         raise RuntimeError("The first launch did not finish setup.")
-    workspace(package, before["name"])
+    faulthandler.dump_traceback_later(90, repeat=True)
+    try:
+        workspace(package, before["name"])
+    finally:
+        faulthandler.cancel_dump_traceback_later()
     if json.loads(record.read_text(encoding="ascii")) != before:
         raise RuntimeError("Reconnecting replaced the managed guest.")
     print("Verified first use, offline starter, reconnect and all four Windows examples.", flush=True)

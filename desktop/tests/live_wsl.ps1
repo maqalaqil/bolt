@@ -15,6 +15,7 @@ if ((Get-Content -Raw -LiteralPath "$installer.sha256").Trim() -ne "$digest  $na
 }
 $folder = Join-Path $env:RUNNER_TEMP ('Bolt live ' + [guid]::NewGuid().ToString('N'))
 $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/DIR="{0}"' -f $folder))
+Write-Host 'Installing Bolt in a clean user profile'
 $setup = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
 if ($setup.ExitCode -ne 0) { throw "Bolt Setup failed with exit code $($setup.ExitCode)." }
 $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
@@ -29,6 +30,7 @@ if ($previousDefault -and (Get-ItemProperty -LiteralPath $registry).DefaultDistr
     throw 'The existing default distribution changed.'
 }
 $runtime = Join-Path $env:LOCALAPPDATA 'Bolt\Runtime'
+Write-Host 'Checking data preservation on uninstall'
 $uninstall = Start-Process -FilePath "$folder\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
 if ($uninstall.ExitCode -ne 0 -or (Test-Path -LiteralPath "$folder\Bolt.exe") -or
     -not (Test-Path -LiteralPath "$runtime\runtime.json") -or -not (Test-Path -LiteralPath "$runtime\distro\ext4.vhdx")) {
