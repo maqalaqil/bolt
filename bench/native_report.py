@@ -32,13 +32,18 @@ def samples(values, count):
     return values
 
 
-def serial_row(engine, values, expected, count):
+def serial_stats(engine, values, count):
     ordered = sorted(samples(values, count))
-    median, p95 = statistics.median(ordered), ordered[math.ceil(count * .95) - 1]
-    check(expected["status"] == "ok" and math.isclose(expected["median_ms"], median)
-          and math.isclose(expected["p95_ms"], p95), "serial summary disagrees with samples")
-    return dict(engine=engine, median_ms=median, p95_ms=p95,
+    return dict(engine=engine, median_ms=statistics.median(ordered),
+                p95_ms=ordered[math.ceil(count * .95) - 1],
                 p99_ms=ordered[math.ceil(count * .99) - 1], raw_ms=values)
+
+
+def serial_row(engine, values, expected, count):
+    row = serial_stats(engine, values, count)
+    check(expected["status"] == "ok" and math.isclose(expected["median_ms"], row["median_ms"])
+          and math.isclose(expected["p95_ms"], row["p95_ms"]), "serial summary disagrees with samples")
+    return row
 
 
 def load(directory):
@@ -108,7 +113,50 @@ def load(directory):
                   ("count", "median_ms", "p95_ms", "p99_ms", "jobs_per_sec")),
               "throughput summary disagrees with samples")
         rates[key[0]].append(dict(stats, engine=key[2], level=key[1], blocks=blocks))
+    matrix["clients"] = {name: cli["engines"][name].get("client") for name in names}
     return matrix, serial, rates, digest, api["true"]["utc"]
+
+
+def combine(trials):
+    """Pool observations only after validating every individual trial with load()."""
+    check(trials, "missing trial")
+    if len(trials) == 1:
+        return trials[0]
+    first, _, _, digest, start = trials[0]
+    names = first["selected"]
+    fields = ("host", "runs", "levels", "repeats", "warmups_per_worker", "selected", "clients")
+    nonces = set()
+    for data, _, _, binary, _ in trials:
+        check(binary == digest and all(data[f] == first[f] for f in fields),
+              "different host, clients, Bolt binary or run settings")
+        for name in names:
+            # Each daemon launch gets its own temporary socket.
+            check(all(data["engines"][name].get(k) == first["engines"][name].get(k)
+                      for k in ("version", "api_version", "image_id", "diff_ids")),
+                  "different engine versions or images")
+        check(isinstance(data.get("nonce"), str) and data["nonce"] and data["nonce"] not in nonces,
+              "missing or repeated trial nonce")
+        nonces.add(data["nonce"])
+
+    serial = {"API": {}, "CLI": {}}
+    rates = {w: [] for w in WORKLOADS}
+    count = first["runs"] * len(trials)
+    for work in WORKLOADS:
+        for method in serial:
+            serial[method][work] = []
+            for name in names:
+                values = [v for _, rows, _, _, _ in trials for row in rows[method][work]
+                          if row["engine"] == name for v in row["raw_ms"]]
+                serial[method][work].append(serial_stats(name, values, count))
+        for level in first["levels"]:
+            for name in names:
+                blocks = [block for _, _, rows, _, _ in trials for row in rows[work]
+                          if row["engine"] == name and row["level"] == level for block in row["blocks"]]
+                numbered = [dict(block, repeat=i) for i, block in enumerate(blocks)]
+                rates[work].append(dict(summary(numbered), engine=name, level=level, blocks=numbered))
+    # Return only metadata common to all trials. Original block IDs stay in each JSON file.
+    info = {key: first[key] for key in (*fields, "engines")}
+    return info, serial, rates, digest, start
 
 
 def highlights(work, serial, rates):
@@ -129,16 +177,47 @@ def highlights(work, serial, rates):
     return f'<article><h3>{TITLES[work]}</h3><dl>{"".join(cells)}</dl></article>'
 
 
-def matched_results(serial, rates, engines):
-    """Count first places separately for each metric and matched workload."""
-    if len(engines) < 2:
-        return ""
+def metric_groups(serial, rates):
     single = [rows for workloads in serial.values() for rows in workloads.values()]
     matrix = [[r for r in rows if r["level"] == level]
               for rows in rates.values() for level in sorted({r["level"] for r in rows})]
     latency = single + matrix
     metrics = [("Median", "median_ms", latency, min), ("p95", "p95_ms", latency, min),
                ("p99", "p99_ms", latency, min), ("Throughput", "jobs_per_sec", matrix, max)]
+    return single, matrix, metrics
+
+
+def trial_breakdown(trials):
+    """Keep intermittent losses visible beside a pooled result."""
+    if len(trials) < 2 or len(trials[0][0]["engines"]) < 2:
+        return ""
+    rows = []
+    for index, (_, serial, rates, _, start) in enumerate(trials, 1):
+        _, _, metrics = metric_groups(serial, rates)
+        counts = []
+        for _, key, groups, best in metrics:
+            wins = 0
+            for group in groups:
+                bolt = next(r[key] for r in group if r["engine"] == "bolt")
+                peer = best(r[key] for r in group if r["engine"] != "bolt")
+                wins += int(bolt != peer and best(bolt, peer) == bolt)
+            counts.append(f"<td>{wins} / {len(groups)}</td>")
+        rows.append(f'<tr><th class="name" scope="row">{index} · {escape(start)}</th>'
+                    + "".join(counts) + '</tr>')
+    return f"""<section><h2>Bolt in each trial</h2>
+<p>Only outright wins over all other engines count here. A brief stall can affect a single
+trial’s p99 even when Bolt leads across the combined samples.</p>
+<article class="standings"><div class="scroll"><table><thead><tr>
+<th class="name" scope="col">Trial and start time</th>
+<th scope="col">Median</th><th scope="col">p95</th><th scope="col">p99</th><th scope="col">Throughput</th>
+</tr></thead><tbody>{"".join(rows)}</tbody></table></div></article></section>"""
+
+
+def matched_results(serial, rates, engines):
+    """Count first places separately for each metric and matched workload."""
+    if len(engines) < 2:
+        return ""
+    single, matrix, metrics = metric_groups(serial, rates)
     cells = {name: [] for name in engines}
     for _, key, groups, best in metrics:
         counts = dict.fromkeys(engines, 0)
@@ -205,8 +284,9 @@ def table(work, rows, concurrent=False):
 {raw(rows, concurrent)}</article>"""
 
 
-def render(directory, environment):
-    data, serial, rates, digest, start = load(directory)
+def render(directory, environment, additional=()):
+    trials = [load(d) for d in (directory, *additional)]
+    data, serial, rates, digest, start = combine(trials)
     host = data["host"]
     engines = data["engines"]
     versions = " &nbsp; / &nbsp; ".join(f"{LABELS[k]} {escape(str(v['version']))}" for k, v in engines.items())
@@ -225,6 +305,11 @@ def render(directory, environment):
     matrix = "".join(table(w, rates[w], True) for w in WORKLOADS)
     css = Path(__file__).with_suffix(".css").read_text(encoding="utf-8")
     n, warmups, repeats = data["runs"], data["warmups_per_worker"], data["repeats"]
+    note = ""
+    if additional:
+        note = (f'<p>Combined {len(trials)} trials. Each trial used {n} jobs per serial row and '
+                f'{repeats} blocks per API row, with its own warmups. Percentiles use all samples. '
+                'Rates use total jobs divided by total measured time.</p>')
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Bolt | Container launch to removal</title><style>{css}</style></head><body><main>
@@ -232,17 +317,18 @@ def render(directory, environment):
 <path fill="currentColor" d="M11 0 0 13h8l-1 10L20 8h-9l3-8z"/></svg> Bolt</b>
 <span>Performance report &nbsp; / &nbsp; {escape(start[:10])} UTC</span></div>
 <h1>Container launch to removal</h1>
-<p class="meta">{escape(environment)} &nbsp; · &nbsp; {escape(host['arch'])} &nbsp; · &nbsp; {int(host['cpus'])} logical CPUs</p>
-<p>{versions}</p></header>
+<p class="meta">{escape(environment)} &nbsp; · &nbsp; Linux {escape(host['kernel'])} &nbsp; · &nbsp; {escape(host['arch'])} &nbsp; · &nbsp; {int(host['cpus'])} logical CPUs</p>
+<p>{versions}</p>{note}</header>
 <section><h2>Lowest medians and peak throughput</h2>
 <p>{scope} Peak rate is the highest aggregate result across the tested client counts.</p>
 <div class="pair highlights">{cards}</div></section>
 {matched_results(serial, rates, engines)}
-<p class="note">Each serial row covers {n:,} jobs after {warmups} warmups. The no-op runs <code>/bin/true</code>.
+{trial_breakdown(trials)}
+<p class="note">Each serial row covers {n:,} jobs per trial after {warmups} warmups. The no-op runs <code>/bin/true</code>.
 The shell job checks for a clean filesystem, writes a unique token, reads it back and verifies the value.</p>
 {comparison}
 <section><h2>Concurrent API <small>jobs/s and ms</small></h2>
-<p>Each row covers {repeats} measured blocks of {n:,} jobs, with {warmups} warmups per client before each block.
+<p>Each row covers {repeats} measured blocks of {n:,} jobs per trial, with {warmups} warmups per client before each block.
 Each client starts a new job after the previous removal. Only one engine runs at a time.</p>
 <div class="pair">{matrix}</div></section>
 <footer><h2>How to read this trial</h2>
@@ -262,9 +348,19 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--environment", default="Linux host", help="describe the host or guest")
+    parser.add_argument("--combine", nargs="+", type=Path, default=[],
+                        help="additional independent report directories from the same configuration")
+    parser.add_argument("--output", type=Path, help="destination HTML file (required with --combine)")
     args = parser.parse_args(argv)
-    output = args.directory / "Bolt-benchmarks.html"
-    output.write_text(render(args.directory, args.environment), encoding="utf-8")
+    if args.combine and not args.output:
+        parser.error("--combine requires a separate --output HTML file")
+    output = args.output or args.directory / "Bolt-benchmarks.html"
+    if output.suffix.lower() != ".html":
+        parser.error("output must be an HTML file")
+    if args.combine and any(output.resolve() == (d / "Bolt-benchmarks.html").resolve()
+                            for d in (args.directory, *args.combine)):
+        parser.error("keep the individual reports when combining trials")
+    output.write_text(render(args.directory, args.environment, args.combine), encoding="utf-8")
     print(output)
 
 

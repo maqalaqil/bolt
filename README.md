@@ -7,7 +7,7 @@
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
 </p>
 <p align="center">
-  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.5/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.6/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
@@ -120,16 +120,16 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
-In the [0.3.0-dev.5 trial](results/0.3-dev.5/), Bolt had the lowest median and p95 latency in all 12 comparisons and the highest throughput in all eight API tests at matched client counts. Kiri Lite had lower [p99 latency in five tests](results/0.3-dev.5/#slowest-jobs). Bolt led the other seven.
+On the Alpine kernel bundled with Bolt, **Bolt led Kiri Lite and Docker in all 44 comparisons** across [three combined trials](results/0.3-dev.6/). That includes all 12 p99 latency measurements. The individual trials scored 42/44, 44/44 and 44/44 against Kiri. In a [separate LinuxKit trial](results/0.3-dev.6/linuxkit/), Kiri had lower p99 in seven rows. Bolt led all 44 comparisons against Docker in every trial.
 
-| Measured workload | Bolt | Kiri Lite 0.3.3 | Docker 29.10.2 |
+| Alpine kernel · 25,200 timed jobs | Bolt 0.3.0-dev.6 | Kiri Lite 0.3.3 | Docker 29.10.2 |
 | --- | ---: | ---: | ---: |
-| Single-client API, no-op median | **1.676 ms** | 3.227 ms | 62.768 ms |
-| Single-client API, shell check median | **1.688 ms** | 3.255 ms | 60.874 ms |
-| Eight clients, no-op jobs/s | **1,118.8** | 442.1 | 57.6 |
-| Eight clients, shell checks/s | **1,018.4** | 314.7 | 47.6 |
+| Single-client API, no-op median | 1.020 ms | 2.279 ms | 42.521 ms |
+| Single-client API, shell check median | 1.203 ms | 2.597 ms | 45.718 ms |
+| Eight clients, no-op jobs/s | 2,389.3 | 793.3 | 77.0 |
+| Eight clients, shell checks/s | 2,057.3 | 711.6 | 78.7 |
 
-All 8,400 jobs used fresh containers, the same cached Alpine layer, disabled networking and RAM-backed storage on one four-vCPU ARM64 Linux VM. API timing includes creation through removal. The engines provide different features and isolation controls. These measurements exclude image pulls, builds, service readiness, network I/O, VM startup and the Mac interface. See the [method](docs/benchmarking.md), [release candidate results](results/0.2-rc.2/) and [original results](results/README.md).
+Each trial used fresh containers, the same cached Alpine layer, disabled networking and RAM-backed storage on a four-vCPU ARM64 Linux VM. API timing includes creation through removal. The [side-by-side comparison of Bolt versions](results/0.3-dev.6/#what-changed-with-the-engine-alone) shows how much the kernel matters. These timings exclude VM startup, the Mac interface, pulls, builds, service readiness and network traffic. The engines offer different features and isolation controls. See the [method](docs/benchmarking.md), [previous trial](results/0.3-dev.5/) and [release candidate results](results/0.2-rc.2/).
 
 ## Run your own job
 

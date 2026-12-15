@@ -31,6 +31,28 @@ To regenerate the combined report from a completed run, use the following comman
 python3 bench/native_report.py /path/to/results --environment 'Apple Virtualization guest'
 ```
 
+## Check for a strict lead
+
+Run these checks against a completed report directory. They only read saved samples. Use the same directory for both commands.
+
+```bash
+python3 bench/check_lead.py /path/to/results --peer kiri
+python3 bench/check_lead.py /path/to/results --peer docker
+```
+
+The default suite has 44 comparisons per peer. It measures median, p95 and p99 for four serial API and CLI rows and eight API rows at fixed client counts. The eight fixed-client rows also measure throughput. The check compares unrounded values at each client count, including any extra levels. It prints every loss and tie. Exit status 0 means Bolt led every comparison in that trial, 1 means at least one result tied or trailed, and 2 means the input was missing, invalid or too small. The check expects the named peer, both workloads, at least 100 runs, three repeats and levels 1, 2, 4 and 8.
+
+At 100 serial samples, p99 is the second slowest job. At 300 samples, it is the fourth slowest. Repeat trials and keep all results. A single pass does not predict the winner on another host. Record the kernel release and configuration alongside CPU and memory, even when the container image stays the same. A VM kernel change can affect how long the engine waits for Linux to create and retire network namespaces.
+
+To combine independent runs on one configuration, pass every directory to the checker. Save the combined HTML separately so each trial remains available.
+
+```bash
+python3 bench/check_lead.py trial1 trial2 trial3 --peer kiri
+python3 bench/native_report.py trial1 --combine trial2 trial3 --output combined.html
+```
+
+The report pools individual latencies for each matched row. It adds the durations of all measured blocks before computing jobs per second. It rejects duplicate trial IDs and changes to the recorded host, engine versions, Bolt digest, images or run settings. Keep VM resources, storage and kernel options identical as well. Inspect the individual reports for intermittent stalls that can disappear from a pooled p99.
+
 ## Repeat just the API matrix
 
 With the same tag already loaded and all selected daemons running, specify their Unix sockets directly.

@@ -96,6 +96,50 @@ class TestNativeReport(unittest.TestCase):
         self.assertEqual(html.count("<strong>6 / 8</strong>"), 4)
         self.assertEqual(html.count("<strong>5 / 8</strong>"), 2)
 
+    def test_pooling_counts_samples_and_wall_time_without_averaging_percentiles(self):
+        first, second = report.load(self.path), report.load(self.path)
+        first[0]["nonce"], second[0]["nonce"] = "a", "b"
+        second[0]["engines"]["bolt"]["socket"] = "/tmp/new.sock"
+        second[1]["API"]["true"][0]["raw_ms"] = [2, 30]
+        second[2]["true"][0]["blocks"][0].update(raw_ms=[1, 17], elapsed_ns=9000000)
+        info, serial, rates, _, _ = report.combine([first, second])
+        self.assertEqual(info["host"], first[0]["host"])
+        self.assertEqual(serial["API"]["true"][0]["median_ms"], 1.5)
+        self.assertEqual(serial["API"]["true"][0]["p99_ms"], 30)
+        self.assertEqual(rates["true"][0]["p99_ms"], 17)
+        self.assertAlmostEqual(rates["true"][0]["jobs_per_sec"], 4 * 1e9 / (3000000 + 9000000))
+        self.assertEqual([b["repeat"] for b in rates["true"][0]["blocks"]], [0, 1])
+        self.assertEqual(second[2]["true"][0]["blocks"][0]["repeat"], 0)
+
+    def test_combining_preserves_individual_reports_and_rejects_incompatible_runs(self):
+        other = self.path / "second"
+        other.mkdir()
+        fixture(other, ["bolt", "docker", "kiri"])
+        for i, folder in enumerate((self.path, other)):
+            path = folder / "throughput.json"
+            path.write_text(json.dumps(dict(json.loads(path.read_text()), nonce=str(i))))
+        output = self.path / "combined.html"
+        with redirect_stdout(io.StringIO()):
+            report.main([str(self.path), "--combine", str(other), "--output", str(output)])
+        html = output.read_text()
+        self.assertIn("Combined 2 trials", html)
+        self.assertIn("Bolt in each trial", html)
+        self.assertEqual(html.count("<td>2 / 8</td>"), 6)
+        self.assertFalse((other / "Bolt-benchmarks.html").exists())
+        trial = report.load(self.path)
+        with self.assertRaisesRegex(ValueError, "nonce"):
+            report.combine([trial, trial])
+        for change in (lambda d: d["host"].update(kernel="other"),
+                       lambda d: d.update(runs=42),
+                       lambda d: d["engines"]["kiri"].update(version="other")):
+            second = report.load(other)
+            change(second[0])
+            with self.assertRaises(ValueError):
+                report.combine([trial, second])
+        (other / "bolt.sha256").write_text("a" * 64)
+        with self.assertRaisesRegex(ValueError, "binary"):
+            report.render(self.path, "test", [other])
+
     def test_rejects_mismatches_and_incomplete_samples(self):
         for filename, corrupt in [
                 ("api.json", lambda log: log.update(complete=False)),
