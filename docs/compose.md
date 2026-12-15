@@ -1,40 +1,97 @@
-# Compose for disposable jobs
+# Run a Compose project
 
-Use Bolt to run a sequence of finite commands from one YAML document. Each service gets a fresh container. A dependency controls ordering only. Services share neither files nor network interfaces.
+Bolt supports two workflows in one Compose file format. **Batch mode** runs finite commands one at a time. **Service mode** runs independent commands concurrently under a local supervisor. Both require trusted images, commands and callers on Linux. Review build contexts, published ports and writable mounts before starting a project.
 
-## Try the example
+When moving a Docker Compose project, start with `bolt compose config`. Supply explicit commands even if the Dockerfile has a `CMD` or `ENTRYPOINT`. Replace service-name addresses with the private loopback ports described below. Bolt has no default bridge, restart policies or health checks. Recreate a running project with `down` followed by `up`.
 
-From the project root with a native Alpine minirootfs archive, run the commands below. Replace the archive path with yours.
+## Try an offline batch
 
-```bash
-cargo build --release --locked
-export PATH="$PWD/target/release:$PATH"
+From the repository root, import a native Alpine minirootfs and run the [two-job example](../examples/compose.yaml). Substitute your archive path.
+
+```sh
 bolt import alpine:demo /absolute/path/to/alpine-minirootfs.tar.gz
 bolt compose -f examples/compose.yaml config --services
 bolt compose -f examples/compose.yaml up
 ```
 
-The [example](../examples/compose.yaml) runs `prepare` first. It writes a marker and prints `prepared`. The `check` job gets a read-only container, checks that the marker is absent and prints `verified`.
+The first job prints `prepared` and writes a temporary file. The second prints `verified` after checking that its fresh, read-only filesystem contains no trace of that write. Neither job has a network connection.
 
-## Commands
+## Run a web service and worker
 
-Use `-f FILE` or `--file FILE` before the command. Without a path, Bolt chooses the first existing file in the working directory from `compose.yaml`, `compose.yml`, `docker-compose.yaml` and `docker-compose.yml`.
+The [counter project](../examples/stack/) builds one Python image. Its `init` job creates a SQLite database on a named volume. After a successful initialization, the worker increments the counter and the web service returns its value over HTTP.
+
+Install [BuildKit and crane](build.md) first. The builder needs access to the pinned base image on the first build. Run these commands on the Linux host from the repository root.
+
+```sh
+(
+  set -eu
+  cd examples/stack
+  bolt compose config --services
+  bolt compose up --build -d
+  trap 'bolt compose down' EXIT
+  bolt compose ps
+  curl --retry 5 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:18080/
+  sleep 2
+  curl -fsS http://127.0.0.1:18080/
+  bolt compose logs web
+)
+```
+
+The second response should show a larger `ticks` value. The subshell stops the project on exit. Running `bolt compose up -d` again in that directory reuses the database. To check startup, persistence across restarts and port cleanup automatically, run `python3 examples/stack/check.py` from the repository root with port 18080 free. The check uses a temporary store.
+
+## Choose a command
+
+Use `bolt compose -f FILE COMMAND` or `--file FILE`. Without a path Bolt looks in the working directory for `compose.yaml`, `compose.yml`, `docker-compose.yaml` and `docker-compose.yml`, in that order. Use the same file and `BOLT_HOME` for subsequent control commands.
 
 | Command | Behavior |
 | --- | --- |
-| `config` | Validate the whole document offline and print YAML with defaults, including environment values. |
-| `config --services` | Print one service name per line in execution order. |
-| `pull` | Resolve each unique local tag, fetching full images for aliases previously registered with [bolt pull --lazy](registry.md). Existing local images stay unchanged. |
-| `up` | Validate all services, resolve all tags, run sequentially and return the first nonzero status. Launcher and configuration errors return 125. |
+| `config` | Validate the document offline and print normalized YAML, including environment values. Host permissions, images and available ports are checked later. |
+| `config --services` | Print the dependency order with lexical tie-breaking. Concurrent jobs may finish in a different order. |
+| `build` | Build each declared local context and import its image under the specified tag. |
+| `pull` | Resolve each unique tag, fetching full images for [deferred aliases](registry.md). Existing local tags stay unchanged. |
+| `up` | Build missing declared images, resolve all tags, then run in the foreground. Add `--build` to rebuild declared images first. |
+| `up -d` | Start a supervised project in the background. `--detach` is equivalent. The command prints the project key after startup. |
+| `up --exit-code-from SERVICE` | Run in the foreground and stop the stack when that service exits. A failing sibling can also end the run. Use this for integration tests. |
+| `ps` | List launched services and their status while the supervisor is active. |
+| `logs [SERVICE]` | Read the in-memory output tail of one or all detached services. Foreground output goes directly to the terminal. |
+| `down` | Stop the supervised project and release its ports and volume locks. Images and named volumes remain. |
 
-## Supported fields
+### Dependency and exit behavior
 
-The only top-level key is `services`. A file may have 1–256 services and occupy at most 1 MiB. Use a trusted project and trusted images. Every service requires an `image` that names a local tag or registered deferred alias and a nonempty `command` array of strings. To use shell syntax, invoke `/bin/sh` explicitly in that array.
+A plain foreground `up` keeps the original sequential behavior for offline jobs. Each command must succeed before the next one starts. The first nonzero exit ends the batch. Configuration and launch errors return 125. There is no supervisor or control socket in this mode.
 
-- `depends_on` accepts an array of service names or a mapping with `condition: service_completed_successfully`. Both forms wait for successful completion. When several jobs are ready, Bolt picks the first in lexical order. Missing dependencies and cycles fail validation.
-- `environment` accepts a string map or an array of explicit `NAME=VALUE` strings. Quote numbers and booleans. Use `$$` for a literal dollar sign, for example `$$RESULT` to let an in-container shell read a variable. Host environment substitution is unsupported.
-- `working_dir` must be an absolute path inside the image. The directory must already exist. `hostname` and `read_only` use the same behavior as `bolt run`.
-- `cpus` accepts a numeric quota of at least 0.01, `pids_limit` a positive integer and `mem_limit` whole MiB or GiB like `64m` or `1g`. [Limits](limits.md) require delegated cgroup v2 controllers and `BOLT_CGROUP_PARENT`. The offline validator checks the values only.
-- `network_mode` defaults to `none`, the only supported mode.
+Bolt selects service mode for `-d`, `--exit-code-from`, any `service_started` dependency or any service using private loopback networking. A short `depends_on: [web]` then orders startup only. Choose an explicit condition when success matters.
 
-Bolt rejects other fields. The runner has no detached mode, shared volumes, ports, health-based ordering, background service supervision or image builds. A long-running job blocks the next service. Output from each command goes to standard output and standard error, with launch messages on standard error.
+```yaml
+depends_on:
+  init:
+    condition: service_completed_successfully
+  web:
+    condition: service_started
+```
+
+The dependent waits for `init` to exit successfully and for `web` to start. **Startup does not establish application readiness.** Have the client retry its first request. Bolt rejects dependency cycles, unknown dependencies and `service_healthy`.
+
+A failing service stops the supervised project. A successful one-shot job can exit while other services keep running. When all jobs finish, the supervisor exits and its logs disappear. Use foreground mode for a batch expected to finish quickly. Detached startup has a 120-second budget once supervision begins, including time spent waiting for required successful exits. Builds and image resolution happen first. See [service controls and shutdown](services.md) for log retention and stop behavior.
+
+## Supported Compose fields
+
+A document can contain `services` and optional `volumes`, up to 256 services and 1 MiB of YAML. Unsupported fields fail validation.
+
+- Each service needs an `image` local tag and a nonempty `command` string array. Invoke `/bin/sh` explicitly for shell syntax. A `build` string specifies a local context relative to the Compose directory or an absolute path. Only one service may define the build for a shared tag.
+- `environment` accepts a string map or an array of explicit `NAME=VALUE` strings. Quote numbers and booleans. Use `$$` for a literal dollar sign, such as `$$RESULT` for the job's shell. Bolt does not expand host variables.
+- `working_dir` must be an absolute directory available inside the job after mounting. `hostname` and `read_only` match `bolt run`. Set `cpus`, `pids_limit` and `mem_limit` such as `64m` or `1g` with [delegated cgroup v2 controllers](limits.md).
+- Service `volumes` use short syntax, such as `["./src:/workspace:ro", "data:/data"]`. Bind sources may be absolute or start with `./`. A single `.` selects the project directory. See [mount restrictions](mounts.md).
+- Declare named volumes at the top level. With `volumes: {data: {}}`, the stored name is `compose-<hash>_data`. The hash is the first 20 hexadecimal digits of SHA-256 over the absolute Compose file path with its parent directory resolved. Moving or renaming the file changes the project key. Use `volumes: {data: {name: shared-data}}` to deliberately share a stable volume across projects or CLI jobs.
+
+### Networking
+
+Services are offline by default. Publishing a port, setting `network_mode: loopback` or joining a peer with `network_mode: service:web` enables the project's private loopback network. Joining a peer also brings that peer onto the network and adds a startup dependency. Publish ports on the owner. Nested peer references and sharing an explicitly isolated `network_mode: none` service are rejected.
+
+**All participating services share one loopback interface and port space.** Connect to `127.0.0.1` and the service's internal port. Different peer names do not create separate networks. Assign a distinct listening port to each server. Bolt rejects duplicate host ports and publication of the same internal port by different services. There is no bridge, service-name DNS or outbound internet access. See [localhost forwarding](services.md#publish-a-local-tcp-port) for the supported syntax and limits.
+
+## Troubleshooting
+
+- **The counter does not answer.** Run `bolt compose ps` and `bolt compose logs web` from the project directory. Check the host port and retry the HTTP request after Python starts listening. If the project exited, run `bolt compose up` in the foreground to see failures.
+- **The project is already running.** Inspect it with `ps` and use `down` before starting a replacement. Changes to a file or image do not restart live jobs.
+- **Data appears missing.** Check `bolt volume ls`, the store path and the Compose filename. Reuse the original project path or set the declared volume's `name` to the existing store name.

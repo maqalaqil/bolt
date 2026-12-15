@@ -1,0 +1,74 @@
+"""Run this example twice using a disposable store and verify persistence."""
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import time
+from http.client import HTTPConnection, HTTPException
+from pathlib import Path
+
+ADDRESS = ("127.0.0.1", 18080)
+
+
+def read_counter():
+    # A detached process may take a moment to start listening.
+    deadline = time.monotonic() + 10
+    while True:
+        connection = HTTPConnection(*ADDRESS, timeout=2)
+        try:
+            connection.request("GET", "/")
+            response = connection.getresponse()
+            if response.status != 200:
+                raise RuntimeError(f"Unexpected HTTP status {response.status}")
+            return json.load(response)["ticks"]
+        except (OSError, HTTPException):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.2)
+        finally:
+            connection.close()
+
+
+def check(store):
+    def compose(*args):
+        subprocess.run(
+            ["bolt", "compose", *args],
+            env=dict(os.environ, BOLT_HOME=store),
+            cwd=Path(__file__).resolve().parent,
+            check=True,
+        )
+
+    def stop():
+        compose("down")
+        try:
+            with socket.create_connection(ADDRESS, timeout=2):
+                raise RuntimeError("The published port is still open")
+        except ConnectionRefusedError:
+            pass
+
+    compose("up", "--build", "-d")
+    try:
+        compose("ps")
+        first = read_counter()
+        time.sleep(2)
+        second = read_counter()
+        if second <= first:
+            raise RuntimeError("The worker did not update the counter")
+        compose("logs")
+    finally:
+        stop()
+
+    compose("up", "-d")
+    try:
+        resumed = read_counter()
+        if resumed < second:
+            raise RuntimeError("The counter did not survive shutdown")
+    finally:
+        stop()
+    print(f"Counter increased from {first} to {second} and resumed at {resumed}.")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="bolt-stack-") as temporary_store:
+        check(temporary_store)

@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use std::{
     ffi::{CStr, CString, OsString},
     fs, io,
-    os::fd::{FromRawFd, OwnedFd},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     os::unix::{ffi::OsStrExt, fs::symlink, process::CommandExt},
     path::Path,
     process::Command,
@@ -26,6 +26,8 @@ pub struct Job {
     pub trace: bool,
     pub limits: crate::limits::Limits,
     pub snapshot: Option<String>,
+    pub mounts: Vec<crate::mounts::Mount>,
+    pub network: crate::network::Mode,
 }
 
 fn check(rv: libc::c_int) -> io::Result<()> {
@@ -95,6 +97,9 @@ fn setup_root(image: &Path, job: &Job) -> Result<()> {
         ))?;
         mount(c"overlay", c"launch/root", c"overlay", SAFE, Some(&overlay))?;
         std::env::set_current_dir("launch/root")?;
+    }
+    if !job.mounts.is_empty() {
+        crate::mounts::install(store, &job.mounts, job.read_only)?;
     }
     mount(
         c"proc",
@@ -187,7 +192,6 @@ fn restrict(gate: Option<&crate::pool::Gate>, archive: Option<&fs::File>) -> Res
         // release. Other slots' descriptors are never passed to the payload.
         let mut first = 3u32;
         if let Some(archive) = archive {
-            use std::os::fd::AsRawFd;
             let fd = archive.as_raw_fd() as u32;
             if fd > 3 {
                 check(libc::syscall(libc::SYS_close_range, 3u32, fd - 1, 0u32) as i32)?;
@@ -327,46 +331,121 @@ pub fn run(image: &Path, job: &Job) -> Result<i32> {
 }
 
 pub fn spawn(image: &Path, job: &Job) -> Result<Child> {
-    spawn_gated(image, job, None)
+    launch(image, job, None, None, None, false)
 }
 
-pub fn spawn_gated(image: &Path, job: &Job, gate: Option<crate::pool::Gate>) -> Result<Child> {
-    launch(image, job, gate, None)
+pub fn spawn_gated(
+    image: &Path,
+    job: &Job,
+    gate: Option<crate::pool::Gate>,
+    monitored: bool,
+) -> Result<Child> {
+    launch(image, job, gate, None, None, monitored)
 }
 pub fn spawn_snapshot(image: &Path, job: &Job, out: fs::File) -> Result<Child> {
-    launch(image, job, None, Some(out))
+    launch(image, job, None, Some(out), None, false)
 }
+pub fn spawn_captured(
+    image: &Path,
+    job: &Job,
+    stdout: OwnedFd,
+    stderr: OwnedFd,
+    gate: Option<crate::pool::Gate>,
+) -> Result<Child> {
+    anyhow::ensure!(
+        stdout.as_raw_fd() >= 3 && stderr.as_raw_fd() >= 3,
+        "invalid output descriptors"
+    );
+    launch(image, job, gate, None, Some((stdout, stderr)), true)
+}
+
+/// Atomically obtain the process handle for poll-based schedulers. Serial
+/// jobs use the original fork-like clone and never allocate a pidfd.
+fn clone_job(flags: i32, monitored: bool) -> (libc::pid_t, Option<OwnedFd>) {
+    if monitored {
+        let mut fd = -1i32;
+        // SAFETY: zero selects the caller's stack for a fork-like clone
+        // without CLONE_VM. The kernel writes pidfd only in the parent.
+        let mut args: libc::clone_args = unsafe { std::mem::zeroed() };
+        args.flags = (flags | libc::CLONE_PIDFD) as u64;
+        args.exit_signal = libc::SIGCHLD as u64;
+        args.pidfd = std::ptr::addr_of_mut!(fd) as u64;
+        let pid = unsafe {
+            libc::syscall(libc::SYS_clone3, &args, std::mem::size_of_val(&args)) as libc::pid_t
+        };
+        if pid >= 0 {
+            let handle = if pid > 0 && fd >= 0 {
+                // SAFETY: CLONE_PIDFD returned a new owned CLOEXEC fd.
+                Some(unsafe { OwnedFd::from_raw_fd(fd) })
+            } else {
+                None
+            };
+            return (pid, handle);
+        }
+        // Older kernels and some host policies expose only clone. Preserve
+        // exactly the same namespaces. Don't retry allocation/limit errors.
+        if !matches!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ENOSYS | libc::EPERM)
+        ) {
+            return (pid, None);
+        }
+    }
+    // SAFETY: x86_64/aarch64 only, private memory, no stack or TLS override.
+    let pid = unsafe {
+        libc::syscall(
+            libc::SYS_clone,
+            flags | libc::SIGCHLD,
+            0usize,
+            0usize,
+            0usize,
+            0usize,
+        ) as libc::pid_t
+    };
+    (pid, None)
+}
+
 fn launch(
     image: &Path,
     job: &Job,
     gate: Option<crate::pool::Gate>,
     archive: Option<fs::File>,
+    capture: Option<(OwnedFd, OwnedFd)>,
+    monitored: bool,
 ) -> Result<Child> {
+    let volumes = if job.mounts.is_empty() {
+        Vec::new()
+    } else {
+        anyhow::ensure!(archive.is_none(), "mounts cannot be included in snapshots");
+        let store = image
+            .parent()
+            .and_then(Path::parent)
+            .context("invalid image directory")?;
+        crate::mounts::hold_volumes(store, &job.mounts)?
+    };
     let group = job.limits.prepare()?;
     let start = std::time::Instant::now();
     let flags = libc::CLONE_NEWUSER
         | libc::CLONE_NEWPID
         | libc::CLONE_NEWNS
-        | libc::CLONE_NEWNET
+        | job.network.clone_flags()?
         | libc::CLONE_NEWIPC
-        | libc::CLONE_NEWUTS
-        | libc::SIGCHLD;
-    // SAFETY: x86_64/aarch64 Linux only. No shared VM, child stack or TLS
-    // override, or threading. The child never returns to the caller.
-    let (uid, gid, pid) = unsafe {
-        let uid = libc::getuid();
-        let gid = libc::getgid();
-        (
-            uid,
-            gid,
-            libc::syscall(libc::SYS_clone, flags, 0usize, 0usize, 0usize, 0usize) as libc::pid_t,
-        )
-    };
+        | libc::CLONE_NEWUTS;
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let (pid, handle) = clone_job(flags, monitored);
     if pid < 0 {
         return Err(io::Error::last_os_error())
             .context("clone Linux namespaces (enable unprivileged user namespaces)");
     }
     if pid == 0 {
+        if let Some((stdout, stderr)) = capture {
+            // SAFETY: these fds are owned in the child's private descriptor table.
+            unsafe {
+                if libc::dup2(stdout.as_raw_fd(), 1) < 0 || libc::dup2(stderr.as_raw_fd(), 2) < 0 {
+                    libc::_exit(125);
+                }
+            }
+        }
         let code = child(job, image, (uid, gid), archive, start, gate, group.as_ref())
             .unwrap_or_else(|e| {
                 eprintln!("bolt: {e:#}");
@@ -377,24 +456,34 @@ fn launch(
     }
     Ok(Child {
         pid,
+        handle,
         code: None,
         start,
         group,
+        volumes,
     })
 }
 
 /// An unreaped child owns its PID until the one launcher thread calls waitpid.
 pub struct Child {
+    handle: Option<OwnedFd>,
     pid: libc::pid_t,
     code: Option<i32>,
     group: Option<crate::limits::Group>,
+    volumes: Vec<fs::File>,
     start: std::time::Instant,
 }
 impl Child {
+    pub fn pid(&self) -> libc::pid_t {
+        self.pid
+    }
     /// A pollable handle for the single-threaded API and pool schedulers.
     /// The unreaped child still owns its PID, even if it has already exited.
-    pub fn pidfd(&self) -> Result<OwnedFd> {
+    pub fn pidfd(&mut self) -> Result<OwnedFd> {
         anyhow::ensure!(self.code.is_none(), "child already reaped");
+        if let Some(fd) = self.handle.take() {
+            return Ok(fd);
+        }
         // SAFETY: pidfd_open returns a new, close-on-exec file descriptor.
         let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid, 0u32) } as i32;
         check(fd).context("opening child pidfd")?;
@@ -421,6 +510,7 @@ impl Child {
             }
         }
         drop(self.group.take());
+        self.volumes.clear();
         self.code = Some(if libc::WIFEXITED(status) {
             libc::WEXITSTATUS(status)
         } else {

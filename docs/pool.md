@@ -21,9 +21,9 @@ Place pool settings before the usual run options. The image is resolved once for
 | `--size N` | 4 | Maximum number of workers in setup, ready or executing combined, from 1 to 64 |
 | `--parallel N` | 1 | Maximum number of dispatched jobs awaiting reap, from 1 to the pool size |
 
-Both size and parallelism are capped at the run count. With `--size 8 --parallel 4`, four workers can execute while the remaining four prepare or wait for release. A larger pool can hide setup delays but costs more memory, file descriptors and kernel resources. Linux must allow `pidfd_open` for parallel execution. Compare several settings on the target machine using the same command and run count, checking throughput alongside p95 latency.
+Both size and parallelism are capped at the run count. With `--size 8 --parallel 4`, four workers can execute while the remaining four prepare or wait for release. A larger pool can hide setup delays but costs more memory, file descriptors and kernel resources. Parallel execution requires Linux process descriptors. Bolt requests one atomically with `clone3` and uses `pidfd_open` after legacy `clone` on hosts where `clone3` is unavailable. Serial batches avoid both operations. Compare several settings on the target machine using the same command and run count, checking throughput alongside p95 latency.
 
-Keep the default of one active payload if order matters. Use parallelism only for independent, trusted, noninteractive jobs. Jobs share the caller's standard streams, so they can compete for input and interleave output. Per-job CPU, task and memory limits apply separately to every worker, including those waiting for dispatch. Budget for the entire pool.
+Keep the default of one active payload if order matters. Use parallelism only for independent, trusted, noninteractive jobs. Pool workers require `--network none`. Explicitly mounted directories and volumes are shared across workers, so use read-only input and avoid competing writes. Jobs share the caller's standard streams, so they can compete for input and interleave output. Per-job CPU, task and memory limits apply separately to every worker, including those waiting for dispatch. Budget for the entire pool.
 
 ## How dispatch works
 

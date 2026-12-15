@@ -10,9 +10,11 @@
   <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.2-rc.2/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-Bolt is a rootless container runner written in Rust for **short, trusted Linux jobs**. Run a single command without a daemon, prepare parallel workers for a batch, or capture a filesystem once and use it for many independent jobs. A private Unix socket supports a subset of the Docker lifecycle API.
+Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
 
-**0.2.0-rc.2** is an MIT-licensed release candidate. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
+**0.3.0-dev.1** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
+
+Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
 ## Mac desktop
 
@@ -29,7 +31,29 @@ cargo build --locked --release
 bash demo.sh
 ```
 
-Use Linux with unprivileged user namespaces, PID, network, mount, IPC and UTS namespaces, procfs, tmpfs, close_range and rootless OverlayFS. The demo chooses a matching, pinned Alpine image on both supported architectures. For concurrent batches the kernel must support pidfd_open. Use the [operations guide](docs/operations.md) to check the host, configure resource budgets and plan rollback.
+Use Linux with unprivileged user namespaces, PID, network, mount, IPC and UTS namespaces, procfs, tmpfs, close_range and rootless OverlayFS. The demo chooses a matching, pinned Alpine image on both supported architectures. Parallel batches need Linux process descriptors. Directory mounts need Linux 5.12 or newer. Private loopback networks require nested user namespaces. Use the [operations guide](docs/operations.md) to check the host, configure resource budgets and plan rollback.
+
+## Run a local web stack
+
+The [three-container example](examples/stack/) builds a Python image from a Dockerfile. A setup job initializes SQLite, a worker increments a counter and a web process serves the value. Install [BuildKit and crane](docs/build.md) on Linux first. The build uses an existing BuildKit daemon. The running stack needs no Docker Engine.
+
+```bash
+export PATH="$PWD/target/release:$PATH"
+cd examples/stack
+bolt compose up --build -d
+bolt compose ps
+curl --retry 5 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:18080/
+bolt compose logs web
+bolt compose down
+```
+
+Run `bolt compose up -d` again to see the counter resume from the named volume. Use `bolt compose down` to stop it. See [Compose](docs/compose.md) for startup ordering and port limits. For a single background job use [`bolt run -d`](docs/services.md).
+
+### Docker compatibility
+
+On Linux, the [Docker CLI example](docs/api.md#use-the-docker-cli) runs a detached job against a Bolt socket, checks its status, reads its logs and removes it. Use an imported native image, an explicit command, `--network none` and `--pull never`. Bolt's own CLI and Compose support mounts and localhost publishing separately from the API.
+
+Keep Docker for workflows that depend on bridge networking, outbound internet, service DNS, image entrypoints, interactive terminals, `exec`, restart policies or the full Compose and Engine APIs. Bolt accepts a strict subset and rejects unsupported settings. The Mac app runs offline jobs only in its built-in guest. Run service commands on a Linux host or inside a Linux VM.
 
 ## Prepare once and fork a job
 
@@ -50,7 +74,10 @@ bolt compose -f examples/compose.yaml up
 | [Prewarmed jobs](docs/pool.md) | Run up to 64 independent jobs at once. Every run consumes a clean child. The report separates dispatch from total work. |
 | [Filesystem snapshots](docs/snapshots.md) | Capture a successful job as a flattened image, then make metadata-only branches. |
 | [Registry and archive pulls](docs/registry.md) | Fetch and validate a complete image through crane. The lazy option defers the full transfer until first use. |
-| [Compose](docs/compose.md) | Validate, order and run finite jobs. Unsupported service settings fail validation. |
+| [Dockerfile builds](docs/build.md) | Use an existing BuildKit daemon and import a validated native image with crane. |
+| [Directory mounts](docs/mounts.md) | Share selected host directories and keep data on named volumes across runs. |
+| [Compose](docs/compose.md) | Validate batch jobs or supervise services, order dependencies, inspect output and stop the project. |
+| [Background services](docs/services.md) | Publish TCP ports on the Linux host’s IPv4 loopback address. No outbound routing. |
 | [Resource limits](docs/limits.md) | Optional delegated cgroup v2 CPU, memory and task limits. |
 | [Mac companion](docs/macos.md) | SwiftUI front end with an offline Apple Silicon guest or a connection to an existing Lima VM. |
 
@@ -82,7 +109,7 @@ bolt run --read-only local:demo /bin/sh -ec 'test ! -e /tmp/marker'
 bolt run --trace --scratch-mb 64 local:demo /bin/true
 ```
 
-By default the CLI discards changes on exit. Use --snapshot TAG to save a successful job’s filesystem. Only isolated networking is available. The network namespace has no external interface. The command receives explicit environment values plus HOME, PATH and HOSTNAME. Standard input, output and error come from the caller. There is no TTY allocation, port mapping, host volume sharing, detached CLI mode, Dockerfile builder, general service orchestration or live database snapshots.
+By default the CLI discards changes on exit. Use --snapshot TAG to save a successful job’s filesystem. The default network has no active interface. Enable private loopback with --network loopback or publish a local TCP port with -p 127.0.0.1:18080:8080. The command receives explicit environment values plus HOME, PATH and HOSTNAME. Standard input, output and error come from the caller. Use -v /absolute/directory:/workspace:ro for a host directory or -v cache:/data for a persistent volume. Mounts cannot be combined with snapshots.
 
 | Outcome | Exit code |
 | --- | --- |
@@ -95,7 +122,7 @@ By default the CLI discards changes on exit. Use --snapshot TAG to save a succes
 ## What the runtime does
 
 1. Import hashes the archive, validates the required paths, extracts it once, then atomically updates the tag. File ownership is flattened to the importing user. Tags use letters, digits, underscore, period, colon and dash. Use a private local filesystem for the store.
-2. A single fork-like Linux clone creates a new child and six namespaces. UID 0 and GID 0 inside map to the caller outside. The job becomes PID 1, except during snapshot capture when the archive supervisor takes that role.
+2. By default a fork-like Linux clone creates a new child and six namespaces. Monitored jobs request a process descriptor with clone3 and fall back to clone plus pidfd_open when necessary. A networked service joins its project’s private loopback namespace. UID 0 and GID 0 inside map to the caller outside. The job becomes PID 1, except during snapshot capture when the archive supervisor takes that role.
 3. The child makes mount propagation private. Writable jobs use OverlayFS with fresh tmpfs upper and work directories. The writable layer defaults to 128 MiB. Read-only jobs mount the image directly with a private read-only bind mount. It adds read-only procfs and selected devices.
 4. The child changes root with pivot_root, detaches the old root, clears capabilities, sets no_new_privs, closes inherited file descriptors above 2 and executes the command. The parent waits for it. The kernel releases private mounts with the namespace.
 
@@ -115,7 +142,11 @@ The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking e
 
 | Request | Behavior |
 | --- | --- |
+| GET or HEAD /_ping | Negotiate the Docker API version |
 | GET /version | Report Bolt and API versions |
+| GET /containers/json | List running records, or include stopped jobs with ?all=1 |
+| GET /containers/{id}/json | Inspect the command, state, limits and exit code |
+| GET /containers/{id}/logs | Read retained stdout and stderr using Docker stream frames |
 | GET /images/{tag}/json | Return the archive ID and uncompressed layer digest |
 | POST /containers/create | Require Image, Cmd and HostConfig.NetworkMode set to none. Accept Env, Hostname, WorkingDir, ReadonlyRootfs and [cgroup limits](docs/api.md#create-options) |
 | POST /containers/{id}/start | Launch the job. Setup and command errors appear in the wait status |
@@ -123,7 +154,7 @@ The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking e
 | POST /containers/{id}/stop or /kill | Immediately send SIGKILL if still running |
 | DELETE /containers/{id} | Remove the record. Use ?force=1 to terminate a running child |
 
-Create requests must have Content-Length. Bolt validates the job before fetching a deferred image. An unknown local tag returns 404. A failed deferred pull returns 500. The daemon inherits the caller's standard streams and provides no attach, log or input API. Use the CLI for interactive output. The benchmark client's [source](bench/api_control.py) shows the complete request sequence.
+Create requests must have Content-Length. Bolt validates the job before fetching a deferred image. An unknown local tag returns 404. A failed deferred pull returns 500. The daemon retains up to 256 KiB of output per job in memory. Inspect and logs expose potentially sensitive information to anyone with socket access. Use a private directory and redirect daemon stdin from /dev/null. The benchmark client's [source](bench/api_control.py) shows the complete request sequence.
 
 ## Build and test
 
@@ -137,7 +168,7 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 BOLT_TEST_ROOTFS=/absolute/path/to/alpine-minirootfs.tar.gz \
-    cargo test --locked --test api --test containers --test pool --test limits --test compose --test snapshot -- --ignored
+    cargo test --locked --test api --test containers --test pool --test limits --test compose --test mounts --test snapshot -- --ignored
 python3 -B -m unittest discover -s bench -p 'test_*.py'
 ```
 

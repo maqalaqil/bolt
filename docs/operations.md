@@ -1,6 +1,6 @@
 # Operating Bolt
 
-Bolt targets short, trusted jobs. Start with a private pilot on a dedicated Linux host, separate from unrelated workloads. A user namespace is part of the isolation model and the host kernel remains shared. See the [security policy](../SECURITY.md).
+Bolt targets trusted local jobs and development services. Start with a private pilot on a dedicated Linux host, separate from unrelated workloads. A user namespace is part of the isolation model and the host kernel remains shared. See the [security policy](../SECURITY.md).
 
 ## Preflight
 
@@ -34,7 +34,13 @@ Both directories should belong to the runtime user and have mode 700. If a prefl
 | Increasing disk usage | Check the store, retained images, snapshot archives and logs. There is no automatic image garbage collection. |
 | Unexpected latency | Separate import time, queueing and execution. Compare on the same CPU, image, storage, kernel and concurrency. |
 
-Check the job's returned status even after HTTP 200. For sensitive workloads use your own log retention and redaction policy. Multiple jobs share the daemon's output streams.
+Check the job's returned status even after HTTP 200. For sensitive workloads use your own log retention and redaction policy. API jobs retain individual bounded logs in memory. Collect them before removal.
+
+## Local services
+
+Use [service controls](services.md) and [Compose](compose.md) to inspect live supervisors. Check a real request after startup, since a listening relay can precede application readiness. Inspect named volumes and back up important data separately. The limits for a payload exclude the supervisor, TCP relay, builder, and any sibling services. Budget the entire user account.
+
+Use `bolt stop NAME` for standalone detached jobs and `bolt compose down` from each project before upgrading. Both terminate immediately. Finish important writes first and verify published ports have closed. The [counter stack](../examples/stack/) includes a disposable persistence and shutdown check.
 
 ## Upgrade and rollback
 

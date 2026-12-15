@@ -12,7 +12,7 @@ def validate(root):
         raise ValueError("Expected two Linux archives")
     seen = set()
     for line in lines:
-        match = re.fullmatch(r"([0-9a-f]{64})  (?:\./)?(bolt-([0-9.]+(?:-rc\.\d+)?)-linux-(aarch64|x86_64))\.tar\.gz", line)
+        match = re.fullmatch(r"([0-9a-f]{64})  (?:\./)?(bolt-(\d+\.\d+\.\d+(?:-(?:dev|rc)\.\d+)?)-linux-(aarch64|x86_64))\.tar\.gz", line)
         if not match:
             raise ValueError("Unexpected checksum entry")
         digest, folder, version, arch = match.groups()
@@ -22,6 +22,10 @@ def validate(root):
         required = {"bolt", "LICENSE", "START.txt", "SECURITY.md", "demo.sh", "bench/alpine.sh",
                     "bench/compare.py", "licenses/Cargo.txt", "licenses/COPYRIGHT-library.html",
                     "licenses/musl-1.2.5.txt"}
+        if "-dev." in version:
+            required.update({"docs/build.md", "docs/services.md", "docs/mounts.md",
+                             "examples/stack/Dockerfile", "examples/stack/compose.yaml",
+                             "examples/stack/counter.py", "examples/stack/check.py"})
         names = set()
         with tarfile.open(path, mode="r:gz") as archive:
             for item in archive:

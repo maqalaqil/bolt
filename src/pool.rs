@@ -30,6 +30,23 @@ pub struct Gate {
     ack: File,
 }
 impl Gate {
+    /// Supervised services don't wait in a warm pool. Queue their release
+    /// up front and retain the same ready / exec-failed / CLOEXEC protocol.
+    pub fn immediate() -> Result<(Self, File)> {
+        let (release, mut tx) = pipe()?;
+        let (rx, ack) = pipe()?;
+        tx.write_all(b"G")?;
+        let gate = Self { release, ack };
+        ensure!(
+            gate.descriptors()[0] >= 3,
+            "services require open standard descriptors"
+        );
+        // SAFETY: only the supervisor reads this end. Keep child writes blocking.
+        if unsafe { libc::fcntl(rx.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok((gate, rx))
+    }
     pub fn descriptors(&self) -> [u32; 2] {
         let mut fds = [self.release.as_raw_fd() as u32, self.ack.as_raw_fd() as u32];
         fds.sort_unstable();
@@ -57,7 +74,7 @@ struct Slot {
 }
 
 impl Slot {
-    fn prepare(image: &Path, job: &runtime::Job) -> Result<Self> {
+    fn prepare(image: &Path, job: &runtime::Job, monitored: bool) -> Result<Self> {
         let (rx, release) = pipe()?;
         let (ack, tx) = pipe()?;
         let gate = Gate {
@@ -68,7 +85,7 @@ impl Slot {
             gate.descriptors()[0] >= 3,
             "pool requires open standard descriptors"
         );
-        let child = runtime::spawn_gated(image, job, Some(gate))?;
+        let child = runtime::spawn_gated(image, job, Some(gate), monitored)?;
         Ok(Self {
             child,
             release,
@@ -242,10 +259,14 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         job.snapshot.is_none(),
         "snapshot output is unsupported in pool mode"
     );
+    ensure!(
+        !job.network.enabled(),
+        "pool workers require --network none"
+    );
     let image = registry::resolve(base, &tag)?;
     let mut slots = VecDeque::with_capacity(size);
     for _ in 0..size {
-        slots.push_back(Slot::prepare(&image, &job)?);
+        slots.push_back(Slot::prepare(&image, &job, parallel > 1)?);
     }
     for slot in &mut slots {
         slot.ready()?;
@@ -321,7 +342,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         }
         while prepared < runs && slots.len() + active.len() < size {
             let prep = Instant::now();
-            slots.push_back(Slot::prepare(&image, &job)?);
+            slots.push_back(Slot::prepare(&image, &job, parallel > 1)?);
             prepared += 1;
             refill += prep.elapsed();
         }

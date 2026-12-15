@@ -1,0 +1,26 @@
+services:
+  init:
+    build: .
+    image: bolt-stack:local
+    command: ["python3", "-u", "/counter.py", "init"]
+    volumes: ["data:/data"]
+
+  worker:
+    image: bolt-stack:local
+    command: ["python3", "-u", "/counter.py", "worker"]
+    volumes: ["data:/data"]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+  web:
+    image: bolt-stack:local
+    command: ["python3", "-u", "/counter.py", "web"]
+    volumes: ["data:/data"]
+    ports: ["127.0.0.1:18080:8080"]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+volumes:
+  data: {}

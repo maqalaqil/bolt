@@ -32,7 +32,41 @@ In a second terminal, use the same store and send a create, start, wait and remo
 )
 ```
 
-The daemon inherits its standard streams. Job output goes to those streams and can interleave across jobs. Use the CLI when a caller needs separate output for each job.
+## Use the Docker CLI
+
+With the same server and imported `local:demo` image, target Bolt explicitly for each command. This leaves your Docker context untouched. The Docker client negotiates API v1.44 with `HEAD /_ping`. The following workflow was tested with the Linux Docker CLI 27.5.1, 28.0.4, 28.5.1 and 29.10.2.
+
+```bash
+(
+  set -eu
+  socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+  client() { docker -H "unix://$socket" "$@"; }
+  id=$(client run -d --pull never --network none --read-only \
+    -e MESSAGE=done -w /tmp local:demo /bin/sh -ec 'echo "$MESSAGE"')
+  trap 'client rm -f "$id" >/dev/null || true' EXIT
+  client ps -a
+  client wait "$id"
+  client inspect --format '{{.State.ExitCode}}' "$id"
+  client logs --tail 1 "$id"
+)
+```
+
+Use a local tag, an explicit command and detached mode. The CLI adapter recognizes [specific default fields](../src/api/detached-defaults.json) sent by Docker, including zero for an unspecified resource limit. Explicit non-default values still have to pass the same checks as a direct API request. Attached execution, TTY, auto-removal, custom names, image pulls through Docker, host mounts and network access through this API remain unsupported. `docker stop` requests immediate termination in Bolt.
+
+## Inspect jobs and retrieve output
+
+| Request | Result |
+| --- | --- |
+| `HEAD /_ping` or `GET /_ping` | API version and OS headers. GET also returns `OK`. |
+| `GET /containers/json` | Running jobs, newest first. Set `all=1` for all records and `limit=N` for the newest N. |
+| `GET /containers/{id}/json` | Command, explicit environment, image, limits, state, timestamps, running PID, exit code and log truncation flag. |
+| `GET /containers/{id}/logs?stdout=1&stderr=1` | Snapshot of the retained output. Select at least one stream. Use `tail=N` for the last N lines of selected output, or `tail=all` for all retained bytes. |
+
+Inspect and logs accept the full ID, a unique ID prefix of at least 12 characters or the generated `bolt-…` name displayed by `docker ps`. Supply the full ID to start, wait, stop, kill or remove. Filter expressions, disk size reporting, log following, timestamps on output, attach, events and exec are unsupported.
+
+The daemon drains stdout and stderr independently even without a log reader. It keeps the newest 256 KiB per job across both streams in memory, with a second limit of 1,024 consecutive runs of one stream. Earlier bytes may be discarded at either limit. Check `BoltLogsTruncated` in inspect or the `X-Bolt-Logs-Truncated` response header. The log response uses Docker's non-TTY binary format. Each frame has a one-byte stream ID (1 for stdout and 2 for stderr), three zero bytes and a four-byte big-endian length followed by the payload. Ordering within each stream is preserved. Interleaving reflects the order in which the daemon read the two pipes.
+
+Removing the record or stopping the daemon discards its logs. Anyone with socket access can read job arguments, explicit environment values and output. Keep credentials out of all three. Launch the daemon with standard input redirected from `/dev/null` as shown above.
 
 ## Scheduling and cleanup
 
@@ -40,7 +74,7 @@ The daemon inherits its standard streams. Job output goes to those streams and c
 - The single-threaded launcher accepts up to 128 active connections and stores up to 64 container records. Each request has a 16 KiB header limit, a 64 KiB body limit and a 15-second read deadline. Responses have a 15-second write deadline. Up to 96 connections can wait for running jobs or deferred images. Further pending waits receive HTTP 503 so other callers can still stop jobs. A job wait has no deadline. Disconnecting leaves a running job or shared pull active.
 - The server reaps finished children even when no client calls wait. Linux process descriptors notify the event loop of exits. If the kernel denies a process descriptor, the server polls that child with nonblocking waitpid. Exit codes remain available until removal. A successful wait returns HTTP 200 even for a failed job, so check `StatusCode`.
 - Stop and kill both request immediate SIGKILL. Delete returns 409 while a job runs unless the caller supplies `?force=1`. Existing waiters still receive the final status after forced removal. Future calls for a removed ID return 404.
-- Only create accepts a request body. The supported query options are `?condition=not-running` on wait and `?force=1` on delete. Unsupported queries such as `?signal=HUP` on kill or `?t=30` on stop return HTTP 400 without changing the job.
+- Only create accepts a request body. A normal wait accepts `?condition=not-running` and returns after exit. A client can register `?condition=next-exit` before starting the job. Bolt immediately sends the HTTP headers and closes that connection after sending the exit status. A failed start or deletion before start releases these waiters with status 125. Unsupported queries such as `?signal=HUP` on kill or `?t=30` on stop return HTTP 400 without changing the job.
 - Create and image inspection wait for a deferred image in a separate process. The daemon runs up to four concurrent pulls and shares a single pull across requests for the same tag. A fifth distinct cold tag receives HTTP 503. Each pull has a five-minute deadline, including time spent waiting on a store lock. Failure or timeout returns HTTP 500. Callers can retry. Other connections can continue to inspect cached images and control jobs while a pull runs. Materialize images before a latency-sensitive batch. See [the concurrent benchmark](benchmarking.md) for a same-host comparison.
 - SIGINT and SIGTERM shut down the server, terminate jobs and pull process groups, reap the direct children and remove the staging directories and socket it created. Records live only in memory. Abrupt termination can leave a socket path. Verify that no live daemon owns the socket before removing it.
 
@@ -56,4 +90,4 @@ Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.co
 | NanoCpus | Integer in increments of 10,000 from 10,000,000 to 100,000,000,000,000. For example 375,000,000 grants 0.375 CPU. |
 | PidsLimit | Integer from 1 to 2,147,483,647 tasks. |
 
-Omit unused limits. Before resolving an image, the server rejects unsupported fields and checks that each limit is a positive integer it can enforce without rounding. To enforce any CPU, memory or task limit, start the daemon with [a delegated cgroup v2 parent](limits.md) in `BOLT_CGROUP_PARENT`. A parent-side launch failure, including unavailable controllers, returns HTTP 500. Failures during child setup appear as exit status 125. The server never retries without the requested limits.
+Omit unused limits in direct API requests. Before resolving an image, the server rejects unsupported fields and checks that each requested limit is a positive integer it can enforce without rounding. To enforce any CPU, memory or task limit, start the daemon with [a delegated cgroup v2 parent](limits.md) in `BOLT_CGROUP_PARENT`. A parent-side launch failure, including unavailable controllers, returns HTTP 500. Failures during child setup appear as exit status 125. The server never retries without the requested limits.

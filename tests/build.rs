@@ -1,0 +1,274 @@
+//! Verify the external buildctl contract without needing a daemon in normal CI.
+//! The optional live test builds an offline image and runs it through Bolt.
+use std::{
+    fs::{self, File, Permissions},
+    os::unix::fs::{symlink, DirBuilderExt, PermissionsExt},
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("bolt-build-{name}-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        fs::create_dir(root.join("app source")).unwrap();
+        fs::write(root.join("app source/Dockerfile"), "FROM scratch\n").unwrap();
+        Self(root)
+    }
+
+    fn cli(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bolt"));
+        cmd.current_dir(&self.0)
+            .env("BOLT_HOME", self.0.join("store"));
+        cmd
+    }
+
+    fn build(&self, args: &[&str]) -> Command {
+        let mut cmd = self.cli();
+        cmd.env("PATH", &self.0).arg("build").args(args);
+        cmd
+    }
+
+    fn helper(&self, name: &str, body: &str) {
+        let path = self.0.join(name);
+        fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+        fs::set_permissions(path, Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn check_cleanup(&self) {
+        for entry in fs::read_dir(self.0.join("store")).unwrap() {
+            assert!(!entry
+                .unwrap()
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b".pull-"));
+        }
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn ok(out: Output) {
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn reject_bad_requests_before_contacting_the_builder() {
+    let p = Project::new("invalid");
+    p.helper("buildctl", "> called");
+    symlink("app source/Dockerfile", p.0.join("link")).unwrap();
+    for args in [
+        &["app source"][..],
+        &["-t", "demo", "-t", "two", "app source"],
+        &["-t", "bad/name", "app source"],
+        &["-t", "demo", "app source", "--push"],
+        &["--tag=demo", "app source", "--build-arg", "TOKEN"],
+        &["--tag=demo", "app source", "--build-arg", "bad.key=1"],
+        &["--tag=demo", "app source", "--target="],
+        &["--tag=demo", "app source", "app source"],
+        &["-t", "demo", "-f", "link", "app source"],
+        &["-t", "demo", "-f", "missing", "app source"],
+        &["-t", "demo", "-f", "app source/Dockerfile", "."],
+    ] {
+        let out = p.build(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(125), "{args:?}: {out:?}");
+        assert!(!p.0.join("called").exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn failed_build_or_validation_keeps_old_image_and_cleans_scratch() {
+    let p = Project::new("failed");
+    fs::create_dir_all(p.0.join("store/tags")).unwrap();
+    let tag = p.0.join("store/tags/demo");
+    fs::write(&tag, "a".repeat(64)).unwrap();
+    p.helper("buildctl", "echo incomplete; exit 23");
+    p.helper("crane", "> validated; exit 17");
+    let args = ["-t", "demo", "app source"];
+    for validation in [false, true] {
+        if validation {
+            p.helper("buildctl", "echo malformed");
+        }
+        let out = p.build(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(125), "{out:?}");
+        assert_eq!(p.0.join("validated").exists(), validation);
+        assert_eq!(fs::read_to_string(&tag).unwrap(), "a".repeat(64));
+        p.check_cleanup();
+    }
+}
+
+#[test]
+fn passes_explicit_options_and_publishes_after_validation() {
+    let p = Project::new("success");
+    p.helper(
+        "buildctl",
+        r#"
+printf '%s\n' "$@" > arguments
+for arg in "$@"; do
+    case "$arg" in
+        dockerfile=*) dir=${arg#dockerfile=} ;;
+    esac
+done
+[ "$(/bin/cat "$dir/Dockerfile")" = "FROM scratch AS final" ]
+[ "$(/bin/cat "$dir/Dockerfile.dockerignore")" = "private" ]
+[ ! -e "$dir/private" ]
+/bin/cat image.tar"#,
+    );
+    p.helper(
+        "crane",
+        r#"
+case "$1" in
+    validate) [ "$2" = "--tarball" ]; [ -s "$3" ]; echo ok > checked ;;
+    export) [ -f checked ]; [ "$2" = "-" ]; /bin/cat root.tar > "$3" ;;
+    *) exit 1 ;;
+esac"#,
+    );
+    fs::write(p.0.join("private"), "keep separate").unwrap();
+    fs::write(p.0.join("Customfile"), "FROM scratch AS final").unwrap();
+    fs::write(p.0.join("Customfile.dockerignore"), "private").unwrap();
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "amd64"
+    };
+    let mut image = tar::Builder::new(File::create(p.0.join("image.tar")).unwrap());
+    for (name, text) in [
+        ("manifest.json", r#"[{"Config":"config.json"}]"#.to_string()),
+        (
+            "config.json",
+            format!(r#"{{"os":"linux","architecture":"{arch}"}}"#),
+        ),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(text.len() as u64);
+        header.set_cksum();
+        image
+            .append_data(&mut header, name, text.as_bytes())
+            .unwrap();
+    }
+    image.finish().unwrap();
+    let root = p.0.join("root");
+    for folder in ["bin", "dev", "proc", "tmp"] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    fs::write(root.join("built"), "yes").unwrap();
+    let mut layer = tar::Builder::new(File::create(p.0.join("root.tar")).unwrap());
+    layer.append_dir_all(".", &root).unwrap();
+    layer.finish().unwrap();
+    ok(p.cli()
+        .args(["pull", "--lazy", "invalid.invalid/source", "demo:v1"])
+        .output()
+        .unwrap());
+    ok(p.build(&[
+        "--tag=demo:v1",
+        "-f",
+        "Customfile",
+        "--no-cache",
+        "--target",
+        "final",
+        "--build-arg=ONE=a,b",
+        "--build-arg",
+        "TWO=space = $(echo data)",
+        "app source",
+    ])
+    .output()
+    .unwrap());
+    let actual = fs::read_to_string(p.0.join("arguments")).unwrap();
+    let args = actual.lines().collect::<Vec<_>>();
+    assert_eq!(
+        &args[..5],
+        &[
+            "build",
+            "--frontend",
+            "dockerfile.v0",
+            "--local",
+            &format!(
+                "context={}",
+                p.0.join("app source").canonicalize().unwrap().display()
+            )
+        ]
+    );
+    assert_eq!(args[5], "--local");
+    assert!(args[6].starts_with("dockerfile="));
+    assert_eq!(
+        &args[7..],
+        &[
+            "--opt",
+            &format!("platform=linux/{arch}"),
+            "--opt",
+            "build-arg:ONE=a,b",
+            "--opt",
+            "build-arg:TWO=space = $(echo data)",
+            "--opt",
+            "target=final",
+            "--no-cache",
+            "--output",
+            "type=docker,name=bolt-build:local"
+        ]
+    );
+    assert!(p.0.join("checked").is_file());
+    assert!(!p.0.join("store/pending/demo:v1").exists());
+    let digest = fs::read_to_string(p.0.join("store/tags/demo:v1")).unwrap();
+    assert_eq!(
+        fs::read_to_string(p.0.join("store/images").join(digest).join("built")).unwrap(),
+        "yes"
+    );
+    p.check_cleanup();
+}
+
+#[test]
+#[ignore = "Set BOLT_TEST_BUILDKIT=1 with a trusted buildkitd, buildctl, crane and native BOLT_TEST_ROOTFS"]
+fn build_and_run_real_dockerfile_offline() {
+    if std::env::var("BOLT_TEST_BUILDKIT").as_deref() != Ok("1") {
+        eprintln!("skipping the live BuildKit check, set BOLT_TEST_BUILDKIT=1 to enable it");
+        return;
+    }
+    let p = Project::new("live");
+    let context = p.0.join("app source");
+    fs::copy(
+        std::env::var_os("BOLT_TEST_ROOTFS").expect("set BOLT_TEST_ROOTFS"),
+        context.join("rootfs.tar"),
+    )
+    .unwrap();
+    fs::write(context.join("hidden"), "omit").unwrap();
+    fs::write(context.join(".dockerignore"), "hidden\n").unwrap();
+    fs::write(
+        context.join("Dockerfile"),
+        r#"FROM scratch AS app
+ADD rootfs.tar /
+ARG MESSAGE
+COPY . /input/
+RUN test ! -e /input/hidden && printf '%s' "$MESSAGE" >/built
+FROM scratch AS other
+"#,
+    )
+    .unwrap();
+    ok(p.cli()
+        .args([
+            "build",
+            "-t",
+            "demo",
+            "--target",
+            "app",
+            "--build-arg",
+            "MESSAGE=hello bolt",
+            "--no-cache",
+            "app source",
+        ])
+        .output()
+        .unwrap());
+    let job = p
+        .cli()
+        .args(["run", "--read-only", "demo", "/bin/cat", "/built"])
+        .output()
+        .unwrap();
+    assert_eq!(job.stdout, b"hello bolt", "{job:?}");
+    ok(job);
+    p.check_cleanup();
+}

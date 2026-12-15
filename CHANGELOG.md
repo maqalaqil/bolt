@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0-dev.1 · Unreleased
+
+- Build a native Linux Dockerfile with an existing BuildKit daemon and crane. Compose can build local contexts.
+- Share selected host directories and persist application data in named volumes. Mounts require Linux 5.12 or newer.
+- Start detached CLI jobs and Compose projects. Inspect status and bounded logs, publish localhost TCP ports and stop the project. The [example](examples/stack/) runs a SQLite initializer, worker and HTTP service.
+- Use Docker CLI detached runs, ps, inspect, wait, logs and rm on a private Bolt socket with local images and isolated networking. API jobs now retain bounded output individually. Redirect daemon input from /dev/null.
+- Request process descriptors atomically with clone3 for monitored launches. Serial CLI jobs retain their direct launch path.
+
+This is a development build for trusted workloads. The [compatibility notes](README.md#docker-compatibility) describe what still requires Docker.
+
 ## 0.2.0-rc.2 · 2026-12-14
 
 - The Apple Silicon app now builds a standalone guest from pinned Alpine media. It runs offline without Docker Desktop or a preconfigured VM.

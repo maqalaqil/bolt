@@ -41,6 +41,11 @@ tar -xzf "$work/crane.tgz" -C "$work" crane
 export PATH="$work:$PATH"
 crane version
 export BOLT_TEST_ROOTFS="$work/layer.tar"
+if command -v docker >/dev/null; then
+    BOLT_TEST_DOCKER_CLI=$(command -v docker)
+    export BOLT_TEST_DOCKER_CLI
+    "$BOLT_TEST_DOCKER_CLI" --version
+fi
 export BOLT_TEST_DOCKER_ARCHIVE="$work/alpine.tar"
 python3 bench/mkimage.py "$work/alpine.tgz" "$BOLT_TEST_DOCKER_ARCHIVE" "$arch"
 cargo test --locked -- --include-ignored

@@ -1,13 +1,17 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("Bolt needs a Linux kernel. On other hosts, build and run inside a Linux VM.");
 mod api;
+mod build;
 mod compose;
 mod image;
 mod limits;
+mod mounts;
+mod network;
 mod pool;
 mod registry;
 mod runtime;
 mod snapshot;
+mod supervisor;
 use anyhow::{bail, ensure, Context, Result};
 use runtime::Job;
 use std::{
@@ -20,18 +24,25 @@ use std::{
 const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
   bolt import <tag> <rootfs.tar|rootfs.tar.gz>
   bolt images
+  bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--no-cache] CONTEXT
+  bolt volume create NAME | ls | inspect NAME | rm NAME
   bolt pull [--lazy] SOURCE TAG
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
   bolt clone SOURCE NEW_TAG [--count N]
   bolt pool [--size N] [--parallel N] [--runs N] [run options] TAG PROGRAM [args...]
-  bolt compose [-f FILE] config | pull | up
+  bolt compose [-f FILE] config | build | pull | up [--build] [-d] | ps | logs | down
   bolt run [options] <tag> [program [args...]]
+  bolt ps | logs NAME | stop NAME    Manage detached CLI jobs
   bolt serve --socket PATH   Concurrent local lifecycle API
   bolt --version
 
 Run options (before tag)
+  -d, --detach          Run under a local supervisor, optionally --name NAME
   --rm                  Always remove scratch state on exit
-  --network none        Only isolated networking is supported
+  --network MODE        none (default) or private loopback
+  -p, --publish H:C     Forward 127.0.0.1:H to private TCP port C
+  -v, --volume SRC:DST[:ro|rw]  Absolute host directory or named volume
+  --mount SPEC          type=bind|volume,src=...,dst=...[,readonly]
   --read-only           Make the root filesystem read-only
   --memory-mb N         cgroup v2 memory limit in MiB
   --pids-limit N        cgroup v2 task count limit
@@ -56,7 +67,15 @@ fn store() -> Result<PathBuf> {
             .join(".local/share/bolt"),
     )
 }
+#[derive(Default)]
+struct RunOptions {
+    detach: bool,
+    name: Option<String>,
+}
 fn job_from(args: Vec<OsString>) -> Result<(String, Job)> {
+    parse_job(args, None)
+}
+fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(String, Job)> {
     let mut job = Job {
         args: vec![],
         env: vec![],
@@ -67,6 +86,8 @@ fn job_from(args: Vec<OsString>) -> Result<(String, Job)> {
         trace: false,
         limits: limits::Limits::default(),
         snapshot: None,
+        mounts: Vec::new(),
+        network: network::Mode::default(),
     };
     let mut args = args.into_iter();
     loop {
@@ -81,8 +102,28 @@ fn job_from(args: Vec<OsString>) -> Result<(String, Job)> {
                 .with_context(|| format!("expected a value for {flag}"))
         };
         match flag.as_str() {
-            "--rm" | "--network=none" => {}
-            "--network" => ensure!(value()? == "none", "only --network none is supported"),
+            "--rm" => {}
+            "-d" | "--detach" => run.as_mut().context("detach requires bolt run")?.detach = true,
+            "--name" => {
+                let name = value()?;
+                mounts::validate_name(&name)?;
+                ensure!(
+                    run.as_mut()
+                        .context("--name requires bolt run")?
+                        .name
+                        .replace(name)
+                        .is_none(),
+                    "duplicate job name"
+                );
+            }
+            "--network" => job.network.set(&value()?)?,
+            key if key.starts_with("--network=") => job.network.set(&key[10..])?,
+            "-p" | "--publish" => job.network.publish(&value()?)?,
+            "-v" | "--volume" => job.mounts.push(mounts::parse(&value()?)?),
+            "--mount" => job.mounts.push(mounts::parse_long(&value()?)?),
+            key if key.starts_with("--mount=") => job.mounts.push(mounts::parse_long(&key[8..])?),
+            key if key.starts_with("--volume=") => job.mounts.push(mounts::parse(&key[9..])?),
+            key if key.starts_with("--publish=") => job.network.publish(&key[10..])?,
             "--trace" => job.trace = true,
             "--snapshot" => {
                 let name = value()?;
@@ -139,6 +180,10 @@ fn job_from(args: Vec<OsString>) -> Result<(String, Job)> {
                 ensure!(!job.args[0].is_empty(), "empty executable");
                 // Validate before a cold lookup can invoke a registry helper.
                 job.limits.settings()?;
+                if !job.mounts.is_empty() {
+                    ensure!(job.snapshot.is_none(), "cannot snapshot a job with mounts");
+                    mounts::validate(&job.mounts)?;
+                }
                 return Ok((flag, job));
             }
         }
@@ -160,6 +205,8 @@ fn execute() -> Result<i32> {
             ensure!(args.next().is_none(), "unexpected resolver argument");
             registry::resolve_in(&store()?, &tag, Path::new(&scratch))?;
         }
+        Some("build") => return build::execute(&store()?, args.collect()),
+        Some("volume") => return mounts::execute(&store()?, args.collect()),
         Some("pull") => return registry::execute(&store()?, args.collect()),
         Some("compose") => return compose::execute(&store()?, args.collect()),
         Some("pool") => return pool::execute(&store()?, args.collect()),
@@ -208,9 +255,50 @@ fn execute() -> Result<i32> {
             ensure!(args.next().is_none(), "too many arguments");
             api::serve(&store()?, Path::new(&socket))?;
         }
+        Some("ps") => {
+            ensure!(args.next().is_none(), "usage: bolt ps");
+            return supervisor::list(&store()?);
+        }
+        Some(action @ ("logs" | "stop")) => {
+            let name = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .context("expected job name")?;
+            ensure!(args.next().is_none(), "expected one job name");
+            mounts::validate_name(&name)?;
+            let action = if action == "stop" { "down" } else { "logs" };
+            return supervisor::request(&store()?, &format!("run-{name}"), action, Some(&name));
+        }
         Some("run") => {
-            let (tag, job) = job_from(args.collect())?;
-            let image = registry::resolve(&store()?, &tag)?;
+            let mut opts = RunOptions::default();
+            let (tag, mut job) = parse_job(args.collect(), Some(&mut opts))?;
+            ensure!(
+                opts.detach || opts.name.is_none(),
+                "--name requires --detach"
+            );
+            ensure!(
+                !opts.detach || job.snapshot.is_none(),
+                "cannot detach a snapshot"
+            );
+            let base = store()?;
+            let image = registry::resolve(&base, &tag)?;
+            if opts.detach {
+                let name = opts
+                    .name
+                    .unwrap_or_else(|| format!("bolt-{}", std::process::id()));
+                let task = supervisor::Task {
+                    name: &name,
+                    image,
+                    job,
+                    completed: vec![],
+                    started: vec![],
+                };
+                return supervisor::start(&base, &format!("run-{name}"), vec![task], true, None);
+            }
+            if job.network.enabled() {
+                let _session = network::Session::start([&mut job.network])?;
+                return runtime::run(&image, &job);
+            }
             return runtime::run(&image, &job);
         }
         Some("help" | "--help" | "-h") | None => println!("{HELP}"),
@@ -248,6 +336,12 @@ mod tests {
         for s in [
             "--privileged foo",
             "--network host foo",
+            "--network none -p 8000:80 foo",
+            "-p 8000:80 --network=none foo",
+            "-p 0.0.0.0:8000:80 foo",
+            "-v cache:/cache --snapshot leak foo",
+            "-v cache:/data -v data:/data/tmp foo",
+            "--mount type=bind,src=relative,dst=/data foo",
             "--scratch-mb 0 foo",
             "--memory-mb 8796093022208 foo",
             "--pids-limit 2147483648 foo",

@@ -1,6 +1,6 @@
-//! A strict Compose subset for finite, sequential jobs. Validate the entire
-//! document and resolve every image before launching the first process.
-use crate::{image, job_from, registry, runtime};
+//! Validate the entire Compose document before building or resolving images.
+//! Batch jobs keep their sequential behavior. Service stacks use the supervisor.
+use crate::{build, image, job_from, mounts, network, registry, runtime, supervisor};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,12 +11,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "bolt compose [-f FILE] config [--services] | pull | up";
+const USAGE: &str = "bolt compose [-f FILE] config [--services] | build | pull | up [-d] [--build] [--exit-code-from SERVICE] | ps | logs [SERVICE] | down";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Project {
     services: BTreeMap<String, Service>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    volumes: BTreeMap<String, Option<Volume>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Volume {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -42,6 +51,12 @@ struct Dependency {
 #[serde(deny_unknown_fields)]
 struct Service {
     image: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    build: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    volumes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ports: Vec<String>,
     command: Vec<String>,
     #[serde(default)]
     depends_on: ListOrMap<Dependency>,
@@ -59,12 +74,8 @@ struct Service {
     pids_limit: Option<u64>,
     #[serde(default)]
     read_only: bool,
-    #[serde(default = "no_network")]
-    network_mode: String,
-}
-
-fn no_network() -> String {
-    "none".into()
+    #[serde(skip_serializing_if = "Option::is_none")]
+    network_mode: Option<String>,
 }
 
 // Never substitute environment variables from the client. Compose's $$
@@ -97,27 +108,92 @@ impl Service {
             ListOrMap::Map(records) => {
                 for (name, dep) in records {
                     ensure!(
-                        dep.condition == "service_completed_successfully",
-                        "dependency {name} must use service_completed_successfully"
+                        matches!(dep.condition.as_str(), "service_completed_successfully" | "service_started"),
+                        "dependency {name} must use service_started or service_completed_successfully"
                     );
                     deps.insert(name.as_str());
                 }
             }
         }
+        if let Some(peer) = self.peer() {
+            deps.insert(peer);
+        }
         Ok(deps)
     }
 
-    fn job(&self) -> Result<runtime::Job> {
+    fn peer(&self) -> Option<&str> {
+        self.network_mode.as_deref()?.strip_prefix("service:")
+    }
+
+    fn job(
+        &self,
+        project: &Project,
+        dir: &Path,
+        prefix: &str,
+        shared: bool,
+    ) -> Result<runtime::Job> {
         image::validate_tag(&self.image)?;
-        ensure!(
-            self.network_mode == "none",
-            "only network_mode: none is supported"
-        );
+        if let Some(context) = &self.build {
+            ensure!(
+                !context.is_empty() && !context.contains(['$', '\0']) && !context.contains("://"),
+                "expected a local build context"
+            );
+        }
         ensure!(
             self.command.first().is_some_and(|s| !s.is_empty()),
             "command must be a nonempty array with an executable"
         );
         let mut args = Vec::<OsString>::new();
+        if self.peer().is_some() {
+            ensure!(self.ports.is_empty(), "publish ports on the network owner");
+        }
+        if let Some(mode) = &self.network_mode {
+            ensure!(
+                mode == "none" || mode == "loopback" || self.peer().is_some(),
+                "unsupported network_mode"
+            );
+            ensure!(
+                !shared || mode != "none",
+                "a shared service cannot use network_mode none"
+            );
+        }
+        if shared || self.peer().is_some() || self.network_mode.as_deref() == Some("loopback") {
+            args.push("--network=loopback".into());
+        } else if self.network_mode.as_deref() == Some("none") {
+            args.push("--network=none".into());
+        }
+        for port in &self.ports {
+            args.extend(["--publish".into(), port.into()]);
+        }
+        for spec in &self.volumes {
+            let spec = literal(spec)?;
+            let (src, dest) = spec
+                .split_once(':')
+                .context("expected source:/target[:ro|rw]")?;
+            let source = if src.starts_with('/') {
+                src.to_owned()
+            } else if src == "." || src.starts_with("./") {
+                let rel = src.strip_prefix("./").unwrap_or("");
+                let path = if rel.is_empty() {
+                    dir.to_path_buf()
+                } else {
+                    dir.join(rel)
+                };
+                let raw = path.to_str().context("non-UTF-8 bind path")?;
+                ensure!(!raw.contains(':'), "colon in bind path");
+                raw.to_owned()
+            } else {
+                let named = project
+                    .volumes
+                    .get(src)
+                    .context("undeclared named volume")?;
+                named
+                    .as_ref()
+                    .and_then(|v| v.name.clone())
+                    .unwrap_or_else(|| format!("{prefix}_{src}"))
+            };
+            args.extend(["-v".into(), format!("{source}:{dest}").into()]);
+        }
         if self.read_only {
             args.push("--read-only".into());
         }
@@ -183,7 +259,29 @@ struct Step<'a> {
 }
 
 impl Project {
-    fn plan(&self) -> Result<Vec<Step<'_>>> {
+    fn plan(&self, dir: &Path, prefix: &str) -> Result<Vec<Step<'_>>> {
+        for (name, definition) in &self.volumes {
+            mounts::validate_name(name)?;
+            if let Some(actual) = definition.as_ref().and_then(|v| v.name.as_ref()) {
+                mounts::validate_name(actual)?;
+            }
+        }
+        let peers: BTreeSet<_> = self.services.values().filter_map(Service::peer).collect();
+        for peer in &peers {
+            ensure!(
+                self.services
+                    .get(*peer)
+                    .is_some_and(|svc| svc.peer().is_none()),
+                "unknown or nested network service {peer}"
+            );
+        }
+        let mut built = BTreeSet::new();
+        for service in self.services.values().filter(|s| s.build.is_some()) {
+            ensure!(
+                built.insert(&service.image),
+                "multiple builds for the same image"
+            );
+        }
         ensure!(
             (1..=256).contains(&self.services.len()),
             "expected 1 to 256 services"
@@ -191,9 +289,11 @@ impl Project {
         let mut pending = BTreeMap::new();
         for (name, svc) in &self.services {
             ensure!(
-                name.as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_alphanumeric)
+                name.len() <= 128
+                    && name
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_alphanumeric)
                     && name
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)),
@@ -225,16 +325,19 @@ impl Project {
             steps.push(Step {
                 name,
                 image: &svc.image,
-                job: svc.job().with_context(|| format!("service {name}"))?,
+                job: svc
+                    .job(self, dir, prefix, peers.contains(name))
+                    .with_context(|| format!("service {name}"))?,
             });
         }
+        network::validate(steps.iter().map(|s| &s.job.network))?;
         Ok(steps)
     }
 }
 
 pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
-        println!("{USAGE}\nRun finite jobs in dependency order with network_mode: none.");
+        println!("{USAGE}\nRun finite jobs or supervise a private service stack.");
         return Ok(0);
     }
     let mut args = args.into_iter().peekable();
@@ -253,13 +356,45 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         .find(|p| p.is_file())
         .context("no Compose file in this directory. Specify -f FILE")?
     };
-    let action = args.next().context(USAGE)?;
-    let list = action == "config" && args.peek().is_some_and(|s| s == "--services");
-    if list {
-        args.next();
+    let file = fs_path(&file)?;
+    let dir = file.parent().context("missing project directory")?;
+    let key = supervisor::project_key(&file);
+    let action = args
+        .next()
+        .and_then(|a| a.into_string().ok())
+        .context(USAGE)?;
+    let mut list = false;
+    let mut detached = false;
+    let mut rebuild = false;
+    let mut exit_from = None;
+    let mut log_service = None;
+    while let Some(arg) = args.next() {
+        match (action.as_str(), arg.to_str()) {
+            ("config", Some("--services")) if !list => list = true,
+            ("up", Some("-d" | "--detach")) if !detached => detached = true,
+            ("up", Some("--build")) if !rebuild => rebuild = true,
+            ("up", Some("--exit-code-from")) if exit_from.is_none() => {
+                exit_from = Some(
+                    args.next()
+                        .and_then(|a| a.into_string().ok())
+                        .context(USAGE)?,
+                );
+            }
+            ("logs", Some(name)) if !name.starts_with('-') && log_service.is_none() => {
+                log_service = Some(name.to_string())
+            }
+            _ => anyhow::bail!(USAGE),
+        }
     }
     ensure!(
-        args.next().is_none() && matches!(action.to_str(), Some("config" | "pull" | "up")),
+        !detached || exit_from.is_none(),
+        "--exit-code-from requires foreground mode"
+    );
+    if matches!(action.as_str(), "ps" | "logs" | "down") {
+        return supervisor::request(base, &key, &action, log_service.as_deref());
+    }
+    ensure!(
+        matches!(action.as_str(), "config" | "pull" | "build" | "up"),
         USAGE
     );
     let mut text = String::new();
@@ -273,7 +408,13 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     // before deserializing into BTreeMaps, which would silently replace them.
     let yaml = yaml_serde::from_str(&text).context("invalid Compose YAML")?;
     let project: Project = yaml_serde::from_value(yaml).context("unsupported Compose structure")?;
-    let steps = project.plan()?;
+    let steps = project.plan(dir, &key)?;
+    if let Some(name) = &exit_from {
+        ensure!(
+            project.services.contains_key(name),
+            "unknown exit service {name}"
+        );
+    }
     if action == "config" {
         if list {
             for step in steps {
@@ -285,6 +426,28 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         return Ok(0);
     }
 
+    if action == "build" || action == "up" {
+        for step in &steps {
+            if let Some(context) = &project.services[step.name].build {
+                if action == "build"
+                    || rebuild
+                    || !base.join("tags").join(step.image).try_exists()?
+                {
+                    build::execute(
+                        base,
+                        vec![
+                            "-t".into(),
+                            step.image.into(),
+                            dir.join(context).into_os_string(),
+                        ],
+                    )?;
+                }
+            }
+        }
+        if action == "build" {
+            return Ok(0);
+        }
+    }
     let mut images = BTreeMap::new();
     for step in &steps {
         if let std::collections::btree_map::Entry::Vacant(entry) = images.entry(step.image) {
@@ -299,6 +462,42 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         }
     }
     if action == "up" {
+        let concurrent = project
+            .services
+            .values()
+            .any(|service| match &service.depends_on {
+                ListOrMap::Map(map) => map.values().any(|dep| dep.condition == "service_started"),
+                ListOrMap::List(_) => false,
+            });
+        let services = detached
+            || exit_from.is_some()
+            || concurrent
+            || steps.iter().any(|s| s.job.network.enabled());
+        if services {
+            let mut tasks = Vec::new();
+            for s in steps {
+                let completed = match &project.services[s.name].depends_on {
+                    ListOrMap::List(_) => Vec::new(),
+                    ListOrMap::Map(m) => m
+                        .iter()
+                        .filter(|(_, dep)| dep.condition == "service_completed_successfully")
+                        .map(|(name, _)| name.as_str())
+                        .collect(),
+                };
+                let started = project.services[s.name]
+                    .dependencies()?
+                    .into_iter()
+                    .collect();
+                tasks.push(supervisor::Task {
+                    name: s.name,
+                    image: images[s.image].clone(),
+                    job: s.job,
+                    completed,
+                    started,
+                });
+            }
+            return supervisor::start(base, &key, tasks, detached, exit_from.as_deref());
+        }
         for step in steps {
             eprintln!("bolt: starting {}", step.name);
             let code = runtime::run(&images[step.image], &step.job)
@@ -310,4 +509,14 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+fn fs_path(file: &Path) -> Result<PathBuf> {
+    // A stable absolute project path makes control commands independent of cwd.
+    let name = file.file_name().context("missing Compose filename")?;
+    let dir = std::path::absolute(file)?
+        .parent()
+        .context("missing project directory")?
+        .canonicalize()?;
+    Ok(dir.join(name))
 }

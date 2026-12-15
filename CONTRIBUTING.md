@@ -20,6 +20,8 @@ rustup target add "$(uname -m)-unknown-linux-musl"
 bash scripts/check-linux.sh
 ```
 
+The suite includes rootless directory mounts (Linux 5.12+), live TCP forwarding, detached service cleanup and a restart with persistent data. It uses the installed Docker CLI when available, pointed at a disposable Bolt socket. The test never contacts a Docker Engine. See the [offline BuildKit test](docs/build.md#verify-the-integration-offline) and [web stack check](examples/stack/) for optional checks with a live builder.
+
 To check actual memory, process and CPU limits, supply [a delegated cgroup parent](docs/limits.md) in `BOLT_TEST_CGROUP_PARENT`. Without delegation, the limit tests check that unsupported requests are refused.
 
 ## macOS

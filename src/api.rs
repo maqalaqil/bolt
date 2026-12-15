@@ -1,9 +1,13 @@
 //! Small Unix-only Docker lifecycle API for trusted, local batch clients.
 //! One nonblocking HTTP/1.1 loop owns all child processes. No managed networking,
 //! arbitrary mounts, attach streams or persistent container state.
+mod docker;
+pub(crate) mod logs;
+mod monitor;
 use crate::{job_from, registry, runtime};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
     collections::HashMap,
@@ -20,10 +24,16 @@ use std::{
     process::{Child, Command, Stdio},
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 struct Container {
+    sequence: u64,
+    tag: String,
+    created: SystemTime,
+    started: Option<SystemTime>,
+    finished: Option<SystemTime>,
+    logs: logs::Logs,
     image: PathBuf,
     job: runtime::Job,
     child: Option<runtime::Child>,
@@ -39,7 +49,9 @@ impl Container {
         } else {
             child.try_wait()?
         };
-        if code.is_some() {
+        if code.is_some() && self.exit.get().is_none() {
+            self.logs.drain(None);
+            self.finished = Some(SystemTime::now());
             self.pidfd = None;
             self.exit.set(code);
         }
@@ -53,13 +65,14 @@ type PullStatus = Rc<Cell<Option<bool>>>;
 #[derive(Debug)]
 enum Pending {
     Job(Exit),
+    NextExit(Exit),
     Pull(PullStatus),
 }
 
 impl Pending {
     fn ready(&self) -> bool {
         match self {
-            Self::Job(exit) => exit.get().is_some(),
+            Self::Job(exit) | Self::NextExit(exit) => exit.get().is_some(),
             Self::Pull(status) => status.get().is_some(),
         }
     }
@@ -69,6 +82,8 @@ impl Pending {
 enum Reply {
     Http(u16, Value),
     Wait(Pending),
+    Ping { head: bool },
+    Logs(Vec<u8>, bool),
 }
 use Reply::Http;
 
@@ -76,30 +91,64 @@ fn error(code: u16, msg: &str) -> Reply {
     Http(code, json!({"message":msg}))
 }
 
+// The supported monitoring options are ASCII flags and decimal numbers.
+// Reject duplicates, unrecognized options and encoded or ambiguous values.
+fn query_args(query: &str) -> Result<HashMap<&str, &str>> {
+    let mut args = HashMap::new();
+    if !query.is_empty() {
+        for pair in query.split('&') {
+            let (name, value) = pair.split_once('=').context("expected key=value")?;
+            ensure!(args.insert(name, value).is_none(), "duplicate query option");
+            ensure!(args.len() <= 3, "too many query options");
+        }
+    }
+    Ok(args)
+}
+
+fn boolean(value: Option<&str>) -> Result<bool> {
+    match value {
+        Some("1" | "true") => Ok(true),
+        None | Some("0" | "false") => Ok(false),
+        _ => anyhow::bail!("expected boolean query option"),
+    }
+}
+
 // Parsing must have no registry side effects, even for a deferred tag.
 fn parse_create(body: &[u8]) -> Result<(String, runtime::Job)> {
-    let v: Value = serde_json::from_slice(body)?;
-    let obj = v.as_object().context("expected JSON object")?;
+    let mut v: Value = serde_json::from_slice(body)?;
     ensure!(
-        obj.keys().all(|k| matches!(
+        v["Tty"] != true,
+        "TTY is unsupported. Use detached mode without -t"
+    );
+    ensure!(
+        !["AttachStdin", "AttachStdout", "AttachStderr"]
+            .iter()
+            .any(|key| v[*key] == true),
+        "attached execution is unsupported. Use Docker detached mode (-d)"
+    );
+    docker::strip_defaults(&mut v);
+    let obj = v.as_object().context("expected JSON object")?;
+    if let Some(field) = obj.keys().find(|k| {
+        !matches!(
             k.as_str(),
             "Image" | "Cmd" | "HostConfig" | "WorkingDir" | "Env" | "Hostname"
-        )),
-        "unsupported create option"
-    );
+        )
+    }) {
+        anyhow::bail!("unsupported create option {field:?}");
+    }
     let host = v["HostConfig"].as_object().context("HostConfig required")?;
     ensure!(
         v["HostConfig"]["NetworkMode"] == "none",
         "HostConfig must specify NetworkMode none"
     );
-    ensure!(
-        host.len() == 1
-            || host.keys().all(|k| matches!(
-                k.as_str(),
-                "NetworkMode" | "ReadonlyRootfs" | "Memory" | "NanoCpus" | "PidsLimit"
-            )),
-        "unsupported HostConfig option"
-    );
+    if let Some(field) = host.keys().find(|k| {
+        !matches!(
+            k.as_str(),
+            "NetworkMode" | "ReadonlyRootfs" | "Memory" | "NanoCpus" | "PidsLimit"
+        )
+    }) {
+        anyhow::bail!("unsupported HostConfig option {field:?}");
+    }
     let tag = v["Image"].as_str().context("missing image")?;
     crate::image::validate_tag(tag)?;
     let mut argv = vec![];
@@ -280,6 +329,13 @@ impl State {
             "only container creation accepts a request body"
         );
         match (method, path) {
+            ("HEAD" | "GET", "_ping") => {
+                ensure!(query.is_empty(), "unsupported ping query");
+                return Ok(Reply::Ping {
+                    head: method == "HEAD",
+                });
+            }
+            ("GET", "containers/json") => return self.list(query),
             ("GET", "version") => {
                 ensure!(query.is_empty(), "unsupported version query");
                 let ver = env!("CARGO_PKG_VERSION");
@@ -319,6 +375,10 @@ impl State {
                 ));
             }
             ("POST", "containers/create") => {
+                ensure!(
+                    !query.starts_with("name="),
+                    "custom names are unsupported through the API"
+                );
                 ensure!(query.is_empty(), "unsupported create query");
                 if self.jobs.len() >= 64 {
                     return Ok(error(409, "remove containers before creating more"));
@@ -328,15 +388,34 @@ impl State {
                     Ok(p) => p,
                     Err(reply) => return Ok(reply),
                 };
+                self.next += 1;
+                let created = SystemTime::now();
+                // The first 12 characters must distinguish even adjacent IDs
+                // because Docker prints those characters in its default view.
+                let mut digest = Sha256::new();
+                digest.update(std::process::id().to_be_bytes());
+                digest.update(self.next.to_be_bytes());
+                digest.update(
+                    created
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos()
+                        .to_be_bytes(),
+                );
+                let id = format!("{:x}", digest.finalize());
                 let c = Container {
+                    sequence: self.next,
+                    tag,
+                    created,
+                    started: None,
+                    finished: None,
+                    logs: logs::Logs::default(),
                     image,
                     job,
                     child: None,
                     pidfd: None,
                     exit: Exit::default(),
                 };
-                self.next += 1;
-                let id = format!("{:016x}{:016x}", std::process::id(), self.next);
                 self.jobs.insert(id.clone(), c);
                 return Ok(Http(201, json!({"Id":id,"Warnings":[]})));
             }
@@ -346,6 +425,17 @@ impl State {
             return Ok(error(404, "unknown endpoint"));
         };
         let (id, action) = tail.split_once('/').unwrap_or((tail, ""));
+        if method == "GET" && matches!(action, "json" | "logs") {
+            let Some(id) = self.read_id(id) else {
+                return Ok(error(404, "unknown or ambiguous container"));
+            };
+            let c = self.jobs.get_mut(&id).unwrap();
+            return if action == "json" {
+                c.inspect(&id, query)
+            } else {
+                c.logs.reply(query)
+            };
+        }
         let Some(c) = self.jobs.get_mut(id) else {
             return Ok(error(404, "unknown container"));
         };
@@ -355,18 +445,27 @@ impl State {
                 if c.child.is_some() {
                     return Ok(error(409, "already started"));
                 }
-                let child = match runtime::spawn(&c.image, &c.job) {
+                let mut child = match c.logs.spawn(&c.image, &c.job) {
                     Ok(child) => child,
                     Err(e) => {
+                        // Release pre-start subscribers but allow a later retry.
+                        std::mem::take(&mut c.exit).set(Some(125));
                         eprintln!("bolt: starting container {id}: {e:#}");
                         return Ok(error(500, "could not launch job, check daemon logs"));
                     }
                 };
                 // A syscall policy can disable pidfds. Keep a working waitpid fallback.
                 c.pidfd = child.pidfd().ok();
+                c.started = Some(SystemTime::now());
                 c.child = Some(child);
             }
             ("POST", "wait") => {
+                if query == "condition=next-exit" {
+                    if c.exit.get().is_some() {
+                        return Ok(error(409, "job already exited"));
+                    }
+                    return Ok(Reply::Wait(Pending::NextExit(c.exit.clone())));
+                }
                 ensure!(
                     query.is_empty() || query == "condition=not-running",
                     "unsupported wait condition"
@@ -387,6 +486,9 @@ impl State {
                 );
                 if c.child.is_some() && c.reap(query == "force=1")?.is_none() {
                     return Ok(error(409, "still running"));
+                }
+                if c.child.is_none() {
+                    c.exit.set(Some(125));
                 }
                 self.jobs.remove(id);
             }
@@ -493,14 +595,14 @@ impl Client {
     }
 
     fn interest(&self, timeout: &mut i32) -> i16 {
-        if let Some(pending) = &self.waiting {
+        if !self.output.is_empty() {
+            libc::POLLOUT
+        } else if let Some(pending) = &self.waiting {
             if pending.ready() {
                 *timeout = 0;
             }
             // poll still reports a disconnected peer while the job runs.
             0
-        } else if !self.output.is_empty() {
-            libc::POLLOUT
         } else {
             if self.buffered {
                 *timeout = 0;
@@ -510,8 +612,25 @@ impl Client {
     }
 
     fn respond(&mut self, reply: Reply) -> io::Result<()> {
+        let mode = if self.close { "close" } else { "keep-alive" };
+        self.deadline = Instant::now() + IO_TIMEOUT;
         let (code, value) = match reply {
+            Reply::Ping { head } => {
+                let body = if head { "" } else { "OK" };
+                return write!(self.output, "HTTP/1.1 200 OK\r\nAPI-Version: 1.44\r\nOSType: linux\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: {mode}\r\n\r\n{body}");
+            }
+            Reply::Logs(bytes, truncated) => {
+                write!(self.output, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nX-Bolt-Logs-Truncated: {truncated}\r\nContent-Length: {}\r\nConnection: {mode}\r\n\r\n", bytes.len())?;
+                self.output.extend_from_slice(&bytes);
+                return Ok(());
+            }
             Reply::Wait(pending) => {
+                // Docker waits for these headers before sending start over
+                // another connection. The eventual JSON body is EOF-delimited.
+                if matches!(pending, Pending::NextExit(_)) {
+                    self.close = true;
+                    self.output.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n");
+                }
                 self.waiting = Some(pending);
                 return Ok(());
             }
@@ -532,8 +651,6 @@ impl Client {
         } else {
             value.to_string()
         };
-        let mode = if self.close { "close" } else { "keep-alive" };
-        self.deadline = Instant::now() + IO_TIMEOUT;
         write!(self.output, "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: {mode}\r\n\r\n{data}", data.len())
     }
 
@@ -558,7 +675,20 @@ impl Client {
             self.buffered = true;
             self.deadline = Instant::now() + IO_TIMEOUT;
         }
-        if let Some(Pending::Job(exit)) = &self.waiting {
+        if let Some(Pending::NextExit(exit)) = &self.waiting {
+            if self.output.is_empty() {
+                let Some(code) = exit.get() else {
+                    return Ok(true);
+                };
+                self.waiting = None;
+                self.deadline = Instant::now() + IO_TIMEOUT;
+                write!(self.output, "{}", json!({"StatusCode":code}))?;
+            } else if Instant::now() >= self.deadline {
+                return Ok(false);
+            } else if events & libc::POLLOUT == 0 {
+                return Ok(true);
+            }
+        } else if let Some(Pending::Job(exit)) = &self.waiting {
             let Some(code) = exit.get() else {
                 return Ok(true);
             };
@@ -614,7 +744,7 @@ impl Client {
             self.output.clear();
             self.written = 0;
             self.deadline = Instant::now() + IO_TIMEOUT;
-            return Ok(!self.close);
+            return Ok(!self.close || self.waiting.is_some());
         }
         Ok(true)
     }
@@ -643,7 +773,7 @@ extern "C" fn shutdown(_: libc::c_int) {
 fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
     let mut state = State::default();
     let mut clients: Vec<Client> = Vec::new();
-    let mut fds = Vec::with_capacity(MAX_CLIENTS + 65);
+    let mut fds = Vec::with_capacity(MAX_CLIENTS + 3 * 64 + 1);
     while !STOP.load(Ordering::Relaxed) {
         // Bound the idle tick for timeouts and signals just before poll.
         let mut timeout = if state.pulls.is_empty() { 500 } else { 20 };
@@ -662,8 +792,9 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
             fds.push(pollfd(c.stream.as_raw_fd(), c.interest(&mut timeout)));
         }
         let first_child = fds.len();
-        for c in state.jobs.values() {
+        for c in state.jobs.values_mut() {
             if c.child.is_some() && c.exit.get().is_none() {
+                c.logs.watch(&mut fds);
                 if let Some(fd) = &c.pidfd {
                     fds.push(pollfd(fd.as_raw_fd(), libc::POLLIN));
                 } else {
@@ -689,6 +820,7 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
         let ready = fds[first_child..].iter().any(|fd| fd.revents != 0);
         for c in state.jobs.values_mut() {
             if (ready || c.pidfd.is_none()) && c.child.is_some() && c.exit.get().is_none() {
+                c.logs.drain(Some(&fds));
                 c.reap(false)?;
             }
         }
@@ -702,6 +834,9 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
             } else if keep && c.waiting.is_some() {
                 if waiters >= MAX_WAITERS {
                     c.waiting = None;
+                    // A next-exit header is staged, never written, on the
+                    // dispatch turn. Replace it with the overload response.
+                    c.output.clear();
                     c.close = true;
                     return c.respond(error(503, "too many pending waits")).is_ok();
                 }

@@ -161,15 +161,7 @@ fn shutdown_preserves_replaced_socket_path() {
 #[test]
 #[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
 fn concurrent_wait_stop_and_remove() {
-    let mut server = Server::start("runtime");
-    let status = Command::new(env!("CARGO_BIN_EXE_bolt"))
-        .env("BOLT_HOME", &server.base)
-        .args(["import", "demo"])
-        .arg(env::var_os("BOLT_TEST_ROOTFS").expect("set BOLT_TEST_ROOTFS"))
-        .status()
-        .unwrap();
-    assert!(status.success());
-
+    let mut server = Server::with_demo("runtime");
     let readonly = server.create(
         &["/bin/sh", "-c", "if touch /tmp/marker; then exit 7; fi"],
         json!({"NetworkMode":"none", "ReadonlyRootfs":true}),
@@ -230,6 +222,8 @@ fn concurrent_wait_stop_and_remove() {
     // A version response fences the earlier connections before the next wait.
     server.call("GET", "/version", 200);
     server.call("POST", &path, 503);
+    // No speculative success header may escape for a refused early wait.
+    server.call("POST", &format!("{path}?condition=next-exit"), 503);
     server.call("POST", &format!("{long}/stop"), 204);
     for waiter in waiters {
         assert_eq!(read_reply(waiter, 200)["StatusCode"], 137);
@@ -322,4 +316,260 @@ fn deferred_pulls_are_bounded_shared_and_cancellable() {
     server.shutdown();
     assert_eq!(pending_pulls(&server), 0);
     assert!(!server.base.join("api.sock").exists());
+}
+
+impl Server {
+    fn with_demo(name: &str) -> Self {
+        let server = Server::start(name);
+        let status = Command::new(env!("CARGO_BIN_EXE_bolt"))
+            .env("BOLT_HOME", &server.base)
+            .args(["import", "demo"])
+            .arg(env::var_os("BOLT_TEST_ROOTFS").expect("set BOLT_TEST_ROOTFS"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        server
+    }
+
+    fn logs(&self, path: &str, flags: &str, truncated: bool) -> [Vec<u8>; 2] {
+        let mut raw = Vec::new();
+        self.request("GET", &format!("{path}/logs?{flags}"), "")
+            .read_to_end(&mut raw)
+            .unwrap();
+        let split = raw.windows(4).position(|s| s == b"\r\n\r\n").unwrap();
+        let header = std::str::from_utf8(&raw[..split]).unwrap();
+        let mut data = &raw[split + 4..];
+        assert!(header.starts_with("HTTP/1.1 200 OK"), "{header}");
+        assert!(header.contains("Content-Type: application/vnd.docker.multiplexed-stream"));
+        assert!(header.contains(&format!("X-Bolt-Logs-Truncated: {truncated}")));
+        assert!(header.contains(&format!("Content-Length: {}", data.len())));
+        let mut channels = [Vec::new(), Vec::new()];
+        while !data.is_empty() {
+            assert_eq!(&data[1..4], b"\0\0\0");
+            let size = u32::from_be_bytes(data[4..8].try_into().unwrap()) as usize;
+            channels[data[0] as usize - 1].extend_from_slice(&data[8..8 + size]);
+            data = &data[8 + size..];
+        }
+        channels
+    }
+}
+
+#[test]
+fn negotiate_and_reject_unsupported_queries() {
+    let mut server = Server::start("ping");
+    for (method, expected) in [("HEAD", ""), ("GET", "OK")] {
+        let mut response = String::new();
+        server
+            .request(method, "/_ping", "")
+            .read_to_string(&mut response)
+            .unwrap();
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200 OK"));
+        assert!(headers.contains("API-Version: 1.44"));
+        assert_eq!(body, expected);
+    }
+    assert_eq!(
+        server.call("GET", "/v1.44/containers/json?all=1", 200),
+        json!([])
+    );
+    for path in [
+        "/containers/json?all=0&all=1",
+        "/containers/json?filters=oops",
+        "/containers/json?size=1",
+        "/containers/json?limit=-1",
+    ] {
+        server.call("GET", path, 400);
+    }
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn monitor_created_running_and_exited_jobs() {
+    let mut server = Server::with_demo("monitor");
+    let first = server.create(
+        &["/bin/sleep", "30"],
+        json!({"NetworkMode":"none","ReadonlyRootfs":true}),
+    );
+    let id = first.rsplit('/').next().unwrap();
+    let short = &id[..12];
+    let inspect = server.call("GET", &format!("/v1.44/containers/{short}/json"), 200);
+    assert_eq!(inspect["Id"], id);
+    assert_eq!(inspect["Config"]["Image"], "demo");
+    assert_eq!(inspect["HostConfig"]["ReadonlyRootfs"], true);
+    assert_eq!(inspect["State"]["Status"], "created");
+    assert_eq!(server.call("GET", "/containers/json", 200), json!([]));
+    server.call("POST", &format!("{first}/start"), 204);
+    let rows = server.call("GET", "/containers/json", 200);
+    assert_eq!(rows[0]["Id"], id);
+    assert_eq!(rows[0]["State"], "running");
+    let running = server.call("GET", &format!("/containers/bolt-{short}/json"), 200);
+    assert!(running["State"]["Pid"].as_i64().unwrap() > 0);
+
+    let second = server.launch(&[
+        "/bin/sh",
+        "-c",
+        "printf 'one\ntwo\n'; printf 'message\n' >&2; exit 7",
+    ]);
+    assert_eq!(
+        server.call("POST", &format!("{second}/wait"), 200)["StatusCode"],
+        7
+    );
+    let inspect = server.call("GET", &format!("{second}/json"), 200);
+    assert_eq!(inspect["State"]["Status"], "exited");
+    assert_eq!(inspect["State"]["ExitCode"], 7);
+    assert_eq!(inspect["State"]["Pid"], 0);
+    assert_eq!(inspect["BoltLogsTruncated"], false);
+    let latest = server.call("GET", "/containers/json?all=1&limit=1", 200);
+    assert_eq!(latest.as_array().unwrap().len(), 1);
+    assert_eq!(latest[0]["Id"], inspect["Id"]);
+    assert_eq!(
+        server.logs(&second, "stdout=1&stderr=1", false),
+        [b"one\ntwo\n".to_vec(), b"message\n".to_vec()]
+    );
+    assert_eq!(
+        server.logs(&second, "stdout=1&tail=1", false),
+        [b"two\n".to_vec(), Vec::new()]
+    );
+    server.call("GET", &format!("{second}/logs?follow=1&stdout=1"), 400);
+    server.call("GET", &format!("{second}/logs?stderr=1&timestamps=1"), 400);
+    server.call("GET", &format!("{second}/json?size=1"), 400);
+    server.call("DELETE", &second, 204);
+    server.call("GET", &format!("{second}/logs?stdout=1"), 404);
+    server.call("DELETE", &format!("{first}?force=1"), 204);
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn output_larger_than_a_pipe_drains_without_a_log_client() {
+    let mut server = Server::with_demo("overflow");
+    for (redirect, stream) in [("", 0), (">&2", 1)] {
+        let script = format!("head -c 1048576 /dev/zero {redirect} && echo end {redirect}");
+        let job = server.launch(&["/bin/sh", "-c", &script]);
+        let wait = server.request("POST", &format!("{job}/wait"), "");
+        let extra = server.launch(&["/bin/true"]);
+        assert_eq!(
+            server.call("POST", &format!("{extra}/wait"), 200)["StatusCode"],
+            0
+        );
+        assert_eq!(read_reply(wait, 200)["StatusCode"], 0);
+        let data = server.logs(&job, "stdout=1&stderr=1", true);
+        assert_eq!(data[stream].len(), 256 * 1024);
+        assert!(data[stream].ends_with(b"end\n"));
+        assert!(data[1 - stream].is_empty());
+        assert_eq!(
+            server.call("GET", &format!("{job}/json"), 200)["BoltLogsTruncated"],
+            true
+        );
+    }
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS, BOLT_TEST_DOCKER_CLI and Linux user namespaces"]
+fn docker_client_monitoring() {
+    let Some(executable) = env::var_os("BOLT_TEST_DOCKER_CLI") else {
+        return;
+    };
+    let mut server = Server::with_demo("docker");
+    let job = server.launch(&[
+        "/bin/sh",
+        "-c",
+        "printf 'one\ntwo\n'; printf 'problem\n' >&2; exit 9",
+    ]);
+    let id = job.rsplit('/').next().unwrap();
+    assert_eq!(
+        server.call("POST", &format!("{job}/wait"), 200)["StatusCode"],
+        9
+    );
+    let docker = |args: &[&str]| {
+        // Force the test socket and an empty home, ignoring any user context,
+        // credentials, plugins or daemon settings on this host.
+        let output = Command::new(&executable)
+            .env_clear()
+            .env("HOME", &server.base)
+            .env("PATH", "/usr/bin:/bin")
+            .arg("-H")
+            .arg(format!("unix://{}", server.base.join("api.sock").display()))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    assert_eq!(
+        docker(&["ps", "-aq"]).stdout,
+        format!("{}\n", &id[..12]).as_bytes()
+    );
+    assert_eq!(
+        docker(&["inspect", "--format", "{{.State.ExitCode}}", &id[..12]]).stdout,
+        b"9\n"
+    );
+    let output = docker(&["logs", id]);
+    assert_eq!(output.stdout, b"one\ntwo\n");
+    assert_eq!(output.stderr, b"problem\n");
+    let detached = docker(&[
+        "run",
+        "-d",
+        "--network",
+        "none",
+        "--pull",
+        "never",
+        "--read-only",
+        "--env",
+        "MESSAGE=done",
+        "--workdir",
+        "/tmp",
+        "demo",
+        "/bin/sh",
+        "-ec",
+        r#"test "$PWD" = /tmp && echo "$MESSAGE""#,
+    ]);
+    assert!(
+        detached.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&detached.stderr)
+    );
+    let full_id = std::str::from_utf8(&detached.stdout).unwrap().trim();
+    assert_eq!(full_id.len(), 64);
+    assert_eq!(docker(&["wait", full_id]).stdout, b"0\n");
+    assert_eq!(docker(&["logs", "--tail", "1", full_id]).stdout, b"done\n");
+    docker(&["rm", full_id]);
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn next_exit_subscribers_receive_headers_before_start_and_finish_on_cancel() {
+    let mut server = Server::with_demo("next-exit");
+    for (failed, expected) in [(false, 4), (true, 125)] {
+        let job = server.create(&["/bin/sh", "-c", "exit 4"], json!({"NetworkMode":"none"}));
+        let mut waiting = server.request("POST", &format!("{job}/wait?condition=next-exit"), "");
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            waiting.read_exact(&mut byte).unwrap();
+            header.push(byte[0]);
+        }
+        assert!(header.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        if failed {
+            server.call("DELETE", &job, 204);
+        } else {
+            server.call("POST", &format!("{job}/start"), 204);
+        }
+        let mut payload = Vec::new();
+        waiting.read_to_end(&mut payload).unwrap();
+        let result: Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(result["StatusCode"], expected);
+        if !failed {
+            server.call("POST", &format!("{job}/wait?condition=next-exit"), 409);
+            server.call("DELETE", &job, 204);
+        }
+    }
+    server.shutdown();
 }

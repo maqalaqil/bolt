@@ -1,14 +1,17 @@
 # Engineering roadmap
 
-The first release targets trusted, short-lived Linux jobs. The acceptance tests below describe future work.
+Bolt targets trusted jobs and local services. The [working web stack](../examples/stack/) exercises the current boundary. The next column lists tests for expanding it.
 
 | Area | Current behavior | Next acceptance test |
 | --- | --- | --- |
-| Launch latency | Fresh containers, parallel single-use pools and API concurrency trials | Measure queue latency, complete lifecycle, peak memory and refill throughput at multiple concurrency levels on native x86-64 and arm64 |
+| Launch latency | Fresh containers, parallel pools and atomic process handles with clone3 where available | Measure queue latency, complete lifecycle, peak memory and refill throughput at multiple concurrency levels on native x86-64 and arm64 |
 | Images | Pull and validate with crane, optionally defer the full pull until first use | Start from a remote indexed layer before every byte arrives, verify chunk integrity and report bytes read by application readiness |
-| Branches | Prepare a flattened snapshot, then share its digest | Add incremental capture, volume support and lifecycle management for unused layers |
-| Compose | Run finite, dependency-ordered jobs with no external network | Start a web service, worker and database, verify one real HTTP response, then tear down ports and volumes |
+| Branches | Prepare a flattened snapshot, then share its digest | Add incremental capture and garbage collection without changing live references |
+| Dockerfiles | Build a native Docker archive through BuildKit and import its filesystem | Preserve image command, entrypoint, environment and working directory across pulls, rebuilds and clones |
+| Storage | Directory binds and persistent named volumes | Validate ownership mapping and backup and restore with a running migration workload |
+| Compose | Build, supervise and stop a worker and web server backed by persistent SQLite | Run a separate database server with service DNS, private bridge networking, health checks and graceful shutdown |
+| Networking | Share private loopback and publish TCP ports to localhost | Verify opt-in outbound routing and DNS while retaining the isolated default |
 | Resource controls | Enforce delegated cgroup v2 memory, CPU and task limits | Validate nested delegation, cancellation, crash recovery and sustained pressure |
-| Engine API | Concurrent job control and bounded background image pulls | Add streamed output, exec, events and Docker client conformance tests |
+| Engine API | Docker CLI detached runs, ps, inspect, wait, bounded logs and removal | Add attach, live logs, exec and events with client conformance tests |
 | macOS | Standalone Apple Silicon guest, session history and optional Lima connection | Test a signed and notarized download on clean Macs and qualify repeated VM launches |
 | Isolation | Namespaces, read-only procfs and capability removal | Independent review of runtime and archive handling, syscall policy, cancellation and host-resource limits before considering untrusted execution |

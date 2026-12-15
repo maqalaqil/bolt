@@ -1,0 +1,61 @@
+# Share directories and persist job data
+
+Use a **bind mount** to expose an existing Linux directory to a job. Use a **named volume** when Bolt should manage a directory across runs. Both can be writable, even when the rest of the container is read-only. Ordinary jobs without mounts still discard all filesystem changes on exit.
+
+**Share only directories you trust the job to access.** Writable mounts let the job change and delete real files as your Linux user. Read-only mounts still expose file contents and may contain live Unix sockets. Keep credentials, runtime sockets and private data out of shared trees. Use a dedicated account and review every mount in a Compose file. See the [security policy](../SECURITY.md).
+
+## Give a job read-only input and persistent output
+
+Start on Linux with an imported Alpine tag named `local:demo`. Choose a fresh volume name for each independent run. The following commands hash a host file, then read the result from another job.
+
+```sh
+project=$(mktemp -d) || exit 1
+printf '%s\n' 'Hello from the host' > "$project/input.txt"
+cache="checks-$(basename "$project")"
+bolt volume create "$cache"
+bolt run --rm -v "$project:/workspace:ro" -v "$cache:/results" \
+  -w /workspace local:demo /bin/sh -ec 'sha256sum input.txt > /results/input.sha256'
+bolt run --read-only --mount "type=volume,src=$cache,dst=/mnt,readonly" \
+  local:demo /bin/cat /mnt/input.sha256
+bolt volume ls
+bolt volume inspect "$cache"
+```
+
+To remove just the example data, run the following in the same shell.
+
+```sh
+bolt run -v "$cache:/results" local:demo /bin/rm /results/input.sha256
+bolt volume rm "$cache"
+rm "$project/input.txt"
+rmdir "$project"
+```
+
+## Specify a mount
+
+Place mount flags before the image tag. Repeat them for up to 64 non-overlapping target directories. These two forms give the same read-only access to the current directory.
+
+```sh
+bolt run -v "$(pwd -P):/work:ro" local:demo /bin/ls /work
+bolt run --mount "type=bind,source=$(pwd -P),target=/work,readonly" local:demo /bin/ls /work
+```
+
+- `-v` and `--volume` accept `SOURCE:/target[:ro|rw]`. An absolute source selects a host directory. A name selects a local volume. The default mode is `rw`. Use the long form for a path containing a colon.
+- `--mount` accepts a comma-separated list of fields. Choose `type=bind` or `type=volume` (default), `source` or `src`, and `target`, `dst` or `destination`. The optional `readonly` or `ro` flag accepts `true` or `false`. Use the short form for a path containing a comma.
+- Bind sources must exist on the Linux host running Bolt. A source cannot contain the Bolt store or lie inside it. Bolt also rejects another mount of the store's filesystem when it cannot rule out aliases. [Compose](compose.md) resolves `.` and `./subdir` relative to its project directory.
+- Targets must be absolute. On writable roots Bolt creates missing target directories in the disposable layer. With `--read-only` the target must already be a directory. Mounted data hides any existing contents until the job exits. Bolt never copies those contents into an empty volume.
+- Paths must name directories. Bolt rejects symlink components, empty components, `.`, `..`, the filesystem root and paths at or under `/dev`, `/proc` or `/sys`. Mounts cannot be used with snapshots. Permissions on the underlying filesystem still apply.
+
+## Manage local volumes
+
+Bolt creates a missing volume at launch, including for a read-only mount. A later setup failure can leave the empty volume in the store. Names must start with an ASCII letter or digit. They may also contain dots, underscores and hyphens, up to 128 bytes.
+
+| Command | Behavior |
+| --- | --- |
+| `bolt volume create NAME` | Create a private directory or reuse the existing one. |
+| `bolt volume ls` | Print one name per line, in lexical order. |
+| `bolt volume inspect NAME` | Print a JSON array with the name, local driver, scope and absolute mountpoint. |
+| `bolt volume rm NAME` | Remove one empty volume. Refuse if a Bolt job is using it or if any files remain. |
+
+Data lives under `$BOLT_HOME/volumes/NAME`. The default store is `$HOME/.local/share/bolt`. Writes bypass the scratch-layer size limit. Monitor free space, stop writers before backup and coordinate concurrent writers at the application level. `--rm` only discards the job's scratch state. Volumes survive job failure and Compose shutdown.
+
+Directory mounts require Linux 5.12 or newer with [open_tree](https://man7.org/linux/man-pages/man2/open_tree.2.html), [mount_setattr](https://man7.org/linux/man-pages/man2/mount_setattr.2.html) and [move_mount](https://man7.org/linux/man-pages/man2/move_mount.2.html) enabled. Bolt pins source and target directories, applies `nodev`, `nosuid` and the requested read-only flag before attachment, and preserves stricter host mount flags. Bind mounts are non-recursive. Choose a source without nested mount points. A kernel or policy that denies a required operation causes setup to fail before the job command runs.

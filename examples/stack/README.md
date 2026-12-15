@@ -1,0 +1,23 @@
+# A persistent counter in three containers
+
+The `init` job creates a SQLite database on a named volume. Once it succeeds, `worker` increments the counter every second and `web` reads it through a read-only database connection. A single port on the Linux host's loopback interface serves the result.
+
+Run these commands from this directory with [BuildKit and crane](../../docs/build.md) available. The builder needs access to the pinned Python base image on the first build.
+
+```sh
+bolt compose up --build -d
+bolt compose ps
+curl --retry 5 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:18080/
+sleep 2
+curl -fsS http://127.0.0.1:18080/
+bolt compose logs
+bolt compose down
+```
+
+Both requests return JSON such as `{"ticks": 12}`. The second value should be higher. Start the stack again with `bolt compose up -d` to see the counter resume from the saved value. Run `bolt compose down` when finished. The named volume survives shutdown.
+
+With the stack stopped, run `python3 check.py` to automate the build, both HTTP checks, restart and port cleanup in a temporary Bolt store. BuildKit retains its own cache.
+
+For comparison, stop the Bolt stack and run `docker compose build init`, then `docker compose up --pull never -d` from this directory. Docker uses a separate volume. Stop it with `docker compose down`.
+
+This local demo uses Python's built-in HTTP server. Keep it on localhost.

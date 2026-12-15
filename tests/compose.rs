@@ -80,7 +80,13 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
     let store = Store::new();
     for option in [
         "volumes: [/data]",
-        "ports: ['1000:1000']",
+        "ports: ['0.0.0.0:1000:1000']",
+        "ports: ['127.0.0.1:9000:80/udp']",
+        "ports: ['9000:80'], network_mode: none",
+        "volumes: ['missing:/data']",
+        "network_mode: service:missing",
+        "volumes: ['./a/../b:/data']",
+        "build: https://example.com/context",
         "network_mode: host",
         "privileged: true",
         "working_dir: relative",
@@ -135,4 +141,279 @@ fn actual_isolated_jobs_and_error_propagation() {
     assert!(store.compose(&fail, &["up"], 41).stdout.is_empty());
     let missing = EXAMPLE.replacen("alpine:demo", "missing:demo", 1);
     assert!(store.compose(&missing, &["up"], 125).stdout.is_empty());
+}
+
+const STACK: &str = r#"
+volumes:
+  files: {}
+services:
+  init:
+    image: demo
+    volumes: ["files:/site","./seed:/seed:ro"]
+    command: [sh, -ec, "test -f /site/count || cp /seed/count /site/count"]
+  web:
+    image: demo
+    volumes: ["files:/site"]
+    ports: ["127.0.0.1:HOST_PORT:8080"]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    command:
+      - sh
+      - -ec
+      - |
+        n=$$(cat /site/count)
+        echo $$((n+1)) > /site/count
+        echo "web started"
+        while true; do
+          { printf 'HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\n'; cat /site/count; } | nc -l -p 8080 > /dev/null
+        done
+  worker:
+    image: demo
+    network_mode: service:web
+    depends_on:
+      web:
+        condition: service_started
+    command:
+      - sh
+      - -ec
+      - |
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+          if wget -T 1 -qO - http://127.0.0.1:8080 2>/dev/null; then exit 0; fi
+          sleep .1
+        done
+        exit 7
+"#;
+
+#[test]
+fn service_validation_is_offline() {
+    let store = Store::new();
+    let yaml = STACK.replace("HOST_PORT", "31002");
+    let config = store.compose(&yaml, &["config"], 0);
+    let roundtrip = String::from_utf8(config.stdout).unwrap();
+    assert_eq!(
+        store
+            .compose(&roundtrip, &["config", "--services"], 0)
+            .stdout,
+        b"init\nweb\nworker\n"
+    );
+    store.compose(
+        &yaml.replace("network_mode: service:web", "ports: ['31002:8090']"),
+        &["config"],
+        125,
+    );
+    store.compose(
+        &yaml.replace("network_mode: service:web", "network_mode: service:worker"),
+        &["config"],
+        125,
+    );
+    store.compose(&yaml, &["up", "-d", "--exit-code-from", "worker"], 125);
+    store.compose(&yaml, &["up", "--exit-code-from", "missing"], 125);
+    assert!(!store.0.join("store").exists());
+}
+
+fn setup() -> Store {
+    let store = Store::new();
+    let out = store
+        .bolt()
+        .args(["import", "demo"])
+        .arg(env::var_os("BOLT_TEST_ROOTFS").unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    fs::create_dir(store.0.join("seed")).unwrap();
+    fs::write(store.0.join("seed/count"), "40\n").unwrap();
+    store
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn fetch(port: u16) -> Option<String> {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+        .ok()?;
+    stream.write_all(b"GET / HTTP/1.0\r\n\r\n").ok()?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response).ok()?;
+    response
+        .strip_prefix("HTTP/1.0 200 OK\r\n")?
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.trim().to_owned())
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
+fn detached_web_worker_volume_and_cleanup() {
+    let store = setup();
+    let port = free_port();
+    let yaml = STACK.replace("HOST_PORT", &port.to_string());
+    for expected in ["41", "42"] {
+        store.compose(&yaml, &["up", "-d"], 0);
+        struct Stop<'a>(&'a Store);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.bolt().args(["compose", "down"]).output();
+            }
+        }
+        let cleanup = Stop(&store);
+        store.compose(&yaml, &["up", "-d"], 125);
+        let mut ok = false;
+        for _ in 0..60 {
+            let state = store.compose(&yaml, &["ps"], 0);
+            let state = String::from_utf8_lossy(&state.stdout);
+            if state.contains("worker\t-\texited (0)") && fetch(port).as_deref() == Some(expected) {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            ok,
+            "worker did not reach private web service or host did not receive HTTP response"
+        );
+        let logs = store.compose(&yaml, &["logs", "web"], 0);
+        assert!(String::from_utf8_lossy(&logs.stdout).contains("web started"));
+        assert_eq!(
+            String::from_utf8_lossy(&store.compose(&yaml, &["logs", "worker"], 0).stdout).trim(),
+            expected
+        );
+        store.compose(&yaml, &["logs", "missing"], 125);
+        store.compose(&yaml, &["down"], 0);
+        drop(cleanup);
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        assert_eq!(
+            fs::read_to_string(store.0.join("seed/count")).unwrap(),
+            "40\n"
+        );
+    }
+    let out = store.compose(&yaml, &["up", "--exit-code-from", "worker"], 0);
+    assert_eq!(out.stdout, b"web started\n43\n");
+}
+
+#[test]
+#[ignore = "requires rootless Linux namespaces"]
+fn failed_services_stop_siblings_and_release_ports() {
+    let store = setup();
+    let port = free_port();
+    let yaml = STACK.replace("HOST_PORT", &port.to_string()).replace(
+        "test -f /site/count || cp /seed/count /site/count",
+        "exit 42",
+    );
+    store.compose(&yaml, &["up"], 42);
+    store.compose(&yaml, &["up", "-d"], 125);
+    assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+}
+
+#[test]
+#[ignore = "requires native Linux namespace support"]
+fn detached_start_requires_every_exec_and_a_live_starter() {
+    let store = setup();
+    let bad = r#"
+services:
+  active: {image: demo, command: [sh, -ec, 'echo started; sleep 30']}
+  missing: {image: demo, command: [/missing-binary]}
+"#;
+    let failure = store.compose(bad, &["up", "-d"], 125);
+    assert!(
+        String::from_utf8_lossy(&failure.stderr).contains("missing"),
+        "{failure:?}"
+    );
+    store.compose(bad, &["ps"], 125);
+    let stalled = r#"
+services:
+  init: {image: demo, command: [sleep, "60"]}
+  worker:
+    image: demo
+    depends_on:
+      init: {condition: service_completed_successfully}
+    command: [/bin/true]
+"#;
+    fs::write(store.0.join("compose.yaml"), stalled).unwrap();
+    let mut starter = store.bolt().args(["compose", "up", "-d"]).spawn().unwrap();
+    let active = || {
+        store
+            .bolt()
+            .args(["compose", "ps"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let wait = |want: bool| {
+        (0..50).any(|_| {
+            if active() == want {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            false
+        })
+    };
+    let had_init = wait(true);
+    starter.kill().unwrap();
+    starter.wait().unwrap();
+    assert!(had_init);
+    assert!(
+        wait(false),
+        "a stalled service survived starter cancellation"
+    );
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
+fn named_job_lifecycle_and_conflicts() {
+    let store = setup();
+    let start = || {
+        store
+            .bolt()
+            .args([
+                "run",
+                "--name",
+                "clock",
+                "-d",
+                "demo",
+                "sh",
+                "-ec",
+                "echo running; sleep 30",
+            ])
+            .output()
+            .unwrap()
+    };
+    let started = start();
+    assert!(started.status.success(), "{started:?}");
+    assert_eq!(started.stdout, b"clock\n");
+    assert_eq!(start().status.code(), Some(125));
+    let ps = store.bolt().arg("ps").output().unwrap();
+    assert!(ps.status.success(), "{ps:?}");
+    assert!(String::from_utf8_lossy(&ps.stdout).contains("clock\t"));
+    let logs = || store.bolt().args(["logs", "clock"]).output().unwrap();
+    assert!((0..40).any(|_| {
+        if logs().stdout == b"running\n" {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        false
+    }));
+    assert!(store
+        .bolt()
+        .args(["stop", "clock"])
+        .status()
+        .unwrap()
+        .success());
+    assert!(!logs().status.success());
+    let ps = store.bolt().arg("ps").output().unwrap();
+    assert!(ps.status.success() && !String::from_utf8_lossy(&ps.stdout).contains("clock"));
+    for cmd in [["stop", "../x"], ["logs", "."], ["logs", "/root"]] {
+        assert_eq!(
+            store.bolt().args(cmd).output().unwrap().status.code(),
+            Some(125)
+        );
+    }
 }

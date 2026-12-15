@@ -1,0 +1,85 @@
+//! The Docker CLI sends many explicit default values on detached runs.
+//! Strip only recognized defaults in that envelope, then use the same strict
+//! parser as other callers. A non-default field never silently disappears.
+use serde_json::Value;
+use std::sync::OnceLock;
+
+fn defaults() -> &'static Value {
+    static ALLOWED: OnceLock<Value> = OnceLock::new();
+    ALLOWED.get_or_init(|| {
+        serde_json::from_str(include_str!("detached-defaults.json")).expect("valid Docker defaults")
+    })
+}
+
+pub(super) fn strip_defaults(body: &mut Value) {
+    if body["AttachStdout"] != false
+        || body["AttachStderr"] != false
+        || body["AttachStdin"] != false
+        || body["Tty"] != false
+        || body["NetworkingConfig"] != defaults()["NetworkingConfig"]
+        || body["HostConfig"]["LogConfig"] != defaults()["HostConfig"]["LogConfig"]
+    {
+        return;
+    }
+    let Some(host) = body.get_mut("HostConfig").and_then(Value::as_object_mut) else {
+        return;
+    };
+    // Docker 28 and 29 serialize these empty lists differently.
+    for key in ["Dns", "DnsOptions", "DnsSearch", "Ulimits"] {
+        if host
+            .get(key)
+            .is_some_and(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty))
+        {
+            host.remove(key);
+        }
+    }
+    let allowed = defaults();
+    host.retain(|key, value| allowed["HostConfig"].get(key) != Some(value));
+    body.as_object_mut()
+        .unwrap()
+        .retain(|key, value| key == "HostConfig" || allowed.get(key) != Some(value));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::parse_create;
+    use serde_json::json;
+
+    #[test]
+    fn only_inert_docker_defaults_are_accepted() {
+        let mut create = defaults().clone();
+        create["Image"] = json!("demo");
+        create["Cmd"] = json!(["/bin/true"]);
+        create["HostConfig"]["NetworkMode"] = json!("none");
+        let parse = |v: &Value| parse_create(v.to_string().as_bytes());
+        assert!(parse(&create).is_ok());
+        for (key, value) in [
+            ("NetworkMode", json!("bridge")),
+            ("Privileged", json!(true)),
+            ("Binds", json!(["/src:/dst"])),
+            ("CapAdd", json!(["NET_ADMIN"])),
+            ("Mounts", json!([])),
+            ("Memory", json!(1)),
+            ("Memory", json!(null)),
+            ("PidsLimit", json!(-1)),
+            ("SecurityOpt", json!(["foo"])),
+            ("Unknown", json!(false)),
+        ] {
+            let mut bad = create.clone();
+            bad["HostConfig"][key] = value;
+            assert!(parse(&bad).is_err(), "{key}");
+        }
+        for (key, value) in [
+            ("AttachStdout", json!(true)),
+            ("User", json!("nobody")),
+            ("Entrypoint", json!(["test"])),
+            ("NetworkingConfig", json!({})),
+            ("Other", json!(null)),
+        ] {
+            let mut bad = create.clone();
+            bad[key] = value;
+            assert!(parse(&bad).is_err(), "{key}");
+        }
+    }
+}

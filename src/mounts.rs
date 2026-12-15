@@ -1,0 +1,444 @@
+//! Directory mounts for trusted jobs. The parent leases named volumes until
+//! reap. Only the child, inside its private mount namespace, attaches them.
+use anyhow::{bail, ensure, Context, Result};
+use std::{
+    ffi::{CString, OsString},
+    fs::{self, DirBuilder, File, OpenOptions},
+    io,
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    },
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mount {
+    source: String,
+    target: PathBuf,
+    read_only: bool,
+}
+
+pub fn validate_name(name: &str) -> Result<()> {
+    ensure!(
+        name.len() <= 128
+            && name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)),
+        "invalid volume name {name:?}, expected a letter or digit followed by letters, digits, dots, underscores or hyphens (128 bytes max)"
+    );
+    Ok(())
+}
+
+fn check_path(path: &str) -> Result<()> {
+    let rest = path
+        .strip_prefix('/')
+        .context("mount path must be absolute")?;
+    ensure!(
+        !path.contains('\0')
+            && rest.split('/').all(|p| !matches!(p, "" | "." | ".."))
+            && !matches!(rest.split('/').next(), Some("proc" | "sys" | "dev")),
+        "invalid or reserved mount path {path:?}"
+    );
+    Ok(())
+}
+
+fn new(source: &str, target: &str, read_only: bool) -> Result<Mount> {
+    check_path(target)?;
+    if source.starts_with('/') {
+        check_path(source)?;
+    } else {
+        validate_name(source)?;
+    }
+    Ok(Mount {
+        source: source.to_owned(),
+        target: target.into(),
+        read_only,
+    })
+}
+
+pub fn parse(spec: &str) -> Result<Mount> {
+    let mut parts = spec.split(':');
+    let source = parts.next().unwrap();
+    let target = parts.next().context("expected SOURCE:/target[:ro|rw]")?;
+    let read_only = match parts.next() {
+        Some("ro") => true,
+        None | Some("rw") => false,
+        _ => bail!("expected mount mode ro or rw"),
+    };
+    ensure!(parts.next().is_none(), "unexpected mount option");
+    new(source, target, read_only)
+}
+
+pub fn parse_long(spec: &str) -> Result<Mount> {
+    let (mut kind, mut source, mut target, mut read_only) = (None, None, None, None);
+    for field in spec.split(',') {
+        let (key, value) = field.split_once('=').unwrap_or((field, "true"));
+        if matches!(key, "ro" | "readonly") {
+            ensure!(read_only.is_none(), "duplicate read-only option");
+            read_only = Some(
+                value
+                    .parse::<bool>()
+                    .context("expected readonly=true or false")?,
+            );
+            continue;
+        }
+        ensure!(field.contains('='), "expected key=value in --mount");
+        let slot = match key {
+            "type" => &mut kind,
+            "src" | "source" => &mut source,
+            "dst" | "target" | "destination" => &mut target,
+            _ => bail!("unsupported mount option {key:?}"),
+        };
+        ensure!(
+            slot.replace(value).is_none(),
+            "duplicate mount option {key:?}"
+        );
+    }
+    let source = source.context("missing mount source")?;
+    match kind.unwrap_or("volume") {
+        "bind" => check_path(source)?,
+        "volume" => validate_name(source)?,
+        _ => bail!("expected type=bind or type=volume"),
+    }
+    new(
+        source,
+        target.context("missing mount target")?,
+        read_only.unwrap_or(false),
+    )
+}
+
+fn overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+pub fn validate(mounts: &[Mount]) -> Result<()> {
+    ensure!(mounts.len() <= 64, "at most 64 mounts per job");
+    for (i, entry) in mounts.iter().enumerate() {
+        for other in &mounts[..i] {
+            ensure!(
+                !overlap(&entry.target, &other.target),
+                "overlapping mount targets {:?} and {:?}",
+                entry.target,
+                other.target
+            );
+        }
+    }
+    Ok(())
+}
+
+fn private_dir(path: &Path, create: bool) -> io::Result<()> {
+    if create {
+        match DirBuilder::new().mode(0o700).create(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+    }
+    if !path.symlink_metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a real volume directory",
+        ));
+    }
+    Ok(())
+}
+
+fn volume(store: &Path, name: &str, create: bool, remove: bool) -> Result<File> {
+    validate_name(name)?;
+    let root = store.join("volumes");
+    if create {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(store)?;
+    }
+    private_dir(&root, create)?;
+    let path = root.join(name);
+    private_dir(&path, create).with_context(|| format!("opening volume {name:?}"))?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(&path)?;
+    let mode = if remove { libc::LOCK_EX } else { libc::LOCK_SH };
+    // SAFETY: the lock stays with this open file description until close.
+    if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error()).with_context(|| format!("volume {name:?} is busy"));
+    }
+    // A concurrent removal may have won the lock before we opened the directory.
+    let (before, after) = (file.metadata()?, path.symlink_metadata()?);
+    ensure!(
+        (before.dev(), before.ino()) == (after.dev(), after.ino()),
+        "volume {name:?} changed while opening"
+    );
+    Ok(file)
+}
+
+pub fn hold_volumes(store: &Path, mounts: &[Mount]) -> Result<Vec<File>> {
+    validate(mounts)?;
+    mounts
+        .iter()
+        .filter(|m| !m.source.starts_with('/'))
+        .map(|m| volume(store, &m.source, true, false))
+        .collect()
+}
+
+pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
+    let args = args
+        .iter()
+        .map(|arg| arg.to_str().context("expected a UTF-8 volume name"))
+        .collect::<Result<Vec<_>>>()?;
+    let root = store.join("volumes");
+    match args.as_slice() {
+        ["ls"] => {
+            if let Err(e) = private_dir(&root, false) {
+                if e.kind() == io::ErrorKind::NotFound {
+                    return Ok(0);
+                }
+                return Err(e.into());
+            }
+            let mut names = vec![];
+            for entry in fs::read_dir(&root)? {
+                let entry = entry?;
+                ensure!(
+                    entry.file_type()?.is_dir(),
+                    "expected a real volume directory"
+                );
+                let name = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("invalid volume name"))?;
+                validate_name(&name)?;
+                names.push(name);
+            }
+            names.sort_unstable();
+            for name in names {
+                println!("{name}");
+            }
+        }
+        ["create", name] => {
+            volume(store, name, true, false)?;
+            println!("{name}");
+        }
+        ["inspect", name] => {
+            let _lease = volume(store, name, false, false)?;
+            let path = root.join(name).canonicalize()?;
+            println!(
+                "{}",
+                serde_json::json!([{
+                    "Name": name, "Driver": "local", "Scope": "local",
+                    "Mountpoint": path.to_str().context("expected a UTF-8 store path")?,
+                }])
+            );
+        }
+        ["rm", name] => {
+            let _lease = volume(store, name, false, true)?;
+            fs::remove_dir(root.join(name)).context("only empty, unused volumes can be removed")?;
+            println!("{name}");
+        }
+        _ => bail!("usage: bolt volume create NAME | ls | inspect NAME | rm NAME"),
+    }
+    Ok(0)
+}
+
+// Pin each component without ever following a symlink. A missing directory
+// may be created only beneath a writable overlay, never on a bind source.
+fn walk(mut dir: File, path: &Path, create: bool) -> Result<File> {
+    for part in path.strip_prefix("/")?.iter() {
+        let name = CString::new(part.as_encoded_bytes())?;
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: name is a single validated component, dir remains open.
+        let open = || unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+        let mut fd = open();
+        if fd < 0 && create && io::Error::last_os_error().kind() == io::ErrorKind::NotFound {
+            // SAFETY: the parent fd is pinned and the name contains no slash.
+            if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755) } < 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            fd = open();
+        }
+        if fd < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        // SAFETY: ownership of the fresh descriptor transfers to File exactly once.
+        dir = unsafe { File::from_raw_fd(fd) };
+    }
+    Ok(dir)
+}
+
+fn attach(source: File, target: File, read_only: bool) -> Result<()> {
+    let flags = libc::OPEN_TREE_CLONE | libc::OPEN_TREE_CLOEXEC | libc::AT_EMPTY_PATH as u32;
+    // SAFETY: every syscall uses pinned fds with an empty C pathname.
+    // This makes a detached, non-recursive clone, excluding host submounts.
+    let fd = unsafe { libc::syscall(libc::SYS_open_tree, source.as_raw_fd(), c"".as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error()).context("open_tree");
+    }
+    // SAFETY: open_tree returned a fresh descriptor.
+    let tree = unsafe { File::from_raw_fd(fd as i32) };
+    let mut attr = libc::mount_attr {
+        attr_set: libc::MOUNT_ATTR_NODEV | libc::MOUNT_ATTR_NOSUID,
+        attr_clr: 0,
+        propagation: 0,
+        userns_fd: 0,
+    };
+    if read_only {
+        attr.attr_set |= libc::MOUNT_ATTR_RDONLY;
+    }
+    // SAFETY: attr is initialized and sized according to the Linux UAPI.
+    // Only add flags, preserving any stricter restrictions on the host.
+    if unsafe {
+        libc::syscall(
+            libc::SYS_mount_setattr,
+            tree.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            &attr,
+            std::mem::size_of_val(&attr),
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error()).context("mount_setattr (Linux 5.12+ required)");
+    }
+    // SAFETY: both file descriptors stay open until attachment completes.
+    if unsafe {
+        libc::syscall(
+            libc::SYS_move_mount,
+            tree.as_raw_fd(),
+            c"".as_ptr(),
+            target.as_raw_fd(),
+            c"".as_ptr(),
+            libc::MOVE_MOUNT_F_EMPTY_PATH | libc::MOVE_MOUNT_T_EMPTY_PATH,
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error()).context("move_mount");
+    }
+    Ok(())
+}
+
+// Two paths on the same filesystem under different mount IDs can alias
+// through a bind mount even when neither path contains a symlink.
+fn mount_id(file: &File) -> Result<u64> {
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
+    let value = info
+        .lines()
+        .find_map(|line| line.strip_prefix("mnt_id:"))
+        .context("missing mount ID")?;
+    Ok(value.trim().parse()?)
+}
+
+fn bind_source(path: &Path, store: &Path) -> Result<File> {
+    ensure!(!overlap(path, store), "bind source overlaps the Bolt store");
+    let source = walk(File::open("/")?, path, false)
+        .with_context(|| format!("opening bind source {path:?} without symlinks"))?;
+    let root = File::open(store)?;
+    if source.metadata()?.dev() == root.metadata()?.dev() {
+        ensure!(
+            mount_id(&source)? == mount_id(&root)?,
+            "cannot verify bind source on a separate mount of the Bolt store filesystem"
+        );
+    }
+    Ok(source)
+}
+
+pub fn install(store: &Path, mounts: &[Mount], read_only_root: bool) -> Result<()> {
+    if mounts.is_empty() {
+        return Ok(());
+    }
+    let store = store.canonicalize()?;
+    for m in mounts {
+        let source = if m.source.starts_with('/') {
+            bind_source(Path::new(&m.source), &store)?
+        } else {
+            walk(
+                File::open(&store)?,
+                &Path::new("/volumes").join(&m.source),
+                false,
+            )?
+        };
+        let target = walk(File::open(".")?, &m.target, !read_only_root).with_context(|| {
+            format!(
+                "opening mount target {:?} (read-only roots need an existing directory)",
+                m.target
+            )
+        })?;
+        attach(source, target, m.read_only)
+            .with_context(|| format!("mounting {:?} at {:?}", m.source, m.target))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mount_syntax_and_modes() -> Result<()> {
+        assert_eq!(
+            parse("/work dir:/src:ro")?,
+            parse_long("type=bind,source=/work dir,target=/src,readonly")?
+        );
+        assert_eq!(
+            parse("cache-1:/tmp:rw")?,
+            parse_long("src=cache-1,dst=/tmp,readonly=false")?
+        );
+        assert_eq!(
+            parse("cache:/tmp")?,
+            parse_long("type=volume,src=cache,destination=/tmp")?
+        );
+        for invalid in [
+            "",
+            "tmp",
+            "../x:/tmp",
+            "a/b:/tmp",
+            "cache:/tmp:Z",
+            "cache:/tmp:ro:rw",
+            "cache:relative",
+            "cache:/",
+            "cache:/./etc",
+            "cache:/tmp/../bin",
+            "cache:/etc//data",
+            "cache:/dev/null",
+            "cache:/proc",
+            "cache:/sys",
+            "/:/export",
+            "/dev/shm:/data",
+            "/proc/self/fd:/data",
+            "/sys:/data",
+            ":/data",
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
+        for invalid in [
+            "type=bind,src=cache,dst=/data",
+            "type=volume,src=/work,target=/dest",
+            "type=tmpfs,src=cache,dst=/data",
+            "src=cache",
+            "target=/src",
+            "src=cache,dst=/data,readonly,ro",
+            "src=cache,dst=/data,src=other",
+            "src=cache,dst=/data,destination=/other",
+            "src=cache,dst=/data,foo=x",
+            "src=cache,dst=/data,ro=invalid",
+        ] {
+            assert!(parse_long(invalid).is_err(), "{invalid}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mount_conflicts() -> Result<()> {
+        for target in ["/data", "/data/folder", "/data/folder/archive"] {
+            let mut mounts = [parse("first:/data")?, parse(&format!("second:{target}"))?];
+            assert!(validate(&mounts).is_err());
+            mounts.reverse();
+            assert!(validate(&mounts).is_err());
+        }
+        validate(&[parse("first:/data")?, parse("second:/database")?])?;
+        let lots = (0..65)
+            .map(|i| parse(&format!("vol{i}:/dest{i}")))
+            .collect::<Result<Vec<_>>>()?;
+        assert!(validate(&lots).is_err());
+        Ok(())
+    }
+}
