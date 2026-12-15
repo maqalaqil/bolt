@@ -36,11 +36,14 @@ fn timestamp(at: Option<SystemTime>) -> String {
     )
 }
 
-fn name(id: &str) -> String {
-    format!("/bolt-{}", &id[..12])
-}
-
 impl Container {
+    fn name(&self, id: &str) -> String {
+        match self.custom_name.as_deref() {
+            Some(name) => format!("/{name}"),
+            None => format!("/bolt-{}", &id[..12]),
+        }
+    }
+
     fn state(&self) -> &'static str {
         if self.exit.get().is_some() {
             "exited"
@@ -85,7 +88,7 @@ impl Container {
         Ok(Http(
             200,
             json!({
-                "Id":id, "Name":name(id), "Created":timestamp(Some(self.created)),
+                "Id":id, "Name":self.name(id), "Created":timestamp(Some(self.created)),
                 "Image":self.image_id, "Path":argv[0], "Args":&argv[1..],
                 "State":{
                     "Status":self.state(), "Running":running, "Pid":pid, "ExitCode":self.exit.get().unwrap_or(0),
@@ -112,18 +115,6 @@ impl Container {
 }
 
 impl State {
-    // Inspect, logs and exec allow a generated name or the short ID shown in ps.
-    // Resolve uniquely even if two records have the same prefix.
-    pub(super) fn read_id(&self, requested: &str) -> Option<String> {
-        let prefix = requested.strip_prefix("bolt-").unwrap_or(requested);
-        if prefix.len() < 12 || (prefix != requested && prefix.len() != 12) {
-            return None;
-        }
-        let mut ids = self.jobs.keys().filter(|s| s.starts_with(prefix));
-        let first = ids.next()?;
-        ids.next().is_none().then(|| first.clone())
-    }
-
     pub(super) fn list(&self, query: &str) -> Result<Reply> {
         let mut args = query_args(query)?;
         let all = boolean(args.remove("all"))?;
@@ -132,6 +123,7 @@ impl State {
             .map(str::parse::<usize>)
             .transpose()?
             .unwrap_or(0);
+        let filters = super::filters::Filters::parse(args.remove("filters"))?;
         ensure!(
             !boolean(args.remove("size"))? && args.is_empty(),
             "unsupported list query"
@@ -139,15 +131,20 @@ impl State {
         let mut jobs: Vec<_> = self
             .jobs
             .iter()
-            .filter(|(_, c)| all || c.state() == "running")
+            .filter_map(|(id, c)| {
+                let name = c.name(id);
+                filters
+                    .matches(id, &name, c.state(), all || limit != 0)
+                    .then_some((id, c, name))
+            })
             .collect();
-        jobs.sort_unstable_by_key(|(_, c)| std::cmp::Reverse(c.sequence));
+        jobs.sort_unstable_by_key(|(_, c, _)| std::cmp::Reverse(c.sequence));
         if limit != 0 {
             jobs.truncate(limit);
         }
         let rows = jobs
             .into_iter()
-            .map(|(id, c)| {
+            .map(|(id, c, name)| {
                 // Avoid replicating a 64 KiB command for every entry in a list.
                 // Inspect returns all original arguments.
                 let mut command = c
@@ -162,7 +159,7 @@ impl State {
                     command.push('…');
                 }
                 json!({
-                    "Id":id, "Names":[name(id)], "Image":c.tag, "ImageID":c.image_id,
+                    "Id":id, "Names":[name], "Image":c.tag, "ImageID":c.image_id,
                     "Command":command, "Created":seconds(c.created), "State":c.state(),
                     "Status":c.status(), "Labels":{}, "Ports":[], "Mounts":[],
                     "HostConfig":{"NetworkMode":"none"}, "NetworkSettings":{"Networks":{}}

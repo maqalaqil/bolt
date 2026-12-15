@@ -34,20 +34,21 @@ In a second terminal, use the same store and send a create, start, wait and remo
 
 ## Use the Docker CLI
 
-With the same server and imported `local:demo` image, target Bolt explicitly for each command. This leaves your Docker context untouched. The Docker client negotiates API v1.44 with `HEAD /_ping`. The following workflow was tested with the Linux Docker CLI 27.5.1, 28.0.4, 28.5.1 and 29.10.2.
+With the same server and imported `local:demo` image, target Bolt explicitly for each command. This leaves your Docker context untouched. The Docker client negotiates API v1.44 with `HEAD /_ping`. We tested this named workflow with the Linux Docker CLI 28.5.1 and 29.10.2. Earlier detached runs without names or filters also worked with 27.5.1 and 28.0.4.
 
 ```bash
 (
   set -eu
   socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
   client() { docker -H "unix://$socket" "$@"; }
-  id=$(client run -d --pull never --network none --read-only \
+  id=$(client run -d --name report-job --pull never --network none --read-only \
     -e MESSAGE=done -w /tmp local:demo /bin/sh -ec 'echo "$MESSAGE"')
   trap 'client rm -f "$id" >/dev/null || true' EXIT
-  client ps -a
-  client wait "$id"
-  client inspect --format '{{.State.ExitCode}}' "$id"
-  client logs --tail 1 "$id"
+  client wait report-job
+  client ps -a --filter 'name=^/report-job$' --filter status=exited
+  client rename report-job report-done
+  client inspect --format '{{.State.ExitCode}}' report-done
+  client logs --tail 1 report-done
 )
 ```
 
@@ -59,7 +60,17 @@ docker -H "unix://$socket" image inspect --format '{{json .Config}}' app:demo
 docker -H "unix://$socket" run -d --pull never --network none app:demo
 ```
 
-The CLI adapter recognizes [specific default fields](../src/api/detached-defaults.json) sent by Docker, including zero for an unspecified resource limit. Explicit non-default values still have to pass the same checks as a direct API request. Attached startup of the main process, TTY, auto-removal, custom names, image pulls through Docker, host mounts and network access through this API remain unsupported. `docker stop` requests immediate termination in Bolt.
+The CLI adapter recognizes [specific default fields](../src/api/detached-defaults.json) sent by Docker, including zero for an unspecified resource limit. Explicit non-default values still have to pass the same checks as a direct API request. Attached startup of the main process, TTY, auto-removal, image pulls through Docker, host mounts and network access through this API remain unsupported. `docker stop` requests immediate termination in Bolt.
+
+## Names and list filters
+
+Use `POST /containers/create?name=report-job` or pass `--name report-job` to `docker run -d`. Names are case-sensitive, with 2 to 128 ASCII characters. Start with a letter or digit, then use letters, digits, dots, underscores or hyphens. Bolt reserves 12 to 64 lowercase hexadecimal characters for IDs and `bolt-` followed by 12 lowercase hexadecimal characters for generated names. Create and rename accept a single leading slash in the query value. Use the bare name in a route. Inspect and list display a leading slash.
+
+- `POST /containers/report-job/rename?name=report-done` returns 204 on success. The previous name immediately becomes available. The ID, process, hostname, logs, pending waits and existing exec records stay with the same container.
+- A name stays taken after exit until removal or rename. A conflicting name returns 409. Invalid names and renaming to the same name return 400. Names live only in the current daemon. A later request by name can refer to a replacement job, so use the full ID for cleanup as in the example above.
+- The [Docker list filters](https://docs.docker.com/reference/cli/docker/container/ls/#filtering---filter) supported here are `name`, `id` and `status`. Combine keys to narrow a result. Multiple values for one key match any of those values. Filters apply before the limit. A positive limit or an explicit status includes non-running records. Without those options use `-a` to see stopped jobs.
+- Name and ID expressions match substrings. Use `^` and `$` to anchor the start and end. A dot matches one character, and `\.` matches a literal dot. For example, `--filter 'name=^/worker\.1$'` selects only `worker.1`. Bolt supports these fixed-width patterns and rejects other regex operators. Name matching checks both the bare and slash-prefixed forms. Bolt reports `created`, `running` and `exited`. The other Docker statuses match no jobs.
+- Send the URL-encoded `filters` JSON object to `GET /containers/json`. Both `{"name":["worker"],"status":["running"]}` and Docker's `{"name":{"worker":true},"status":{"running":true}}` are accepted. Supply 1 to 64 values per key. Unknown keys or invalid expressions return 400.
 
 ## Execute a command in a running container
 
@@ -102,7 +113,7 @@ The daemon permits 32 simultaneous exec commands and retains up to 128 exec reco
 | `GET /containers/{id}/json` | Effective entrypoint, command, environment, working directory, image ID, limits, state, timestamps, running PID, exit code and log truncation flag. |
 | `GET /containers/{id}/logs?stdout=1&stderr=1` | Snapshot of the retained output. Select at least one stream. Use `tail=N` for the last N lines of selected output, or `tail=all` for all retained bytes. |
 
-Container inspect, logs and exec creation accept the full ID, a unique ID prefix of at least 12 characters or the generated `bolt-…` name displayed by `docker ps`. Supply the full ID to start, wait, stop, kill or remove. Filter expressions, disk size reporting, log following, timestamps on output, primary process attachment and events are unsupported.
+All container operations accept the full ID or the exact current name, including generated names. Inspect, logs and exec creation also accept a unique ID prefix of at least 12 characters. Disk size reporting, log following, timestamps on output, primary process attachment and events are unsupported.
 
 The daemon drains stdout and stderr independently even without a log reader. It keeps the newest 256 KiB per job across both streams in memory, with a second limit of 1,024 consecutive runs of one stream. Earlier bytes may be discarded at either limit. Check `BoltLogsTruncated` in inspect or the `X-Bolt-Logs-Truncated` response header. The log response uses Docker's non-TTY binary format. Each frame has a one-byte stream ID (1 for stdout and 2 for stderr), three zero bytes and a four-byte big-endian length followed by the payload. Ordering within each stream is preserved. Interleaving reflects the order in which the daemon read the two pipes.
 

@@ -175,10 +175,11 @@ impl State {
         let create: Create = serde_json::from_slice(body)?;
         let output = [create.attach_stdout, create.attach_stderr];
         let options = create.options()?;
-        let Some(owner) = self.read_id(requested) else {
+        let owner = self.expand_id(requested, true);
+        let Some(container) = self.jobs.get_mut(owner.as_ref()) else {
             return Ok(error(404, "unknown or ambiguous container"));
         };
-        if !self.jobs.get_mut(&owner).unwrap().can_exec()? {
+        if !container.can_exec()? {
             return Ok(error(409, "container is not running or still starting"));
         }
         if self.execs.len() >= MAX_RECORDS {
@@ -201,7 +202,7 @@ impl State {
         self.execs.insert(
             id.clone(),
             Record {
-                owner,
+                owner: owner.into_owned(),
                 sequence: self.next,
                 options,
                 output,

@@ -3,6 +3,7 @@
 //! arbitrary mounts, primary process attachment or persistent container state.
 mod docker;
 mod exec;
+mod filters;
 pub(crate) mod logs;
 mod monitor;
 use crate::{image::Resolved, job_from, registry, runtime};
@@ -10,6 +11,7 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     cell::Cell,
     collections::HashMap,
     ffi::OsString,
@@ -30,6 +32,7 @@ use std::{
 
 struct Container {
     sequence: u64,
+    custom_name: Option<Box<str>>,
     tag: String,
     created: SystemTime,
     started: Option<SystemTime>,
@@ -161,18 +164,49 @@ fn error(code: u16, msg: &str) -> Reply {
     Http(code, json!({"message":msg}))
 }
 
-// The supported monitoring options are ASCII flags and decimal numbers.
-// Reject duplicates, unrecognized options and encoded or ambiguous values.
+// Keep option keys literal and reject duplicates. Decode values only for
+// fields that support escaping, after separating the query pairs.
 fn query_args(query: &str) -> Result<HashMap<&str, &str>> {
     let mut args = HashMap::new();
     if !query.is_empty() {
         for pair in query.split('&') {
             let (name, value) = pair.split_once('=').context("expected key=value")?;
             ensure!(args.insert(name, value).is_none(), "duplicate query option");
-            ensure!(args.len() <= 3, "too many query options");
+            ensure!(args.len() <= 4, "too many query options");
         }
     }
     Ok(args)
+}
+
+fn is_id_prefix(s: &str) -> bool {
+    (12..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn requested_name(query: &str) -> Result<Box<str>> {
+    let mut args = query_args(query)?;
+    let encoded = args.remove("name").context("expected a container name")?;
+    ensure!(args.is_empty(), "unsupported container name query");
+    let mut name = filters::decode_query_value(encoded)?;
+    if name.starts_with('/') {
+        name.remove(0);
+    }
+    ensure!(
+        name.len() >= 2,
+        "container name must be at least two characters"
+    );
+    crate::mounts::validate_name(&name).context("invalid container name")?;
+    // A name must never shadow an ID, a short ID, or an automatic name,
+    // including those of containers that might be created later.
+    ensure!(
+        !is_id_prefix(&name)
+            && !name
+                .strip_prefix("bolt-")
+                .is_some_and(|s| s.len() == 12 && is_id_prefix(s)),
+        "container name is reserved for IDs or generated names"
+    );
+    Ok(name.into_boxed_str())
 }
 
 fn boolean(value: Option<&str>) -> Result<bool> {
@@ -389,6 +423,34 @@ struct State {
     next: u64,
 }
 impl State {
+    fn name_taken(&self, name: &str) -> bool {
+        self.jobs
+            .values()
+            .any(|c| c.custom_name.as_deref() == Some(name))
+    }
+
+    // The usual full-ID request needs no allocation or job-table scan.
+    // Expand only unique aliases. Unresolved or ambiguous aliases stay
+    // unchanged and cannot match a key in the full-ID table.
+    fn expand_id<'a>(&self, requested: &'a str, allow_prefix: bool) -> Cow<'a, str> {
+        if requested.len() == 64 && is_id_prefix(requested) {
+            return Cow::Borrowed(requested);
+        }
+        let generated = requested.strip_prefix("bolt-");
+        let mut ids = self.jobs.iter().filter_map(|(id, c)| {
+            let matches_name = match c.custom_name.as_deref() {
+                Some(name) => name == requested,
+                None => generated == Some(&id[..12]),
+            };
+            (matches_name || (allow_prefix && requested.len() >= 12 && id.starts_with(requested)))
+                .then_some(id)
+        });
+        match (ids.next(), ids.next()) {
+            (Some(id), None) => Cow::Owned(id.clone()),
+            _ => Cow::Borrowed(requested),
+        }
+    }
+
     fn new_id(&mut self, created: SystemTime) -> String {
         self.next += 1;
         // The first 12 characters must distinguish even adjacent IDs
@@ -510,11 +572,17 @@ impl State {
                 });
             }
             ("POST", "containers/create") => {
-                ensure!(
-                    !query.starts_with("name="),
-                    "custom names are unsupported through the API"
-                );
-                ensure!(query.is_empty(), "unsupported create query");
+                let custom_name = if query.is_empty() {
+                    None
+                } else {
+                    let name = requested_name(query)?;
+                    // A deferred pull replays the entire request. Check again
+                    // on replay, and reserve a name only on successful insert.
+                    if self.name_taken(&name) {
+                        return Ok(error(409, "container name is already in use"));
+                    }
+                    Some(name)
+                };
                 if self.jobs.len() >= 64 {
                     return Ok(error(409, "remove containers before creating more"));
                 }
@@ -528,6 +596,7 @@ impl State {
                 let id = self.new_id(created);
                 let c = Container {
                     sequence: self.next,
+                    custom_name,
                     tag,
                     created,
                     started: None,
@@ -551,22 +620,27 @@ impl State {
         let Some(tail) = path.strip_prefix("containers/") else {
             return Ok(error(404, "unknown endpoint"));
         };
-        let (id, action) = tail.split_once('/').unwrap_or((tail, ""));
-        if method == "GET" && matches!(action, "json" | "logs") {
-            let Some(id) = self.read_id(id) else {
-                return Ok(error(404, "unknown or ambiguous container"));
-            };
-            let c = self.jobs.get_mut(&id).unwrap();
-            return if action == "json" {
-                c.inspect(&id, query)
-            } else {
-                c.logs.reply(query)
-            };
-        }
+        let (requested, action) = tail.split_once('/').unwrap_or((tail, ""));
+        let id = self.expand_id(requested, method == "GET");
+        let id = id.as_ref();
         let Some(c) = self.jobs.get_mut(id) else {
-            return Ok(error(404, "unknown container"));
+            return Ok(error(404, "unknown or ambiguous container"));
         };
         match (method, action) {
+            ("GET", "json") => return c.inspect(id, query),
+            ("GET", "logs") => return c.logs.reply(query),
+            ("POST", "rename") => {
+                let name = requested_name(query)?;
+                ensure!(
+                    c.custom_name.as_ref() != Some(&name),
+                    "container already has that name"
+                );
+                if self.name_taken(&name) {
+                    return Ok(error(409, "container name is already in use"));
+                }
+                // Keep the record and immutable ID used by execs and waiters.
+                self.jobs.get_mut(id).unwrap().custom_name = Some(name);
+            }
             ("POST", "start") => {
                 ensure!(query.is_empty(), "unsupported start query");
                 if c.child.is_some() {
@@ -1149,6 +1223,81 @@ pub fn serve(base: &Path, socket: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_cannot_shadow_current_or_future_ids() -> Result<()> {
+        for len in [12, 13, 63, 64] {
+            assert!(requested_name(&format!("name={}", "a".repeat(len))).is_err());
+        }
+        assert!(requested_name("name=%2Fbolt-%30abc1234def0").is_err());
+        for name in ["abcdef12345", "bolt-abcdef12345", "bolt-abcdef1234567"] {
+            assert_eq!(&*requested_name(&format!("name={name}"))?, name);
+        }
+        // The daemon emits lowercase IDs. A 64-byte custom name still
+        // needs exact lookup when it contains other characters.
+        let custom = "B".repeat(64);
+        assert_eq!(&*requested_name(&format!("name={custom}"))?, custom);
+        Ok(())
+    }
+
+    #[test]
+    fn ambiguous_prefixes_are_never_used_for_control() -> Result<()> {
+        let base = std::env::temp_dir().join(format!("bolt-alias-test-{}", std::process::id()));
+        fs::create_dir(&base)?;
+        let digest = "b".repeat(64);
+        fs::create_dir_all(base.join("images").join(&digest))?;
+        fs::create_dir(base.join("tags"))?;
+        fs::write(base.join("tags/demo"), digest)?;
+        let mut state = State::default();
+        let job = br#"{"Image":"demo","Cmd":["true"],"HostConfig":{"NetworkMode":"none"}}"#;
+        // Force the first 12 characters to collide, without relying on timing.
+        let prefix = "123456789abc";
+        for suffix in ["0", "1"] {
+            let Http(201, created) = state.dispatch(&base, "POST", "/containers/create", job)?
+            else {
+                panic!("expected a new record");
+            };
+            let record = state.jobs.remove(created["Id"].as_str().unwrap()).unwrap();
+            state
+                .jobs
+                .insert(format!("{prefix}{}", suffix.repeat(52)), record);
+        }
+        fs::remove_dir_all(&base)?;
+        for name in [prefix.to_owned(), format!("bolt-{prefix}")] {
+            let path = format!("/containers/{name}");
+            assert!(matches!(
+                state.dispatch(&base, "GET", &format!("{path}/json"), &[])?,
+                Http(404, _)
+            ));
+            assert!(matches!(
+                state.dispatch(&base, "DELETE", &path, &[])?,
+                Http(404, _)
+            ));
+        }
+        assert_eq!(state.jobs.len(), 2);
+        let id = format!("{prefix}{}", "0".repeat(52));
+        let name = "Z".repeat(64);
+        let rename = format!("/containers/{id}/rename?name={name}");
+        assert!(matches!(
+            state.dispatch(&base, "POST", &rename, &[])?,
+            Http(204, _)
+        ));
+        assert_eq!(state.expand_id(&name, false), id);
+        // Only the remaining unnamed record owns the generated name now.
+        let generated = format!("/containers/bolt-{prefix}");
+        assert!(matches!(
+            state.dispatch(&base, "DELETE", &generated, &[])?,
+            Http(204, _)
+        ));
+        assert_eq!(state.expand_id(prefix, true), id);
+        assert!(matches!(
+            state.dispatch(&base, "DELETE", &format!("/containers/{prefix}"), &[])?,
+            Http(404, _)
+        ));
+        assert!(matches!(state.expand_id(&id, false), Cow::Borrowed(_)));
+        Ok(())
+    }
+
     #[test]
     fn parse_partial_frames_and_consume_only_one_request() -> Result<()> {
         let first = "POST /containers/create HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}";

@@ -88,6 +88,20 @@ impl Server {
         format!("/containers/{}", result["Id"].as_str().unwrap())
     }
 
+    // Receipt of the headers fences the subscription before another client
+    // starts, renames or removes the job.
+    fn next_exit(&self, job: &str) -> UnixStream {
+        let mut waiting = self.request("POST", &format!("{job}/wait?condition=next-exit"), "");
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            waiting.read_exact(&mut byte).unwrap();
+            header.push(byte[0]);
+        }
+        assert!(header.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        waiting
+    }
+
     fn shutdown(&mut self) {
         // SAFETY: the server child remains ours until try_wait below.
         assert_eq!(
@@ -287,6 +301,8 @@ fn deferred_pulls_are_bounded_shared_and_cancellable() {
     let inspect = server.request("GET", "/images/demo/json", "");
     let mut pipeline = server.connect();
     let job = r#"{"Image":"demo","Cmd":["true"],"HostConfig":{"NetworkMode":"none"}}"#;
+    let named = "/containers/create?name=deferred";
+    let waiting = server.request("POST", named, job);
     write!(pipeline, "POST /containers/create HTTP/1.1\r\nContent-Length: {}\r\n\r\n{job}GET /version HTTP/1.1\r\nConnection: close\r\n\r\n", job.len()).unwrap();
     server.call("GET", "/version", 200);
     assert_eq!(pending_pulls(&server), 1, "same tag should share one pull");
@@ -304,9 +320,21 @@ fn deferred_pulls_are_bounded_shared_and_cancellable() {
     fs::create_dir(server.base.join("layers")).unwrap();
     fs::create_dir(server.base.join("tags")).unwrap();
     fs::write(server.base.join("layers").join(&digest), &digest).unwrap();
+    // A pending create cannot reserve a name or overwrite a record that
+    // claimed the name while the shared image pull was blocked.
+    fs::write(server.base.join("tags/local"), &digest).unwrap();
+    let local = read_reply(
+        server.request("POST", named, &job.replace("demo", "local")),
+        201,
+    );
     fs::write(server.base.join("tags/demo"), &digest).unwrap();
     fs::remove_file(server.base.join("pending/demo")).unwrap();
     drop(demo);
+    read_reply(waiting, 409);
+    assert_eq!(
+        server.call("GET", "/containers/deferred/json", 200)["Id"],
+        local["Id"]
+    );
     assert_eq!(read_reply(inspect, 200)["Id"], format!("sha256:{digest}"));
     let mut responses = String::new();
     pipeline.read_to_string(&mut responses).unwrap();
@@ -692,6 +720,164 @@ fn negotiate_and_reject_unsupported_queries() {
 }
 
 #[test]
+fn validate_container_names_before_image_lookup() {
+    let mut server = Server::start("name-query");
+    let job = r#"{"Image":"absent","Cmd":["true"],"HostConfig":{"NetworkMode":"none"}}"#;
+    let create = |query: &str, status| {
+        let path = format!("/v1.44/containers/create?{query}");
+        read_reply(server.request("POST", &path, job), status);
+    };
+    for invalid in [
+        "name=",
+        "name=x",
+        "name=-bad",
+        "name=../bad",
+        "name=//bad",
+        "name=a%2Fb",
+        "name=a+b",
+        "name=a%00b",
+        "name=bad%2",
+        "name=bad%zz",
+        "name=%252Fdouble",
+        "name=left%26name%3Dright",
+        "name=left&name=right",
+        "name=left&other=right",
+        "name=0123456789ab",
+        "name=bolt-0123456789ab",
+    ] {
+        create(invalid, 400);
+    }
+    create(&format!("name={}", "a".repeat(129)), 400);
+    create(&format!("name={}", "z".repeat(128)), 404);
+    create("name=xy", 404);
+    create("name=%2f%41bc", 404);
+    assert_eq!(server.call("GET", "/containers/json?all=1", 200), json!([]));
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn named_container_rename_keeps_waiters_and_exec_bound_to_the_original_id() {
+    let mut server = Server::with_demo("name-lifecycle");
+    let create = "/v1.44/containers/create?name=Task_1.blue";
+    let job = r#"{"Image":"demo","Cmd":["/bin/sleep","60"],"HostConfig":{"NetworkMode":"none"}}"#;
+    let created = read_reply(server.request("POST", create, job), 201);
+    let id = created["Id"].as_str().unwrap();
+    let first = "/containers/Task_1.blue";
+    let second = "/containers/Task-2";
+    let inspect = server.call("GET", &format!("{first}/json"), 200);
+    assert_eq!(inspect["Id"], id);
+    assert_eq!(inspect["Name"], "/Task_1.blue");
+    assert_eq!(
+        server.call("GET", "/containers/json?all=1", 200)[0]["Names"],
+        json!(["/Task_1.blue"])
+    );
+    server.call("GET", "/containers/task_1.blue/json", 404);
+    server.call("GET", &format!("/containers/bolt-{}/json", &id[..12]), 404);
+    read_reply(
+        server.request("POST", "/containers/create?name=%2FTask_1.blue", job),
+        409,
+    );
+    let mut waiter = server.next_exit(first);
+    server.call("POST", &format!("{first}/start"), 204);
+    let exec = server.exec_create(first, json!({"Cmd":["/bin/sh", "-c", "exit 7"]}));
+    server.call("POST", &format!("{first}/rename?name=bad+name"), 400);
+    server.call("POST", &format!("{first}/rename?name=Task_1.blue"), 400);
+    server.call("POST", &format!("/containers/{id}/rename?name=Task-2"), 204);
+    server.call("GET", &format!("{first}/json"), 404);
+    assert_eq!(server.call("GET", &format!("{second}/json"), 200)["Id"], id);
+    assert_eq!(
+        server.call("GET", "/containers/json", 200)[0]["Names"],
+        json!(["/Task-2"])
+    );
+
+    // Immediately reassign the old name. Existing handles must continue to
+    // refer to the sleeping container, including an exec that has yet to start.
+    let replacement =
+        r#"{"Image":"demo","Cmd":["/bin/echo","reused"],"HostConfig":{"NetworkMode":"none"}}"#;
+    let other = read_reply(server.request("POST", create, replacement), 201);
+    assert_ne!(other["Id"], id);
+    server.call("POST", &format!("{second}/rename?name=Task_1.blue"), 409);
+    read_reply(
+        server.request("POST", &format!("{exec}/start"), r#"{"Detach":true}"#),
+        200,
+    );
+    let outcome = server.exec_wait(&exec);
+    assert_eq!(outcome["ContainerID"], id);
+    assert_eq!(outcome["ExitCode"], 7);
+    server.call("POST", &format!("{second}/stop"), 204);
+    let mut payload = Vec::new();
+    waiter.read_to_end(&mut payload).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&payload).unwrap()["StatusCode"],
+        137
+    );
+    read_reply(
+        server.request("POST", "/containers/create?name=Task-2", job),
+        409,
+    );
+    server.call("DELETE", second, 204);
+    server.call("GET", &format!("{exec}/json"), 404);
+    server.call("GET", &format!("/containers/{id}/json"), 404);
+    server.call("POST", &format!("{first}/rename?name=Task-2"), 204);
+    server.call("POST", &format!("{second}/start"), 204);
+    assert_eq!(
+        server.call("POST", &format!("{second}/wait"), 200)["StatusCode"],
+        0
+    );
+    assert_eq!(server.logs(second, "stdout=1", false)[0], b"reused\n");
+    server.call("DELETE", second, 204);
+    server.call("POST", &format!("{second}/rename?name=gone"), 404);
+    assert_eq!(server.call("GET", "/containers/json?all=1", 200), json!([]));
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn list_filters_use_current_names_and_apply_before_limit() {
+    let mut server = Server::with_demo("filters");
+    let body = r#"{"Image":"demo","Cmd":["true"],"HostConfig":{"NetworkMode":"none"}}"#;
+    let mut ids = Vec::new();
+    for name in ["db-1", "db-2", "worker"] {
+        let path = format!("/containers/create?name={name}");
+        let reply = read_reply(server.request("POST", &path, body), 201);
+        ids.push(reply["Id"].as_str().unwrap().to_owned());
+    }
+    let list = |q: &str| {
+        let path = format!("/containers/json?{q}");
+        let rows = server.call("GET", &path, 200);
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["Id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let by_name = "filters=%7B%22name%22%3A%5B%22%5Edb-%22%5D%7D";
+    assert!(list(by_name).is_empty());
+    assert_eq!(list(&format!("limit=1&{by_name}")), ids[1..2]);
+    let created = "filters=%7B%22status%22%3A%5B%22created%22%5D%7D";
+    assert_eq!(
+        list(created),
+        [ids[2].clone(), ids[1].clone(), ids[0].clone()]
+    );
+    server.call("POST", "/containers/db-2/rename?name=renamed", 204);
+    assert_eq!(list(&format!("all=1&{by_name}")), ids[..1]);
+    let id = format!(
+        "all=1&filters=%7B%22id%22%3A%5B%22{}%22%5D%7D",
+        &ids[1][..12]
+    );
+    assert_eq!(list(&id), ids[1..2]);
+    for q in [
+        "filters=%7B%22label%22%3A%5B%22x%22%5D%7D",
+        "filters=%7B%7D&filters=%7B%7D",
+        "filters=%7B%22name%22%3A%5B%22.*%22%5D%7D",
+    ] {
+        server.call("GET", &format!("/containers/json?{q}"), 400);
+    }
+    server.shutdown();
+}
+
+#[test]
 #[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
 fn monitor_created_running_and_exited_jobs() {
     let mut server = Server::with_demo("monitor");
@@ -703,6 +889,7 @@ fn monitor_created_running_and_exited_jobs() {
     let short = &id[..12];
     let inspect = server.call("GET", &format!("/v1.44/containers/{short}/json"), 200);
     assert_eq!(inspect["Id"], id);
+    assert_eq!(inspect["Name"], format!("/bolt-{short}"));
     assert_eq!(inspect["Config"]["Image"], "demo");
     assert_eq!(inspect["HostConfig"]["ReadonlyRootfs"], true);
     assert_eq!(inspect["State"]["Status"], "created");
@@ -824,6 +1011,8 @@ fn docker_client_monitoring() {
     let detached = docker(&[
         "run",
         "-d",
+        "--name",
+        "bolt-ClientA_7",
         "--network",
         "none",
         "--pull",
@@ -845,9 +1034,31 @@ fn docker_client_monitoring() {
     );
     let full_id = std::str::from_utf8(&detached.stdout).unwrap().trim();
     assert_eq!(full_id.len(), 64);
-    assert_eq!(docker(&["wait", full_id]).stdout, b"0\n");
-    assert_eq!(docker(&["logs", "--tail", "1", full_id]).stdout, b"done\n");
-    docker(&["rm", full_id]);
+    assert_eq!(docker(&["wait", "bolt-ClientA_7"]).stdout, b"0\n");
+    assert_eq!(
+        docker(&[
+            "ps",
+            "-a",
+            "--filter",
+            "name=ClientA",
+            "--filter",
+            "status=exited",
+            "--format",
+            "{{.Names}}"
+        ])
+        .stdout,
+        b"bolt-ClientA_7\n"
+    );
+    docker(&["rename", "bolt-ClientA_7", "bolt-done"]);
+    assert_eq!(
+        docker(&["inspect", "--format", "{{.Id}}", "bolt-done"]).stdout,
+        detached.stdout
+    );
+    assert_eq!(
+        docker(&["logs", "--tail", "1", "bolt-done"]).stdout,
+        b"done\n"
+    );
+    docker(&["rm", "bolt-done"]);
 
     server.pull_configured(json!({
         "Entrypoint":["/bin/sh","-c"], "Cmd":["echo \"$MESSAGE:$PWD\""],
@@ -945,14 +1156,7 @@ fn next_exit_subscribers_receive_headers_before_start_and_finish_on_cancel() {
     let mut server = Server::with_demo("next-exit");
     for (failed, expected) in [(false, 4), (true, 125)] {
         let job = server.create(&["/bin/sh", "-c", "exit 4"], json!({"NetworkMode":"none"}));
-        let mut waiting = server.request("POST", &format!("{job}/wait?condition=next-exit"), "");
-        let mut header = Vec::new();
-        while !header.ends_with(b"\r\n\r\n") {
-            let mut byte = [0];
-            waiting.read_exact(&mut byte).unwrap();
-            header.push(byte[0]);
-        }
-        assert!(header.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        let mut waiting = server.next_exit(&job);
         if failed {
             server.call("DELETE", &job, 204);
         } else {

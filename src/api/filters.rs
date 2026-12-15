@@ -1,0 +1,219 @@
+//! Bounded Docker list filters. Parse once per request, before scanning jobs.
+use anyhow::{ensure, Context, Result};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+// Split the query on delimiters first. Never interpret a decoded byte as
+// another escape or as a second query parameter.
+pub(super) fn decode_query_value(encoded: &str) -> Result<String> {
+    let mut bytes = encoded.bytes();
+    let mut decoded = Vec::with_capacity(encoded.len());
+    while let Some(byte) = bytes.next() {
+        decoded.push(match byte {
+            b'+' => b' ',
+            b'%' => {
+                let mut hex = || {
+                    bytes
+                        .next()
+                        .and_then(|v| char::from(v).to_digit(16))
+                        .context("invalid query escape")
+                };
+                (hex()? * 16 + hex()?) as u8
+            }
+            _ => byte,
+        });
+    }
+    Ok(String::from_utf8(decoded)?)
+}
+
+// Docker CLI sends sets, and other clients can send arrays.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Values {
+    Set(BTreeMap<String, bool>),
+    Array(Vec<String>),
+}
+
+fn values<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    use serde::de::Error;
+    let items = match Values::deserialize(d)? {
+        Values::Array(items) => items,
+        Values::Set(set) if set.values().all(|&enabled| enabled) => set.into_keys().collect(),
+        _ => return Err(D::Error::custom("expected true for each filter value")),
+    };
+    if !(1..=64).contains(&items.len()) {
+        return Err(D::Error::custom("expected 1 to 64 filter values"));
+    }
+    Ok(items)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Query {
+    #[serde(deserialize_with = "values")]
+    name: Vec<String>,
+    #[serde(deserialize_with = "values")]
+    id: Vec<String>,
+    #[serde(deserialize_with = "values")]
+    status: Vec<String>,
+}
+
+// Only fixed-width ASCII expressions. No backtracking or repetition.
+struct Pattern {
+    start: bool,
+    end: bool,
+    bytes: Vec<u8>, // NUL denotes any single byte. Names and IDs never contain NUL.
+}
+
+impl Pattern {
+    fn parse(value: String) -> Result<Self> {
+        let start = value.starts_with('^');
+        let end = value.ends_with('$');
+        let value = value.strip_prefix('^').unwrap_or(&value);
+        let mut input = value.strip_suffix('$').unwrap_or(value).bytes();
+        let mut bytes = Vec::new();
+        while let Some(byte) = input.next() {
+            bytes.push(match byte {
+                b'.' => 0,
+                b'\\' if input.next() == Some(b'.') => b'.',
+                b'/' | b'_' | b'-' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => byte,
+                _ => anyhow::bail!("unsupported list filter expression"),
+            });
+        }
+        ensure!((1..=129).contains(&bytes.len()), "invalid filter length");
+        Ok(Self { start, end, bytes })
+    }
+
+    fn matches(&self, text: &str) -> bool {
+        let n = self.bytes.len();
+        text.as_bytes().windows(n).enumerate().any(|(i, window)| {
+            (!self.start || i == 0)
+                && (!self.end || i + n == text.len())
+                && self
+                    .bytes
+                    .iter()
+                    .zip(window)
+                    .all(|(&p, &b)| p == 0 || p == b)
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Filters {
+    names: Vec<Pattern>,
+    ids: Vec<Pattern>,
+    states: Vec<String>,
+}
+
+impl Filters {
+    pub(super) fn parse(encoded: Option<&str>) -> Result<Self> {
+        let Some(encoded) = encoded else {
+            return Ok(Self::default());
+        };
+        let raw = decode_query_value(encoded)?;
+        // Serde struct deserialization also accepts positional arrays.
+        ensure!(raw.trim_start().starts_with('{'), "expected filters object");
+        let query: Query = serde_json::from_str(&raw)?;
+        for state in &query.status {
+            ensure!(
+                matches!(
+                    state.as_str(),
+                    "created"
+                        | "running"
+                        | "paused"
+                        | "restarting"
+                        | "exited"
+                        | "removing"
+                        | "dead"
+                ),
+                "unknown container status"
+            );
+        }
+        Ok(Self {
+            names: query
+                .name
+                .into_iter()
+                .map(Pattern::parse)
+                .collect::<Result<_>>()?,
+            ids: query
+                .id
+                .into_iter()
+                .map(Pattern::parse)
+                .collect::<Result<_>>()?,
+            states: query.status,
+        })
+    }
+
+    pub(super) fn matches(&self, id: &str, name: &str, state: &str, all: bool) -> bool {
+        // A status filter explicitly selects non-running records as well.
+        let visible = if self.states.is_empty() {
+            all || state == "running"
+        } else {
+            self.states.iter().any(|s| s == state)
+        };
+        visible
+            && (self.ids.is_empty() || self.ids.iter().any(|p| p.matches(id)))
+            && (self.names.is_empty()
+                || self
+                    .names
+                    .iter()
+                    .any(|p| p.matches(name) || p.matches(name.strip_prefix('/').unwrap_or(name))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docker_sets_arrays_and_visibility() -> Result<()> {
+        let f = Filters::parse(Some(
+            "%7B%22name%22%3A%7B%22%5E%2Fdb%24%22%3Atrue%7D%2C%22status%22%3A%7B%22exited%22%3Atrue%7D%7D",
+        ))?;
+        assert!(f.matches("aaaa", "/db", "exited", false));
+        assert!(!f.matches("aaaa", "/db", "running", true));
+        assert!(!f.matches("aaaa", "/db2", "exited", true));
+        let mixed = Filters::parse(Some(
+            r#"{"name":["^web","db"],"id":["^ab","999$"],"status":["running","created"]}"#,
+        ))?;
+        assert!(mixed.matches("abc", "/web.1", "created", false));
+        assert!(mixed.matches("c999", "/prod-db", "running", false));
+        assert!(!mixed.matches("cab", "/web", "running", true));
+        assert!(!mixed.matches("abc", "/worker", "running", true));
+        let f = Filters::parse(Some(r#"{"name":["^app\\.1$"]}"#))?;
+        assert!(f.matches("id", "/app.1", "running", false));
+        assert!(!f.matches("id", "/appx1", "running", false));
+        assert!(!f.matches("id", "/app.1", "exited", false));
+        assert!(f.matches("id", "/app.1", "exited", true));
+        assert!(Pattern::parse("app.1".into())?.matches("appx1"));
+        Ok(())
+    }
+
+    #[test]
+    fn reject_invalid_filters_without_widening_a_list() {
+        for raw in [
+            "%",
+            "%0",
+            "%zz",
+            "%ff",
+            "%257B%257D",
+            "[]",
+            "null",
+            r#"{"name":[]}"#,
+            r#"{"name":[""]}"#,
+            r#"{"name":["^$"]}"#,
+            r#"{"name":{"foo":false}}"#,
+            r#"{"name":[".*"]}"#,
+            r#"{"status":["started"]}"#,
+            r#"{"unsupported":["foo"]}"#,
+            r#"{"name":["a"],"name":["b"]}"#,
+            r#"{"id":"abc"}"#,
+        ] {
+            assert!(Filters::parse(Some(raw)).is_err(), "{raw}");
+        }
+        let many = serde_json::json!({"name":vec!["job";65]}).to_string();
+        assert!(Filters::parse(Some(&many)).is_err());
+        assert!(Pattern::parse("x".repeat(130)).is_err());
+        assert_eq!(decode_query_value("a%2Bb+c%252e").unwrap(), "a+b c%2e");
+    }
+}
