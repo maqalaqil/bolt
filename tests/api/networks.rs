@@ -64,6 +64,16 @@ fn network_discovery_is_bounded_and_never_exposes_host_networks() {
         server.call("GET", &format!("/networks?filters={filter}"), 400);
     }
     read_reply(server.request("GET", "/networks", "{}"), 400);
+    let denied = read_reply(
+        server.request(
+            "POST",
+            "/v1.44/networks/create",
+            r#"{"Name":"lab_default"}"#,
+        ),
+        400,
+    );
+    assert!(denied["message"].as_str().unwrap().contains("network_mode"));
+    server.call("GET", "/networks/lab_default", 404);
     server.call("GET", "/networks/host", 404);
     server.call("GET", "/networks/none?scope=swarm", 404);
     server.shutdown();
@@ -147,6 +157,8 @@ fn docker_networks_track_live_jobs_across_rename_and_exit() {
     docker(&server, &["kill", id]);
     server.call("POST", &format!("{path}/wait"), 200);
     assert_eq!(inspect()["Containers"], json!({}));
+    let denied = server.call("POST", &format!("{path}/start"), 409);
+    assert!(denied["message"].as_str().unwrap().contains("Recreate"));
     let exited = server.call("GET", &format!("{path}/json"), 200);
     assert_eq!(
         exited["NetworkSettings"]["Networks"]["bolt-loopback"]["EndpointID"],

@@ -686,6 +686,12 @@ impl State {
             ensure!(query.is_empty(), "unsupported exec query");
             return self.create_exec(id, body);
         }
+        if method == "POST" && path == "networks/create" {
+            return Ok(error(
+                400,
+                "Bolt cannot create Docker networks. For isolated services set network_mode to none or bolt-loopback. For shared DNS use native bolt compose with a project bridge.",
+            ));
+        }
         ensure!(
             body.is_empty() || (method == "POST" && path == "containers/create"),
             "unexpected request body for this operation"
@@ -864,6 +870,12 @@ impl State {
             }
             ("POST", "start") => {
                 ensure!(query.is_empty(), "unsupported start query");
+                if c.exit.get().is_some() {
+                    return Ok(error(
+                        409,
+                        "Bolt cannot restart an exited container in place. Recreate it from the image and reattach persistent storage.",
+                    ));
+                }
                 if c.child.is_some() {
                     return Ok(error(409, "already started"));
                 }

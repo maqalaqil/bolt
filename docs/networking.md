@@ -28,6 +28,8 @@ The two local networks describe API container modes. `none` uses the `null` driv
 
 `GET /networks` supports filters for `name` (substring with optional `^` and `$` anchors), `id` (prefix), `driver`, `scope`, `type` and `label`. Both modes are built-in and have no labels, so custom network and Compose project label queries return an empty list. `GET /networks/{name-or-id}` accepts `scope=local` and `verbose=true`. The API does not expose native Compose networks or host interfaces. Creating, connecting, disconnecting, removing and pruning networks through Docker remain unsupported.
 
+If Docker Compose reports that Bolt cannot create a network, check every service. Omitting `network_mode` requests a default project network. Choose `none` for [offline services](compatibility.md#run-a-docker-compose-project-offline) or `bolt-loopback` for [localhost access](compatibility.md#publish-a-web-service-with-docker-compose). If services need to reach one another by name, use a [native project bridge](#try-the-private-bridge). Bolt rejects `POST /networks/create` with HTTP 400 and leaves existing networks alone.
+
 ## Try the private bridge
 
 Start with a local Alpine minirootfs tagged `alpine:demo`. Run from the repository or an extracted Linux package.
