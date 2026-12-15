@@ -1,0 +1,3703 @@
+{
+  "utc": "2026-12-15T14:55:35Z",
+  "host": {
+    "kernel": "6.12.76-linuxkit",
+    "arch": "aarch64",
+    "cpus": 4,
+    "python": "3.12.16",
+    "fb_tunnels_only_for_init_net": 0
+  },
+  "options": {
+    "engines": [
+      "bolt",
+      "kiri"
+    ],
+    "workloads": [
+      "true",
+      "shell"
+    ],
+    "image": "bolt-local:bench",
+    "runs": 100,
+    "warmups": 5,
+    "parallel": 1,
+    "timeout": 60,
+    "seed": 42,
+    "output": "/tmp/results/cli.json"
+  },
+  "argv_after_prefix": [
+    "run",
+    "--rm",
+    "--network",
+    "none",
+    "bolt-local:bench"
+  ],
+  "commands": {
+    "true": [
+      "/bin/true"
+    ],
+    "shell": [
+      "/bin/sh",
+      "-ec",
+      "p=/tmp/bolt-bench-data\ntest ! -e \"$p\"\nprintf '%s\\n' \"$1\" > \"$p\"\nIFS= read -r value < \"$p\"\ntest \"$value\" = \"$1\"\nprintf 'ok:%s\\n' \"$value\"",
+      "bench"
+    ]
+  },
+  "nonce": "7b28ab9752e9",
+  "method": "CLI spawn to return including captured output, --rm requested. This does not time deferred daemon work. One untimed check per pair before warmups. Shuffled engine/workload order within each round. p95 uses nearest rank. Throughput counts successful jobs per second of measured batches, including scheduling. A shell job receives one extra token and must return ok:<token> plus newline.",
+  "engines": {
+    "bolt": {
+      "argv": [
+        "/bin/bolt"
+      ],
+      "client": "bolt 0.3.0-dev.12",
+      "image": "bolt-local:bench sha256:2ba6e0c6091bbf5f0d106ec673cfd4cd0fa5911f75f632ea149b3a81e4dad65d"
+    },
+    "kiri": {
+      "argv": [
+        "docker",
+        "-H",
+        "unix:///run/kiri/docker.sock"
+      ],
+      "client": "Docker version 29.10.2, build 57d3ebd",
+      "server": "Kiri Engine=27.5.1 Kiri=0.3.3",
+      "image": "sha256:d5bf62f1b9e040846de690f53921b6fa1dd27bb674d5b9cad9c5ad237e23f2df [\"sha256:2ba6e0c6091bbf5f0d106ec673cfd4cd0fa5911f75f632ea149b3a81e4dad65d\"]"
+    }
+  },
+  "results": {
+    "bolt": {
+      "true": {
+        "status": "ok",
+        "count": 100,
+        "median_ms": 1.131771,
+        "p95_ms": 1.561417,
+        "jobs_per_sec": 830.9156664886319
+      },
+      "shell": {
+        "status": "ok",
+        "count": 100,
+        "median_ms": 1.2341045,
+        "p95_ms": 1.627292,
+        "jobs_per_sec": 774.688869456249
+      }
+    },
+    "kiri": {
+      "true": {
+        "status": "ok",
+        "count": 100,
+        "median_ms": 13.3117295,
+        "p95_ms": 16.286167,
+        "jobs_per_sec": 72.57359531541971
+      },
+      "shell": {
+        "status": "ok",
+        "count": 100,
+        "median_ms": 13.364271,
+        "p95_ms": 17.2125,
+        "jobs_per_sec": 71.37286052659756
+      }
+    }
+  },
+  "batches": [
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 0,
+      "elapsed_ns": 1358833,
+      "latencies_ns": [
+        1353000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 0,
+      "elapsed_ns": 1286958,
+      "latencies_ns": [
+        1280625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 0,
+      "elapsed_ns": 13710375,
+      "latencies_ns": [
+        13702667
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 0,
+      "elapsed_ns": 11768083,
+      "latencies_ns": [
+        11765916
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 1,
+      "elapsed_ns": 1272709,
+      "latencies_ns": [
+        1261084
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 1,
+      "elapsed_ns": 13180583,
+      "latencies_ns": [
+        13170958
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 1,
+      "elapsed_ns": 1348167,
+      "latencies_ns": [
+        1342375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 1,
+      "elapsed_ns": 13728250,
+      "latencies_ns": [
+        13721041
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 2,
+      "elapsed_ns": 1416209,
+      "latencies_ns": [
+        1408167
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 2,
+      "elapsed_ns": 1077458,
+      "latencies_ns": [
+        1060375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 2,
+      "elapsed_ns": 13361166,
+      "latencies_ns": [
+        13352208
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 2,
+      "elapsed_ns": 12155958,
+      "latencies_ns": [
+        12146625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 3,
+      "elapsed_ns": 15013375,
+      "latencies_ns": [
+        15006000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 3,
+      "elapsed_ns": 12299583,
+      "latencies_ns": [
+        12289917
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 3,
+      "elapsed_ns": 1195167,
+      "latencies_ns": [
+        1190458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 3,
+      "elapsed_ns": 970583,
+      "latencies_ns": [
+        967375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 4,
+      "elapsed_ns": 1150791,
+      "latencies_ns": [
+        1147417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 4,
+      "elapsed_ns": 13417167,
+      "latencies_ns": [
+        13413750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 4,
+      "elapsed_ns": 1163959,
+      "latencies_ns": [
+        1156875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 4,
+      "elapsed_ns": 13997500,
+      "latencies_ns": [
+        13987917
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 5,
+      "elapsed_ns": 12922292,
+      "latencies_ns": [
+        12913250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 5,
+      "elapsed_ns": 1306000,
+      "latencies_ns": [
+        1300708
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 5,
+      "elapsed_ns": 14443833,
+      "latencies_ns": [
+        14436042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 5,
+      "elapsed_ns": 1635375,
+      "latencies_ns": [
+        1627292
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 6,
+      "elapsed_ns": 1271625,
+      "latencies_ns": [
+        1264334
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 6,
+      "elapsed_ns": 1193458,
+      "latencies_ns": [
+        1188583
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 6,
+      "elapsed_ns": 12211291,
+      "latencies_ns": [
+        12202375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 6,
+      "elapsed_ns": 13170958,
+      "latencies_ns": [
+        13163000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 7,
+      "elapsed_ns": 14608458,
+      "latencies_ns": [
+        14599875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 7,
+      "elapsed_ns": 13438375,
+      "latencies_ns": [
+        13434583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 7,
+      "elapsed_ns": 997125,
+      "latencies_ns": [
+        990375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 7,
+      "elapsed_ns": 1028292,
+      "latencies_ns": [
+        1022875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 8,
+      "elapsed_ns": 13672000,
+      "latencies_ns": [
+        13665459
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 8,
+      "elapsed_ns": 12824541,
+      "latencies_ns": [
+        12813791
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 8,
+      "elapsed_ns": 1372209,
+      "latencies_ns": [
+        1367416
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 8,
+      "elapsed_ns": 1050750,
+      "latencies_ns": [
+        1047208
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 9,
+      "elapsed_ns": 1109834,
+      "latencies_ns": [
+        1104667
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 9,
+      "elapsed_ns": 13779791,
+      "latencies_ns": [
+        13761667
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 9,
+      "elapsed_ns": 1364333,
+      "latencies_ns": [
+        1356708
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 9,
+      "elapsed_ns": 15465541,
+      "latencies_ns": [
+        15427917
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 10,
+      "elapsed_ns": 17615917,
+      "latencies_ns": [
+        17606750
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 10,
+      "elapsed_ns": 13743166,
+      "latencies_ns": [
+        13733666
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 10,
+      "elapsed_ns": 1360750,
+      "latencies_ns": [
+        1357375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 10,
+      "elapsed_ns": 1323459,
+      "latencies_ns": [
+        1315834
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 11,
+      "elapsed_ns": 27539625,
+      "latencies_ns": [
+        27530458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 11,
+      "elapsed_ns": 3387917,
+      "latencies_ns": [
+        3378208
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 11,
+      "elapsed_ns": 16293875,
+      "latencies_ns": [
+        16286167
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 11,
+      "elapsed_ns": 1474417,
+      "latencies_ns": [
+        1467042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 12,
+      "elapsed_ns": 1661625,
+      "latencies_ns": [
+        1654208
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 12,
+      "elapsed_ns": 32246583,
+      "latencies_ns": [
+        32233375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 12,
+      "elapsed_ns": 2596042,
+      "latencies_ns": [
+        2587667
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 12,
+      "elapsed_ns": 27811833,
+      "latencies_ns": [
+        27805292
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 13,
+      "elapsed_ns": 3311250,
+      "latencies_ns": [
+        3300666
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 13,
+      "elapsed_ns": 27205501,
+      "latencies_ns": [
+        27196125
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 13,
+      "elapsed_ns": 1886458,
+      "latencies_ns": [
+        1878875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 13,
+      "elapsed_ns": 17929125,
+      "latencies_ns": [
+        17920458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 14,
+      "elapsed_ns": 1541541,
+      "latencies_ns": [
+        1534459
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 14,
+      "elapsed_ns": 1392375,
+      "latencies_ns": [
+        1387083
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 14,
+      "elapsed_ns": 30395667,
+      "latencies_ns": [
+        30386041
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 14,
+      "elapsed_ns": 16095084,
+      "latencies_ns": [
+        16090084
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 15,
+      "elapsed_ns": 1835500,
+      "latencies_ns": [
+        1827292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 15,
+      "elapsed_ns": 15383166,
+      "latencies_ns": [
+        15372292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 15,
+      "elapsed_ns": 14919750,
+      "latencies_ns": [
+        14910125
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 15,
+      "elapsed_ns": 1368291,
+      "latencies_ns": [
+        1361250
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 16,
+      "elapsed_ns": 14242333,
+      "latencies_ns": [
+        14234209
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 16,
+      "elapsed_ns": 1172834,
+      "latencies_ns": [
+        1167125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 16,
+      "elapsed_ns": 15886958,
+      "latencies_ns": [
+        15878042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 16,
+      "elapsed_ns": 1496666,
+      "latencies_ns": [
+        1490417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 17,
+      "elapsed_ns": 17046167,
+      "latencies_ns": [
+        17036500
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 17,
+      "elapsed_ns": 1737916,
+      "latencies_ns": [
+        1729834
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 17,
+      "elapsed_ns": 14202166,
+      "latencies_ns": [
+        14197584
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 17,
+      "elapsed_ns": 1569625,
+      "latencies_ns": [
+        1561417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 18,
+      "elapsed_ns": 14993250,
+      "latencies_ns": [
+        14984625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 18,
+      "elapsed_ns": 15219417,
+      "latencies_ns": [
+        15210000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 18,
+      "elapsed_ns": 1386541,
+      "latencies_ns": [
+        1380458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 18,
+      "elapsed_ns": 1349167,
+      "latencies_ns": [
+        1342125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 19,
+      "elapsed_ns": 15460209,
+      "latencies_ns": [
+        15450875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 19,
+      "elapsed_ns": 1349917,
+      "latencies_ns": [
+        1343917
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 19,
+      "elapsed_ns": 15938833,
+      "latencies_ns": [
+        15929125
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 19,
+      "elapsed_ns": 1547917,
+      "latencies_ns": [
+        1539209
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 20,
+      "elapsed_ns": 1349666,
+      "latencies_ns": [
+        1342916
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 20,
+      "elapsed_ns": 14075042,
+      "latencies_ns": [
+        14066416
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 20,
+      "elapsed_ns": 1249000,
+      "latencies_ns": [
+        1241000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 20,
+      "elapsed_ns": 15497583,
+      "latencies_ns": [
+        15492500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 21,
+      "elapsed_ns": 14415000,
+      "latencies_ns": [
+        14406500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 21,
+      "elapsed_ns": 17306833,
+      "latencies_ns": [
+        17296458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 21,
+      "elapsed_ns": 1785750,
+      "latencies_ns": [
+        1778417
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 21,
+      "elapsed_ns": 1510208,
+      "latencies_ns": [
+        1502500
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 22,
+      "elapsed_ns": 1915500,
+      "latencies_ns": [
+        1909250
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 22,
+      "elapsed_ns": 15430375,
+      "latencies_ns": [
+        15420917
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 22,
+      "elapsed_ns": 17738208,
+      "latencies_ns": [
+        17725750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 22,
+      "elapsed_ns": 1546458,
+      "latencies_ns": [
+        1539042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 23,
+      "elapsed_ns": 1252458,
+      "latencies_ns": [
+        1246125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 23,
+      "elapsed_ns": 17216000,
+      "latencies_ns": [
+        17212500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 23,
+      "elapsed_ns": 17462541,
+      "latencies_ns": [
+        17455083
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 23,
+      "elapsed_ns": 1484959,
+      "latencies_ns": [
+        1477375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 24,
+      "elapsed_ns": 16070458,
+      "latencies_ns": [
+        16063125
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 24,
+      "elapsed_ns": 1400416,
+      "latencies_ns": [
+        1391459
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 24,
+      "elapsed_ns": 1367708,
+      "latencies_ns": [
+        1361042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 24,
+      "elapsed_ns": 14914375,
+      "latencies_ns": [
+        14904084
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 25,
+      "elapsed_ns": 14251000,
+      "latencies_ns": [
+        14242417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 25,
+      "elapsed_ns": 15572750,
+      "latencies_ns": [
+        15563791
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 25,
+      "elapsed_ns": 1406417,
+      "latencies_ns": [
+        1399417
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 25,
+      "elapsed_ns": 1322875,
+      "latencies_ns": [
+        1314875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 26,
+      "elapsed_ns": 13944084,
+      "latencies_ns": [
+        13935666
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 26,
+      "elapsed_ns": 14211667,
+      "latencies_ns": [
+        14207334
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 26,
+      "elapsed_ns": 1478833,
+      "latencies_ns": [
+        1471791
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 26,
+      "elapsed_ns": 1197167,
+      "latencies_ns": [
+        1191292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 27,
+      "elapsed_ns": 16340250,
+      "latencies_ns": [
+        16332833
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 27,
+      "elapsed_ns": 1407166,
+      "latencies_ns": [
+        1400083
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 27,
+      "elapsed_ns": 13840625,
+      "latencies_ns": [
+        13831458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 27,
+      "elapsed_ns": 1347000,
+      "latencies_ns": [
+        1340625
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 28,
+      "elapsed_ns": 1060292,
+      "latencies_ns": [
+        1056250
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 28,
+      "elapsed_ns": 15844208,
+      "latencies_ns": [
+        15835000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 28,
+      "elapsed_ns": 14317000,
+      "latencies_ns": [
+        14307125
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 28,
+      "elapsed_ns": 1376250,
+      "latencies_ns": [
+        1370958
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 29,
+      "elapsed_ns": 15415583,
+      "latencies_ns": [
+        15407250
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 29,
+      "elapsed_ns": 14323458,
+      "latencies_ns": [
+        14316541
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 29,
+      "elapsed_ns": 1403917,
+      "latencies_ns": [
+        1397000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 29,
+      "elapsed_ns": 1198958,
+      "latencies_ns": [
+        1193000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 30,
+      "elapsed_ns": 14572792,
+      "latencies_ns": [
+        14563500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 30,
+      "elapsed_ns": 13338250,
+      "latencies_ns": [
+        13329834
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 30,
+      "elapsed_ns": 1448166,
+      "latencies_ns": [
+        1441250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 30,
+      "elapsed_ns": 1112166,
+      "latencies_ns": [
+        1105000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 31,
+      "elapsed_ns": 13324917,
+      "latencies_ns": [
+        13317583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 31,
+      "elapsed_ns": 1115875,
+      "latencies_ns": [
+        1112416
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 31,
+      "elapsed_ns": 13502583,
+      "latencies_ns": [
+        13493375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 31,
+      "elapsed_ns": 2099750,
+      "latencies_ns": [
+        2093167
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 32,
+      "elapsed_ns": 1051792,
+      "latencies_ns": [
+        1047542
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 32,
+      "elapsed_ns": 12697167,
+      "latencies_ns": [
+        12689459
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 32,
+      "elapsed_ns": 1133125,
+      "latencies_ns": [
+        1127000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 32,
+      "elapsed_ns": 13862416,
+      "latencies_ns": [
+        13858917
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 33,
+      "elapsed_ns": 15737333,
+      "latencies_ns": [
+        15728333
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 33,
+      "elapsed_ns": 14238333,
+      "latencies_ns": [
+        14230042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 33,
+      "elapsed_ns": 1229666,
+      "latencies_ns": [
+        1223917
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 33,
+      "elapsed_ns": 1238375,
+      "latencies_ns": [
+        1230542
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 34,
+      "elapsed_ns": 1215833,
+      "latencies_ns": [
+        1209000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 34,
+      "elapsed_ns": 13683625,
+      "latencies_ns": [
+        13675584
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 34,
+      "elapsed_ns": 13914291,
+      "latencies_ns": [
+        13906208
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 34,
+      "elapsed_ns": 1195416,
+      "latencies_ns": [
+        1190209
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 35,
+      "elapsed_ns": 14061291,
+      "latencies_ns": [
+        14054208
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 35,
+      "elapsed_ns": 12708875,
+      "latencies_ns": [
+        12701375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 35,
+      "elapsed_ns": 1300000,
+      "latencies_ns": [
+        1292500
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 35,
+      "elapsed_ns": 1092375,
+      "latencies_ns": [
+        1087792
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 36,
+      "elapsed_ns": 915625,
+      "latencies_ns": [
+        910459
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 36,
+      "elapsed_ns": 12902208,
+      "latencies_ns": [
+        12897917
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 36,
+      "elapsed_ns": 1396916,
+      "latencies_ns": [
+        1389417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 36,
+      "elapsed_ns": 12755416,
+      "latencies_ns": [
+        12748042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 37,
+      "elapsed_ns": 13485667,
+      "latencies_ns": [
+        13477583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 37,
+      "elapsed_ns": 1313916,
+      "latencies_ns": [
+        1308750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 37,
+      "elapsed_ns": 1198917,
+      "latencies_ns": [
+        1194584
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 37,
+      "elapsed_ns": 15026666,
+      "latencies_ns": [
+        15008792
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 38,
+      "elapsed_ns": 1251542,
+      "latencies_ns": [
+        1246333
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 38,
+      "elapsed_ns": 13366208,
+      "latencies_ns": [
+        13357084
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 38,
+      "elapsed_ns": 15076833,
+      "latencies_ns": [
+        15068334
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 38,
+      "elapsed_ns": 1371250,
+      "latencies_ns": [
+        1364417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 39,
+      "elapsed_ns": 14429417,
+      "latencies_ns": [
+        14419625
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 39,
+      "elapsed_ns": 1129958,
+      "latencies_ns": [
+        1125875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 39,
+      "elapsed_ns": 1394833,
+      "latencies_ns": [
+        1387417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 39,
+      "elapsed_ns": 13184333,
+      "latencies_ns": [
+        13180625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 40,
+      "elapsed_ns": 14083417,
+      "latencies_ns": [
+        14073792
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 40,
+      "elapsed_ns": 1292500,
+      "latencies_ns": [
+        1287292
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 40,
+      "elapsed_ns": 1192833,
+      "latencies_ns": [
+        1186916
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 40,
+      "elapsed_ns": 13437292,
+      "latencies_ns": [
+        13429916
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 41,
+      "elapsed_ns": 1246167,
+      "latencies_ns": [
+        1238542
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 41,
+      "elapsed_ns": 1248209,
+      "latencies_ns": [
+        1243000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 41,
+      "elapsed_ns": 13287375,
+      "latencies_ns": [
+        13277500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 41,
+      "elapsed_ns": 14682042,
+      "latencies_ns": [
+        14673500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 42,
+      "elapsed_ns": 12843917,
+      "latencies_ns": [
+        12835166
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 42,
+      "elapsed_ns": 1132709,
+      "latencies_ns": [
+        1127500
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 42,
+      "elapsed_ns": 1082916,
+      "latencies_ns": [
+        1077875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 42,
+      "elapsed_ns": 13271958,
+      "latencies_ns": [
+        13264959
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 43,
+      "elapsed_ns": 1132583,
+      "latencies_ns": [
+        1130250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 43,
+      "elapsed_ns": 1119667,
+      "latencies_ns": [
+        1114416
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 43,
+      "elapsed_ns": 12290417,
+      "latencies_ns": [
+        12283500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 43,
+      "elapsed_ns": 14216833,
+      "latencies_ns": [
+        14208208
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 44,
+      "elapsed_ns": 13698625,
+      "latencies_ns": [
+        13690791
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 44,
+      "elapsed_ns": 1363417,
+      "latencies_ns": [
+        1356333
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 44,
+      "elapsed_ns": 12864542,
+      "latencies_ns": [
+        12854666
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 44,
+      "elapsed_ns": 1334750,
+      "latencies_ns": [
+        1329083
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 45,
+      "elapsed_ns": 1209334,
+      "latencies_ns": [
+        1203083
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 45,
+      "elapsed_ns": 1041625,
+      "latencies_ns": [
+        1036583
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 45,
+      "elapsed_ns": 14543459,
+      "latencies_ns": [
+        14534375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 45,
+      "elapsed_ns": 12964416,
+      "latencies_ns": [
+        12955416
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 46,
+      "elapsed_ns": 1382625,
+      "latencies_ns": [
+        1376250
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 46,
+      "elapsed_ns": 12502292,
+      "latencies_ns": [
+        12487542
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 46,
+      "elapsed_ns": 13211083,
+      "latencies_ns": [
+        13202000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 46,
+      "elapsed_ns": 1231166,
+      "latencies_ns": [
+        1225500
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 47,
+      "elapsed_ns": 1108667,
+      "latencies_ns": [
+        1103000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 47,
+      "elapsed_ns": 13779291,
+      "latencies_ns": [
+        13770333
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 47,
+      "elapsed_ns": 1160333,
+      "latencies_ns": [
+        1154792
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 47,
+      "elapsed_ns": 12697250,
+      "latencies_ns": [
+        12689666
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 48,
+      "elapsed_ns": 13512000,
+      "latencies_ns": [
+        13503333
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 48,
+      "elapsed_ns": 1362125,
+      "latencies_ns": [
+        1356333
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 48,
+      "elapsed_ns": 960500,
+      "latencies_ns": [
+        955375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 48,
+      "elapsed_ns": 13211167,
+      "latencies_ns": [
+        13202083
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 49,
+      "elapsed_ns": 13401459,
+      "latencies_ns": [
+        13393834
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 49,
+      "elapsed_ns": 14407125,
+      "latencies_ns": [
+        14399000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 49,
+      "elapsed_ns": 1208375,
+      "latencies_ns": [
+        1205541
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 49,
+      "elapsed_ns": 909208,
+      "latencies_ns": [
+        904916
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 50,
+      "elapsed_ns": 12968500,
+      "latencies_ns": [
+        12961000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 50,
+      "elapsed_ns": 11559333,
+      "latencies_ns": [
+        11551084
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 50,
+      "elapsed_ns": 1268125,
+      "latencies_ns": [
+        1263833
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 50,
+      "elapsed_ns": 1101916,
+      "latencies_ns": [
+        1094708
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 51,
+      "elapsed_ns": 13117833,
+      "latencies_ns": [
+        13110584
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 51,
+      "elapsed_ns": 1149792,
+      "latencies_ns": [
+        1144708
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 51,
+      "elapsed_ns": 934833,
+      "latencies_ns": [
+        931125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 51,
+      "elapsed_ns": 12313709,
+      "latencies_ns": [
+        12305125
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 52,
+      "elapsed_ns": 1270083,
+      "latencies_ns": [
+        1262375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 52,
+      "elapsed_ns": 14282209,
+      "latencies_ns": [
+        14274750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 52,
+      "elapsed_ns": 1316000,
+      "latencies_ns": [
+        1311916
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 52,
+      "elapsed_ns": 13736459,
+      "latencies_ns": [
+        13725875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 53,
+      "elapsed_ns": 12405208,
+      "latencies_ns": [
+        12398250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 53,
+      "elapsed_ns": 1041541,
+      "latencies_ns": [
+        1036291
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 53,
+      "elapsed_ns": 1091750,
+      "latencies_ns": [
+        1085375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 53,
+      "elapsed_ns": 13267291,
+      "latencies_ns": [
+        13263917
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 54,
+      "elapsed_ns": 1163334,
+      "latencies_ns": [
+        1156875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 54,
+      "elapsed_ns": 1029375,
+      "latencies_ns": [
+        1024583
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 54,
+      "elapsed_ns": 13342459,
+      "latencies_ns": [
+        13334708
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 54,
+      "elapsed_ns": 14015584,
+      "latencies_ns": [
+        14006333
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 55,
+      "elapsed_ns": 12207042,
+      "latencies_ns": [
+        12199959
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 55,
+      "elapsed_ns": 14197500,
+      "latencies_ns": [
+        14187417
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 55,
+      "elapsed_ns": 1370041,
+      "latencies_ns": [
+        1364458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 55,
+      "elapsed_ns": 1215375,
+      "latencies_ns": [
+        1208041
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 56,
+      "elapsed_ns": 11707750,
+      "latencies_ns": [
+        11700750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 56,
+      "elapsed_ns": 1130458,
+      "latencies_ns": [
+        1124000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 56,
+      "elapsed_ns": 13943416,
+      "latencies_ns": [
+        13935208
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 56,
+      "elapsed_ns": 1046166,
+      "latencies_ns": [
+        1041666
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 57,
+      "elapsed_ns": 12908458,
+      "latencies_ns": [
+        12904958
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 57,
+      "elapsed_ns": 1243667,
+      "latencies_ns": [
+        1237667
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 57,
+      "elapsed_ns": 952083,
+      "latencies_ns": [
+        947500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 57,
+      "elapsed_ns": 12245834,
+      "latencies_ns": [
+        12239042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 58,
+      "elapsed_ns": 12091459,
+      "latencies_ns": [
+        12082167
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 58,
+      "elapsed_ns": 12768667,
+      "latencies_ns": [
+        12759292
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 58,
+      "elapsed_ns": 1265208,
+      "latencies_ns": [
+        1257583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 58,
+      "elapsed_ns": 1179292,
+      "latencies_ns": [
+        1173375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 59,
+      "elapsed_ns": 1158416,
+      "latencies_ns": [
+        1152958
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 59,
+      "elapsed_ns": 11516208,
+      "latencies_ns": [
+        11505958
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 59,
+      "elapsed_ns": 11852375,
+      "latencies_ns": [
+        11845833
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 59,
+      "elapsed_ns": 1429333,
+      "latencies_ns": [
+        1422417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 60,
+      "elapsed_ns": 12084666,
+      "latencies_ns": [
+        12076542
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 60,
+      "elapsed_ns": 13330750,
+      "latencies_ns": [
+        13327542
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 60,
+      "elapsed_ns": 1116708,
+      "latencies_ns": [
+        1111125
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 60,
+      "elapsed_ns": 1034708,
+      "latencies_ns": [
+        1029416
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 61,
+      "elapsed_ns": 1017417,
+      "latencies_ns": [
+        1011708
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 61,
+      "elapsed_ns": 12734417,
+      "latencies_ns": [
+        12728458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 61,
+      "elapsed_ns": 1317500,
+      "latencies_ns": [
+        1311708
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 61,
+      "elapsed_ns": 15232708,
+      "latencies_ns": [
+        15225625
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 62,
+      "elapsed_ns": 1327291,
+      "latencies_ns": [
+        1321083
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 62,
+      "elapsed_ns": 13879667,
+      "latencies_ns": [
+        13871042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 62,
+      "elapsed_ns": 13311625,
+      "latencies_ns": [
+        13302584
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 62,
+      "elapsed_ns": 1138375,
+      "latencies_ns": [
+        1103333
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 63,
+      "elapsed_ns": 13190375,
+      "latencies_ns": [
+        13182208
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 63,
+      "elapsed_ns": 1152583,
+      "latencies_ns": [
+        1147583
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 63,
+      "elapsed_ns": 12895834,
+      "latencies_ns": [
+        12887334
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 63,
+      "elapsed_ns": 1384875,
+      "latencies_ns": [
+        1377833
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 64,
+      "elapsed_ns": 14719792,
+      "latencies_ns": [
+        14716375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 64,
+      "elapsed_ns": 1262708,
+      "latencies_ns": [
+        1256792
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 64,
+      "elapsed_ns": 953334,
+      "latencies_ns": [
+        949042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 64,
+      "elapsed_ns": 11706542,
+      "latencies_ns": [
+        11699209
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 65,
+      "elapsed_ns": 1180291,
+      "latencies_ns": [
+        1169959
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 65,
+      "elapsed_ns": 12433083,
+      "latencies_ns": [
+        12424792
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 65,
+      "elapsed_ns": 12121500,
+      "latencies_ns": [
+        12115084
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 65,
+      "elapsed_ns": 1251208,
+      "latencies_ns": [
+        1243375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 66,
+      "elapsed_ns": 13133333,
+      "latencies_ns": [
+        13126834
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 66,
+      "elapsed_ns": 926208,
+      "latencies_ns": [
+        922667
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 66,
+      "elapsed_ns": 971542,
+      "latencies_ns": [
+        966250
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 66,
+      "elapsed_ns": 11723875,
+      "latencies_ns": [
+        11714250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 67,
+      "elapsed_ns": 1201791,
+      "latencies_ns": [
+        1196583
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 67,
+      "elapsed_ns": 13277917,
+      "latencies_ns": [
+        13269000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 67,
+      "elapsed_ns": 13325250,
+      "latencies_ns": [
+        13321459
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 67,
+      "elapsed_ns": 1083708,
+      "latencies_ns": [
+        1078041
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 68,
+      "elapsed_ns": 898958,
+      "latencies_ns": [
+        894250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 68,
+      "elapsed_ns": 1050833,
+      "latencies_ns": [
+        1044500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 68,
+      "elapsed_ns": 14753833,
+      "latencies_ns": [
+        14747792
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 68,
+      "elapsed_ns": 12170958,
+      "latencies_ns": [
+        12160916
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 69,
+      "elapsed_ns": 11309375,
+      "latencies_ns": [
+        11302750
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 69,
+      "elapsed_ns": 13059833,
+      "latencies_ns": [
+        13051542
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 69,
+      "elapsed_ns": 1387875,
+      "latencies_ns": [
+        1381250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 69,
+      "elapsed_ns": 1027834,
+      "latencies_ns": [
+        1022542
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 70,
+      "elapsed_ns": 13682583,
+      "latencies_ns": [
+        13674250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 70,
+      "elapsed_ns": 1139792,
+      "latencies_ns": [
+        1133292
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 70,
+      "elapsed_ns": 988500,
+      "latencies_ns": [
+        983875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 70,
+      "elapsed_ns": 12189458,
+      "latencies_ns": [
+        12182583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 71,
+      "elapsed_ns": 1094042,
+      "latencies_ns": [
+        1087709
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 71,
+      "elapsed_ns": 1204375,
+      "latencies_ns": [
+        1198000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 71,
+      "elapsed_ns": 12197500,
+      "latencies_ns": [
+        12194416
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 71,
+      "elapsed_ns": 11743250,
+      "latencies_ns": [
+        11733833
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 72,
+      "elapsed_ns": 1187666,
+      "latencies_ns": [
+        1182542
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 72,
+      "elapsed_ns": 12116791,
+      "latencies_ns": [
+        12109166
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 72,
+      "elapsed_ns": 1198875,
+      "latencies_ns": [
+        1193417
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 72,
+      "elapsed_ns": 13472375,
+      "latencies_ns": [
+        13463000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 73,
+      "elapsed_ns": 1201917,
+      "latencies_ns": [
+        1196542
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 73,
+      "elapsed_ns": 918166,
+      "latencies_ns": [
+        913583
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 73,
+      "elapsed_ns": 13115250,
+      "latencies_ns": [
+        13107041
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 73,
+      "elapsed_ns": 13934083,
+      "latencies_ns": [
+        13927584
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 74,
+      "elapsed_ns": 11943875,
+      "latencies_ns": [
+        11936042
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 74,
+      "elapsed_ns": 1235000,
+      "latencies_ns": [
+        1228625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 74,
+      "elapsed_ns": 11976916,
+      "latencies_ns": [
+        11969625
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 74,
+      "elapsed_ns": 1232375,
+      "latencies_ns": [
+        1224583
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 75,
+      "elapsed_ns": 14067584,
+      "latencies_ns": [
+        14064792
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 75,
+      "elapsed_ns": 13076125,
+      "latencies_ns": [
+        13062208
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 75,
+      "elapsed_ns": 1244958,
+      "latencies_ns": [
+        1239667
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 75,
+      "elapsed_ns": 972042,
+      "latencies_ns": [
+        967167
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 76,
+      "elapsed_ns": 12271500,
+      "latencies_ns": [
+        12263584
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 76,
+      "elapsed_ns": 1115125,
+      "latencies_ns": [
+        1109708
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 76,
+      "elapsed_ns": 11911791,
+      "latencies_ns": [
+        11905667
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 76,
+      "elapsed_ns": 1139583,
+      "latencies_ns": [
+        1134000
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 77,
+      "elapsed_ns": 12472458,
+      "latencies_ns": [
+        12465125
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 77,
+      "elapsed_ns": 1173417,
+      "latencies_ns": [
+        1168833
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 77,
+      "elapsed_ns": 13539667,
+      "latencies_ns": [
+        13532750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 77,
+      "elapsed_ns": 1189417,
+      "latencies_ns": [
+        1182583
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 78,
+      "elapsed_ns": 978209,
+      "latencies_ns": [
+        973625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 78,
+      "elapsed_ns": 13514125,
+      "latencies_ns": [
+        13506166
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 78,
+      "elapsed_ns": 11500625,
+      "latencies_ns": [
+        11497125
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 78,
+      "elapsed_ns": 1174375,
+      "latencies_ns": [
+        1168292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 79,
+      "elapsed_ns": 13024916,
+      "latencies_ns": [
+        13017791
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 79,
+      "elapsed_ns": 1319333,
+      "latencies_ns": [
+        1312208
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 79,
+      "elapsed_ns": 1020041,
+      "latencies_ns": [
+        1016625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 79,
+      "elapsed_ns": 11888083,
+      "latencies_ns": [
+        11881375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 80,
+      "elapsed_ns": 1321166,
+      "latencies_ns": [
+        1315042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 80,
+      "elapsed_ns": 11984083,
+      "latencies_ns": [
+        11974833
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 80,
+      "elapsed_ns": 1143750,
+      "latencies_ns": [
+        1138333
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 80,
+      "elapsed_ns": 12676458,
+      "latencies_ns": [
+        12669500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 81,
+      "elapsed_ns": 12367375,
+      "latencies_ns": [
+        12360458
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 81,
+      "elapsed_ns": 14328000,
+      "latencies_ns": [
+        14321375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 81,
+      "elapsed_ns": 1102791,
+      "latencies_ns": [
+        1098084
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 81,
+      "elapsed_ns": 1521625,
+      "latencies_ns": [
+        1515584
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 82,
+      "elapsed_ns": 1122542,
+      "latencies_ns": [
+        1118250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 82,
+      "elapsed_ns": 804959,
+      "latencies_ns": [
+        801500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 82,
+      "elapsed_ns": 13242500,
+      "latencies_ns": [
+        13238583
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 82,
+      "elapsed_ns": 11810458,
+      "latencies_ns": [
+        11802208
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 83,
+      "elapsed_ns": 12514500,
+      "latencies_ns": [
+        12504916
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 83,
+      "elapsed_ns": 1204875,
+      "latencies_ns": [
+        1199625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 83,
+      "elapsed_ns": 11980459,
+      "latencies_ns": [
+        11973917
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 83,
+      "elapsed_ns": 960916,
+      "latencies_ns": [
+        956375
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 84,
+      "elapsed_ns": 1130792,
+      "latencies_ns": [
+        1124833
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 84,
+      "elapsed_ns": 12720584,
+      "latencies_ns": [
+        12712292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 84,
+      "elapsed_ns": 11493542,
+      "latencies_ns": [
+        11485750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 84,
+      "elapsed_ns": 1286291,
+      "latencies_ns": [
+        1279916
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 85,
+      "elapsed_ns": 1149958,
+      "latencies_ns": [
+        1144750
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 85,
+      "elapsed_ns": 12310250,
+      "latencies_ns": [
+        12303917
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 85,
+      "elapsed_ns": 13102291,
+      "latencies_ns": [
+        13090416
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 85,
+      "elapsed_ns": 1065375,
+      "latencies_ns": [
+        1061334
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 86,
+      "elapsed_ns": 968583,
+      "latencies_ns": [
+        963250
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 86,
+      "elapsed_ns": 13566291,
+      "latencies_ns": [
+        13563333
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 86,
+      "elapsed_ns": 1280292,
+      "latencies_ns": [
+        1273208
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 86,
+      "elapsed_ns": 13280792,
+      "latencies_ns": [
+        13270500
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 87,
+      "elapsed_ns": 1230542,
+      "latencies_ns": [
+        1223875
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 87,
+      "elapsed_ns": 1079250,
+      "latencies_ns": [
+        1074083
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 87,
+      "elapsed_ns": 12057958,
+      "latencies_ns": [
+        12049834
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 87,
+      "elapsed_ns": 13093959,
+      "latencies_ns": [
+        13087209
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 88,
+      "elapsed_ns": 1195291,
+      "latencies_ns": [
+        1188250
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 88,
+      "elapsed_ns": 13373541,
+      "latencies_ns": [
+        13366667
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 88,
+      "elapsed_ns": 14399708,
+      "latencies_ns": [
+        14391750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 88,
+      "elapsed_ns": 1123750,
+      "latencies_ns": [
+        1118041
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 89,
+      "elapsed_ns": 12608916,
+      "latencies_ns": [
+        12601625
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 89,
+      "elapsed_ns": 1103667,
+      "latencies_ns": [
+        1097500
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 89,
+      "elapsed_ns": 11223542,
+      "latencies_ns": [
+        11220292
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 89,
+      "elapsed_ns": 1038625,
+      "latencies_ns": [
+        1033208
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 90,
+      "elapsed_ns": 12464333,
+      "latencies_ns": [
+        12458250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 90,
+      "elapsed_ns": 1154209,
+      "latencies_ns": [
+        1149000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 90,
+      "elapsed_ns": 829291,
+      "latencies_ns": [
+        825458
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 90,
+      "elapsed_ns": 14349625,
+      "latencies_ns": [
+        14340167
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 91,
+      "elapsed_ns": 1210292,
+      "latencies_ns": [
+        1206625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 91,
+      "elapsed_ns": 11478333,
+      "latencies_ns": [
+        11471166
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 91,
+      "elapsed_ns": 1180916,
+      "latencies_ns": [
+        1174292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 91,
+      "elapsed_ns": 13327458,
+      "latencies_ns": [
+        13320875
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 92,
+      "elapsed_ns": 12075375,
+      "latencies_ns": [
+        12068750
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 92,
+      "elapsed_ns": 13255167,
+      "latencies_ns": [
+        13248000
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 92,
+      "elapsed_ns": 1139958,
+      "latencies_ns": [
+        1134750
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 92,
+      "elapsed_ns": 852167,
+      "latencies_ns": [
+        848208
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 93,
+      "elapsed_ns": 1191250,
+      "latencies_ns": [
+        1184667
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 93,
+      "elapsed_ns": 12071583,
+      "latencies_ns": [
+        12069250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 93,
+      "elapsed_ns": 1052583,
+      "latencies_ns": [
+        1047666
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 93,
+      "elapsed_ns": 12569583,
+      "latencies_ns": [
+        12561667
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 94,
+      "elapsed_ns": 11644958,
+      "latencies_ns": [
+        11637625
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 94,
+      "elapsed_ns": 11394916,
+      "latencies_ns": [
+        11387250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 94,
+      "elapsed_ns": 1297292,
+      "latencies_ns": [
+        1292125
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 94,
+      "elapsed_ns": 986208,
+      "latencies_ns": [
+        980042
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 95,
+      "elapsed_ns": 12684833,
+      "latencies_ns": [
+        12678125
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 95,
+      "elapsed_ns": 14020542,
+      "latencies_ns": [
+        14014250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 95,
+      "elapsed_ns": 974125,
+      "latencies_ns": [
+        969250
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 95,
+      "elapsed_ns": 1003583,
+      "latencies_ns": [
+        998542
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 96,
+      "elapsed_ns": 13058708,
+      "latencies_ns": [
+        13050667
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 96,
+      "elapsed_ns": 11934416,
+      "latencies_ns": [
+        11926917
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 96,
+      "elapsed_ns": 1151459,
+      "latencies_ns": [
+        1146958
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 96,
+      "elapsed_ns": 855250,
+      "latencies_ns": [
+        850458
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 97,
+      "elapsed_ns": 1209375,
+      "latencies_ns": [
+        1204375
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 97,
+      "elapsed_ns": 12122542,
+      "latencies_ns": [
+        12119041
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 97,
+      "elapsed_ns": 1088542,
+      "latencies_ns": [
+        1082292
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 97,
+      "elapsed_ns": 12523667,
+      "latencies_ns": [
+        12516667
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 98,
+      "elapsed_ns": 12829750,
+      "latencies_ns": [
+        12823459
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 98,
+      "elapsed_ns": 13469583,
+      "latencies_ns": [
+        13459416
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 98,
+      "elapsed_ns": 1091417,
+      "latencies_ns": [
+        1087084
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 98,
+      "elapsed_ns": 1191834,
+      "latencies_ns": [
+        1185666
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "shell",
+      "first": 99,
+      "elapsed_ns": 981041,
+      "latencies_ns": [
+        976834
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "true",
+      "first": 99,
+      "elapsed_ns": 11969500,
+      "latencies_ns": [
+        11961791
+      ]
+    },
+    {
+      "engine": "kiri",
+      "workload": "shell",
+      "first": 99,
+      "elapsed_ns": 12843375,
+      "latencies_ns": [
+        12835958
+      ]
+    },
+    {
+      "engine": "bolt",
+      "workload": "true",
+      "first": 99,
+      "elapsed_ns": 1081416,
+      "latencies_ns": [
+        1076167
+      ]
+    }
+  ],
+  "complete": true
+}

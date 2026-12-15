@@ -7,7 +7,7 @@
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
 </p>
 <p align="center">
-  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.11/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.12/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
@@ -134,6 +134,26 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
+### Current build · Bolt 0.3.0-dev.12
+
+On default LinuxKit, Bolt led **44/44 pooled short-job comparisons** against Kiri Lite 0.3.3 across [five guests](results/0.3-dev.12/head-to-head/). The score stayed at 44/44 when we omitted any one guest. Pooled eight-client no-op p99 was 18.14 ms for Bolt and 31.57 ms for Kiri.
+
+Three individual guests scored 44/44 and two scored 43/44. Kiri won eight-client no-op p99 in trial 2 and eight-client shell p99 in trial 5. Both slowdowns are included in the [raw results](results/0.3-dev.12/head-to-head/#all-ties-and-losses).
+
+We also ran uninterrupted blocks of **1,200 jobs**. The table counts wins against Kiri across two commands and four client counts. We alternated builds across three pairs of fresh guests. Each guest ran one Bolt build and Kiri.
+
+| Sustained load | Throughput | Median | p95 | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Bolt dev.12 | 8/8 | 8/8 | 8/8 | 5/8 |
+| Bolt dev.11 control | 8/8 | 8/8 | 7/8 | 2/8 |
+
+The new build recorded lower p99 in all eight cases, down 13% to 56% against dev.11. Throughput rose in five cases and fell in three, with the largest decline at 6.3% for the eight-client shell job. Kiri also ran faster in the dev.12 guests, so host conditions may explain some of the difference. See the [charts, raw observations and per-guest results](results/0.3-dev.12/). All trials ran on one Apple M4 Max. We timed only Bolt and Kiri for dev.12.
+
+<details>
+<summary>Earlier builds, including Docker and the tuned LinuxKit comparison</summary>
+
+### Bolt 0.3.0-dev.11
+
 We tested Bolt 0.3.0-dev.11 across **six fresh LinuxKit guests and 50,400 timed jobs** on one Apple M4 Max. Each row pools three trials of the same executable. Scores count the comparisons in which Bolt had lower latency or higher throughput.
 
 | LinuxKit 6.12.76 | Pooled vs Kiri Lite | Per trial vs Kiri Lite | Pooled vs Docker | Per trial vs Docker |
@@ -177,6 +197,8 @@ The [three dev.9 trials](results/0.3-dev.9/) scored 44/44 against both peers. An
 The earlier [three tuned trials](results/0.3-dev.6-linuxkit/) scored 43/44, 44/44 and 44/44 against Kiri. With LinuxKit defaults, Bolt scored [38/44](results/0.3-dev.6-linuxkit/stock/) after [37/44 in the first run](results/0.3-dev.6/linuxkit/). Kiri led the remaining p99 comparisons. On the [bundled Alpine kernel](results/0.3-dev.6/), the earlier three combined trials scored 44/44 against both peers.
 
 Every job used a fresh container with the same cached Alpine layer, disabled networking and RAM-backed storage on a four-vCPU ARM64 Linux VM. API timing covers creation through removal acknowledgement. CLI timing includes process startup and output capture. These figures exclude VM startup, the Mac interface, pulls, builds, service readiness and network traffic. The engines have different features and isolation controls. See the [method](docs/benchmarking.md), [guest configuration](docs/benchmarking.md#offline-linuxkit-guests) and [release candidate results](results/0.2-rc.2/).
+
+</details>
 
 ## Run your own job
 
