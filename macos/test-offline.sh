@@ -21,7 +21,6 @@ bytes=$("$guest" run ro 'head -c 310000 /dev/zero' | wc -c)
 echo 'Offline guest passed architecture, isolation, read-only, output and exit-status checks.'
 
 # Exercise the same stdin protocol as the editor, including the byte limit.
-
 # The guest evaluates uname.
 # shellcheck disable=SC2016
 out=$(printf '%s\n' 'echo "guest $(uname -r)"' | "$guest" run-stdin ro)

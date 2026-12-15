@@ -34,13 +34,16 @@ for arch in aarch64 x86_64; do
         echo "Unexpected local build path in $target." >&2
         exit 1
     fi
-    cp LICENSE README.md SECURITY.md THIRD_PARTY.md demo.sh "$folder/"
+    cp LICENSE SECURITY.md THIRD_PARTY.md demo.sh "$folder/"
+    mkdir -p "$folder/docs"
+    cp docs/*.md "$folder/docs/"
     cp bench/alpine.sh bench/compare.py "$folder/bench/"
     cp "$notices" licenses/musl-1.2.5.txt "$folder/licenses/"
     cp "$sysroot/share/doc/rust/licenses/"{MIT,Apache-2.0}.txt "$folder/licenses/"
     python3 scripts/licenses.py "$target" > "$folder/licenses/Cargo.txt"
     printf 'Bolt %s for Linux %s\n\nRun ./bolt --version, then BOLT_BIN="$PWD/bolt" bash demo.sh as a regular user.\nRead SECURITY.md before use. Documentation and source are at https://github.com/maqalaqil/bolt\n' "$version" "$arch" > "$folder/START.txt"
-    COPYFILE_DISABLE=1 tar -czf "$work/release/$name.tar.gz" -C "$work" "$name"
+    python3 scripts/archive.py "$folder" "$work/release/$name.tar.gz"
 done
 (cd "$work/release" && shasum -a 256 ./*.tar.gz > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+python3 scripts/check-archive.py "$work/release"
 mv "$work/release" "$out"

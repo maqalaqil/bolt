@@ -114,3 +114,21 @@ jobs:
           test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/BoltGuest"
           resources="$RUNNER_TEMP/Bolt.app/Contents/Resources"
           for asset in Bolt.icns guest.img vmlinuz initramfs; do test -s "$resources/$asset"; done
+
+  archives:
+    if: github.event_name != 'schedule'
+    name: Linux distribution archives
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and inspect both Linux packages
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component rust-docs \
+            --target aarch64-unknown-linux-musl --target x86_64-unknown-linux-musl
+          RUSTUP_TOOLCHAIN=1.97.1 bash scripts/package-linux.sh "$RUNNER_TEMP/packages"
+          tar -xzf "$RUNNER_TEMP/packages/"*-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/"bolt-*-linux-x86_64
+          BOLT_BIN="$PWD/bolt" bash demo.sh

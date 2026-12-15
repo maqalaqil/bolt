@@ -4,12 +4,12 @@ Use a clean checkout of the intended `master` commit. Keep the version in Cargo.
 
 ## Linux archives
 
-Use Rust 1.97.1 with its rust-docs component, the two musl targets, Python 3, strings, shasum and tar. Cargo uses the locked dependency graph. The packaging script builds static binaries, assembles licenses and a demo, writes a checksum file and refuses to replace existing archives.
+Use Rust 1.97.1 with its rust-docs component, the two musl targets, Python 3, strings, shasum and tar. The bundled musl notices match the 1.2.5 runtime. Cargo uses the locked dependency graph. The packaging script builds static binaries, assembles licenses and a demo, writes a checksum file and refuses to replace existing archives.
 
 ```bash
 rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl
 bash scripts/package-linux.sh "$PWD/target/release-files"
-(cd target/release-files && shasum -a 256 -c SHA256SUMS)
+python3 scripts/check-archive.py target/release-files
 ```
 
 On a matching Linux machine, extract the archive into an empty directory, enter the extracted folder and run `./bolt --version` followed by `BOLT_BIN="$PWD/bolt" bash demo.sh`. The demo requires network access to fetch Alpine unless `BOLT_FIXTURE` points to the pinned minirootfs. Check the [integration requirements](../CONTRIBUTING.md) and [operations guide](operations.md) before deployment.
