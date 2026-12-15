@@ -7,7 +7,7 @@
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
 </p>
 <p align="center">
-  <a href="#linux-quick-start">Linux CLI</a> · <a href="#desktop-apps">Desktop apps</a> · <a href="docs/compatibility.md">Docker compatibility</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.13/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="#desktop-apps">Desktop apps</a> · <a href="docs/compatibility.md">Docker compatibility</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.14/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
@@ -18,7 +18,11 @@ Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and p
 
 ## Desktop apps
 
-Run a script, inspect its output and reuse it from history. Choose the app for your platform.
+Open **Containers** with Command-4 on macOS or Ctrl+4 on Linux and Windows. Choose **Run live demo…** on an empty list to watch a 15-second job, search and copy its logs or stop it early. The demo leaves your workspace script untouched.
+
+The Mac’s built-in guest shows one active job and recent results. For detached containers, use Lima on macOS, local Linux or WSL 2 on Windows. Select a running Bolt container to follow logs or inspect its image, health and published ports. These views cover Bolt jobs in the connected runtime.
+
+![Bolt Containers showing live output from the built-in Mac guest](assets/bolt-containers.png)
 
 | System | How jobs run | Get started |
 | --- | --- | --- |
@@ -146,6 +150,26 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
+### Bolt 0.3.0-dev.14
+
+Bolt led **44/44 short-job comparisons against Kiri Lite** and **44/44 against Docker**. Under sustained load, Bolt led **39/40 against Kiri Lite** and **40/40 against Docker**. These scores pool three fresh guests per series.
+
+Each column counts strict leads for sustained API traffic across two commands and four client counts.
+
+| Peer | Jobs/s | Median | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Kiri Lite | 8/8 | 8/8 | 8/8 | 8/8 | 7/8 |
+| Docker | 8/8 | 8/8 | 8/8 | 8/8 | 8/8 |
+
+Bolt led in all three repeats of both no-op cases where Kiri had the lower maximum in dev.13. With one client, the slowest no-op took 6.332 ms for Bolt and 8.975 ms for Kiri. With four clients the maxima were 10.724 ms and 13.257 ms respectively.
+
+Kiri had the lower pooled maximum for **two-client shell jobs** at 9.525 ms against Bolt’s 34.077 ms. The individual sustained runs against Kiri scored 40/40, 39/40 and 39/40. The second run’s loss was the one-client shell maximum.
+
+The [140,400-job report](results/0.3-dev.14/) includes all nine guests, raw samples, maximum latencies, omissions and an offline verifier. All runs used one Apple M4 Max, the default LinuxKit 6.12.76 kernel, cached Alpine images and disabled job networking. Desktop startup and image downloads are outside the timings. A single stall can decide a maximum.
+
+<details>
+<summary>Earlier results from dev.13, dev.12 and previous builds</summary>
+
 ### Bolt 0.3.0-dev.13
 
 Bolt led **44/44 short-job comparisons against Kiri Lite** and **44/44 against Docker** in [three fresh guests](results/0.3-dev.13/stock/). Every guest and every two-guest subset had the same result. With eight API clients, no-op p99 was 9.15 ms for Bolt, 24.02 ms for Kiri and 116.01 ms for Docker.
@@ -158,9 +182,6 @@ Longer blocks contained 1,200 jobs per engine. Each column counts strict leads a
 | vs Docker · one guest | 8/8 | 8/8 | 8/8 | 8/8 | 8/8 |
 
 Kiri had a lower worst-case time in two no-op cases, at one and four clients. The sustained Docker test ran once. All ten guests ran on one Apple M4 Max with the default LinuxKit kernel, cached Alpine images and networking disabled. The [159,600-job report](results/0.3-dev.13/) includes raw samples, the prior-build controls, the two maximum-latency losses and an offline checker. Desktop startup and image downloads are outside the timings.
-
-<details>
-<summary>Earlier results from dev.12, dev.11 and previous builds</summary>
 
 ### Bolt 0.3.0-dev.12
 

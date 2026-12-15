@@ -43,14 +43,14 @@ struct BoltCompanion: App {
 }
 
 enum Page: String, CaseIterable {
-    case editor = "Workspace", history = "Run history", images = "Images", services = "Services"
+    case editor = "Workspace", history = "Run history", images = "Images", services = "Containers"
     var headline: String { self == .editor ? "Run a script" : rawValue }
     var detail: String {
         switch self {
         case .editor: return "Try a starter script or write your own shell commands."
         case .history: return "Review your recent scripts, results and exit codes."
         case .images: return "Choose the filesystem your next job will start from."
-        case .services: return "Start and manage background jobs in a persistent Linux VM."
+        case .services: return "Manage containers started here or with bolt run -d."
         }
     }
 
@@ -80,6 +80,7 @@ struct Dashboard: View {
     @State private var showingSidebar = true
     @State private var showingHelp = false
     @State private var showingRuntime = false
+    @State private var showingStart = false
     @State private var showingHistory: RunRecord?
     @State private var expanded = false
     @AppStorage("bolt.split") private var split = 0.56
@@ -121,12 +122,14 @@ struct Dashboard: View {
                     }
                 case .services:
                     if session.backend == .offline {
-                        ServiceSetup { showingRuntime = true }
-                            .disabled(session.busy)
+                        BuiltInContainers(session: session, fontSize: fontSize, workspace: { page = .editor },
+                            configure: { showingRuntime = true }, details: { showingHistory = $0 })
                     } else {
-                        Services(instance: instance, connected: !session.version.isEmpty,
-                                 configure: { showingRuntime = true }, fontSize: fontSize,
-                                 image: session.selection, draft: draft, changes: changes).id(instance)
+                        Containers(instance: instance, connected: !session.version.isEmpty,
+                                   hasImages: !session.tags.isEmpty, fontSize: fontSize, changes: changes,
+                                   configure: { showingRuntime = true },
+                                   example: { replace(Draft(name: "clock.sh", script: "while true; do date; sleep 5; done")) })
+                            .id(instance)
                     }
                 }
                 statusBar
@@ -140,8 +143,8 @@ struct Dashboard: View {
         .focusedSceneValue(\.workspace, WorkspaceActions(
             new: { replace(Draft()) }, open: open, save: { _ = save() },
             show: { page = $0 }, runtime: { showingRuntime = true },
-            busy: session.busy || showingHistory != nil || showingRuntime || showingHelp || pending != nil))
-        .alert("Service command failed", isPresented: .init(get: { changes.failure != nil }, set: { if !$0 { changes.failure = nil } })) {
+            busy: session.busy || showingStart || showingHistory != nil || showingRuntime || showingHelp || pending != nil))
+        .alert("Container command failed", isPresented: .init(get: { changes.failure != nil }, set: { if !$0 { changes.failure = nil } })) {
             Button("OK") { changes.failure = nil }
         } message: { Text(changes.failure ?? "") }
         .onAppear { session.rememberRuns = keepHistory }
@@ -152,6 +155,16 @@ struct Dashboard: View {
         .onDisappear { session.cancel() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             session.cancel()
+        }
+        .sheet(isPresented: $showingStart) {
+            if session.backend == .lima, let image = session.selection {
+                StartContainer(instance: instance, image: image, draft: draft, fontSize: fontSize) { name in
+                    guard canRun, !changes.busy else { return }
+                    changes.perform(.start(name: name, image: image, script: draft.script, readOnly: draft.readOnly),
+                                    on: instance)
+                    page = .services
+                }
+            }
         }
         .sheet(isPresented: $showingHelp) { QuickStart() }
         .sheet(isPresented: $showingRuntime) {
@@ -182,7 +195,9 @@ struct Dashboard: View {
                 .keyboardShortcut("s", modifiers: [.command, .control])
             VStack(alignment: .leading, spacing: 4) {
                 Text(page.headline).font(.system(size: 26, weight: .bold)).kerning(-0.65)
-                Text(page.detail).font(.system(size: 13)).foregroundColor(.muted).lineLimit(2)
+                Text(page == .services && session.backend == .offline ?
+                     "Watch the current job and review recent built-in runs." : page.detail)
+                    .font(.system(size: 13)).foregroundColor(.muted).lineLimit(2)
             }
             Spacer(minLength: 0)
             if session.busy {
@@ -194,7 +209,17 @@ struct Dashboard: View {
                 Button { showingRuntime = true } label: {
                     Label("Set up runtime", systemImage: "slider.horizontal.3")
                 }.buttonStyle(ActionStyle())
+            } else if page == .services && session.backend == .lima && session.ready {
+                Button { showingStart = true } label: {
+                    Label("Start container…", systemImage: "plus")
+                }.buttonStyle(ActionStyle()).disabled(changes.busy || !canRun)
+                    .help("Start the current workspace script in the background")
             } else if page == .editor {
+                if session.backend == .lima {
+                    Button("Start container…") { showingStart = true }
+                        .controlSize(.large).disabled(!canRun || changes.busy)
+                        .help("Review the script and run it in the background")
+                }
                 Button { run() } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "play.fill").font(.system(size: 11))
@@ -310,7 +335,8 @@ struct Dashboard: View {
                         hint: session.notice, fontSize: fontSize, onClear: { session.clearOutput() },
                         expanded: expanded, toggle: { expanded.toggle() },
                         configure: session.ready ? nil : { showingRuntime = true },
-                        validScript: (try? validateScript(draft.script)) != nil)
+                        validScript: (try? validateScript(draft.script)) != nil,
+                        title: session.showingDemo ? "Live demo output" : "Output")
             }.frame(width: proxy.size.width, height: proxy.size.height)
         }
     }
@@ -330,7 +356,7 @@ struct Dashboard: View {
             case .images:
                 Label(session.tags.count == 1 ? "1 local image" : "\(session.tags.count) local images", systemImage: "shippingbox")
             case .services:
-                Label("Services continue after you quit Bolt.", systemImage: "info.circle")
+                Label(session.backend == .offline ? "Built-in jobs end when the script finishes." : "Background containers can outlive this window.", systemImage: "info.circle")
             }
             Spacer(minLength: 0)
             if showingSidebar, session.backend == .offline {

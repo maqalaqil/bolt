@@ -122,7 +122,7 @@ struct RuntimeSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Choose a runtime").font(.title2.bold())
-            Text("Your runtime determines which images and services are available.")
+            Text("Your runtime determines which images and containers are available.")
                 .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             Picker("Runtime", selection: $session.backend) {
                 Text("Built-in Linux").tag(Backend.offline)
@@ -133,7 +133,7 @@ struct RuntimeSettings: View {
                     Label("Offline Alpine Linux", systemImage: "shippingbox").font(.headline)
                     Text("Each script gets a fresh virtual machine with 2 CPUs and 512 MiB of memory. It has no network or shared Mac folders. The VM disappears when the job finishes.")
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("Choose Lima to use your own images or run services.").foregroundColor(.secondary)
+                    Text("Choose Lima to use your own images or run background containers.").foregroundColor(.secondary)
                 }
             } else if session.available {
                 Text("Enter the name of a running Lima VM with Bolt installed. Scripts can appear in the Lima command’s arguments.")

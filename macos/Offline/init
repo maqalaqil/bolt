@@ -4,10 +4,16 @@
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root
 mount -t proc proc /proc
 mount -t tmpfs -o mode=755,size=240m tmpfs /tmp
-finish() {
-    printf 'BOLT-EXIT %s %s\n' "$1" "$(wc -c </tmp/output)" > /dev/vdb
-    dd if=/tmp/output of=/dev/vdb bs=512 seek=1 conv=notrunc 2>/dev/null
+# Keep every output byte beyond the original script, even if a guest stops
+# mid-write. The host only consumes prefixes published after the copy synced.
+publish() {
+    dd if=/tmp/output of=/dev/vdb bs=512 seek=64 conv=notrunc 2>/dev/null || return 1
     sync
+    printf '%s %s\n' "$1" "$2" >/dev/vdb || return 1
+    sync
+}
+finish() {
+    publish "BOLT-EXIT $1" "$(wc -c </tmp/output)"
     poweroff -f
 }
 echo 'Invalid offline job request.' >/tmp/output
@@ -19,9 +25,26 @@ dd if=/dev/vdb bs=512 skip=1 count=32 2>/dev/null | head -c "$size" >/tmp/script
 printf '%s\n' "$mode" >/tmp/mode
 mkdir /tmp/store
 chown nobody /tmp/store
-# Drain even after the display cap. Keep the exit code on a separate channel.
+# Mirror only changing prefixes, at most five times a second. /tmp/output
+# is append-only and bounded. No host path or network connection is shared.
+: >/tmp/output
+(
+    sent=0
+    while sleep 0.2; do
+        size=$(wc -c </tmp/output)
+        if [ "$size" -gt "$sent" ]; then
+            publish BOLT-LOG "$size" || exit 1
+            sent=$size
+        fi
+    done
+) &
+watch=$!
+# Count bytes instead of records so a short pipe read can be shown at once
+# without reducing the remaining allowance. Drain all subsequent bytes.
 (
     timeout -s KILL 60 su -s /bin/sh nobody -c 'exec /run-job' </dev/null
     echo "$?" >/tmp/code
-) 2>&1 | (head -c 262145 > /tmp/output; cat >/dev/null)
+) 2>&1 | (dd bs=8192 iflag=count_bytes count=262145 of=/tmp/output 2>/dev/null; cat >/dev/null)
+kill "$watch" 2>/dev/null || :
+wait "$watch" 2>/dev/null || :
 finish "$(cat /tmp/code)"

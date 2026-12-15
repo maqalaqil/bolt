@@ -14,12 +14,15 @@ struct Console: View {
     var toggle: (() -> Void)?
     var configure: (() -> Void)?
     var validScript = true
+    var follow = true
+    var emptyMessage: String?
+    var title = "Output"
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "terminal").foregroundColor(.jade).font(.system(size: 14, weight: .medium))
-                Text("Output").font(.system(size: 13, weight: .semibold))
+                Text(title).font(.system(size: 13, weight: .semibold))
                 if let outcome {
                     Label(outcome.title, systemImage: outcome.icon).font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(outcome.tone).padding(.horizontal, 8).frame(height: 22)
@@ -48,16 +51,30 @@ struct Console: View {
             .font(.callout).padding(.leading, 18).padding(.trailing, 11).frame(height: 45)
             Rule().padding(.horizontal, 17)
             if !output.isEmpty {
-                ScrollView {
-                    Text(verbatim: output).textSelection(.enabled).font(.system(size: fontSize, design: .monospaced))
-                        .lineSpacing(5).foregroundColor(.bodyText)
-                        .frame(maxWidth: .infinity, alignment: .topLeading).padding(18)
-                }.id(started)
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            Text(verbatim: output).textSelection(.enabled).font(.system(size: fontSize, design: .monospaced))
+                                .lineSpacing(5).foregroundColor(.bodyText)
+                                .frame(maxWidth: .infinity, alignment: .topLeading).padding(18)
+                            Color.clear.frame(height: 1).id("last")
+                        }
+                    }.onAppear {
+                        if started != nil && follow { reader.scrollTo("last", anchor: .bottom) }
+                    }.onChange(of: output) { _ in
+                        if started != nil && follow { reader.scrollTo("last", anchor: .bottom) }
+                    }
+                    .onChange(of: follow) { enabled in
+                        if enabled { reader.scrollTo("last", anchor: .bottom) }
+                    }
+                }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
-                    if started != nil {
+                    if let emptyMessage {
+                        Text(emptyMessage).foregroundColor(.muted)
+                    } else if started != nil {
                         Text(configure == nil ? "Running script…" : "Connecting to Lima…").font(.headline)
-                        Text("Output appears when the command finishes.").foregroundColor(.muted)
+                        Text("Waiting for the first line of output.").foregroundColor(.muted)
                     } else if outcome != nil {
                         Text(outcome == .exited(124) ? "Exit 124. Check the job timeout." : "The job produced no output.")
                             .foregroundColor(.muted)
@@ -269,9 +286,9 @@ struct QuickStart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 17) {
             Text("Run a Linux job").font(.title.bold())
-            step("desktopcomputer", "Choose a runtime", "Built-in Linux starts a clean Alpine VM on Apple silicon. To use other images or services, choose Lima in Runtime and connect to a running instance with Bolt installed.")
+            step("desktopcomputer", "Choose a runtime", "Built-in Linux starts a clean Alpine VM on Apple silicon. To use other images or background containers, choose Lima in Runtime and connect to a running instance with Bolt installed.")
             step("chevron.left.forwardslash.chevron.right", "Write a shell script", "Choose a starter script or open a local copy. Keep Files set to Read only, or choose Temporary writes for changes that disappear on exit.")
-            step("play.fill", "Run with ⌘ Return", "Workspace jobs have no external network and a 60-second limit. Output appears when the command finishes. Review or repeat a job from Run history.")
+            step("play.fill", "Run with ⌘ Return", "Workspace jobs have no external network and a 60-second limit. Open Containers to watch your job. Review or repeat a job from Run history.")
             Text("Use trusted scripts only. Keep secrets out of scripts and output, especially with Lima, which puts commands in process arguments.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {

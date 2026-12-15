@@ -56,7 +56,9 @@ jobs:
           python3 -B -m unittest discover -s bench -p 'test_*.py'
           python3 bench/report.py
       - name: Recalculate published three-engine scores from raw observations
-        run: python3 -B results/0.3-dev.13/verify.py
+        run: |
+          python3 -B results/0.3-dev.13/verify.py
+          python3 -B results/0.3-dev.14/verify.py
 
   linux:
     if: github.event_name != 'schedule'
@@ -206,7 +208,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m unittest discover -s desktop/tests -v
-      - name: Run all starter scripts through the Linux desktop
+      - name: Exercise Linux desktop scripts, container logs and stop
         if: runner.os == 'Linux'
         run: |
           source bench/alpine.sh

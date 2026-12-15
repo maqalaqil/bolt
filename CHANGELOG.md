@@ -2,6 +2,8 @@
 
 ## 0.3.0-dev.14 · Unreleased
 
+- Open Containers on macOS, Linux and Windows to follow, search and copy logs. Inspect a detached job and confirm its identity before stopping it. Try a read-only 15-second demo without changing the open script.
+- Stream output from the built-in Mac guest before the command finishes. Mac build 3015 shows the active job and recent results without requiring Lima.
 - Find jobs with Docker `ps` filters for exit codes and creation order. Combine `exited`, `since` and `before` with labels and result limits.
 - Start a ready offline API job before preparing its replacement. Cancel unused standby workers together on idle shutdown, then reap them all.
 - List detached containers with `bolt ps --json`. Use `bolt logs --id ID NAME` or `bolt stop --id ID NAME` to keep a reused name from redirecting an action to a different container.

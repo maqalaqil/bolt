@@ -43,6 +43,52 @@ for payload in empty nul oversize; do
         "$guest" run-stdin ro >/dev/null 2>&1 || rc=$?
     [[ $rc -eq 125 ]]
 done
+# Observe partial lines before completion, including binary and split UTF-8
+# bytes. Verify that the final authoritative copy never duplicates a prefix.
+python3 - "$guest" <<'PY'
+import os
+import select
+import subprocess
+import sys
+
+script = br"""printf 'started\000\342'; sleep 2; printf '\230\200\n' >&2; exit 19"""
+with subprocess.Popen([sys.argv[1], "run-stdin", "ro"], stdin=subprocess.PIPE,
+                      stdout=subprocess.PIPE) as job:
+    try:
+        job.stdin.write(script)
+        job.stdin.close()
+        if not select.select([job.stdout], [], [], 15)[0]:
+            raise RuntimeError("no output from the live guest")
+        prefix = os.read(job.stdout.fileno(), 4096)
+        if not prefix or not b"started\x00\xe2".startswith(prefix) or job.poll() is not None:
+            raise RuntimeError(f"expected an early partial line, saw {prefix!r}")
+        if job.wait(timeout=15) != 19 or prefix + job.stdout.read() != b"started\x00\xe2\x98\x80\n":
+            raise RuntimeError("live log or exit status changed")
+    finally:
+        if job.poll() is None:
+            job.terminate()
+            job.wait(timeout=5)
+# A short first read must not reduce the byte limit for subsequent writes.
+burst = subprocess.run([sys.argv[1], "run", "ro", "printf A; sleep 1; head -c 310000 /dev/zero"],
+                       stdout=subprocess.PIPE, check=True, timeout=20)
+if burst.stdout != b"A" + bytes(262144):
+    raise RuntimeError("log limit changed after a short write")
+
+# A reader that leaves a full pipe must not prevent the Stop action.
+with subprocess.Popen([sys.argv[1], "run", "ro", "head -c 310000 /dev/zero; sleep 40"],
+                      stdout=subprocess.PIPE) as blocked:
+    try:
+        if not select.select([blocked.stdout], [], [], 15)[0]:
+            raise RuntimeError("guest did not publish a log prefix")
+        blocked.terminate()
+        if blocked.wait(timeout=5) != 143:
+            raise RuntimeError("guest did not stop cleanly with a full log pipe")
+    finally:
+        if blocked.poll() is None:
+            blocked.kill()
+print("Verified live output before exit, binary data, final log boundary and cancellation.")
+PY
+
 # A long-running job must terminate promptly, including helper cleanup.
 "$guest" run ro 'sleep 45' >/dev/null &
 pid=$!

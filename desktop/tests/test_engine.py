@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -11,6 +12,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import engine
 
 HASH = "sha256:" + "a" * 64
+
+
+def listing(name="clock", guard="a", **changes):
+    item = dict(name=name, id=guard * 32, status="running", pid=27, health="healthy",
+                started_at=1735488000, image="alpine:demo", network="loopback",
+                ports=["80/tcp -> 127.0.0.1:31234"], read_only=True, restarts=1, exit_code=None)
+    item.update(changes)
+    return item
 
 
 class Queue:
@@ -26,6 +35,40 @@ class Queue:
 
 
 class BridgeTests(unittest.TestCase):
+    def test_container_metadata_and_identity_guards(self):
+        entry, = engine.containers(json.dumps([listing()]))
+        client = engine.Engine("/bin/bolt")
+        self.assertIn("80/tcp -> 127.0.0.1:31234", entry.inspect("Linux"))
+        self.assertEqual(entry.state, "Running · healthy")
+        for command in ("logs", "stop"):
+            self.assertEqual(client.service(command, entry.name, entry.id)[-4:], [command, "--id", "a"*32, "clock"])
+            with self.assertRaises(ValueError):
+                client.service(command, entry.name, "--flag")
+            with self.assertRaises(ValueError):
+                client.service(command, entry.name)
+        for invalid in ([{}], [listing(), listing("other")], [listing(), listing(guard="b")],
+                        [listing("--name")], [listing(guard="x")], [listing(pid=False)],
+                        [listing(status="unknown")], [listing(id="ABC")], [listing(read_only="false")]):
+            with self.assertRaises(ValueError):
+                engine.containers(json.dumps(invalid))
+        self.assertEqual(engine.containers("[]"), [])
+
+    def test_only_legacy_errors_allow_read_only_fallback(self):
+        client = engine.Engine("/bin/bolt")
+        for error in ("bolt: usage: bolt ps", "bolt: unknown or pending service"):
+            with patch.object(engine.Runner, "run", side_effect=[
+                    engine.Result(125, error + "\n"), engine.Result(0, "NAME\tPID\tSTATUS\nworker\t31\trunning\n")
+            ]) as run:
+                entry, = client.list_containers(engine.Runner())
+                self.assertIsNone(entry.id)
+                self.assertEqual(run.call_count, 2)
+        for result in (engine.Result(125, "permission denied"), engine.Result(0, "broken JSON"),
+                       engine.Result(-1, "bolt: usage: bolt ps", cancelled=True)):
+            with patch.object(engine.Runner, "run", return_value=result) as run:
+                with self.assertRaises((ValueError, RuntimeError)):
+                    client.list_containers(engine.Runner())
+                self.assertEqual(run.call_count, 1)
+
     def test_argv_including_unicode_and_untrusted_metacharacters(self):
         target = engine.Engine("/usr/local/bin/bolt", ("wsl.exe", "--exec"))
         script = 'echo "🛠 $(uname)"\n>&2 printf \'%s\' "$HOME"; exit 37'
@@ -38,7 +81,7 @@ class BridgeTests(unittest.TestCase):
         cmd = target.job("alpine", script, False, "test.1")
         self.assertNotIn("--read-only", cmd)
         self.assertEqual(cmd[8:11], ["-d", "--name", "test.1"])
-        self.assertEqual(target.service("logs", "test.1")[-2:], ["logs", "test.1"])
+        self.assertEqual(target.service("logs", "test.1", "b"*32)[-4:], ["logs", "--id", "b"*32, "test.1"])
 
     def test_validation(self):
         for value in ("", "a b", "-n", "a\n", "x/y", "ü", "a" * 129):

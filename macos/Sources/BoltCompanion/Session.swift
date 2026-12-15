@@ -21,6 +21,8 @@ final class Session: ObservableObject {
     @Published private(set) var notice: String?
     @Published private(set) var available = false
     @Published private(set) var output = ""
+    @Published private(set) var activeJob: Job?
+    @Published private(set) var showingDemo = false
     @Published private(set) var outcome: Outcome?
     @Published private(set) var started: Date?
     @Published private(set) var elapsed: Double?
@@ -49,6 +51,7 @@ final class Session: ObservableObject {
     func clearOutput() {
         guard !busy else { return }
         output = ""
+        showingDemo = false
         outcome = nil
         elapsed = nil
     }
@@ -80,10 +83,9 @@ final class Session: ObservableObject {
     }
 
     func cancel(_ outcome: Outcome = .cancelled) {
-        guard let current, stopping == nil else { return }
+        guard let current, stopping == nil, current.cancel() else { return }
         stopping = outcome
         timer?.cancel()
-        current.cancel()
     }
 
     func connect(instance: String) {
@@ -97,12 +99,18 @@ final class Session: ObservableObject {
         launch(instance: instance, action: .run(image: image, script: script, readOnly: readOnly))
     }
 
+    func runDemo() {
+        guard backend == .offline, ready, !busy else { return }
+        run(instance: "", script: LiveDemo.script, readOnly: true)
+    }
+
     private func launch(instance: String, action: Action) {
         guard !busy else { return }
         clearOutput()
         notice = nil
         var job: Job?
         if case let .run(image, script, readOnly) = action {
+            showingDemo = script == LiveDemo.script
             job = Job(instance: backend == .offline ? nil : instance, image: image,
                       script: script, readOnly: readOnly)
         }
@@ -118,6 +126,7 @@ final class Session: ObservableObject {
                 client = try Client(executable: Lima.executable(), arguments: Lima(instance: instance).arguments(action))
             }
             current = client
+            activeJob = job
             started = Date()
             timer = Task { [weak self] in
                 do { try await Task.sleep(nanoseconds: 80_000_000_000) } catch { return }
@@ -125,9 +134,24 @@ final class Session: ObservableObject {
                 self.cancel(.timedOut)
             }
             Task { [weak self, job] in
-                let result = await Task.detached { try client.collect() }.result
+                // Keep one pending update even if a large burst arrives while
+                // the window is busy. Late callbacks cannot affect another job.
+                let (updates, sink) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                let display = Task { @MainActor [weak self] in
+                    for await text in updates {
+                        guard let self, self.current === client else { break }
+                        self.output = text
+                    }
+                }
+                let result = await Task.detached {
+                    guard job != nil else { return try client.collect() }
+                    return try client.collect { text in sink.yield(text) }
+                }.result
+                sink.finish()
+                await display.value
                 guard let self, self.current === client else { return }
                 self.current = nil
+                self.activeJob = nil
                 self.timer?.cancel()
                 self.timer = nil
                 self.started = nil
@@ -136,7 +160,9 @@ final class Session: ObservableObject {
                     self.stopping = nil
                     let info = self.backend == .offline ? "The disposable guest has stopped." :
                         "The Lima client disconnected. A remote job may continue until its timeout."
-                    self.finish(job, outcome: stopped, seconds: duration, text: info)
+                    let prior = (try? result.get().text) ?? self.output
+                    self.finish(job, outcome: stopped, seconds: duration,
+                                text: prior.isEmpty ? info : prior + "\n" + info)
                     return
                 }
                 do {

@@ -47,13 +47,27 @@ If your drive disallows execution, install the verified Linux CLI in `~/.local/b
 
 **Run history** keeps up to 20 runs in memory. Search the script, image or output, then select **Use script** to review a copy. Check the engine, image and file access before running. Clear history or quit to discard these records. Use Ctrl+N, Ctrl+O and Ctrl+S to create, open or save a script. Ctrl+1 through Ctrl+5 switch pages. F1 opens Quick start.
 
-**Services** starts your workspace script as a named, detached job after you confirm its details. Select a service to read logs. Refresh to see changes. A detached job can outlive the window. Stopping it removes its logs and temporary files. Use the CLI in the same Linux account for advanced operations.
+## Manage containers
+
+Open **Containers** with Ctrl+4. The page shows active background containers started with Bolt Desktop or `bolt run -d` in the same Linux account and store. The list refreshes every three seconds while the page is open. Search by name, image, PID or status. Compose projects and Docker API jobs have separate controls.
+
+If the list is empty, choose **Run live demo…**. Confirm the selected image and runtime to watch a read-only container print the time for 15 seconds. Try **Stop…** before it exits. Your workspace script and file access settings stay unchanged. The demo needs a shell, `date` and `sleep` in the selected image.
+
+To start your own background container, follow these steps.
+
+1. Enter a long-running script such as `while true; do date; sleep 5; done` in **Workspace**. Choose an image with a shell.
+2. Click **Start container…** in **Workspace** or **Containers**. Give the container a unique name, review the script and settings and confirm. The container can outlive the window. For a short command that exits immediately, use **Run script** to capture its output in **Run history**.
+3. Select a row to open **Logs**. **Follow** refreshes the selected log snapshot every three seconds. Turn it off to pause. **Refresh** updates the list and the selected logs manually. Search filters by line. **Copy** copies the visible text.
+4. Choose **Inspect** to see the supervisor ID, Linux PID, image, start time, status, restarts, network, file access and published TCP ports. A health result or exit code appears when available.
+5. Save any output you need and choose **Stop…**. Check the name and ID before confirming. Stopping the container discards its logs and temporary files. Under WSL the container runs inside the selected Linux distribution and depends on that distribution staying up.
+
+Bolt sends the supervisor ID with each log or stop request. A replacement container with the same name has a different ID, so a stale request fails safely. Older clients and supervisors may only support a basic list. Upgrade the Linux CLI and recreate older containers to enable the full controls. A log snapshot can omit earlier lines after the supervisor's buffer fills.
 
 ## Execution limits
 
 Use trusted scripts and images. Bolt calls the local CLI with an argument list and runs `/bin/sh -ec` inside the container. Scripts can appear in process listings. Keep secrets out of scripts and output. Jobs use isolated networking, no interactive input, and a read-only root by default. Temporary writes disappear on exit. The editor accepts up to 16 KiB of UTF-8 script text. Standard output and errors appear together after completion, capped at 256 KiB.
 
-Foreground jobs have a 60-second Linux timeout with a two-second grace period. Ctrl+period cancels the active request. A WSL job can continue until the guest timeout. Cancelling a service command may leave a detached job running. Check **Services** before retrying. The app does not manage WSL shutdown.
+Foreground jobs have a 60-second Linux timeout with a two-second grace period. Ctrl+period cancels the active request. A WSL job can continue until the guest timeout. Cancelling a container command may leave a detached job running. Check **Containers** before retrying. The app does not manage WSL shutdown.
 
 ## Build and check a package
 
@@ -66,8 +80,8 @@ python desktop/app.py --smoke-test
 python desktop/app.py
 ```
 
-The smoke check opens the interface offscreen with no job, download or WSL startup. On Linux, staging the CLI at `target/desktop-engine/bolt` enables a test against the real executable in a temporary store.
+The smoke check opens the interface offscreen with no job, download or WSL startup. On Linux, staging the CLI at `target/desktop-engine/bolt` enables a test against the real executable in a temporary store. With `BOLT_BIN` and `BOLT_FIXTURE` pointing to the Linux executable and a verified native Alpine archive, run `python desktop/tests/live_linux.py` to exercise the starters and a real background container through the desktop controls.
 
 To include the engine, set `BOLT_BIN` to the absolute path of a verified Linux Bolt binary for the target CPU. Windows packages use the Linux x86-64 binary for WSL 2. Place its original `licenses` directory beside the binary. Omit the variable for a client that requires an installed engine. Run `python desktop/package.py`. It builds a directory with separate shared libraries, includes notices, tests the frozen app offscreen, then writes the archive and checksum under `target/desktop/`. Review the included `NOTICES.md` before redistribution.
 
-Before publishing, extract the archive on a clean desktop and follow the first-run steps above. Check an intentional nonzero exit, cancellation, service start and stop, and reconnecting after a missing engine. A headless test alone cannot establish support for a particular host kernel, display driver or WSL configuration.
+Before publishing, extract the archive on a clean desktop and follow the first-run steps above. Check an intentional nonzero exit, cancellation, container start and stop, and reconnecting after a missing engine. A headless test alone cannot establish support for a particular host kernel, display driver or WSL configuration.

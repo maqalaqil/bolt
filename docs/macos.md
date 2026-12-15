@@ -17,7 +17,7 @@ The packaged app runs trusted shell scripts on **Apple silicon with macOS 13 or 
 | --- | --- |
 | Create a script, open a UTF-8 file, or save a copy | Command-N, Command-O, Command-S |
 | Open Workspace, Run history or Images | Command-1, Command-2, Command-3 |
-| Open Services or Runtime | Command-4, Command-5 |
+| Open Containers or Runtime | Command-4, Command-5 |
 | Run the current script or stop the client | Command-Return, Command-period |
 | Toggle the sidebar | Control-Command-S |
 | Open settings | Command-comma |
@@ -30,6 +30,14 @@ Drag between the editor and output to resize the panes. Double-click the divider
 
 **Bolt → Settings** adjusts the appearance and font size and toggles session history. Bolt remembers these preferences, the pane split, the chosen runtime and the Lima instance name. The last 20 runs stay in memory until you clear the list, disable history or quit. If Lima was previously selected and is no longer installed, a complete Apple Silicon build starts with the built-in guest.
 
+### Watch a built-in container
+
+Open **Containers** with Command-4. The built-in runtime runs one workspace job at a time. Choose **Run live demo…** and confirm to watch a new line appear every second for 15 seconds. This read-only Alpine job leaves the workspace script untouched and replaces its displayed output. To watch your own script, click **Run script** in **Workspace** and return to **Containers**.
+
+Select the running row to watch output. **Follow** scrolls to the most recent lines. Turn it off to read earlier output while new text arrives. Search for matching lines, use **Copy** for the visible text or select **Stop job** to end the VM. The app keeps output received before cancellation. The **Workspace** button takes you back to the editor.
+
+When a job finishes, its VM and scratch storage disappear. With session history enabled, select a previous built-in run to review its output. **Run details** shows the script, image, file access and result. **Run again** starts a fresh VM. Clear **Run history** to remove these records. Choose **Use Lima** for containers that stay active after you close the window.
+
 ### Isolation and limits
 
 Each built-in job boots a fresh two-vCPU, 512 MiB VM with a read-only system disk, a temporary job disk, no shared host directories and no network interface. It imports a checksum-verified Alpine 3.22.8 archive into memory and runs Bolt as an unprivileged guest user. UID 0 in the output is local to the container. Leave **Files** set to **Read only** unless the job needs temporary writes.
@@ -38,7 +46,7 @@ The built-in helper passes `fb_tunnels=initns` to its disposable Linux VM. This 
 
 The editor accepts up to 16 KiB of UTF-8 shell text. The app sends built-in scripts to the helper through standard input, keeping them out of its Mac command line. The shell has no interactive input. Keep secrets out of scripts and output. Use only trusted jobs and images.
 
-The app shows the first 256 KiB of combined output after the command finishes. The guest limits execution to 60 seconds. The helper stops waiting for the VM after 70 seconds. Click **Stop job** or press Command-period to stop the local guest. The app timer includes VM startup, image import and teardown. For sustained throughput, use the Linux CLI or API in a running guest. The [engine benchmarks](../results/0.2-rc.2/) exclude VM startup.
+The app displays combined standard output and errors as the guest sends them, retaining the first 256 KiB. Commands that buffer output may wait until exit to flush it. The guest limits execution to 60 seconds. The helper stops waiting for the VM after 70 seconds. Click **Stop job** or press Command-period to stop the local guest. The app timer includes VM startup, image import and teardown. For sustained throughput, use the Linux CLI or API in a running guest. The [engine benchmarks](../results/0.2-rc.2/) exclude VM startup.
 
 ### Boot files and recovery
 
@@ -103,15 +111,19 @@ The companion searches for limactl at /opt/homebrew/bin/limactl and /usr/local/b
 3. Click **Run script** or press Command-Return. Look for the guest architecture and exit 0.
 4. Choose **Temporary writes** to try a disposable write such as `echo ready > /tmp/result && cat /tmp/result`. A subsequent job receives a clean root filesystem.
 
-The app explicitly overrides the image entrypoint with `/bin/sh` and passes `-ec` and the script as separate arguments. Choose an image with a compatible shell. It provides no interactive stdin. A guest timeout requests termination after 60 seconds and forces it two seconds later. **Cancel client** ends the local Lima command. A remote job may continue until the guest timeout. The app displays the first 256 KiB of combined output after each command ends. Commands and payloads may appear in process arguments, so keep secrets out of the editor.
+The app explicitly overrides the image entrypoint with `/bin/sh` and passes `-ec` and the script as separate arguments. Choose an image with a compatible shell. It provides no interactive stdin. A guest timeout requests termination after 60 seconds and forces it two seconds later. **Cancel client** ends the local Lima command. A remote job may continue until the guest timeout. The app retains the first 256 KiB of combined output from the client. Commands and payloads may appear in process arguments, so keep secrets out of the editor.
 
-### Manage services in Lima
+### Manage background containers in Lima
 
-With the built-in runtime, **Services** explains how to switch to a persistent VM. Use **Services** with a running Lima instance and the current Linux CLI to list detached jobs owned by the VM user. Select a row to see its captured logs. Refresh to read a new snapshot. Compose projects and Docker API jobs have separate controls.
+Connect to your running Lima VM and select **Containers**. The page lists active containers launched through the app or `bolt run -d` in the same Linux account and store. The app checks their state every three seconds while this page is open. Compose projects and Docker API jobs have separate controls.
 
-To try a service, put `echo ready && exec sleep 120` in the workspace. Select a local image with a shell. In **Services**, click **Start service…**, review the image, command and file access, then choose a unique name. Starting a service runs the workspace script in a detached container with networking disabled. The service survives closing the app. The 60-second client timeout only bounds the launch command. Check the list after any interrupted request before trying again.
+1. Choose **Open clock example** if the list is empty, or enter `while true; do date; sleep 5; done` in **Workspace**. Select a local image with a shell.
+2. Choose **Start container…** in **Workspace** or **Containers**. Review the script, image and file access, enter a unique name and confirm. The container has no external network and can outlive the window. The 60-second timeout applies to the launch command only.
+3. Select a row. **Logs** shows a snapshot of standard output and errors. **Follow** refreshes that snapshot every three seconds. Turn it off to pause, or press Command-R to refresh manually. Search filters by line. **Copy** copies the visible text.
+4. **Inspect** shows the supervisor ID, status, Linux PID, image tag, start time, restarts, network, file access and published TCP ports. A health result or exit code appears when available.
+5. Copy any logs you want to keep and select **Stop…**. Confirm the container name, VM and ID. Stopping removes the container’s logs and temporary files. Check the list after any interrupted request before trying again.
 
-Select the job, copy any output you need and choose **Stop…** to confirm shutdown by name. Temporary files and logs disappear when the job exits. The [Linux service guide](services.md) describes shutdown timing and persistence. Keep secrets out of scripts, command arguments and logs. For disposable jobs with a fresh VM, switch back to **Built-in Linux**.
+Log and stop requests include the supervisor ID. If a different container takes the same name, Bolt rejects the stale request. An older CLI or supervisor may only support the basic list. Update the guest CLI and recreate older containers for full controls. See the [Linux service guide](services.md) for shutdown timing, log retention and persistence.
 
 ## Verification scope for Lima
 

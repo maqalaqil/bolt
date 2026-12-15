@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPixmap, QSyntaxHighlighter
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QComboBox, QLabel, QPushButton
+from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
 ART = Path(__file__).resolve().with_name("bolt.svg")
 if not ART.is_file():
@@ -110,6 +110,39 @@ class ShellColors(QSyntaxHighlighter):
             self.setFormat(start, length, QColor(color))
 
 
+def box(name="", margin=0, spacing=0, *, horizontal=False):
+    widget = QWidget()
+    widget.setObjectName(name)
+    layout = (QHBoxLayout if horizontal else QVBoxLayout)(widget)
+    layout.setContentsMargins(*((margin,) * 4 if isinstance(margin, int) else margin))
+    layout.setSpacing(spacing)
+    return widget, layout
+
+
+def row(parent, spacing=10):
+    widget, layout = box(spacing=spacing, horizontal=True)
+    parent.addWidget(widget)
+    return layout
+
+
+def line(layout, dark=False):
+    rule = QFrame()
+    rule.setObjectName("screenLine" if dark else "line")
+    rule.setFixedHeight(1)
+    layout.addWidget(rule)
+
+
+def editor(name, *, output=False):
+    view = QPlainTextEdit()
+    view.setAccessibleName(name)
+    view.setFont(code_font())
+    view.setReadOnly(output)
+    if output:
+        view.setObjectName("screen")
+    view.setMinimumHeight(80)
+    return view
+
+
 STYLE = """
 QWidget { color:#172b27; font-size: 14px; }
 QMainWindow, QDialog, QMessageBox { background:#f7f9f8; }
@@ -145,7 +178,18 @@ QPushButton#surface { background:white; border:1px solid #cddbd3; font-weight:60
 QPushButton#surface:hover { background:#eef7f0; border-color:#8ab59e; }
 QPushButton#screen { color:#dbede4; font-size:13px; padding:6px 8px; }
 QPushButton#screen:hover { background:#29433c; }
+QPushButton#screen:checked { background:#315047; color:#d1ffed; }
 QPushButton#screen:disabled { color:#8ca89d; }
+QPushButton#danger { color:#ffb5ab; font-size:13px; padding:6px 8px; }
+QPushButton#danger:hover { background:#593631; }
+QPushButton#danger:disabled { color:#998b83; }
+QCheckBox#follow { color:#d8eee4; font-size:13px; }
+QLineEdit#logSearch { color:#ebfaf2; background:#1f3732; border:1px solid #3a554d; padding:6px 10px; placeholder-text-color:#aec6bb; }
+QLineEdit#logSearch:focus { border-color:#73e1b1; }
+QTableWidget { background:white; border:none; selection-background-color:#dcefe5; selection-color:#075d44; }
+QTableWidget::item { border-bottom:1px solid #edf1ee; padding:4px 7px; }
+QTableWidget::item:hover:!selected { background:#eff7f3; }
+QHeaderView::section { color:#50655e; background:#f4f8f6; border:none; padding:7px 8px; font-size:12px; font-weight:600; }
 QPushButton#small { padding:5px 8px; font-size:13px; }
 QComboBox, QLineEdit { background:white; border:1px solid #cddbd3; border-radius:7px; padding:8px 11px; }
 QComboBox:focus, QLineEdit:focus { border:1px solid #18825f; }

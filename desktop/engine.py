@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
 import re
@@ -14,6 +15,7 @@ import threading
 import time
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 MAX_SCRIPT = 16 * 1024
@@ -64,6 +66,90 @@ def services(text: str) -> dict[str, tuple[str, str]]:
             raise ValueError("Unexpected service details.")
         found[valid_name(name)] = (pid, status)
     return found
+
+
+def checked_id(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
+        raise ValueError("Invalid container identity. Refresh the container list.")
+    return value
+
+
+@dataclass(frozen=True)
+class Container:
+    name: str
+    pid: int | None
+    status: str
+    id: str | None = None
+    image: str = ""
+    health: str | None = None
+    network: str = ""
+    read_only: bool = True
+    started_at: int = 0
+    restarts: int = 0
+    ports: tuple[str, ...] = ()
+    exit_code: int | None = None
+
+    @property
+    def key(self):
+        return self.id or (self.name, self.pid)
+
+    @property
+    def state(self):
+        return self.status.capitalize() + (f" · {self.health}" if self.health else "")
+
+    def inspect(self, label: str) -> str:
+        fields = [("Container", self.name), ("Runtime", label), ("Status", self.state),
+                  ("Linux PID", self.pid or "—")]
+        if self.id:
+            fields += [("ID", self.id), ("Image", self.image),
+                       ("Started", datetime.fromtimestamp(self.started_at).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")),
+                       ("Restarts", self.restarts), ("Network", self.network),
+                       ("Root", "Read only" if self.read_only else "Temporary writes"),
+                       ("TCP ports", "\n" + "\n".join(self.ports) if self.ports else "None")]
+            if self.exit_code is not None:
+                fields.append(("Last exit", self.exit_code))
+        return "\n".join(f"{key:<13}{value}" for key, value in fields)
+
+
+def containers(text: str) -> list[Container]:
+    """Only validated names and supervisor identities may be used for actions."""
+    items = []
+    names, ids = set(), set()
+    try:
+        rows = json.loads(text)
+        if not isinstance(rows, list):
+            raise ValueError
+        for entry in rows:
+            name, guard = valid_name(entry["name"]), checked_id(entry["id"])
+            image = valid_name(entry["image"], image=True)
+            status, pid, health = entry["status"], entry["pid"], entry["health"]
+            network, read_only, ports = entry["network"], entry["read_only"], entry["ports"]
+            start, restarts, code = entry["started_at"], entry["restarts"], entry["exit_code"]
+            if (guard in ids or name in names or type(read_only) is not bool
+                    or status not in ("pending", "starting", "running", "restarting", "stopping", "exited")
+                    or network not in ("none", "loopback", "bridge", "slirp")
+                    or health not in (None, "starting", "healthy", "unhealthy")
+                    or (pid is not None and (type(pid) is not int or not 0 < pid < 2**31))
+                    or type(start) is not int or not 0 <= start <= 32_503_680_000
+                    or type(restarts) is not int or restarts < 0
+                    or (code is not None and type(code) is not int)
+                    or not isinstance(ports, list)
+                    or any(not isinstance(p, str) or not p.isprintable() or len(p) > 128 for p in ports)):
+                raise ValueError
+            names.add(name)
+            ids.add(guard)
+            items.append(Container(name, pid, status, guard, image, health, network, read_only,
+                                   start, restarts, tuple(ports), code))
+    except (TypeError, ValueError, KeyError, RecursionError):
+        raise ValueError("Could not verify the container list. Check the Bolt version and refresh.") from None
+    return items
+
+
+def matching_lines(text: str, query: str) -> str:
+    if not query:
+        return text
+    needle = query.casefold()
+    return "\n".join(line for line in text.splitlines() if needle in line.casefold())
 
 
 @dataclass(frozen=True)
@@ -225,10 +311,23 @@ class Engine:
         return self.arguments("run", *mode, "--network", "none", *access,
                               "--entrypoint", "/bin/sh", image, "-ec", script)
 
-    def service(self, action: str, name: str) -> list[str]:
+    def service(self, action: str, name: str, guard: str | None = None) -> list[str]:
         if action not in ("logs", "stop"):
             raise ValueError("Unknown service action.")
-        return self.arguments(action, valid_name(name))
+        if guard is None:
+            raise ValueError("Update Bolt for identity-checked container controls.")
+        return self.arguments(action, "--id", checked_id(guard), valid_name(name))
+
+    def list_containers(self, run: Runner) -> list[Container]:
+        result = run.run(self.arguments("ps", "--json"))
+        legacy_errors = {"bolt: usage: bolt ps", "bolt: unknown or pending service"}
+        if (result.code and not result.cancelled and not result.timed_out
+                and result.text.strip() in legacy_errors):
+            # Older clients and supervisors only expose name-based snapshots.
+            legacy = services(run.run(self.arguments("ps")).checked())
+            return [Container(name, None if pid == "-" else int(pid), state)
+                    for name, (pid, state) in legacy.items()]
+        return containers(result.checked())
 
     def load_images(self, run: Runner):
         return images(run.run(self.arguments("images")).checked())

@@ -85,6 +85,7 @@ public enum OfflineGuest {
 
 public enum Action: Sendable {
     case version, images, services, logs(String), stop(String)
+    case containers, containerLogs(name: String, id: String), stopContainer(name: String, id: String)
     case start(name: String, image: String, script: String, readOnly: Bool)
     case run(image: String, script: String, readOnly: Bool)
 }
@@ -118,6 +119,13 @@ public struct Lima: Sendable {
         case .version: return base + ["--version"]
         case .images: return base + ["images"]
         case .services: return base + ["ps"]
+        case .containers: return base + ["ps", "--json"]
+        case let .containerLogs(name, id), let .stopContainer(name, id):
+            guard Self.valid(name, extras: "._-", max: 128), ContainerInfo.validID(id)
+            else { throw BridgeError.invalidService }
+            let verb: String
+            if case .stopContainer = action { verb = "stop" } else { verb = "logs" }
+            return base + [verb, "--id", id, name]
         case let .stop(name):
             guard Self.valid(name, extras: "._-", max: 128) else { throw BridgeError.invalidService }
             return base + ["stop", name]
@@ -199,21 +207,21 @@ public final class Client: @unchecked Sendable {
         return reader
     }
 
-    public func cancel() {
+    @discardableResult public func cancel() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard !cancelling, process.isRunning else { return }
+        guard !cancelling, process.isRunning, kill(process.processIdentifier, SIGTERM) == 0 else { return false }
         cancelling = true
-        kill(process.processIdentifier, SIGTERM)
         DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self, self.process.isRunning else { return }
             kill(self.process.processIdentifier, SIGKILL)
         }
+        return true
     }
 
     /// Drain stdout and stderr together, including buffered bytes at exit.
     /// A descendant holding the pipe open must not keep the client alive.
-    public func collect() throws -> Output {
+    public func collect(onOutput: (@Sendable (String) -> Void)? = nil) throws -> Output {
         defer {
             if process.isRunning { cancel() }
             try? pipe.fileHandleForReading.close()
@@ -221,16 +229,38 @@ public final class Client: @unchecked Sendable {
         var retained = Data()
         var omitted = false
         let limit = 256 * 1024
+        var published = 0
+        var publishedLimit = false
+        var nextReport: TimeInterval = 0
+        func text() -> String {
+            String(decoding: retained, as: UTF8.self) + (omitted ? "\n… Output capped at 256 KiB." : "")
+        }
+        func publish(final: Bool = false) {
+            guard let onOutput, retained.count != published || omitted != publishedLimit else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard final || now >= nextReport else { return }
+            // Snapshot the retained bytes together so a split UTF-8 sequence
+            // is reconstructed when its remaining bytes arrive.
+            onOutput(text())
+            published = retained.count
+            publishedLimit = omitted
+            nextReport = now + 0.1
+        }
         var buffer = [UInt8](repeating: 0, count: 8192)
         var descriptor = pollfd(fd: pipe.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        var drainingExit = false
         while true {
-            let ready = poll(&descriptor, 1, 100)
+            publish()
+            let ready = poll(&descriptor, 1, drainingExit ? 0 : 100)
             if ready < 0 {
                 if errno == EINTR { continue }
                 throw POSIXError(.EIO)
             }
             if ready == 0 {
-                if !process.isRunning { break }
+                if drainingExit { break }
+                // The child could have written and exited after poll timed out.
+                // Check again without blocking on inherited writers.
+                if !process.isRunning { drainingExit = true }
                 continue
             }
             let count = read(descriptor.fd, &buffer, buffer.count)
@@ -245,8 +275,8 @@ public final class Client: @unchecked Sendable {
             if omitted && !process.isRunning { break }
         }
         process.waitUntilExit()
-        let suffix = omitted ? "\n… Output capped at 256 KiB." : ""
+        publish(final: true)
         let code = process.terminationStatus + (process.terminationReason == .uncaughtSignal ? 128 : 0)
-        return Output(text: String(decoding: retained, as: UTF8.self) + suffix, code: code)
+        return Output(text: text(), code: code)
     }
 }

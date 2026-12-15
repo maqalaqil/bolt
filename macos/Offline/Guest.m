@@ -2,6 +2,7 @@
 // request/reply disk are attached. The guest has no network or host shares.
 #import <Foundation/Foundation.h>
 #import <Virtualization/Virtualization.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -19,22 +20,52 @@ static void fail(NSString *message) {
     exit(125);
 }
 
+// The first 32 KiB belong to the request and progress header. The guest
+// publishes only synced prefixes and always sends a final size at shutdown.
+// Serialize progress and final output off the VM queue. A reader that stops
+// draining its pipe must not delay cancellation or the VM watchdog.
+static dispatch_queue_t outputQueue;
+enum { outputOffset = 64 * 512, outputLimit = 262145 };
+static unsigned emitted;
+static unsigned char output[outputLimit];
+
+static void emitThrough(unsigned length) {
+    if (length <= emitted) return;
+    if (length > outputLimit) fail(@"Invalid guest log size.");
+    size_t count = length - emitted;
+    if (pread(requestFD, output + emitted, count, outputOffset + emitted) != (ssize_t)count)
+        fail(@"Could not read the job output.");
+    while (emitted < length) {
+        ssize_t n = write(STDOUT_FILENO, output + emitted, length - emitted);
+        if (n == -1 && errno == EINTR) continue;
+        if (n <= 0) fail(@"Could not deliver the job output.");
+        emitted += (unsigned)n;
+    }
+}
+
+static void streamProgress(void) {
+    char header[513] = {0};
+    unsigned length;
+    if (pread(requestFD, header, 512, 0) == 512 &&
+        sscanf(header, "BOLT-LOG %u", &length) == 1 && length <= outputLimit)
+        emitThrough(length);
+}
+
 @interface Guest : NSObject <VZVirtualMachineDelegate>
 @end
 @implementation Guest
 - (void)guestDidStopVirtualMachine:(VZVirtualMachine *)vm {
-    char header[513] = {0};
-    unsigned code = 0, length = 0;
-    if (pread(requestFD, header, 512, 0) != 512 ||
-        sscanf(header, "BOLT-EXIT %u %u", &code, &length) != 2 ||
-        code > 255 || length > 262145) {
-        fail(@"Linux stopped before reporting an exit status. Check the installed kernel.");
-    }
-    NSMutableData *output = [NSMutableData dataWithLength:length];
-    if (pread(requestFD, output.mutableBytes, length, 512) != length)
-        fail(@"Could not read the job output.");
-    fwrite(output.bytes, 1, length, stdout);
-    exit((int)code);
+    dispatch_async(outputQueue, ^{
+        char header[513] = {0};
+        unsigned code = 0, length = 0;
+        if (pread(requestFD, header, 512, 0) != 512 ||
+            sscanf(header, "BOLT-EXIT %u %u", &code, &length) != 2 ||
+            code > 255 || length > outputLimit || length < emitted) {
+            fail(@"Linux stopped before reporting an exit status. Check the installed kernel.");
+        }
+        emitThrough(length);
+        exit((int)code);
+    });
 }
 - (void)virtualMachine:(VZVirtualMachine *)vm didStopWithError:(NSError *)error {
     fail(error.localizedDescription);
@@ -42,7 +73,7 @@ static void fail(NSString *message) {
 @end
 
 static Guest *delegate;
-static dispatch_source_t termination;
+static dispatch_source_t termination, progress;
 static VZVirtioBlockDeviceConfiguration *disk(NSURL *url, BOOL readOnly) {
     NSError *error = nil;
     VZDiskImageStorageDeviceAttachment *attachment =
@@ -124,6 +155,12 @@ int main(int argc, char **argv) {
         machine = [[VZVirtualMachine alloc] initWithConfiguration:config];
         delegate = [Guest new];
         machine.delegate = delegate;
+        outputQueue = dispatch_queue_create("bolt.guest.logs", DISPATCH_QUEUE_SERIAL);
+        progress = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, outputQueue);
+        dispatch_source_set_timer(progress, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
+                                  100 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(progress, ^{ streamProgress(); });
+        dispatch_resume(progress);
         [machine startWithCompletionHandler:^(NSError *startError) {
             if (startError) fail(startError.localizedDescription);
             // The host and VM now hold descriptors. Remove the directory entry

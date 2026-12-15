@@ -1,4 +1,5 @@
 import os
+import json
 from pathlib import Path
 import sys
 import time
@@ -10,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import app
 import engine
+from test_engine import listing
 
 
 class WindowTests(unittest.TestCase):
@@ -26,6 +28,118 @@ class WindowTests(unittest.TestCase):
         self.win.dirty = False
         self.win.close()
         self.gui.processEvents()
+
+    def settle(self):
+        deadline = time.monotonic() + 5
+        while (self.win.task or self.win.containers.worker) and time.monotonic() < deadline:
+            self.gui.processEvents()
+            time.sleep(.01)
+        self.assertIsNone(self.win.task)
+        self.assertIsNone(self.win.containers.worker)
+        self.gui.processEvents()
+
+    def test_container_browser_follows_filters_and_stops_original_id(self):
+        w, page = self.win, self.win.containers
+        calls = []
+        items = [listing("first", "a"), listing("second", "b")]
+
+        def respond(runner, argv, seconds=15):
+            calls.append(argv)
+            if "ps" in argv:
+                return engine.Result(0, json.dumps(items))
+            if "logs" in argv:
+                return engine.Result(0, "ready " + argv[-1] + "\n<B>warning</B>\n" + "line\n" * 60)
+            if "stop" in argv:
+                return engine.Result(125, "identity changed")
+            raise AssertionError(argv)
+
+        with patch.object(engine.Runner, "run", respond):
+            w.connected((engine.Engine("/bin/bolt"), "bolt test", {"alpine:demo": "sha256:" + "a"*64}))
+            w.resize(910, 635)
+            w.go(3)
+            self.settle()
+            self.assertTrue(page.poll.isActive())
+            self.assertEqual(page.table.rowCount(), 2)
+            self.assertEqual(page.selected.name, "first")
+            page.table.setCurrentCell(1, 0)
+            self.settle()
+            self.assertIn("ready second", page.logs.toPlainText())
+            self.assertEqual(calls[-1][-4:], ["logs", "--id", "b"*32, "second"])
+            scroll = page.logs.verticalScrollBar()
+            self.assertGreater(scroll.maximum(), 0)
+            self.assertEqual(scroll.value(), scroll.maximum())
+            page.inspect.click()
+            self.assertEqual(scroll.value(), 0)
+            page.show_logs.click()
+            self.settle()
+            page.follow.setChecked(False)
+            page.refresh(False)
+            self.settle()
+            self.assertEqual(calls[-1][-2:], ["ps", "--json"])
+            page.search.setText("WARNING")
+            self.assertEqual(page.logs.toPlainText(), "<B>warning</B>")
+            page.copy.click()
+            self.assertEqual(self.gui.clipboard().text(), "<B>warning</B>")
+            page.inspect.click()
+            self.assertIn("b"*32, page.logs.toPlainText())
+            page.find.setText("second")
+            self.assertEqual(page.table.rowCount(), 1)
+            with patch.object(app, "dialog", return_value=False):
+                page.stop_button.click()
+            self.assertFalse(any("stop" in call for call in calls))
+
+            def confirm(parent, title, body, action=""):
+                if action == "Stop container":
+                    # Same name, new generation while the confirmation is visible.
+                    items[1] = listing("second", "c")
+                    return True
+                return False
+
+            with patch.object(app, "dialog", confirm):
+                page.stop_button.click()
+                self.settle()
+            stop_calls = [call for call in calls if "stop" in call]
+            self.assertEqual([call[-4:] for call in stop_calls], [["stop", "--id", "b"*32, "second"]])
+            w.go(0)
+            self.assertFalse(page.poll.isActive())
+
+    def test_start_selects_the_new_container_and_legacy_rows_cannot_stop(self):
+        w, page = self.win, self.win.containers
+        items = [listing("existing", "a")]
+        calls = []
+
+        def respond(runner, argv, seconds=15):
+            calls.append(argv)
+            if "run" in argv:
+                items.append(listing("new", "b"))
+                return engine.Result(0, "new\n")
+            if "ps" in argv:
+                return engine.Result(0, json.dumps(items))
+            if "logs" in argv:
+                return engine.Result(0, "output for " + argv[-1])
+            raise AssertionError(argv)
+
+        w.connected((engine.Engine("/bin/bolt"), "bolt test", {"alpine:demo": "sha256:" + "a"*64}))
+        with patch.object(engine.Runner, "run", respond), patch.object(app, "dialog", return_value=True), \
+                patch.object(app.QInputDialog, "getText", return_value=("new", True)):
+            w.background.click()
+            self.settle()
+            self.assertEqual(w.pages.currentIndex(), 3)
+            self.assertEqual(page.selected.name, "new")
+            self.assertEqual(page.logs.toPlainText(), "output for new")
+            self.assertIn("--name", calls[0])
+            self.assertIn("--read-only", calls[0])
+            w.go(0)
+        with patch.object(engine.Runner, "run", side_effect=[
+                engine.Result(125, "bolt: usage: bolt ps"), engine.Result(0, "NAME\tPID\tSTATUS\nold\t9\trunning\n")
+        ]) as run:
+            w.go(3)
+            self.settle()
+            self.assertEqual(page.selected.name, "old")
+            self.assertFalse(page.stop_button.isEnabled())
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(page.logs.toPlainText(), "")
+            w.go(0)
 
     def test_onboarding_and_script_controls(self):
         w = self.win
@@ -71,7 +185,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(values[0].text.strip(), "42")
 
     def test_fixed_width_script_and_output(self):
-        for editor in (self.win.script, self.win.output, self.win.logs, self.win.details):
+        for editor in (self.win.script, self.win.output, self.win.containers.logs, self.win.details):
             metrics = editor.fontMetrics()
             self.assertEqual(metrics.horizontalAdvance("iiii"), metrics.horizontalAdvance("WWWW"))
 
@@ -81,8 +195,29 @@ class WindowTests(unittest.TestCase):
         with patch.object(app.QInputDialog, "getText", return_value=("", True)), \
                 patch.object(app, "dialog", return_value=True) as confirm:
             w.launch_service()
-            self.assertEqual(confirm.call_args.args[1], "Check the service name")
+            self.assertEqual(confirm.call_args.args[1], "Check the container name")
             self.assertIsNone(w.task)
+
+    def test_live_demo_requires_confirmation_and_preserves_edits(self):
+        w = self.win
+        w.connected((engine.Engine("/bin/bolt"), "bolt test", {"alpine:demo": "sha256:" + "a"*64}))
+        w.script.setPlainText("echo original")
+        w.script.insertPlainText("# edited\n")
+        original = w.script.toPlainText()
+        w.access.setCurrentIndex(1)
+        with patch.object(w, "change_service") as start, patch.object(app, "dialog", return_value=False):
+            w.demo_container()
+            start.assert_not_called()
+        with patch.object(w, "change_service") as start, patch.object(app, "dialog", return_value=True):
+            w.demo_container()
+            argv, name = start.call_args.args
+            self.assertTrue(name.startswith("live-demo-"))
+            self.assertIn("--read-only", argv)
+            self.assertIn('test "$step" -le 15', argv[-1])
+            self.assertNotIn(original, argv[-1])
+        self.assertEqual(w.script.toPlainText(), original)
+        self.assertEqual(w.access.currentIndex(), 1)
+        self.assertTrue(w.dirty)
 
     def test_import_needs_explicit_confirmation(self):
         w = self.win

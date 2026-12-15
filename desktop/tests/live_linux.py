@@ -11,6 +11,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import app
+from live_containers import check_containers
 
 
 class LiveWorkspace(unittest.TestCase):
@@ -53,6 +54,7 @@ class LiveWorkspace(unittest.TestCase):
                     self.assertEqual(len(window.history), index + 1)
                     self.assertIn(output, window.output.toPlainText())
                     self.assertEqual(window.history[0][5], f"Exit {code}")
+                check_containers(gui, window)
             finally:
                 window.close()
                 gui.processEvents()

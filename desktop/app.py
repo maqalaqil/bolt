@@ -2,20 +2,23 @@
 from __future__ import annotations
 
 import os
+import secrets
 import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QIODevice, QSaveFile, QSize, Qt, QThread, QTimer
+from PySide6.QtCore import QIODevice, QSaveFile, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
-    QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit, QSizePolicy,
-    QSplitter, QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QFileDialog, QInputDialog,
+    QLineEdit, QListWidget, QMainWindow, QMessageBox, QSizePolicy,
+    QSplitter, QStackedWidget,
 )
 
 import engine
-from style import ART, STYLE, Selector, ShellColors, button, code_font, icon, label
+from containers import ContainerPage
+from style import ART, STYLE, Selector, ShellColors, box, button, editor, icon, label, line, row
+from tasks import Task
 
 EXAMPLES = [
     ("Environment", "chip", True, '# Inspect the Linux container\necho "Hello from Bolt!"\nuname -sm\nid\n'),
@@ -23,39 +26,6 @@ EXAMPLES = [
     ("Clean filesystem", "layers", True, '# Run after the temporary file example\ntest ! -e /tmp/bolt-example\necho "Clean filesystem confirmed"\n'),
     ("Exit codes", "alert", True, '# A nonzero status marks a failed job\necho "Example error" >&2\nexit 37\n'),
 ]
-
-
-def box(name="", margin=0, spacing=0, *, horizontal=False):
-    widget = QWidget()
-    widget.setObjectName(name)
-    layout = (QHBoxLayout if horizontal else QVBoxLayout)(widget)
-    layout.setContentsMargins(*((margin,) * 4 if isinstance(margin, int) else margin))
-    layout.setSpacing(spacing)
-    return widget, layout
-
-
-def row(parent, spacing=10):
-    widget, layout = box(spacing=spacing, horizontal=True)
-    parent.addWidget(widget)
-    return layout
-
-
-def line(layout, dark=False):
-    rule = QFrame()
-    rule.setObjectName("screenLine" if dark else "line")
-    rule.setFixedHeight(1)
-    layout.addWidget(rule)
-
-
-def editor(name, *, output=False):
-    view = QPlainTextEdit()
-    view.setAccessibleName(name)
-    view.setFont(code_font())
-    view.setReadOnly(output)
-    if output:
-        view.setObjectName("screen")
-    view.setMinimumHeight(80)
-    return view
 
 
 def dialog(parent, title, body, confirm=""):
@@ -74,22 +44,6 @@ def dialog(parent, title, body, confirm=""):
     return alert.clickedButton() == accept
 
 
-class Task(QThread):
-    def __init__(self, operation, callback):
-        super().__init__()
-        self.operation, self.callback = operation, callback
-        self.runner = engine.Runner()
-        self.result = None
-        self.error = ""
-
-    def run(self):
-        try:
-            self.result = self.operation(self.runner)
-        except Exception as exc:
-            # Surface I/O, transport and decoding failures on the GUI thread.
-            self.error = str(exc) or type(exc).__name__
-
-
 class Window(QMainWindow):
     def __init__(self, *, smoke=False):
         super().__init__()
@@ -100,7 +54,7 @@ class Window(QMainWindow):
         self.task = None
         self.engine = None
         self.version = ""
-        self.images, self.services = {}, {}
+        self.images = {}
         self.history = []
         self.closing = False
         self.dirty = False
@@ -124,7 +78,7 @@ class Window(QMainWindow):
         sidebar.addSpacing(15)
         for n, (title, glyph) in enumerate([
             ("Workspace", "terminal"), ("Run history", "clock"), ("Images", "box"),
-            ("Services", "server"), ("Runtime", "settings"),
+            ("Containers", "server"), ("Runtime", "settings"),
         ]):
             item = button("  " + title, lambda i=n: self.go(i), glyph, "railButton")
             item.setCheckable(True)
@@ -157,13 +111,21 @@ class Window(QMainWindow):
         self.run_button = button("  Run script", self.run_script, "play", "primary", "#ffffff")
         self.run_button.setToolTip("Run script (Ctrl+Enter)")
         self.cancel_button = button("  Cancel", self.cancel, "stop", "stop", "#ffffff")
+        self.background = button("Start container…", self.launch_service, "server", "surface")
+        self.background.setToolTip("Review this script and start a detached container")
+        heading.addWidget(self.background)
         heading.addWidget(self.run_button)
         heading.addWidget(self.cancel_button)
         main.addWidget(self.pages, 1)
         self.workspace()
         self.history_page()
         self.image_page()
-        self.service_page()
+        self.containers = ContainerPage()
+        self.pages.addWidget(self.containers)
+        self.containers.navigate.connect(self.go)
+        self.containers.launch.connect(self.launch_service)
+        self.containers.stop.connect(self.stop)
+        self.containers.example.connect(self.demo_container)
         self.runtime_page()
         self.go(0)
         self.example(0)
@@ -302,27 +264,6 @@ class Window(QMainWindow):
         self.use_image = button("Use in workspace", self.choose_image, "terminal", "surface")
         layout.addWidget(self.use_image, 0, Qt.AlignRight)
 
-    def service_page(self):
-        page, layout = box("card", 18, 12)
-        self.pages.addWidget(page)
-        bar = row(layout)
-        bar.addWidget(label("Detached jobs", "strong"))
-        bar.addStretch()
-        self.refresh_services = button("Refresh", self.list_services, "refresh")
-        self.start_service = button("Start service…", self.launch_service, "plus", "surface")
-        bar.addWidget(self.refresh_services)
-        bar.addWidget(self.start_service)
-        self.service_list = QListWidget()
-        self.service_list.setAccessibleName("Detached jobs")
-        self.service_list.currentRowChanged.connect(self.select_service)
-        layout.addWidget(self.service_list, 1)
-        self.service_hint = label("Choose a service to read its logs.", "caption", True)
-        layout.addWidget(self.service_hint)
-        self.logs = editor("Service logs", output=True)
-        layout.addWidget(self.logs, 1)
-        self.stop_service = button("Stop service…", self.stop, "stop", "surface", "#a83640")
-        layout.addWidget(self.stop_service, 0, Qt.AlignRight)
-
     def runtime_page(self):
         page, layout = box("card", 26, 14)
         self.pages.addWidget(page)
@@ -372,14 +313,13 @@ class Window(QMainWindow):
             ("Run a script", "Try a starter script or write your own shell commands."),
             ("Run history", "The last 20 runs stay in memory until you clear them or quit."),
             ("Images", "Choose the filesystem your next job will start from."),
-            ("Services", "Manage background jobs started with the Bolt CLI or this window."),
+            ("Containers", "Manage background containers started with Bolt Desktop or bolt run -d."),
             ("Runtime", "Choose where your Linux containers run."),
         ][index]
         self.title.setText(title)
         self.subtitle.setText(subtitle)
         self.controls()
-        if index == 3:
-            self.list_services()
+
 
     def controls(self):
         busy = self.task is not None
@@ -395,6 +335,8 @@ class Window(QMainWindow):
         self.script.setReadOnly(busy)
         valid = self.valid()
         self.run_button.setEnabled(ready and valid and not busy)
+        self.background.setVisible(self.pages.currentIndex() == 0 and not busy)
+        self.background.setEnabled(ready and valid and not busy)
         self.import_button.setEnabled(connected and not busy)
         self.starter.setVisible(bool(self.images) and "alpine:demo" not in self.images)
         self.starter.setEnabled(connected and not busy)
@@ -409,11 +351,11 @@ class Window(QMainWindow):
         self.refresh_images.setEnabled(not busy and connected)
         self.show_images.setEnabled(connected and not busy)
         self.use_image.setEnabled(not busy and self.image_list.currentRow() >= 0)
-        self.start_service.setEnabled(not busy and ready and valid)
-        self.refresh_services.setEnabled(not busy and connected)
-        self.stop_service.setEnabled(not busy and self.service_list.currentRow() >= 0)
+        self.containers.configure(self.engine, self.pages.currentIndex() == 3 and not busy and not self.closing,
+                                  bool(self.images), valid)
+        self.containers.setEnabled(not busy)
         self.restore.setEnabled(not busy and self.runs.currentRow() >= 0)
-        for item in [*self.file_controls, *self.navigation, self.service_list, self.runtime_button]:
+        for item in [*self.file_controls, *self.navigation, self.runtime_button]:
             item.setEnabled(not busy)
         self.copy_button.setEnabled(bool(self.last_output))
         self.clear_button.setEnabled(not busy and bool(self.outcome.text()))
@@ -422,8 +364,6 @@ class Window(QMainWindow):
         self.image_hint.setText("Choose a tag and select Use in workspace." if self.images else
                                 "Import a trusted Linux root filesystem archive with /bin/sh." if connected else
                                 "Open Runtime in the sidebar to connect your engine.")
-        if not connected:
-            self.service_hint.setText("Connect your engine in Runtime to see services.")
 
     def begin(self, operation, callback, message):
         if self.task:
@@ -471,16 +411,14 @@ class Window(QMainWindow):
             return
         location = self.target.text().strip()
         bundled = self.bundled.isChecked()
-        self.service_list.clear()
-        self.logs.clear()
-        self.services = {}
+        self.containers.reset()
         self.connection_info.setText("Checking the engine and local images…")
         self.begin(lambda runner: engine.connect(runner, location, bundled), self.connected, "Connecting")
 
     def connected(self, data):
         self.engine, self.version, items = data
         self.set_images(items)
-        self.runtime_button.setText(self.engine.label)
+        self.runtime_button.setText(self.runtime_button.fontMetrics().elidedText(self.engine.label, Qt.ElideMiddle, 135))
         self.runtime_button.setToolTip(self.engine.cli)
         self.status.setText(self.version)
         self.connection_info.setText(f"Connected to {self.engine.label}   ·   {self.version}\n{self.engine.cli}")
@@ -710,35 +648,24 @@ class Window(QMainWindow):
             self.history.clear()
             self.filter_history()
 
-    def list_services(self):
-        if self.engine and not self.task:
-            command = self.engine.arguments("ps")
-            self.begin(lambda runner: engine.services(runner.run(command).checked()), self.got_services, "Refreshing services")
-
-    def got_services(self, entries):
-        self.services = entries
-        self.service_list.clear()
-        self.logs.clear()
-        self.service_list.addItems([f"{name}   ·   PID {pid}   ·   {status}" for name, (pid, status) in entries.items()])
-        self.service_hint.setText("Choose a service to read its logs." if entries else
-                                  "No detached jobs. Start a service from your workspace script.")
-        self.subtitle.setText("Services keep running after you close Bolt.")
-        self.controls()
-
-    def select_service(self, index):
-        self.logs.clear()
-        if index < 0 or self.task or not self.engine:
-            self.controls()
+    def demo_container(self):
+        image = self.image.currentText()
+        if self.task or not self.engine or not image:
             return
-        command = self.engine.service("logs", list(self.services)[index])
-        self.begin(lambda runner: runner.run(command).checked(), self.got_logs, "Reading service logs")
-
-    def got_logs(self, text):
-        self.subtitle.setText("Services keep running after you close Bolt.")
-        self.logs.setPlainText(text or "No output from this service.")
+        name = "live-demo-" + secrets.token_hex(3)
+        script = ('echo "Hello from Bolt!"\nstep=1\nwhile test "$step" -le 15; do\n'
+                  '  printf \'Step %02d/15    %s UTC\\n\' "$step" "$(date -u +%H:%M:%S)"\n'
+                  '  sleep 1\n  step=$((step + 1))\ndone\n')
+        if dialog(self, f"Run {name} on {self.engine.label}?",
+                  f"{image}  ·  Read only  ·  Network off\n\n"
+                  "The demo prints the time for 15 seconds. Its logs disappear on exit. "
+                  "Your workspace script stays untouched.\n\n" + script, "Run demo"):
+            self.change_service(self.engine.job(image, script, True, name), name)
 
     def launch_service(self):
-        name, ok = QInputDialog.getText(self, "Start service", "Choose a unique service name")
+        if self.task or not self.engine or not self.image.currentText() or not self.valid():
+            return
+        name, ok = QInputDialog.getText(self, "Start container", "Choose a unique container name")
         if not ok:
             return
         script, image = self.script.toPlainText(), self.image.currentText()
@@ -746,20 +673,27 @@ class Window(QMainWindow):
         try:
             command = self.engine.job(image, script, read_only, name)
         except ValueError as error:
-            dialog(self, "Check the service name", str(error))
+            dialog(self, "Check the container name", str(error))
             return
         mode = "Read only" if read_only else "Temporary writes"
         if dialog(self, f"Start {name} on {self.engine.label}?", f"{image}  ·  {mode}  ·  Network off\n"
-                  "This job continues until it exits or you stop it.\n\n" + script, "Start service"):
-            self.change_service(command)
+                  "This script keeps running after you close Bolt, until it exits or you stop it.\n\n" + script,
+                  "Start container"):
+            self.change_service(command, name)
 
-    def stop(self):
-        name = list(self.services)[self.service_list.currentRow()]
-        if dialog(self, f"Stop {name}?", "This stops the current job with that name and discards its logs and temporary files.", "Stop service"):
-            self.change_service(self.engine.service("stop", name))
+    def stop(self, target):
+        if self.task or not self.engine or not target.id:
+            return
+        if dialog(self, f"Stop {target.name}?", f"{self.engine.label}  ·  {target.image}  ·  {target.id[:12]}\n"
+                  "This ends the container and discards its logs and temporary files.", "Stop container"):
+            self.change_service(self.engine.service("stop", target.name, target.id))
 
-    def change_service(self, command):
-        self.begin(lambda runner: runner.run(command, 65).checked(), lambda _: self.list_services(), "Updating service")
+    def change_service(self, command, name=None):
+        def completed(_):
+            self.containers.prefer(name)
+            self.go(3)
+        self.begin(lambda runner: runner.run(command, 65).checked(), completed,
+                   "Starting container" if name else "Stopping container")
 
     def help(self):
         dialog(self, "Your first run", "Connect to Linux or WSL 2 in Runtime. Open Images to import a trusted root filesystem "
@@ -769,15 +703,17 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         if self.closing and not self.task:
+            self.containers.shutdown()
             event.accept()
         elif not self.discard():
             event.ignore()
         elif self.task:
-            if dialog(self, "Cancel the active request?", "A detached service or WSL job may continue running.", "Cancel and close"):
+            if dialog(self, "Cancel the active request?", "A detached container or WSL job may continue running.", "Cancel and close"):
                 self.closing = True
                 self.cancel()
             event.ignore()
         else:
+            self.containers.shutdown()
             event.accept()
 
 

@@ -73,6 +73,7 @@ def distribution(work):
 def workspace(name, binary):
     sys.path.insert(0, str(DESKTOP))
     import app
+    from live_containers import check_containers
 
     gui = app.application()
     app.engine.BUNDLED = binary
@@ -116,6 +117,7 @@ def workspace(name, binary):
             text = window.output.toPlainText()
             if len(window.history) != index + 1 or window.history[0][5] != f"Exit {code}" or output not in text:
                 raise RuntimeError(f"Starter {index} failed. {window.outcome.text()} {text}")
+        check_containers(gui, window)
         window.close()
 
 

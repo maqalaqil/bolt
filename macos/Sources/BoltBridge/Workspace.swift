@@ -1,5 +1,19 @@
 import Foundation
 
+/// A short, read-only demonstration that never replaces the editor draft.
+public enum LiveDemo {
+    public static let script = """
+    echo "Hello from Bolt!"
+    step=1
+    while test "$step" -le 15; do
+        printf 'Step %02d/15    %s UTC\\n' "$step" "$(date -u +%H:%M:%S)"
+        sleep 1
+        step=$((step + 1))
+    done
+    echo "Demo finished"
+    """
+}
+
 public enum Example: String, CaseIterable, Identifiable {
     case environment = "Environment"
     case temporary = "Temporary file"
@@ -88,6 +102,7 @@ public struct Draft: Equatable {
 
 public extension RunRecord {
     var label: String {
+        if job.script == LiveDemo.script { return "Live logs demo" }
         if let example = Example.allCases.first(where: { $0.script == job.script }) {
             return example.filename
         }

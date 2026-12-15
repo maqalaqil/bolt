@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bolt 0.3.0-dev.14 · Benchmarks against Kiri Lite and Docker</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#153630;--muted:#516661;--subtle:#d6e0da}
+body{margin:0;color:var(--ink);background:#f6f8f5;font:15px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.wrap{max-width:1120px;padding:0 4.5%;margin:auto}
+header{background:#0a332b;color:#fff;padding:18px 0 33px}
+.brand,.legend,.legend span,.heading,.bar{display:flex;align-items:center}
+.brand{gap:10px;border-bottom:1px solid #376156;padding-bottom:15px}
+.brand strong{font-size:23px;letter-spacing:-.05em}
+.brand div{margin-left:auto}
+.brand div,.highlights span{font-size:11px;font-weight:650;letter-spacing:.11em;text-transform:uppercase}
+.brand small,.brand div,header p,.highlights{color:#c5ddd4}
+h1,h2,h3,p{margin:0}
+h1,h2,h3{line-height:1.14;letter-spacing:-.04em}
+h1{font-size:clamp(36px,5.5vw,58px);margin:26px 0 10px}
+h2{font-size:clamp(24px,3.4vw,32px)}
+h3{font-size:19px}
+p{color:var(--muted);margin:10px 0;max-width:98ch}
+.highlights{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:24px;font-size:14px}
+.highlights>div+div{border-left:1px solid #376156;padding-left:9%}
+.highlights span,.highlights b{display:block}
+.highlights b{color:#bbfb9e;font-size:44px;font-weight:620;letter-spacing:-.04em;line-height:1.26}
+em{font-size:.66em;color:#a5c2b7;font-weight:400;font-style:normal}
+a{color:#076750;text-underline-offset:3px;font-weight:580}
+section,footer{margin:36px 0}
+.heading{justify-content:space-between;gap:12px;flex-wrap:wrap}
+.heading a,footer,.caption{font-size:14px}
+.legend{gap:8px 25px;flex-wrap:wrap;font-size:13px;font-weight:630;margin:21px 0 13px}
+.legend span{gap:7px}
+.legend i{width:11px;height:11px;border-radius:3px}
+.bolt{--color:#008464}
+.kiri{--color:#b95c23}
+.prior{--color:#8c9cae}
+i{display:block;background:var(--color)}
+.sheet{border:1px solid var(--subtle);background:white;border-radius:13px;overflow:hidden}
+.matrix{display:grid;grid-template-columns:14% 1fr 1fr;align-items:center;gap:4%;padding:10px 23px}
+.matrix+.matrix{border-top:1px solid #e2e9e4}
+.matrix:nth-child(6){border-top:2px solid #c3d5ca}
+.matrix h3,.label{font-size:15px;font-weight:660}
+.matrix small{color:var(--muted);font-size:12px;font-weight:475;letter-spacing:0}
+.matrix h3 small{display:block;margin-top:5px}
+.label{background:#edf3ee}
+.label small{margin-left:5px}
+.bar{font-size:12px;line-height:1.5;gap:5px}
+.bar span:last-child{min-width:61px;text-align:right}
+.bar.bolt{font-weight:720}
+.track{flex:1;background:#eef2ef;height:7px;border-radius:2px}
+.track i{height:100%;border-radius:2px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.twocol{display:grid;grid-template-columns:1fr 1fr;gap:6%;margin:23px 0;font-size:14px}
+.twocol>div{min-width:0}
+table{width:100%;text-align:right;border-collapse:collapse;margin:16px 0}
+tr{border-bottom:1px solid var(--subtle)}
+th,td{padding:8px 0}
+thead{color:var(--muted);font-size:12px}
+th:first-child{text-align:left}
+footer{border-top:1px solid var(--subtle);padding-top:25px}
+.mobile{display:none}
+@media(max-width:730px){
+.brand div{font-size:9px;letter-spacing:.04em}
+.brand small{font-size:11px}
+.brand{gap:6px}
+.highlights{gap:8px;font-size:12px;line-height:1.3}
+.highlights span{letter-spacing:0;font-size:10px}
+.highlights b{font-size:34px}
+.highlights>div+div{padding-left:10px}
+.twocol{grid-template-columns:1fr;gap:28px}
+.matrix{grid-template-columns:1fr 1fr;gap:4px 5%;padding:12px}
+.label{display:none}
+.matrix h3{grid-column:1/-1}
+.matrix h3 small{display:inline;margin-left:8px}
+.mobile{display:block;font-size:11px;margin:4px 0}
+.bar span:last-child{min-width:48px;font-size:11px}
+.legend{column-gap:14px;font-size:12px}
+}
+@media print{body{background:white;font-size:12px}header{print-color-adjust:exact}.wrap{padding:0}.matrix,.twocol{break-inside:avoid}i{print-color-adjust:exact}}
+.highlights{grid-template-columns:repeat(4,1fr)}
+.highlights div{min-width:0}
+table td,table th{padding-right:5px}
+.sheet .bar span:last-child{min-width:64px}
+@media(max-width:730px){.highlights{grid-template-columns:repeat(2,1fr);row-gap:18px}.highlights>div:nth-child(3){border:0;padding:0}.sheet .bar span:last-child{min-width:49px}.wrap{padding:0 4%}}
+.docker{--color:#2863a6}
+.twocol{gap:4%}
+table th,table td{padding:8px 3px 8px 0}
+tr:last-child{font-weight:650}
+td.win{color:#056548}
+td.loss,.flag{color:#9e4022;font-weight:620}
+tbody th{font-weight:520}
+td,thead th{white-space:nowrap}
+thead th{line-height:1.4}
+.details{padding:14px 18px;margin:14px 0;border-radius:10px;background:#fff3df}
+.details summary{font-weight:630;cursor:pointer}
+.details li{margin:.4em 0}
+h3 small{font-weight:450;color:var(--muted)}
+.matrix{grid-template-columns:12% 1fr 1fr 1fr;gap:3%}
+.matrix.label{font-size:14px}
+@media(max-width:760px){.matrix{grid-template-columns:1fr 1fr 1fr;gap:5px 12px;padding:12px}.matrix h3{grid-column:1/-1}
+.label{display:none}.mobile{display:block;font-size:12px;font-weight:580}.twocol{grid-template-columns:1fr;gap:18px}
+.sheet .bar span:last-child{min-width:46px}.caption{font-size:13px}.bar{gap:3px}}
+@media(max-width:520px){.matrix{grid-template-columns:1fr 1fr;gap:8px 18px}.matrix>div:last-child{grid-column:1/-1}
+table{font-size:13px}.brand div{display:none}thead th{font-size:11px}.twocol{margin-bottom:12px}.highlights>div{font-size:13px}}
+@media(max-width:355px){.wrap{padding:0 12px}.sheet .bar span:last-child{min-width:43px}table{font-size:12px}.twocol{font-size:13px}}
+</style>
+<header><div class="wrap">
+<div class="brand"><svg xmlns="http://www.w3.org/2000/svg" width="41" height="41" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">Bolt · a folded lightning bolt above two layers</title>
+  <defs>
+    <linearGradient id="tile" x1=".2" y1="0" x2=".85" y2="1">
+      <stop stop-color="#18574a"/><stop offset=".5" stop-color="#0b382f"/><stop offset="1" stop-color="#062620"/>
+    </linearGradient>
+    <linearGradient id="spark" x1=".36" y1="0" x2=".62" y2="1">
+      <stop stop-color="#efffae"/><stop offset=".58" stop-color="#abfb82"/><stop offset="1" stop-color="#49e3a0"/>
+    </linearGradient>
+    <linearGradient id="stack" x1="0" y1="0" x2="1" y2=".15">
+      <stop stop-color="#26a97f"/><stop offset="1" stop-color="#6af2ac"/>
+    </linearGradient>
+  </defs>
+  <rect x="86" y="86" width="852" height="852" rx="202" fill="url(#tile)"/>
+  <rect x="91" y="91" width="842" height="842" rx="197" fill="none" stroke="#e0ffcc" stroke-opacity=".1" stroke-width="8"/>
+  <path fill="url(#stack)" d="M232 542 394 625 372 683 232 610Z M792 542 636 622 535 744 792 610Z"/>
+  <path fill="#1e876b" d="M232 655 357 720 335 779 232 724Z M792 655 514 800 489 830 514 843 792 724Z"/>
+  <path fill="url(#spark)" d="M518 202H697L551 407H766L389 817 464 532H258Z"/>
+  <path fill="#48daa1" d="M258 532 551 407H766L464 532Z" opacity=".66"/>
+</svg>
+<strong>Bolt</strong><small>0.3.0-dev.14</small><div>Performance report</div></div>
+<h1>Bolt, Kiri Lite and Docker</h1>
+<p>140,400 timed jobs · Nine fresh LinuxKit guests · One Apple M4 Max<br>
+Each score counts strict leads for Bolt after pooling three guests.</p>
+<div class="highlights">
+<div><span>Short jobs</span><b>44<em>/44</em></b>against Kiri Lite</div>
+<div><span>Short jobs</span><b>44<em>/44</em></b>against Docker</div>
+<div><span>Sustained load</span><b>39<em>/40</em></b>against Kiri Lite</div>
+<div><span>Sustained load</span><b>40<em>/40</em></b>against Docker</div>
+</div></div></header>
+<main class="wrap">
+<section>
+<div class="heading"><h2>The two no-op cases Kiri won last time</h2><a href="../0.3-dev.13/stress/README.md">Previous measurements ↗</a></div>
+<p>Bolt now led in both pooled comparisons. Each time below is the slowest completed job in that sample. Lower is better.</p>
+<div class="twocol"><div><h3>No-op · 1 client</h3><table><thead><tr><th>Sample</th><th>Bolt (ms)</th>
+<th>Kiri (ms)</th><th>Lower</th></tr></thead><tbody><tr><th>Guest 1</th><td>5.980</td><td>7.440</td><td class="win">Bolt</td></tr><tr><th>Guest 2</th><td>4.145</td><td>8.975</td><td class="win">Bolt</td></tr><tr><th>Guest 3</th><td>6.332</td><td>7.573</td><td class="win">Bolt</td></tr><tr><th>Combined</th><td>6.332</td><td>8.975</td><td class="win">Bolt</td></tr></tbody></table></div><div><h3>No-op · 4 clients</h3><table><thead><tr><th>Sample</th><th>Bolt (ms)</th>
+<th>Kiri (ms)</th><th>Lower</th></tr></thead><tbody><tr><th>Guest 1</th><td>8.714</td><td>13.257</td><td class="win">Bolt</td></tr><tr><th>Guest 2</th><td>10.724</td><td>12.204</td><td class="win">Bolt</td></tr><tr><th>Guest 3</th><td>8.500</td><td>11.610</td><td class="win">Bolt</td></tr><tr><th>Combined</th><td>10.724</td><td>13.257</td><td class="win">Bolt</td></tr></tbody></table></div></div>
+<p class="caption">Each guest ran 1,200 no-op jobs per engine at each client count. The pooled maximum is the slowest of all 3,600, so one stall can decide a comparison.</p>
+</section>
+<section>
+<div class="heading"><h2>Did the results repeat?</h2><a href="stock/Bolt-benchmarks.html">Short-job timings ↗</a></div>
+<p>Some comparisons changed across guests or subsets. The list below includes every tie and loss. The omission columns recalculate the scores after leaving one guest out. These checks reuse the same measurements.</p>
+<div class="twocol"><div><h3>Against Kiri Lite</h3>
+<table><thead><tr><th>Series</th><th>Short<br>single</th><th>Short<br>omit</th>
+<th>Sustained<br>single</th><th>Sustained<br>omit</th></tr></thead><tbody><tr><th>Guest 1</th><td class="win">44/44</td><td class="win">44/44</td><td class="win">40/40</td><td class="loss">39/40</td></tr><tr><th>Guest 2</th><td class="win">44/44</td><td class="win">44/44</td><td class="loss">39/40</td><td class="loss">39/40</td></tr><tr><th>Guest 3</th><td class="win">44/44</td><td class="win">44/44</td><td class="loss">39/40</td><td class="loss">39/40</td></tr></tbody></table>
+<a href="stress/details.md">All sustained measurements ↗</a></div><div><h3>Against Docker</h3>
+<table><thead><tr><th>Series</th><th>Short<br>single</th><th>Short<br>omit</th>
+<th>Sustained<br>single</th><th>Sustained<br>omit</th></tr></thead><tbody><tr><th>Guest 1</th><td class="win">44/44</td><td class="win">44/44</td><td class="win">40/40</td><td class="win">40/40</td></tr><tr><th>Guest 2</th><td class="win">44/44</td><td class="win">44/44</td><td class="win">40/40</td><td class="win">40/40</td></tr><tr><th>Guest 3</th><td class="win">44/44</td><td class="win">44/44</td><td class="win">40/40</td><td class="win">40/40</td></tr></tbody></table>
+<a href="docker-stress/details.md">All sustained measurements ↗</a></div></div>
+<details open class="details"><summary>Every tie or loss across all samples</summary><ul><li>Sustained · Combined · Shell · 2 clients · Maximum — Bolt 34.077000 ms, Kiri Lite 9.525000 ms</li><li>Sustained · Guest 2 · Shell · 1 client · Maximum — Bolt 7.538333 ms, Kiri Lite 6.740292 ms</li><li>Sustained · Guest 3 · Shell · 2 clients · Maximum — Bolt 34.077000 ms, Kiri Lite 9.525000 ms</li><li>Sustained · Omit guest 1 · Shell · 2 clients · Maximum — Bolt 34.077000 ms, Kiri Lite 9.525000 ms</li><li>Sustained · Omit guest 2 · Shell · 2 clients · Maximum — Bolt 34.077000 ms, Kiri Lite 9.525000 ms</li><li>Sustained · Omit guest 3 · Shell · 1 client · Maximum — Bolt 7.538333 ms, Kiri Lite 6.888625 ms</li></ul></details>
+</section>
+<section>
+<div class="heading"><h2>Sustained load against Kiri Lite</h2><a href="stress/README.md">Method and raw observations ↗</a></div>
+<p>Bolt led in 8/8 throughput comparisons, 8/8 medians, 8/8 p95s, 8/8 p99s and 7/8 maxima.</p>
+<div class="legend"><span class="bolt"><i></i>Bolt 0.3.0-dev.14</span><span class="kiri"><i></i>Kiri Lite 0.3.3</span></div>
+<div class="sheet"><div class="matrix label"><span>Command</span><span>p99 <small>ms ↓</small></span>
+<span>Maximum <small>ms ↓</small></span><span>Jobs/s <small>↑</small></span></div><div class="matrix"><h3>No-op<small>1 client</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:13.4000%"></i></span><span class="sr">Bolt </span><span>2.28</span></div><div class="bar kiri"><span class="track"><i style="width:33.2019%"></i></span><span class="sr">Kiri Lite </span><span>5.64</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:18.5805%"></i></span><span class="sr">Bolt </span><span>6.33</span></div><div class="bar kiri"><span class="track"><i style="width:26.3375%"></i></span><span class="sr">Kiri Lite </span><span>8.98</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:89.4718%"></i></span><span class="sr">Bolt </span><span>1,174.7</span></div><div class="bar kiri"><span class="track"><i style="width:39.1046%"></i></span><span class="sr">Kiri Lite </span><span>513.4</span></div></div></div><div class="matrix"><h3>No-op<small>2 clients</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:21.9789%"></i></span><span class="sr">Bolt </span><span>3.74</span></div><div class="bar kiri"><span class="track"><i style="width:47.7094%"></i></span><span class="sr">Kiri Lite </span><span>8.11</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:27.8220%"></i></span><span class="sr">Bolt </span><span>9.48</span></div><div class="bar kiri"><span class="track"><i style="width:28.7524%"></i></span><span class="sr">Kiri Lite </span><span>9.80</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:95.6796%"></i></span><span class="sr">Bolt </span><span>1,256.2</span></div><div class="bar kiri"><span class="track"><i style="width:47.3682%"></i></span><span class="sr">Kiri Lite </span><span>621.9</span></div></div></div><div class="matrix"><h3>No-op<small>4 clients</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:37.3422%"></i></span><span class="sr">Bolt </span><span>6.35</span></div><div class="bar kiri"><span class="track"><i style="width:67.3070%"></i></span><span class="sr">Kiri Lite </span><span>11.44</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:31.4693%"></i></span><span class="sr">Bolt </span><span>10.72</span></div><div class="bar kiri"><span class="track"><i style="width:38.9028%"></i></span><span class="sr">Kiri Lite </span><span>13.26</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:97.5047%"></i></span><span class="sr">Bolt </span><span>1,280.1</span></div><div class="bar kiri"><span class="track"><i style="width:54.5376%"></i></span><span class="sr">Kiri Lite </span><span>716.0</span></div></div></div><div class="matrix"><h3>No-op<small>8 clients</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:53.5940%"></i></span><span class="sr">Bolt </span><span>9.11</span></div><div class="bar kiri"><span class="track"><i style="width:100.0000%"></i></span><span class="sr">Kiri Lite </span><span>17.00</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:40.0897%"></i></span><span class="sr">Bolt </span><span>13.66</span></div><div class="bar kiri"><span class="track"><i style="width:61.9242%"></i></span><span class="sr">Kiri Lite </span><span>21.10</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:99.7411%"></i></span><span class="sr">Bolt </span><span>1,309.5</span></div><div class="bar kiri"><span class="track"><i style="width:55.6234%"></i></span><span class="sr">Kiri Lite </span><span>730.3</span></div></div></div><div class="matrix"><h3>Shell<small>1 client</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:13.8309%"></i></span><span class="sr">Bolt </span><span>2.35</span></div><div class="bar kiri"><span class="track"><i style="width:31.9014%"></i></span><span class="sr">Kiri Lite </span><span>5.42</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:22.1215%"></i></span><span class="sr">Bolt </span><span>7.54</span></div><div class="bar kiri"><span class="track"><i style="width:24.1747%"></i></span><span class="sr">Kiri Lite </span><span>8.24</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:89.0799%"></i></span><span class="sr">Bolt </span><span>1,169.5</span></div><div class="bar kiri"><span class="track"><i style="width:37.9030%"></i></span><span class="sr">Kiri Lite </span><span>497.6</span></div></div></div><div class="matrix"><h3>Shell<small>2 clients</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:23.0989%"></i></span><span class="sr">Bolt </span><span>3.93</span></div><div class="bar kiri"><span class="track"><i style="width:46.3974%"></i></span><span class="sr">Kiri Lite </span><span>7.89</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:100.0000%"></i></span><span class="sr">Bolt </span><span>34.08</span></div><div class="bar kiri"><span class="track"><i style="width:27.9514%"></i></span><span class="sr">Kiri Lite </span><span>9.53</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:93.9908%"></i></span><span class="sr">Bolt </span><span>1,234.0</span></div><div class="bar kiri"><span class="track"><i style="width:48.6717%"></i></span><span class="sr">Kiri Lite </span><span>639.0</span></div></div></div><div class="matrix"><h3>Shell<small>4 clients</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:33.7622%"></i></span><span class="sr">Bolt </span><span>5.74</span></div><div class="bar kiri"><span class="track"><i style="width:65.4178%"></i></span><span class="sr">Kiri Lite </span><span>11.12</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:27.1894%"></i></span><span class="sr">Bolt </span><span>9.27</span></div><div class="bar kiri"><span class="track"><i style="width:36.1395%"></i></span><span class="sr">Kiri Lite </span><span>12.32</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:99.3930%"></i></span><span class="sr">Bolt </span><span>1,304.9</span></div><div class="bar kiri"><span class="track"><i style="width:54.0069%"></i></span><span class="sr">Kiri Lite </span><span>709.1</span></div></div></div><div class="matrix"><h3>Shell<small>8 clients</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:53.9661%"></i></span><span class="sr">Bolt </span><span>9.17</span></div><div class="bar kiri"><span class="track"><i style="width:96.4233%"></i></span><span class="sr">Kiri Lite </span><span>16.39</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:38.4192%"></i></span><span class="sr">Bolt </span><span>13.09</span></div><div class="bar kiri"><span class="track"><i style="width:52.9048%"></i></span><span class="sr">Kiri Lite </span><span>18.03</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:100.0000%"></i></span><span class="sr">Bolt </span><span>1,312.9</span></div><div class="bar kiri"><span class="track"><i style="width:55.4639%"></i></span><span class="sr">Kiri Lite </span><span>728.2</span></div></div></div></div>
+<p class="caption">Each row pools 3,600 jobs per engine. The no-op runs <code>true</code>. The shell writes a unique value and verifies it. Each metric has its own scale starting at zero.</p></section><section>
+<div class="heading"><h2>Sustained load against Docker</h2><a href="docker-stress/README.md">Method and raw observations ↗</a></div>
+<p>Bolt led in 8/8 throughput comparisons, 8/8 medians, 8/8 p95s, 8/8 p99s and 8/8 maxima.</p>
+<div class="legend"><span class="bolt"><i></i>Bolt 0.3.0-dev.14</span><span class="docker"><i></i>Docker 29.10.2</span></div>
+<div class="sheet"><div class="matrix label"><span>Command</span><span>p99 <small>ms ↓</small></span>
+<span>Maximum <small>ms ↓</small></span><span>Jobs/s <small>↑</small></span></div><div class="matrix"><h3>No-op<small>1 client</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:1.8303%"></i></span><span class="sr">Bolt </span><span>2.36</span></div><div class="bar docker"><span class="track"><i style="width:51.1649%"></i></span><span class="sr">Docker </span><span>65.88</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:2.1049%"></i></span><span class="sr">Bolt </span><span>5.33</span></div><div class="bar docker"><span class="track"><i style="width:37.1848%"></i></span><span class="sr">Docker </span><span>94.22</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:88.9152%"></i></span><span class="sr">Bolt </span><span>1,171.7</span></div><div class="bar docker"><span class="track"><i style="width:1.5034%"></i></span><span class="sr">Docker </span><span>19.8</span></div></div></div><div class="matrix"><h3>No-op<small>2 clients</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:2.8777%"></i></span><span class="sr">Bolt </span><span>3.71</span></div><div class="bar docker"><span class="track"><i style="width:50.3938%"></i></span><span class="sr">Docker </span><span>64.89</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:3.4876%"></i></span><span class="sr">Bolt </span><span>8.84</span></div><div class="bar docker"><span class="track"><i style="width:39.1531%"></i></span><span class="sr">Docker </span><span>99.21</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:93.9269%"></i></span><span class="sr">Bolt </span><span>1,237.8</span></div><div class="bar docker"><span class="track"><i style="width:3.2050%"></i></span><span class="sr">Docker </span><span>42.2</span></div></div></div><div class="matrix"><h3>No-op<small>4 clients</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:5.0249%"></i></span><span class="sr">Bolt </span><span>6.47</span></div><div class="bar docker"><span class="track"><i style="width:60.3691%"></i></span><span class="sr">Docker </span><span>77.73</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:5.3613%"></i></span><span class="sr">Bolt </span><span>13.59</span></div><div class="bar docker"><span class="track"><i style="width:42.5870%"></i></span><span class="sr">Docker </span><span>107.91</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:97.4885%"></i></span><span class="sr">Bolt </span><span>1,284.7</span></div><div class="bar docker"><span class="track"><i style="width:5.6587%"></i></span><span class="sr">Docker </span><span>74.6</span></div></div></div><div class="matrix"><h3>No-op<small>8 clients</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:7.0184%"></i></span><span class="sr">Bolt </span><span>9.04</span></div><div class="bar docker"><span class="track"><i style="width:100.0000%"></i></span><span class="sr">Docker </span><span>128.76</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:4.4323%"></i></span><span class="sr">Bolt </span><span>11.23</span></div><div class="bar docker"><span class="track"><i style="width:100.0000%"></i></span><span class="sr">Docker </span><span>253.39</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:99.4952%"></i></span><span class="sr">Bolt </span><span>1,311.2</span></div><div class="bar docker"><span class="track"><i style="width:6.8974%"></i></span><span class="sr">Docker </span><span>90.9</span></div></div></div><div class="matrix"><h3>Shell<small>1 client</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:1.9121%"></i></span><span class="sr">Bolt </span><span>2.46</span></div><div class="bar docker"><span class="track"><i style="width:51.2860%"></i></span><span class="sr">Docker </span><span>66.04</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:1.9866%"></i></span><span class="sr">Bolt </span><span>5.03</span></div><div class="bar docker"><span class="track"><i style="width:43.3913%"></i></span><span class="sr">Docker </span><span>109.95</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:87.9130%"></i></span><span class="sr">Bolt </span><span>1,158.5</span></div><div class="bar docker"><span class="track"><i style="width:1.5124%"></i></span><span class="sr">Docker </span><span>19.9</span></div></div></div><div class="matrix"><h3>Shell<small>2 clients</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:2.9969%"></i></span><span class="sr">Bolt </span><span>3.86</span></div><div class="bar docker"><span class="track"><i style="width:55.7050%"></i></span><span class="sr">Docker </span><span>71.73</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:3.3171%"></i></span><span class="sr">Bolt </span><span>8.41</span></div><div class="bar docker"><span class="track"><i style="width:41.5377%"></i></span><span class="sr">Docker </span><span>105.25</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:95.7578%"></i></span><span class="sr">Bolt </span><span>1,261.9</span></div><div class="bar docker"><span class="track"><i style="width:3.0658%"></i></span><span class="sr">Docker </span><span>40.4</span></div></div></div><div class="matrix"><h3>Shell<small>4 clients</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:5.9341%"></i></span><span class="sr">Bolt </span><span>7.64</span></div><div class="bar docker"><span class="track"><i style="width:55.1265%"></i></span><span class="sr">Docker </span><span>70.98</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:13.2707%"></i></span><span class="sr">Bolt </span><span>33.63</span></div><div class="bar docker"><span class="track"><i style="width:53.4437%"></i></span><span class="sr">Docker </span><span>135.42</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:95.6598%"></i></span><span class="sr">Bolt </span><span>1,260.6</span></div><div class="bar docker"><span class="track"><i style="width:5.8659%"></i></span><span class="sr">Docker </span><span>77.3</span></div></div></div><div class="matrix"><h3>Shell<small>8 clients</small></h3><div><span class="mobile">p99 · ms</span><div class="bar bolt"><span class="track"><i style="width:7.0473%"></i></span><span class="sr">Bolt </span><span>9.07</span></div><div class="bar docker"><span class="track"><i style="width:96.4339%"></i></span><span class="sr">Docker </span><span>124.17</span></div></div><div><span class="mobile">Maximum · ms</span><div class="bar bolt"><span class="track"><i style="width:6.1934%"></i></span><span class="sr">Bolt </span><span>15.69</span></div><div class="bar docker"><span class="track"><i style="width:80.1635%"></i></span><span class="sr">Docker </span><span>203.13</span></div></div><div><span class="mobile">Jobs/s</span><div class="bar bolt"><span class="track"><i style="width:100.0000%"></i></span><span class="sr">Bolt </span><span>1,317.8</span></div><div class="bar docker"><span class="track"><i style="width:6.9966%"></i></span><span class="sr">Docker </span><span>92.2</span></div></div></div></div>
+<p class="caption">Each row pools 3,600 jobs per engine. The no-op runs <code>true</code>. The shell writes a unique value and verifies it. Each metric has its own scale starting at zero.</p></section>
+<footer>
+<h3>How to read the numbers</h3>
+<p>All nine guests ran sequentially on a single Apple M4 Max. Each used four virtual CPUs, 2 GiB of RAM, LinuxKit 6.12.76 with its default tunnel policy, a cached Alpine image and disabled job networking. The two sustained series have different guests. Compare each engine with the Bolt run beside it.</p>
+<p>Short jobs cover 25,200 timings across the CLI and API. The two sustained series cover 57,600 API jobs each. Every job creates, starts, waits for and removes a container. These timings exclude image downloads, desktop startup and guest boot. Other kernels, machines and workloads can give different results.</p>
+<p><a href="README.md">Method and raw data</a> · <a href="stock/setup.json">Guest settings</a> · <a href="verify.py">Offline verifier</a> · <a href="https://github.com/maqalaqil/bolt/commit/8208459544e5534d4a26e087129bd52a7d829377">Engine source</a></p>
+</footer></main></html>

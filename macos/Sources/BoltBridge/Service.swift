@@ -1,11 +1,55 @@
 import Foundation
 
-/// Tab-separated rows from the CLI. Unknown output cannot become an argv item.
+/// A supervisor identity persists through restarts and changes on recreation.
+public struct ContainerInfo: Decodable, Equatable, Sendable {
+    public let id, name, image, status, network: String
+    public let pid, exitCode: Int?
+    public let startedAt, restarts: Int
+    public let health: String?
+    public let readOnly: Bool
+    public let ports: [String]
+
+    public static func validID(_ id: String) -> Bool {
+        id.utf8.count == 32 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    var valid: Bool {
+        Self.validID(id) && Lima.valid(name, extras: "._-", max: 128) &&
+        Lima.valid(image, extras: "_.:-", max: 128) &&
+        ["pending", "starting", "running", "restarting", "stopping", "exited"].contains(status) &&
+        ["none", "loopback", "bridge", "slirp"].contains(network) &&
+        [nil, "starting", "healthy", "unhealthy"].contains(health) &&
+        (pid == nil || (1...Int(Int32.max)).contains(pid ?? 0)) && restarts >= 0 &&
+        (0...32_503_680_000).contains(startedAt) &&
+        ports.allSatisfy { $0.utf8.count <= 128 && $0.rangeOfCharacter(from: .controlCharacters) == nil }
+    }
+}
+
+/// Legacy listings are usable for display, never as guarded command IDs.
 public struct Service: Identifiable, Equatable, Sendable {
-    public var id: String { name }
+    public var id: String { info?.id ?? name }
     public let name: String
     public let pid: Int?
     public let status: String
+    public let info: ContainerInfo?
+
+    public static func parseJSON(_ text: String) throws -> [Service] {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let entries = try decoder.decode([ContainerInfo].self, from: Data(text.utf8))
+        var ids = Set<String>(), names = Set<String>()
+        return try entries.map { item in
+            guard item.valid, ids.insert(item.id).inserted, names.insert(item.name).inserted
+            else { throw BridgeError.invalidService }
+            return Service(name: item.name, pid: item.pid, status: item.status, info: item)
+        }
+    }
+
+    public static func matchingLines(_ text: String, query: String) -> String {
+        guard !query.isEmpty else { return text }
+        return text.split(whereSeparator: \.isNewline)
+            .filter { $0.localizedCaseInsensitiveContains(query) }.joined(separator: "\n")
+    }
 
     public static func parse(_ text: String) throws -> [Service] {
         let rows = text.split(whereSeparator: \.isNewline)
@@ -18,7 +62,7 @@ public struct Service: Identifiable, Equatable, Sendable {
                   seen.insert(String(fields[0])).inserted,
                   fields[1] == "-" || (Int(fields[1]) ?? 0) > 0,
                   !fields[2].isEmpty else { throw BridgeError.invalidService }
-            return Service(name: String(fields[0]), pid: Int(fields[1]), status: String(fields[2]))
+            return Service(name: String(fields[0]), pid: Int(fields[1]), status: String(fields[2]), info: nil)
         }
     }
 }

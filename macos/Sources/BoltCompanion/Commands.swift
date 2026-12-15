@@ -33,7 +33,7 @@ struct WorkspaceCommands: Commands {
             Button("Script Editor") { actions?.show(.editor) }.keyboardShortcut("1").disabled(actions == nil)
             Button("Run History") { actions?.show(.history) }.keyboardShortcut("2").disabled(actions == nil)
             Button("Images") { actions?.show(.images) }.keyboardShortcut("3").disabled(actions == nil)
-            Button("Services") { actions?.show(.services) }.keyboardShortcut("4").disabled(actions == nil)
+            Button("Containers") { actions?.show(.services) }.keyboardShortcut("4").disabled(actions == nil)
             Divider()
             Button("Choose Runtime…") { actions?.runtime() }.keyboardShortcut("5").disabled(actions?.busy != false)
         }
@@ -50,8 +50,8 @@ final class ApplicationState: NSObject, NSApplicationDelegate, ObservableObject 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if changes.busy {
             let alert = NSAlert()
-            alert.messageText = "A service command is still running."
-            alert.informativeText = "Quitting can leave the service running in Lima. Check its status before trying again."
+            alert.messageText = "A container command is still running."
+            alert.informativeText = "Quitting can leave the container running in Lima. Check its status before trying again."
             alert.addButton(withTitle: "Wait")
             alert.addButton(withTitle: "Quit Anyway")
             guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
