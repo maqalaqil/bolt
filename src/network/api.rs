@@ -101,7 +101,7 @@ impl Bindings {
             let original = fs::metadata("/proc/self/ns/net")?;
             // SAFETY: the daemon provided a pidfd, never a PID or path from
             // a client. Linux 5.8+ must join both namespaces atomically.
-            let flags = libc::CLONE_NEWUSER | libc::CLONE_NEWNET;
+            let flags = crate::runtime::identity::namespace_flag() | libc::CLONE_NEWNET;
             if unsafe { libc::setns(target.as_raw_fd(), flags) } < 0 {
                 let err = io::Error::last_os_error();
                 // Exit can discard the target namespaces before waitpid

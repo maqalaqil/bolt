@@ -21,7 +21,7 @@ bolt run edited cat /tmp/state
 
 ## Costs and limits
 
-- Snapshot jobs require namespace root. They cannot use [mapped non-root users](registry.md#run-as-a-non-root-user), mounts, `--network bridge` or `--network slirp`. This keeps project DNS configuration and external mounts out of captured images.
+- Snapshots keep [file owners](registry.md#file-ownership) and can run the command as a non-root user. They cannot use mounts, `--network bridge` or `--network slirp`. This keeps project DNS configuration and external mounts out of captured images.
 
 - `bolt clone SRC DEST` publishes one metadata reference without copying image files. With `--count N`, targets are DEST-1 through DEST-N. The command checks for collisions before publishing. Each alias is atomic. A concurrent writer or an I/O failure can leave a partial batch.
 - Snapshot creation archives the merged filesystem and imports it as a new flattened image. The cost grows with the size of the filesystem. Allow disk space for both the temporary archive and extracted image. Only branch creation is metadata-only.

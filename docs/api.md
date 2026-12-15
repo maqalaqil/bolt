@@ -426,7 +426,7 @@ Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.co
 | `ExposedPorts` | A map from `PORT/tcp` to `{}`. This alone does not publish a port. |
 | `StopSignal` | Default stop signal as a string, for example `"HUP"` or `"1"`. Defaults to `SIGTERM`. |
 | `StopTimeout` | Default grace period in whole seconds from 0 to 600. Defaults to one second. |
-| `User` | A string overrides the image user. Use [a numeric pair](registry.md#run-as-a-non-root-user) such as `"1001:1002"` or explicitly request namespace root with `"0:0"`. Exec uses the container identity. |
+| `User` | A string overrides the image user. Use [a name or number](registry.md#run-as-a-non-root-user) such as `"postgres"` or `"1001:1002"`. Exec uses the container identity unless its own `User` selects another. |
 | `NetworkingConfig` | For one [internal bridge](networking.md#share-an-internal-bridge-with-docker), set `EndpointsConfig` with a key matching `NetworkMode`. For example, `{"EndpointsConfig":{"lab":{"Aliases":["server"]}}}` adds a DNS alias on `lab`. |
 | `WorkingDir` | An absolute path overrides the image directory. The fallback is `/`. |
 

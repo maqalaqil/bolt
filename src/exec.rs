@@ -18,9 +18,10 @@ use std::{
 };
 
 const MAX_REQUEST: usize = 64 * 1024;
-const USAGE: &str = "usage: bolt exec [-i] [-t] [-e NAME=VALUE] [-w /dir] NAME PROGRAM [args...]";
+const USAGE: &str =
+    "usage: bolt exec [-i] [-t] [-e NAME=VALUE] [-w /dir] [-u USER] NAME PROGRAM [args...]";
 const COMPOSE_USAGE: &str =
-    "usage: bolt compose exec [-T | -t] [-i] [-e NAME=VALUE] [-w /dir] SERVICE PROGRAM [args...]";
+    "usage: bolt compose exec [-T | -t] [-i] [-e NAME=VALUE] [-w /dir] [-u USER] SERVICE PROGRAM [args...]";
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +29,9 @@ pub struct Options {
     pub argv: Vec<String>,
     pub env: Vec<String>,
     pub cwd: Option<String>,
+    // Older supervisors reject an unknown field instead of ignoring it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     pub interactive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tty: Option<[u16; 2]>,
@@ -58,6 +62,10 @@ impl Options {
                 pair.split_once('=').is_some_and(|(key, _)| !key.is_empty()),
                 "exec environment requires NAME=VALUE"
             );
+        }
+        if let Some(user) = &self.user {
+            ensure!(!user.is_empty(), "expected an exec user");
+            crate::config::User::parse(user)?;
         }
         if let Some(dir) = &self.cwd {
             ensure!(
@@ -92,6 +100,8 @@ fn parse(args: Vec<OsString>, compose: bool) -> Result<(String, Options)> {
             "-T" | "--no-TTY" if compose => no_tty = true,
             "-e" | "--env" => options.env.push(args.next().context("missing NAME=VALUE")?),
             "-w" | "--workdir" => options.cwd = Some(args.next().context("missing workdir")?),
+            "-u" | "--user" => options.user = Some(args.next().context("missing exec user")?),
+            _ if arg.starts_with("--user=") => options.user = Some(arg[7..].into()),
             _ if arg.starts_with("--env=") => options.env.push(arg[6..].into()),
             _ if arg.starts_with("--workdir=") => options.cwd = Some(arg[10..].into()),
             "--" => break args.next().context(usage)?,

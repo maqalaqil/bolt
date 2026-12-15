@@ -304,7 +304,12 @@ fn image_check_reports_offline_startup_blockers() {
         .output()
         .unwrap();
     assert_eq!(refused.status.code(), Some(125));
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("image USER"));
+    // An unmapped host refuses the identity before it can look up the name.
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        error.contains("unable to find user") || error.contains("subordinate"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -466,16 +471,16 @@ fn mapped_users_keep_archive_permissions_and_exec_identity() {
     image: demo
     network_mode: none
     user: "1001:1002"
-    command: [sh, -ec, 'id -u && id -g && cat /owner-only']
+    group_add: [audio, 1234]
+    command: [sh, -ec, 'id -u && id -g && id -G && cat /owner-only']
 "#,
     )
     .unwrap();
     assert_eq!(
         run(&["compose", "-f", project.to_str().unwrap(), "up"], 0),
-        "1001\n1002\nyes"
+        "1001\n1002\n1002 18 1234\nyes"
     );
-    // Both services use nested mappings, with different identities. The
-    // offline initializer also shares the project's mapped parent.
+    // Both services share the mapped namespace, with different identities.
     fs::write(
         &project,
         r#"networks:
@@ -542,6 +547,11 @@ services:
     );
     let digest = fs::read_to_string(store.0.join("tags/demo")).unwrap();
     let lower = store.0.join("images").join(&digest).join("owner-only");
+    assert_eq!(
+        run(&["run", "demo", "stat", "-c", "%u:%g %a", "/owner-only"], 0),
+        "1001:1002 600\n"
+    );
+    // The first launch moved the file to the delegated range. Later ones share it.
     let original = lower.metadata().unwrap();
     let check = r#"
         test "$(id -u)" = 1001
@@ -594,8 +604,11 @@ services:
         (original.uid(), original.gid(), original.mode()),
         (after.uid(), after.gid(), after.mode())
     );
-    assert_eq!(fs::read(&lower).unwrap(), b"yes");
-    fs::remove_file(store.0.join("owners").join(&digest)).unwrap();
+    assert_eq!(run(&["unshare", "cat", lower.to_str().unwrap()], 0), "yes");
+    let owners = store.0.join("owners");
+    fs::remove_file(owners.join(&digest)).unwrap();
+    assert_eq!(run(&["run", "app"], 0), "verified\n");
+    fs::remove_file(owners.join(format!("{digest}.applied"))).unwrap();
     run(&["run", "app"], 125);
     run(&["import", "demo", archive.to_str().unwrap()], 0);
     assert_eq!(run(&["run", "app"], 0), "verified\n");

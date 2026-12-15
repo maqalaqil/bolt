@@ -1,7 +1,6 @@
 //! Rootless project networks. The API daemon stays in its original namespaces.
 //! A dedicated helper owns each user/network namespace pair and its DNS.
 use super::{bridge, dns, guard_parent, isolate, private_loopback, Mode, Session};
-use crate::runtime::identity::Delegation;
 use anyhow::{ensure, Context, Result};
 use std::{
     cell::{Cell, RefCell},
@@ -16,56 +15,9 @@ use std::{
     time::Duration,
 };
 
-// A native network supervisor needs a delegated parent namespace whenever
-// any service runs as non-root, including offline members of a mixed stack.
-// Map a short-lived child while we still have our original host identity,
-// then join both of its namespaces atomically through its private pidfd.
-pub(super) fn mapped_loopback() -> Result<()> {
-    let delegation = Delegation::prepare(unsafe { libc::getuid() }, unsafe { libc::getgid() })?;
-    let (mut control, mut child) = UnixStream::pair()?;
-    control.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut owner = Session::default();
-    owner.spawn("project namespace", move |parent| {
-        isolate(parent, [child.as_raw_fd()])?;
-        // SAFETY: a disposable, single-threaded child with no client data.
-        if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } != 0 {
-            return Err(io::Error::last_os_error()).context("creating mapped project network");
-        }
-        guard_parent(parent)?;
-        child.write_all(b"R")?;
-        // The session guard reaps this child on both success and error.
-        ensure!(
-            child.read(&mut [0])? == 0,
-            "unexpected project control data"
-        );
-        Ok(())
-    })?;
-    let mut ready = [0];
-    control
-        .read_exact(&mut ready)
-        .context("waiting for project namespace")?;
-    ensure!(ready == *b"R", "invalid project namespace acknowledgement");
-    let pid = owner.0[0].0;
-    delegation.install(pid)?;
-    // SAFETY: owner holds the unreaped child until setns completes.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0u32) } as i32;
-    if fd < 0 {
-        return Err(io::Error::last_os_error()).context("opening project pidfd");
-    }
-    // SAFETY: pidfd_open returned an owned descriptor for that child.
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-    // SAFETY: only the one-shot native supervisor joins this namespace.
-    if unsafe { libc::setns(fd.as_raw_fd(), libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } != 0 {
-        return Err(io::Error::last_os_error()).context("joining mapped project namespaces");
-    }
-    drop(owner);
-    super::bring_up_loopback()
-}
-
 pub(crate) struct Project {
     // Drop the namespace owner only when the last reservation has gone.
     owner: OwnedFd,
-    mapped: bool,
     // Reap DNS before dropping its channel. A normal network removal should
     // never look like a control socket failure to the helper.
     session: RefCell<Session>,
@@ -93,54 +45,18 @@ impl Project {
     }
 
     pub(crate) fn start() -> Result<Rc<Self>> {
-        // Network creation has no workload or requested user yet. Keep
-        // root-only projects usable on hosts without subordinate ranges.
-        let delegation =
-            Delegation::prepare(unsafe { libc::getuid() }, unsafe { libc::getgid() }).ok();
-        Self::start_with(delegation)
-    }
-
-    fn start_with(delegation: Option<Delegation>) -> Result<Rc<Self>> {
-        let mapped = delegation.is_some();
-        let (mut control, mut child) = UnixStream::pair()?;
+        let (mut control, child) = UnixStream::pair()?;
         control.set_read_timeout(Some(Duration::from_secs(5)))?;
         control.set_write_timeout(Some(Duration::from_secs(5)))?;
         let mut session = Session::default();
         session.spawn("internal bridge", move |parent| {
             isolate(parent, [child.as_raw_fd()])?;
-            if mapped {
-                // SAFETY: only the isolated helper changes namespaces. Signal
-                // readiness *after* unshare, before the daemon writes either map.
-                if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } != 0 {
-                    return Err(io::Error::last_os_error()).context("isolating mapped bridge");
-                }
-                child.write_all(b"M")?;
-                let mut ready = [0];
-                child.read_exact(&mut ready)?;
-                ensure!(ready == *b"M", "invalid bridge mapping acknowledgement");
-                super::bring_up_loopback()?;
-            } else {
-                private_loopback()?;
-            }
+            private_loopback()?;
             guard_parent(parent)?;
             bridge::create()?;
             dns::serve(bridge::DNS, BTreeMap::new(), None, child, true)
         })?;
         let mut ready = [0];
-        if let Some(delegation) = delegation {
-            control
-                .read_exact(&mut ready)
-                .context("starting mapped bridge")?;
-            ensure!(ready == *b"M", "invalid bridge mapping request");
-            if let Err(error) = delegation.install(session.0[0].0) {
-                // Discard any partially mapped helper. No container is
-                // attached yet. A root-only project will refuse mapped jobs.
-                drop(session);
-                eprintln!("bolt: bridge restricted to container root: {error:#}");
-                return Self::start_with(None);
-            }
-            control.write_all(b"M")?;
-        }
         control
             .read_exact(&mut ready)
             .context("starting internal bridge and DNS")?;
@@ -154,7 +70,6 @@ impl Project {
         }
         Ok(Rc::new(Self {
             owner: unsafe { OwnedFd::from_raw_fd(fd) },
-            mapped,
             control: RefCell::new(control),
             session: RefCell::new(session),
             reserved: RefCell::new(BTreeMap::new()),
@@ -296,10 +211,6 @@ impl Mode {
     pub(crate) fn api_endpoint(&self) -> Option<(Ipv4Addr, &[String])> {
         let b = self.binding()?;
         Some((b.ip, &self.project.as_ref()?.aliases))
-    }
-
-    pub(crate) fn supports_mapped_user(&self) -> bool {
-        self.project.is_none() || self.binding().is_some_and(|b| b.project.mapped)
     }
 
     pub(crate) fn bridge_owner(&self) -> Option<&OwnedFd> {

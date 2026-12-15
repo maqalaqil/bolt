@@ -375,6 +375,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "Mounts"
                 | "VolumeDriver"
                 | "PortBindings"
+                | "GroupAdd"
         )
     }) {
         anyhow::bail!("unsupported HostConfig option {field:?}");
@@ -437,6 +438,13 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     options.mounts = mounts::Info::parse(&v["HostConfig"], &mut job.mounts)?;
     if let Some(value) = host.get("AutoRemove") {
         options.auto_remove = value.as_bool().context("AutoRemove must be a boolean")?;
+    }
+    if let Some(groups) = host.get("GroupAdd").filter(|v| !v.is_null()) {
+        for group in groups.as_array().context("GroupAdd must be an array")? {
+            let group = group.as_str().context("GroupAdd entries must be strings")?;
+            job.groups.push(crate::config::group(group)?);
+        }
+        ensure!(job.groups.len() <= 256, "too many supplementary groups");
     }
     if let Some(value) = host.get("ReadonlyRootfs") {
         job.read_only = value
@@ -787,11 +795,10 @@ impl State {
                     Err(reply) => return Ok(reply),
                 };
                 image.apply(&mut job, false)?;
+                if !job.user.is_root() || !job.groups.is_empty() {
+                    runtime::identity::require()?;
+                }
                 self.configure_network(&mut job.network, custom_name.as_deref())?;
-                ensure!(
-                    job.user.is_root() || job.network.supports_mapped_user(),
-                    "internal bridge lacks subordinate ID mappings, configure uidmap and recreate the network"
-                );
                 if options.stdio.terminal.is_some() && !job.env.iter().any(|(k, _)| k == "TERM") {
                     job.env.push(("TERM".into(), "xterm".into()));
                 }
@@ -1688,6 +1695,10 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
         }
     }
     let (shares, standby) = mounts::Shares::parse(base, socket, options)?;
+    runtime::identity::enter(base)?;
+    if let Some(reason) = runtime::identity::limitation() {
+        eprintln!("bolt: only the root user can run in containers: {reason}");
+    }
     let (listener, bound) = crate::supervisor::private_listener(socket)?;
     let result = (|| {
         listener.set_nonblocking(true)?;

@@ -2,18 +2,26 @@
 //!
 //! This module assumes a single-threaded caller. The raw clone is fork-like
 //! (no CLONE_VM/CLONE_FILES). Never use this launcher from a thread pool.
+pub(crate) mod accounts;
 mod exec;
 pub(crate) mod identity;
 mod layer;
+mod privileges;
 mod probe;
 mod resolver;
 pub(crate) mod standby;
+use accounts::Account;
 use anyhow::{bail, Context, Result};
+pub(crate) use privileges::drop_capabilities;
 use std::{
     ffi::{CStr, CString, OsString},
     fs, io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    os::unix::{ffi::OsStrExt, fs::symlink, process::CommandExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{symlink, MetadataExt, PermissionsExt},
+        process::CommandExt,
+    },
     path::Path,
     process::Command,
     ptr,
@@ -24,6 +32,7 @@ compile_error!("This prototype only supports Linux x86-64 and aarch64");
 
 pub struct Job {
     pub user: crate::config::User,
+    pub groups: Vec<String>,
     pub restart_layer: Option<layer::Layer>,
     pub args: Vec<OsString>,
     // None inherits the image entrypoint. Some([]) clears it. After
@@ -71,6 +80,28 @@ fn mount(
     .with_context(|| format!("mount {kind:?} at {dst:?}"))
 }
 
+/// Allocators and language runtimes read the CPU topology from sysfs. It is
+/// read-only and shows the devices of the job's own network namespace.
+fn mount_sys() -> Result<()> {
+    let flags = libc::MS_NODEV | libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_RDONLY;
+    let Err(error) = mount(c"sysfs", c"sys", c"sysfs", flags, None) else {
+        return Ok(());
+    };
+    match error.downcast_ref::<io::Error>().map(io::Error::kind) {
+        // Minimal images have no /sys. Only a private root may gain one.
+        Some(io::ErrorKind::NotFound) => {
+            if fs::create_dir("sys").is_ok() {
+                return mount(c"sysfs", c"sys", c"sysfs", flags, None);
+            }
+            Ok(())
+        }
+        // A job with one mapped identity can share a network namespace that
+        // belongs to its supervisor. The kernel reserves sysfs for the owner.
+        Some(io::ErrorKind::PermissionDenied) if !identity::mapped() => Ok(()),
+        _ => Err(error),
+    }
+}
+
 fn setup_root(
     image: &Path,
     job: &Job,
@@ -92,7 +123,7 @@ fn setup_root(
     let digest = std::str::from_utf8(sha)?;
     const SAFE: libc::c_ulong = libc::MS_NODEV | libc::MS_NOSUID;
     let nameserver = job.network.resolver();
-    if job.read_only && nameserver.is_none() && job.user.is_root() {
+    if job.read_only && nameserver.is_none() {
         // A non-recursive private bind needs no tmpfs upper, work directories
         // or overlay superblock.
         let lower = CString::new(format!("images/{digest}"))?;
@@ -114,10 +145,15 @@ fn setup_root(
             let overlay = CString::new(format!(
                 "lowerdir=images/{digest},upperdir=launch/upper,workdir=launch/work,userxattr"
             ))?;
-            mount(c"overlay", c"launch/root", c"overlay", SAFE, Some(&overlay))?;
-            if !job.user.is_root() {
-                crate::image::restore_owners(store, digest, Path::new("launch/root"))?;
+            // The merged root directory takes its attributes from the upper.
+            let lower = fs::metadata(format!("images/{digest}"))?;
+            if lower.mode() & 0o777 != 0o755 {
+                fs::set_permissions(
+                    "launch/upper",
+                    fs::Permissions::from_mode(lower.mode() & 0o777),
+                )?;
             }
+            mount(c"overlay", c"launch/root", c"overlay", SAFE, Some(&overlay))?;
         }
         if let Some(channel) = publish {
             layer::publish_root(channel, c"launch/root")?;
@@ -149,6 +185,7 @@ fn setup_root(
         SAFE | libc::MS_NOEXEC | libc::MS_RDONLY,
         None,
     )?;
+    mount_sys()?;
     mount(
         c"tmpfs",
         c"dev",
@@ -162,15 +199,13 @@ fn setup_root(
     let devices = ["null", "zero", "random", "urandom", "full"];
     let tty = (private_session && Path::new("/dev/tty").exists()).then_some("tty");
     for name in devices.into_iter().chain(tty) {
-        let target = format!("dev/{name}");
-        fs::File::create(&target)?;
-        mount(
-            &CString::new(format!("/{target}"))?,
-            &CString::new(target)?,
-            c"",
-            libc::MS_BIND,
-            None,
-        )?;
+        let host = CString::new(format!("/dev/{name}"))?;
+        let target = &host.as_c_str()[1..];
+        // An empty regular file is enough for a mount point. mknod avoids
+        // opening and closing it on every launch.
+        // SAFETY: target is a live, NUL-terminated suffix of the host path.
+        check(unsafe { libc::mknod(target.as_ptr(), libc::S_IFREG | 0o666, 0) })?;
+        mount(&host, target, c"", libc::MS_BIND, None)?;
     }
     for (link, target) in [
         ("dev/fd", "/proc/self/fd"),
@@ -191,60 +226,7 @@ fn setup_root(
     Ok(())
 }
 
-pub(crate) fn drop_capabilities() -> Result<()> {
-    restrict_identity(&crate::config::User::default())
-}
-
-fn restrict_identity(user: &crate::config::User) -> Result<()> {
-    // Linux capabilities v3. Clear effective, permitted, inheritable, bounding
-    // and ambient sets. SECURE_NOROOT + lock stops UID zero regaining them.
-    #[repr(C)]
-    struct Header {
-        version: u32,
-        pid: i32,
-    }
-    #[repr(C)]
-    struct Caps {
-        effective: u32,
-        permitted: u32,
-        inheritable: u32,
-    }
-    let header = Header {
-        version: 0x20080522,
-        pid: 0,
-    };
-    let empty = [
-        Caps {
-            effective: 0,
-            permitted: 0,
-            inheritable: 0,
-        },
-        Caps {
-            effective: 0,
-            permitted: 0,
-            inheritable: 0,
-        },
-    ];
-    // SAFETY: documented integer arguments to prctl; capset reads header + 2 words per set.
-    unsafe {
-        check(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))?;
-        check(libc::prctl(libc::PR_SET_SECUREBITS, 3, 0, 0, 0))?;
-        for cap in 0..64 {
-            if let Err(e) = check(libc::prctl(libc::PR_CAPBSET_DROP, cap, 0, 0, 0)) {
-                if e.raw_os_error() == Some(libc::EINVAL) {
-                    break;
-                }
-                return Err(e.into());
-            }
-        }
-        identity::switch(user)?;
-        check(libc::syscall(libc::SYS_capset, &header, empty.as_ptr()) as i32)?;
-    }
-    Ok(())
-}
-
-fn restrict(gate: Option<&crate::pool::Gate>, archive: Option<&fs::File>, job: &Job) -> Result<()> {
-    restrict_identity(&job.user)?;
+fn close_unrelated(gate: Option<&crate::pool::Gate>, archive: Option<&fs::File>) -> Result<()> {
     let archive = archive.into_iter().map(|f| f.as_raw_fd() as u32);
     close_except(archive.chain(gate.into_iter().flat_map(crate::pool::Gate::descriptors)))
 }
@@ -288,8 +270,8 @@ fn map_identity(uid: u32, gid: u32) -> Result<()> {
 fn child(
     job: &Job,
     image: &Path,
-    identity: (u32, u32, Option<crate::network::Link>),
-    io: JobIo,
+    (uid, gid, link): (u32, u32, Option<crate::network::Link>),
+    (account, io): (Option<Account>, JobIo),
     start: std::time::Instant,
     gate: Option<crate::pool::Gate>,
     group: Option<&crate::limits::Group>,
@@ -306,10 +288,12 @@ fn child(
             None
         }
     };
-    let (uid, gid, link) = identity;
     die_with_parent()?;
+    // Files created by the job must not depend on the launcher's own mask.
+    // SAFETY: umask has no failure mode.
+    unsafe { libc::umask(0o022) };
     set_hostname(&job.hostname)?;
-    if job.user.is_root() {
+    if !identity::mapped() {
         map_identity(uid, gid)?;
     }
     job.network.configure_api_loopback()?;
@@ -324,20 +308,30 @@ fn child(
     }
     setup_root(image, job, private_session, publish.as_ref())?;
     drop(publish);
-    run_payload(job, archive, start, gate)
+    run_payload(job, account, archive, start, gate, private_session)
 }
 
 fn run_payload(
     job: &Job,
+    account: Option<Account>,
     archive: Option<fs::File>,
     start: std::time::Instant,
     mut gate: Option<crate::pool::Gate>,
+    own_streams: bool,
 ) -> Result<i32> {
+    let account = match account {
+        Some(account) => account,
+        None => accounts::lookup(&job.user, &job.groups)?,
+    };
+    if own_streams {
+        privileges::own_streams(&account)?;
+    }
     if let Some(out) = archive {
         // Snapshot jobs use PID 1 to supervise the payload and archive the
         // merged filesystem only after *all* processes have exited. No host
         // directories or writable archive descriptors are given to the payload.
-        restrict(None, Some(&out), job)?;
+        close_unrelated(None, Some(&out))?;
+        privileges::confine(None)?;
         unsafe {
             check(libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0))?;
         }
@@ -377,14 +371,16 @@ fn run_payload(
             return Ok(code);
         }
         drop(out);
+        die_with_parent()?;
     } else {
-        restrict(gate.as_ref(), None, job)?;
+        close_unrelated(gate.as_ref(), None)?;
     }
+    privileges::confine(Some(&account))?;
     std::env::set_current_dir(&job.cwd).context("set working directory")?;
     if job.trace {
         eprintln!("bolt: pre-exec {:?}", start.elapsed());
     }
-    let mut command = process_for(job, &job.args[0]);
+    let mut command = process_for(job, &account, &job.args[0]);
     command.args(&job.args[1..]);
     if let Some(gate) = &mut gate {
         gate.park()?;
@@ -401,7 +397,7 @@ fn run_payload(
     })
 }
 
-fn process_for(job: &Job, program: &std::ffi::OsStr) -> Command {
+fn process_for(job: &Job, account: &Account, program: &std::ffi::OsStr) -> Command {
     let mut command = Command::new(program);
     command
         .env_clear()
@@ -409,13 +405,22 @@ fn process_for(job: &Job, program: &std::ffi::OsStr) -> Command {
             "PATH",
             "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         )
-        .env("HOME", if job.user.is_root() { "/root" } else { "/" })
+        .env("HOME", &account.home)
         .env("HOSTNAME", &job.hostname)
         .envs(job.env.iter().map(|(k, v)| (k, v)));
     command
 }
 
+/// Find the store that owns a resolved image directory.
+fn store(image: &Path) -> Result<&Path> {
+    image
+        .parent()
+        .and_then(Path::parent)
+        .context("invalid image directory")
+}
+
 pub fn run(image: &crate::image::Resolved, mut job: Job) -> Result<i32> {
+    identity::enter(store(&image.root)?)?;
     let mut session = if job.network.enabled() {
         let announce = job.network.needs_assignment();
         let session = crate::network::Session::start([&mut job])?;
@@ -560,11 +565,76 @@ fn clone_job(flags: i32, monitored: bool) -> (libc::pid_t, Option<OwnedFd>) {
     (pid, None)
 }
 
-const PRIVATE_NAMESPACES: i32 = libc::CLONE_NEWUSER
-    | libc::CLONE_NEWPID
-    | libc::CLONE_NEWNS
-    | libc::CLONE_NEWIPC
-    | libc::CLONE_NEWUTS;
+/// Start a foreground job without copying the launcher's page tables. The
+/// launcher sleeps until the job execs or exits, so both can use one memory.
+/// The job gets a stack of its own.
+fn clone_waiting(flags: i32, job: impl FnOnce() -> i32) -> Result<libc::pid_t> {
+    // Setup needs far less. Untouched pages are never allocated.
+    const STACK: usize = 8 << 20;
+    extern "C" fn enter<F: FnOnce() -> i32>(job: *mut libc::c_void) -> i32 {
+        // SAFETY: the pointer below, used once while the launcher sleeps.
+        let job = unsafe { ptr::read(job.cast::<F>()) };
+        let code = job();
+        // SAFETY: never run the launcher's exit handlers in the job.
+        unsafe { libc::_exit(code) }
+    }
+    fn entry<F: FnOnce() -> i32>(_: &F) -> extern "C" fn(*mut libc::c_void) -> i32 {
+        enter::<F>
+    }
+    // SAFETY: a fresh private mapping with a guard page below the stack. The
+    // job owns the closure from here on, so the launcher never drops it.
+    unsafe {
+        let stack = libc::mmap(
+            ptr::null_mut(),
+            STACK,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_STACK | libc::MAP_NORESERVE,
+            -1,
+            0,
+        );
+        if stack == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error()).context("allocating a setup stack");
+        }
+        check(libc::mprotect(stack, 64 << 10, libc::PROT_NONE))?;
+        let mut job = std::mem::ManuallyDrop::new(job);
+        let pid = libc::clone(
+            entry(&*job),
+            stack.byte_add(STACK),
+            flags | libc::CLONE_VM | libc::CLONE_VFORK | libc::SIGCHLD,
+            ptr::from_mut(&mut job).cast(),
+        );
+        let error = io::Error::last_os_error();
+        libc::munmap(stack, STACK);
+        if pid < 0 {
+            return Err(error)
+                .context("clone Linux namespaces (enable unprivileged user namespaces)");
+        }
+        Ok(pid)
+    }
+}
+
+const PRIVATE_NAMESPACES: i32 =
+    libc::CLONE_NEWPID | libc::CLONE_NEWNS | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS;
+
+/// Several Linux users need delegated IDs. A root-only job runs without them.
+/// Return root's account if this job is certain to see the image's own files.
+fn prepare_identity(image: &Path, job: &Job) -> Result<Option<Account>> {
+    let root_only = job.user.is_root() && job.groups.is_empty();
+    if !identity::mapped() {
+        if !root_only {
+            identity::require()?;
+        }
+        return Ok(None);
+    }
+    let digest = image.file_name().and_then(std::ffi::OsStr::to_str);
+    let root = crate::image::claim_owners(
+        store(image)?,
+        digest.context("invalid image digest")?,
+        root_only,
+    )?;
+    let fresh = job.mounts.is_empty() && job.restart_layer.as_ref().is_none_or(|l| !l.saved());
+    Ok(root.filter(|_| fresh && root_only && job.user.parts().1.is_none()))
+}
 
 fn launch(
     image: &Path,
@@ -584,40 +654,56 @@ fn launch(
             !matches!(io, JobIo::Snapshot(_)),
             "mounts cannot be included in snapshots"
         );
-        let store = image
-            .parent()
-            .and_then(Path::parent)
-            .context("invalid image directory")?;
-        crate::mounts::hold_volumes(store, &job.mounts)?
+        crate::mounts::hold_volumes(store(image)?, &job.mounts)?
     };
     let group = job.limits.prepare()?;
     let start = std::time::Instant::now();
-    let flags = PRIVATE_NAMESPACES | job.network.clone_flags()?;
+    let account = prepare_identity(image, job)?;
+    let flags = identity::namespace_flag() | PRIVATE_NAMESPACES | job.network.clone_flags()?;
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let owner = job.network.bridge_owner();
-    anyhow::ensure!(
-        job.user.is_root() || !matches!(io, JobIo::Snapshot(_)),
-        "non-root filesystem snapshots are unsupported"
-    );
-    let mapping = if job.user.is_root() || owner.is_some() {
-        None
-    } else {
-        Some(identity::Mapping::prepare(
-            uid,
-            gid,
-            job.network.mapped_parent,
-        )?)
-    };
     let mut link = job.network.link()?;
+    if matches!(io, JobIo::Inherited)
+        && !monitored
+        && gate.is_none()
+        && owner.is_none()
+        && link.is_none()
+    {
+        let pid = clone_waiting(flags, || {
+            let identity = (uid, gid, None);
+            child(
+                job,
+                image,
+                identity,
+                (account, io),
+                start,
+                None,
+                group.as_ref(),
+            )
+            .unwrap_or_else(|e| {
+                eprintln!("bolt: {e:#}");
+                125
+            })
+        })?;
+        if identity::mapped() {
+            // Changing to another user marked the shared memory as private.
+            // The job has its own memory now, so restore the launcher's flag.
+            // SAFETY: documented integer arguments.
+            check(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0) })?;
+        }
+        job.network.activate()?;
+        return Ok(Child {
+            exec_group: false,
+            pid,
+            handle: None,
+            code: None,
+            start,
+            group,
+            volumes,
+        });
+    }
     let (pid, handle) = if let Some(owner) = owner {
-        anyhow::ensure!(
-            job.user.is_root() || job.network.supports_mapped_user(),
-            "internal bridge lacks subordinate ID mappings"
-        );
-        (
-            exec::bridge_child(owner, flags, &mut link, !job.user.is_root())?,
-            None,
-        )
+        (exec::bridge_child(owner, flags, &mut link)?, None)
     } else {
         clone_job(flags, monitored)
     };
@@ -628,18 +714,11 @@ fn launch(
             .context("clone Linux namespaces (enable unprivileged user namespaces)");
     }
     if pid == 0 {
-        if let Some(mapping) = mapping {
-            if let Err(error) = mapping.wait() {
-                eprintln!("bolt: {error:#}");
-                // SAFETY: exit this uninitialized clone without unwinding.
-                unsafe { libc::_exit(125) }
-            }
-        }
         let code = child(
             job,
             image,
             (uid, gid, link),
-            io,
+            (account, io),
             start,
             gate,
             group.as_ref(),
@@ -660,9 +739,6 @@ fn launch(
         group,
         volumes,
     };
-    if let Some(mapping) = mapping {
-        mapping.install(pid)?;
-    }
     if let Some(link) = link {
         // On failure Child::drop terminates and reaps the waiting child.
         link.attach(pid)?;

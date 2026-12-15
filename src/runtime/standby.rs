@@ -14,9 +14,9 @@ use std::{
 
 const MAX_FRAME: usize = 32 * 1024;
 const READY: u8 = b'R';
-// The worker must start as PID 1 with a new user namespace. Let it do
+// The worker must start as PID 1 in its final user namespace. Let it do
 // the remaining setup itself, outside the single-threaded API loop.
-const INITIAL: i32 = libc::CLONE_NEWUSER | libc::CLONE_NEWPID;
+const INITIAL: i32 = libc::CLONE_NEWPID;
 const REMAINING: i32 = (super::PRIVATE_NAMESPACES & !INITIAL) | libc::CLONE_NEWNET;
 
 pub(crate) struct Worker {
@@ -33,6 +33,7 @@ pub(crate) struct Worker {
 fn validate(job: &Job) -> Result<()> {
     ensure!(
         job.user.is_root()
+            && job.groups.is_empty()
             && !job.network.enabled()
             && job.mounts.is_empty()
             && job.limits.settings()?.is_empty()
@@ -50,6 +51,7 @@ fn validate(job: &Job) -> Result<()> {
 impl Worker {
     pub(crate) fn prepare(image: &Path, job: &Job) -> Result<Self> {
         validate(job)?;
+        let account = super::prepare_identity(image, job)?;
         let (channel, peer) = UnixStream::pair()?;
         ensure!(
             channel.as_raw_fd() >= 3 && peer.as_raw_fd() >= 3,
@@ -58,11 +60,11 @@ impl Worker {
         channel.set_nonblocking(true)?;
         // SAFETY: these are the same real IDs used by the regular launcher.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-        let (pid, handle) = super::clone_job(INITIAL, true);
+        let (pid, handle) = super::clone_job(super::identity::namespace_flag() | INITIAL, true);
         check(pid).context("creating standby worker")?;
         if pid == 0 {
             drop(channel);
-            let code = serve(peer, image, job, uid, gid).unwrap_or(125);
+            let code = serve(peer, image, job, account, (uid, gid)).unwrap_or(125);
             // SAFETY: never unwind through, or run destructors for, the
             // launcher's copy of other jobs and their inherited descriptors.
             unsafe { libc::_exit(code) }
@@ -201,14 +203,24 @@ fn receive_command(channel: &mut UnixStream) -> Result<Command> {
     Ok(serde_json::from_slice(&body)?)
 }
 
-fn serve(mut channel: UnixStream, image: &Path, template: &Job, uid: u32, gid: u32) -> Result<i32> {
+fn serve(
+    mut channel: UnixStream,
+    image: &Path,
+    template: &Job,
+    account: Option<super::Account>,
+    (uid, gid): (u32, u32),
+) -> Result<i32> {
     super::die_with_parent()?;
     super::close_except([channel.as_raw_fd() as u32])?;
     // SAFETY: this disposable PID 1 already has its own user namespace.
     // No mount, image access or command handling until every remaining
     // namespace is private. A failed unshare aborts this worker.
     check(unsafe { libc::unshare(REMAINING) }).context("isolating standby namespaces")?;
-    super::map_identity(uid, gid)?;
+    if !super::identity::mapped() {
+        super::map_identity(uid, gid)?;
+    }
+    // SAFETY: umask has no failure mode.
+    unsafe { libc::umask(0o022) };
     Capture::start_session()?;
     // Writable workers transfer a private root instead of the ready byte.
     // Send only once all setup succeeds, before accepting any client command.
@@ -238,6 +250,7 @@ fn serve(mut channel: UnixStream, image: &Path, template: &Job, uid: u32, gid: u
         restart_layer: None,
         args,
         user: Default::default(),
+        groups: Vec::new(),
         env,
         cwd,
         hostname,
@@ -255,7 +268,7 @@ fn serve(mut channel: UnixStream, image: &Path, template: &Job, uid: u32, gid: u
     // through its log just as the ordinary child does.
     super::set_hostname(&job.hostname)
         .map_err(anyhow::Error::from)
-        .and_then(|()| super::run_payload(&job, None, Instant::now(), Some(gate)))
+        .and_then(|()| super::run_payload(&job, account, None, Instant::now(), Some(gate), false))
         .inspect_err(|e| eprintln!("bolt: {e:#}"))
 }
 

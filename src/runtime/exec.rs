@@ -2,7 +2,7 @@
 //! setns changes the PID namespace only for *future* children. CLONE_PARENT
 //! makes the new payload a direct child of our launcher, so the normal pidfd,
 //! waitpid and cancellation paths remain its only owners.
-use super::{check, process_for, restrict, Child, Job};
+use super::{accounts, check, close_except, identity, privileges, process_for, Child, Job};
 use crate::exec::Options;
 use anyhow::{ensure, Context, Result};
 use std::{
@@ -93,7 +93,6 @@ pub(super) fn bridge_child(
     owner: &OwnedFd,
     flags: i32,
     link: &mut Option<crate::network::Link>,
-    mapped: bool,
 ) -> Result<libc::pid_t> {
     ensure!(link.is_some(), "missing bridge mapping barrier");
     let handoff = Handoff::new()?;
@@ -106,7 +105,10 @@ pub(super) fn bridge_child(
             // SAFETY: owner is a pidfd held by the selected project. Joining
             // both namespaces is atomic and failure never falls back.
             check(unsafe {
-                libc::setns(owner.as_raw_fd(), libc::CLONE_NEWUSER | libc::CLONE_NEWNET)
+                libc::setns(
+                    owner.as_raw_fd(),
+                    identity::namespace_flag() | libc::CLONE_NEWNET,
+                )
             })
             .context("joining internal bridge")?;
             // SAFETY: identical private-memory clone to join(), without
@@ -128,14 +130,6 @@ pub(super) fn bridge_child(
         match launch() {
             Ok(0) => return Ok(0),
             Ok(pid) => {
-                // Only this helper is in the immediate parent user namespace.
-                // Link::attach releases PID 1 after *both* ID maps are complete.
-                if mapped {
-                    if let Err(e) = super::identity::install_nested(pid) {
-                        eprintln!("bolt: mapping internal bridge user: {e:#}");
-                        unsafe { libc::_exit(125) }
-                    }
-                }
                 if let Err(e) = link
                     .take()
                     .context("missing bridge peer")
@@ -283,7 +277,7 @@ fn join(
     // loopback namespace. Joining it again from a nested user namespace
     // would require authority over the parent. Bridged and isolated jobs join
     // their own namespace. Never retry any subset of requested namespaces.
-    let flags = libc::CLONE_NEWUSER
+    let flags = identity::namespace_flag()
         | libc::CLONE_NEWNS
         | libc::CLONE_NEWPID
         | libc::CLONE_NEWIPC
@@ -345,10 +339,17 @@ fn payload(
         }
         check(libc::chdir(c"/".as_ptr()))?;
     }
-    restrict(None, None, job)?;
+    close_except([])?;
+    let user = match &options.user {
+        Some(user) => &crate::config::User::parse(user)?,
+        None => &job.user,
+    };
+    let account = accounts::lookup(user, &job.groups)?;
+    privileges::own_streams(&account)?;
+    privileges::confine(Some(&account))?;
     let cwd = options.cwd.as_deref().map(OsStr::new).unwrap_or(&job.cwd);
     std::env::set_current_dir(cwd).context("set working directory")?;
-    let mut command = process_for(job, OsStr::new(&options.argv[0]));
+    let mut command = process_for(job, &account, OsStr::new(&options.argv[0]));
     command.args(&options.argv[1..]);
     if options.tty.is_some() && !job.env.iter().any(|(k, _)| k == "TERM") {
         command.env("TERM", "xterm");

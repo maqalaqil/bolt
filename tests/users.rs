@@ -1,0 +1,264 @@
+//! Service images start as root, prepare their data and then switch to an
+//! account of their own. Build one from the Alpine fixture and check that its
+//! identities and file ownership survive every way Bolt can store or join it.
+use std::{
+    env, fs,
+    io::{Cursor, Read},
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+const ENTRYPOINT: &str = r#"#!/bin/sh
+set -e
+chown -R service:data /var/lib/service
+exec su service -s /bin/sh -c 'echo saved >/var/lib/service/new; exec "$0" "$@"' -- "$@"
+"#;
+
+struct Store(PathBuf);
+
+impl Store {
+    /// Return nothing on a host that has no subordinate IDs for this account.
+    fn new(name: &str) -> Option<Self> {
+        if env::var("BOLT_TEST_USERMAP").as_deref() != Ok("1") {
+            return None;
+        }
+        let path = env::temp_dir().join(format!("bolt-users-{name}-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let store = Self(path);
+        let archive = store.0.join("service.tar");
+        service_image(&archive);
+        store.ok(&["import", "service", archive.to_str().unwrap()]);
+        Some(store)
+    }
+
+    fn bolt(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bolt"));
+        command
+            .env("BOLT_HOME", self.0.join("store"))
+            .current_dir(&self.0)
+            .args(args);
+        command
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let output = self.bolt(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn fails(&self, args: &[&str], message: &str) {
+        let output = self.bolt(args).output().unwrap();
+        assert_failed(&output, message);
+    }
+}
+
+fn assert_failed(output: &Output, message: &str) {
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    assert!(error.contains(message), "{error}");
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        // Files of mapped users belong to subordinate IDs on the host.
+        let path = self.0.to_str().unwrap().to_owned();
+        let _ = self.bolt(&["stop", "-t", "0", "app"]).output();
+        let _ = self.bolt(&["unshare", "rm", "-rf", &path]).output();
+    }
+}
+
+fn service_image(path: &PathBuf) {
+    let source = fs::read(env::var_os("BOLT_TEST_ROOTFS").unwrap()).unwrap();
+    let input: Box<dyn Read> = if source.starts_with(&[0x1f, 0x8b]) {
+        Box::new(flate2::read::MultiGzDecoder::new(&source[..]))
+    } else {
+        Box::new(Cursor::new(source))
+    };
+    let mut output = tar::Builder::new(fs::File::create(path).unwrap());
+    for entry in tar::Archive::new(input).entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let name = entry.path().unwrap().into_owned();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        for (file, line) in [
+            ("etc/passwd", "service:x:70:71::/var/lib/service:/bin/sh\n"),
+            ("etc/group", "data:x:71:\nmedia:x:72:service\n"),
+        ] {
+            if name.ends_with(file) {
+                data.extend_from_slice(line.as_bytes());
+            }
+        }
+        let mut header = entry.header().clone();
+        header.set_size(data.len() as u64);
+        header.set_cksum();
+        output.append(&header, &data[..]).unwrap();
+    }
+    for (name, kind, (uid, gid), mode, data) in [
+        (
+            "var/lib/service",
+            tar::EntryType::Directory,
+            (70, 71),
+            0o2750,
+            "",
+        ),
+        (
+            "var/lib/service/seed",
+            tar::EntryType::Regular,
+            (70, 71),
+            0o600,
+            "seed\n",
+        ),
+        (
+            "entrypoint",
+            tar::EntryType::Regular,
+            (0, 0),
+            0o755,
+            ENTRYPOINT,
+        ),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(kind);
+        header.set_uid(uid);
+        header.set_gid(gid);
+        header.set_mode(mode);
+        header.set_size(data.len() as u64);
+        output
+            .append_data(&mut header, name, data.as_bytes())
+            .unwrap();
+    }
+    output.finish().unwrap();
+}
+
+const LIST: &str = "cd /var/lib/service && stat -c '%n %u:%g %a' . *";
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and delegated subordinate IDs"]
+fn a_root_entrypoint_prepares_data_and_drops_to_its_service_user() {
+    let Some(store) = Store::new("entrypoint") else {
+        return;
+    };
+    let prefix = ["run", "service", "/entrypoint"];
+    assert_eq!(
+        store.ok(&[&prefix[..], &["id"]].concat()),
+        "uid=70(service) gid=71(data) groups=71(data),72(media)\n"
+    );
+    // The service user owns its data but has no way back to root.
+    let check = r#"
+        test "$(cat /var/lib/service/seed /var/lib/service/new)" = "$(printf 'seed\nsaved')"
+        ! touch /etc/blocked 2>/dev/null || exit 3
+        grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status
+    "#;
+    store.ok(&[&prefix[..], &["sh", "-ec", check]].concat());
+    // A fresh container starts from the unchanged image again.
+    assert_eq!(
+        store.ok(&["run", "service", "sh", "-c", LIST]),
+        ". 70:71 2750\nseed 70:71 600\n"
+    );
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and delegated subordinate IDs"]
+fn names_and_groups_come_from_the_image() {
+    let Some(store) = Store::new("names") else {
+        return;
+    };
+    for (options, expected) in [
+        (&["-u", "service"][..], "70:71:71 72:/var/lib/service"),
+        (&["-u", "70"], "70:71:71 72:/var/lib/service"),
+        (&["-u", "service:media"], "70:72:72:/var/lib/service"),
+        (&["-u", "1234"], "1234:0:0:/"),
+        (&["-u", "1234:5678"], "1234:5678:5678:/"),
+        (
+            &["-u", "70:71", "--group-add", "media", "--group-add=90"],
+            "70:71:71 72 90:/var/lib/service",
+        ),
+    ] {
+        let show = r#"echo "$(id -u):$(id -g):$(id -G):$HOME""#;
+        let args = [&["run"], options, &["service", "sh", "-c", show]].concat();
+        assert_eq!(store.ok(&args), format!("{expected}\n"), "{options:?}");
+    }
+    store.fails(
+        &["run", "-u", "nobody-here", "service", "id"],
+        "unable to find user nobody-here",
+    );
+    store.fails(
+        &["run", "--group-add", "absent", "service", "id"],
+        "unable to find group absent",
+    );
+    store.fails(&["run", "-u", "70000", "service", "id"], "at most 65536");
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and delegated subordinate IDs"]
+fn exec_can_select_another_user_in_the_same_container() {
+    let Some(store) = Store::new("exec") else {
+        return;
+    };
+    store.ok(&[
+        "run", "-d", "--name", "app", "-u", "service", "service", "sleep", "60",
+    ]);
+    for (user, expected) in [
+        (None, "70\n"),
+        (Some("root"), "0\n"),
+        (Some("1234:5678"), "1234\n"),
+        (Some("nobody"), "65534\n"),
+    ] {
+        let option = user.map_or(vec![], |user| vec!["--user", user]);
+        let args = [&["exec"], &option[..], &["app", "id", "-u"]].concat();
+        assert_eq!(store.ok(&args), expected, "{user:?}");
+    }
+    store.fails(
+        &["exec", "-u", "absent", "app", "id"],
+        "unable to find user absent",
+    );
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and delegated subordinate IDs"]
+fn ownership_survives_snapshots_and_volumes() {
+    let Some(store) = Store::new("ownership") else {
+        return;
+    };
+    store.ok(&[
+        "snapshot",
+        "service",
+        "saved",
+        "/entrypoint",
+        "touch",
+        "/var/lib/service/more",
+    ]);
+    assert_eq!(
+        store.ok(&["run", "saved", "sh", "-c", LIST]),
+        ". 70:71 2750\nmore 70:71 644\nnew 70:71 644\nseed 70:71 600\n"
+    );
+    store.ok(&["volume", "create", "state"]);
+    let mount = ["run", "-v", "state:/var/lib/service", "service"];
+    store.ok(&[&mount[..], &["/entrypoint", "true"]].concat());
+    assert_eq!(
+        store.ok(&[&mount[..], &["stat", "-c", "%u:%g", "/var/lib/service/new"]].concat()),
+        "70:71\n"
+    );
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and delegated subordinate IDs"]
+fn a_host_without_subordinate_ids_runs_root_and_explains_the_rest() {
+    let Some(store) = Store::new("undelegated") else {
+        return;
+    };
+    // This namespace maps one ID, so the host's helpers cannot add a range.
+    let run = |args: &[&str]| {
+        Command::new("unshare")
+            .args(["-Ur", env!("CARGO_BIN_EXE_bolt")])
+            .args(args)
+            .env("BOLT_HOME", store.0.join("store"))
+            .output()
+            .unwrap()
+    };
+    let root = run(&["run", "service", "id", "-u"]);
+    assert_eq!(root.stdout, b"0\n", "{root:?}");
+    for option in [["-u", "service"], ["--group-add", "media"]] {
+        let output = run(&[&["run"], &option[..], &["service", "id"]].concat());
+        assert_failed(&output, "need 65536 subordinate UIDs and GIDs");
+    }
+}

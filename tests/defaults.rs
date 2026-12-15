@@ -194,13 +194,19 @@ fn same_filesystem_keeps_distinct_defaults_across_refresh_and_import() {
 
 #[test]
 #[ignore = "requires crane and BOLT_TEST_ROOTFS"]
-fn non_root_user_cannot_be_bypassed_with_a_command_override() {
+fn image_user_applies_to_a_command_override() {
+    if std::env::var("BOLT_TEST_USERMAP").as_deref() != Ok("1") {
+        return;
+    }
     let s = Store::new("user");
-    let source = s.source("app", json!({"Cmd": ["/bin/true"], "User": "1001"}));
+    let source = s.source("app", json!({"Cmd": ["/usr/bin/id", "-u"], "User": "1001"}));
     s.call(&["pull", &source, "app"], 0);
     assert_eq!(s.inspect("app")["Config"]["User"], "1001");
-    s.call(&["run", "app"], 125);
-    s.call(&["run", "--entrypoint=/bin/true", "app"], 125);
+    assert_eq!(s.call(&["run", "app"], 0), "1001\n");
+    assert_eq!(
+        s.call(&["run", "--entrypoint=/bin/sh", "app", "-c", "id -u"], 0),
+        "1001\n"
+    );
 }
 
 #[test]

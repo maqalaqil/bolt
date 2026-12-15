@@ -11,52 +11,61 @@ use std::{collections::BTreeMap, ffi::OsString, path::Path};
 pub const MAX_CONFIG: usize = 128 * 1024;
 
 /// An empty selection inherits the image identity. An explicit root choice
-/// must stay distinguishable from that default until image resolution.
+/// must stay distinguishable from that default until image resolution. Names
+/// are looked up later, in the account files of the running container.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct User {
-    setting: String,
-    uid: u32,
-    gid: u32,
-}
+pub struct User(String);
 
 impl User {
     pub fn parse(value: &str) -> Result<Self> {
-        let (uid, gid) = match value {
-            "" | "0" | "root" | "0:0" | "root:root" | "root:0" | "0:root" => (0, 0),
-            _ => {
-                let message = "expected numeric UID:GID, both from 1 to 65536, or root";
-                let (user, group) = value.split_once(':').context(message)?;
-                let number = |text: &str| -> Result<u32> {
-                    ensure!(
-                        (1..=5).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit()),
-                        message
-                    );
-                    let id = text.parse().context(message)?;
-                    ensure!((1..=65536).contains(&id), message);
-                    Ok(id)
-                };
-                (number(user)?, number(group)?)
-            }
-        };
-        Ok(Self {
-            setting: value.into(),
-            uid,
-            gid,
-        })
+        let (user, group) = value.split_once(':').unwrap_or((value, "0"));
+        for part in [user, group] {
+            ensure!(
+                part.len() <= 256
+                    && !part.starts_with(['-', '+'])
+                    && !part.contains([':', '/', '\0', '\n'])
+                    && !(part.is_empty() && !value.is_empty()),
+                "expected USER[:GROUP] as names or numeric IDs"
+            );
+            ensure!(
+                !part.bytes().all(|b| b.is_ascii_digit())
+                    || part.is_empty()
+                    || part
+                        .parse()
+                        .is_ok_and(|id: u32| id <= crate::runtime::identity::IDS),
+                "container user and group IDs must be at most {}",
+                crate::runtime::identity::IDS
+            );
+        }
+        Ok(Self(value.into()))
     }
 
-    pub fn uid(&self) -> u32 {
-        self.uid
-    }
-    pub fn gid(&self) -> u32 {
-        self.gid
-    }
     pub fn as_str(&self) -> &str {
-        &self.setting
+        &self.0
     }
+
+    pub(crate) fn parts(&self) -> (&str, Option<&str>) {
+        match self.0.split_once(':') {
+            Some((user, group)) => (user, Some(group)),
+            None => (&self.0, None),
+        }
+    }
+
+    /// Root needs no delegated IDs, under any of its usual spellings.
     pub fn is_root(&self) -> bool {
-        self.uid == 0
+        let (user, group) = self.parts();
+        matches!(user, "" | "0" | "root") && matches!(group, None | Some("0" | "root"))
     }
+}
+
+/// Validate one supplementary group name or ID.
+pub(crate) fn group(value: &str) -> Result<String> {
+    ensure!(
+        !value.is_empty() && !value.contains(':'),
+        "expected a group name or ID"
+    );
+    User::parse(&format!("0:{value}"))?;
+    Ok(value.to_owned())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -256,15 +265,15 @@ mod tests {
         let image = json!({"Cmd":["true"], "User":"1001:2002"});
         let inherited = prepare(image.clone(), &["demo", "id"])?;
         assert!(!inherited.user.is_root());
-        assert_eq!((inherited.user.uid(), inherited.user.gid()), (1001, 2002));
-        let explicit = prepare(image.clone(), &["-u", "1:65536", "demo"])?;
-        assert_eq!((explicit.user.uid(), explicit.user.gid()), (1, 65536));
+        assert_eq!(inherited.user.parts(), ("1001", Some("2002")));
+        let explicit = prepare(image.clone(), &["-u", "nobody:65536", "demo"])?;
+        assert_eq!(explicit.user.parts(), ("nobody", Some("65536")));
         assert!(prepare(image, &["--user", "root", "demo"])?.user.is_root());
-        assert!(prepare(
-            json!({"User":"nobody", "Cmd":["true"]}),
-            &["--entrypoint", "/bin/id", "demo"]
-        )
-        .is_err());
+        let named = prepare(
+            json!({"User":"postgres", "Cmd":["true"]}),
+            &["--entrypoint", "/bin/id", "demo"],
+        )?;
+        assert_eq!(named.user.as_str(), "postgres");
         Ok(())
     }
 
@@ -286,16 +295,7 @@ mod tests {
             assert!(Defaults::from_oci(&bad).is_err());
         }
         for user in [
-            "1000",
-            "nobody",
-            "0:5",
-            "daemon:daemon",
-            "-1",
-            "1:0",
-            "65537:1",
-            "1:65537",
-            "1:1:1",
-            "+1:5",
+            "-1", "1:", ":1", "a/b", "65537:1", "1:65537", "1:1:1", "+1:5",
         ] {
             assert!(prepare(json!({"User":user,"Cmd":["true"]}), &["demo"]).is_err());
         }

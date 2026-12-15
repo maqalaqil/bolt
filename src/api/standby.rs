@@ -351,6 +351,7 @@ impl Reserve {
 
 pub(super) fn eligible(job: &Job) -> bool {
     job.user.is_root()
+        && job.groups.is_empty()
         && !job
             .restart_layer
             .as_ref()

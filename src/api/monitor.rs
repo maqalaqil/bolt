@@ -118,6 +118,7 @@ impl Container {
                     "PortBindings":self.options.ports.as_ref().map(|p|p.bindings()),
                     "Binds":self.options.mounts.as_ref().map(|info|&info.binds),
                     "Mounts":self.options.mounts.as_ref().map(|info|&info.mounts),
+                    "GroupAdd":(!job.groups.is_empty()).then_some(&job.groups),
                     "AutoRemove":self.options.auto_remove,
                     "ConsoleSize":self.options.stdio.terminal.unwrap_or_default(),
                     "Memory":job.limits.memory_mb.unwrap_or_default() << 20,

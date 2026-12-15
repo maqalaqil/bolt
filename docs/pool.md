@@ -27,7 +27,7 @@ Keep the default of one active payload if order matters. Use parallelism only fo
 
 ## How dispatch works
 
-Each child completes namespace creation, optional cgroup placement, root filesystem setup, capability removal, working directory selection and command construction. It retains two control pipe ends, acknowledges readiness and waits for a release byte. The first batch is fully prepared before dispatch.
+Each child completes namespace creation, optional cgroup placement, root filesystem setup, capability reduction, working directory selection and command construction. It retains two control pipe ends, acknowledges readiness and waits for a release byte. The first batch is fully prepared before dispatch.
 
 The launcher stays single-threaded. For parallel batches it polls readiness pipes, exec acknowledgements and Linux process descriptors. A newly ready worker can run while an earlier worker is still preparing. As payloads finish, the launcher reaps them in any order and starts replacements up to the size and run limits. In serial mode the parent waits directly on the next worker.
 

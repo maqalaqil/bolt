@@ -124,7 +124,11 @@ fn exec_joins_the_live_container_and_inherits_the_launch_configuration() {
         test "$MODE:$KEEP:$PWD" = job:a=b:/tmp
         test -z "${HOST_ONLY_SENTINEL+x}${BOLT_HOME+x}"
         grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status
-        for cap in Eff Prm Inh Bnd Amb; do
+        # Root keeps Docker's default capabilities, limited to this namespace.
+        for cap in Eff Prm Bnd; do
+            grep -q "^Cap$cap:[[:space:]]*00000000a80425fb$" /proc/self/status
+        done
+        for cap in Inh Amb; do
             grep -q "^Cap$cap:[[:space:]]*0000000000000000$" /proc/self/status
         done
         test "$(cat marker)" = started

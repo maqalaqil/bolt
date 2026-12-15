@@ -59,6 +59,16 @@ pub(super) fn prepare_slirp(session: &mut Session) -> Result<UnixStream> {
         ensure!(request == [b'S']);
         // SAFETY: this single ready socket is passed to the trusted helper.
         ensure!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } == 0);
+        // In a shared mapped namespace slirp4netns already has authority over
+        // the project network. It must not join its own user namespace again.
+        let target = if crate::runtime::identity::mapped() {
+            vec![
+                "--netns-type=path".to_owned(),
+                format!("/proc/{parent}/ns/net"),
+            ]
+        } else {
+            vec![parent.to_string()]
+        };
         let err = Command::new("slirp4netns")
             .args([
                 "--disable-host-loopback",
@@ -66,7 +76,7 @@ pub(super) fn prepare_slirp(session: &mut Session) -> Result<UnixStream> {
                 "--enable-seccomp",
             ])
             .arg(format!("--ready-fd={fd}"))
-            .arg(parent.to_string())
+            .args(target)
             .arg("tap0")
             .stdin(Stdio::null())
             .stdout(Stdio::null())

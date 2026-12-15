@@ -141,7 +141,7 @@ mod tests {
             assert!(parse(&bad).is_err(), "{key}");
         }
         for (key, value) in [
-            ("User", json!("1001")),
+            ("User", json!("-1")),
             ("Volumes", json!({"/state":{}})),
             ("NetworkingConfig", json!({"EndpointsConfig":{"net":{}}})),
         ] {
@@ -195,7 +195,7 @@ mod tests {
             ("AttachStdin", json!(true)),
             ("AttachStdout", json!(1)),
             ("AttachStderr", json!("true")),
-            ("User", json!("nobody")),
+            ("User", json!("a:b:c")),
             ("Entrypoint", json!("test")),
             ("NetworkingConfig", json!({})),
             ("Other", json!(null)),

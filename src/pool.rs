@@ -295,6 +295,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     let image = registry::resolve(base, &tag)?;
     image.apply(&mut job, true)?;
     let image = image.root;
+    runtime::identity::enter(base)?;
     let mut slots = VecDeque::with_capacity(size);
     for _ in 0..size {
         slots.push_back(Slot::prepare(&image, &job, parallel > 1)?);

@@ -835,6 +835,11 @@ fn image_defaults_overrides_and_pinned_identity() {
 
     // A command override must never override the image user's privileges.
     server.pull_configured(json!({"User":"1001","Cmd":["/bin/true"]}));
+    let options = json!({"Entrypoint":["/usr/bin/id", "-u"]});
+    if env::var("BOLT_TEST_USERMAP").as_deref() == Ok("1") {
+        run(&configured(options), b"1001\n");
+    }
+    server.pull_configured(json!({"User":"a:b:c","Cmd":["/bin/true"]}));
     let body = create("configured", json!({"Entrypoint":["/bin/true"]}));
     let error = read_reply(
         server.request("POST", "/containers/create", &body.to_string()),
