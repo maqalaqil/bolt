@@ -97,3 +97,7 @@ The runtime uses a single-threaded parent. Do not call the raw clone path from a
 | Launcher or setup error | 125 |
 | Could not execute program | 126 |
 | Program not found | 127 |
+
+## MCP Code Mode
+
+For AI clients, review [MCP permissions and limits](mcp.md#choose-permissions). Start the companion through a trusted local client under a dedicated account. Keep logs and mutation grants off until needed.

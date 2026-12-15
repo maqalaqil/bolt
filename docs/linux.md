@@ -44,3 +44,7 @@ dpkg-deb --info "target/desktop/Bolt-linux-$(uname -m).deb"
 ```
 
 The [hosted installation check](https://github.com/maqalaqil/bolt/blob/master/desktop/tests/check_linux_install.sh) requires a disposable GitHub-hosted Ubuntu runner. It installs the actual package, launches the Qt X11 plugin under Xvfb in a fresh home, checks the imported image and an isolated job, then reinstalls and purges the package. It verifies that the original system namespace setting survives. A virtual X server does not test physical displays or native Wayland sessions.
+
+## MCP Code Mode
+
+The optional [MCP Code Mode server](mcp.md) needs Node.js 22 or later. Point it at your Linux engine and use the same store as the desktop app.

@@ -52,3 +52,7 @@ Payload output goes to stdout and stderr as usual. The final stderr line begins 
 | successful_jobs_per_second | Successful job count divided by total batch seconds |
 
 Both dispatch distributions include only jobs with status zero. A batch with no successful jobs reports null for both. Dispatch excludes preparation, and the parent can observe pipe closure after execution has begun. In parallel batches, wall time per job measures throughput cost. It does not measure a single job's latency. The wall clock excludes CLI startup and final report formatting. Compare full lifecycles with Docker or Kiri using the harnesses in `bench/`.
+
+## MCP Code Mode
+
+The [Code Mode companion](mcp.md) exposes `bolt.jobs.pool()` on Linux and Windows. A program can request up to 32 runs and four concurrent jobs per batch.

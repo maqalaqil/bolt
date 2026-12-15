@@ -2,6 +2,10 @@
 
 Report a security concern using [GitHub private vulnerability reporting](https://github.com/maqalaqil/bolt/security/advisories/new). Give the Bolt version or commit, operating system, CPU architecture, kernel, the affected command or endpoint and the impact. Remove credentials, customer content and private paths. Keep security reports out of public issues.
 
+## MCP Code Mode
+
+The [local stdio companion](docs/mcp.md#choose-permissions) runs agent JavaScript in a fresh QuickJS WebAssembly instance. Only expose it to trusted clients. Review code before execution, especially when it consumes untrusted log lines or image metadata. Keep host credentials out of its environment. A run grant can access secrets and change persistent data through an existing container, image or Compose project. Use a dedicated store and account. Never forward MCP stdio or the engine socket to a public endpoint. A timeout does not roll back effects.
+
 ## Supported use
 
 The development branch `master` contains the latest fixes. The published 0.2.0-rc.2 candidate predates the service and mount features. The project has no long-term support branch. Report regressions against the latest candidate. Security fixes and upgrade instructions will be recorded in the changelog and, where appropriate, a GitHub advisory.

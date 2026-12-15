@@ -26,6 +26,10 @@ The suite includes rootless directory mounts (Linux 5.12+), service DNS, TCP for
 
 To check actual memory, process and CPU limits, supply [a delegated cgroup parent](docs/limits.md) in `BOLT_TEST_CGROUP_PARENT`. Without delegation, the limit tests check that unsupported requests are refused.
 
+## MCP Code Mode
+
+Use Node.js 22 or later. Run `npm ci --prefix mcp --ignore-scripts`, `npm test --prefix mcp` and `npm audit --prefix mcp`. On Linux, run `BOLT_TEST_MCP=1 bash scripts/check-linux.sh` for the real engine and SDK client tests. CI enables them on both architectures. Keep the [operation guide](docs/mcp.md) and permission checks aligned with the catalog. Include a denied request and a successful live operation when adding a permission.
+
 ## macOS
 
 Run `swift test --package-path macos`. For UI or guest changes, follow the [app build guide](docs/macos.md) and exercise the packaged helper on Apple Silicon. Check cancellation, read-only roots and failed jobs. Include the macOS version and a screenshot without personal information for interface changes.

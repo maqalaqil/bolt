@@ -448,3 +448,7 @@ Container inspect shows the effective `Config.Entrypoint` and `Config.Cmd` separ
 | PidsLimit | Integer from 1 to 2,147,483,647 tasks. |
 
 Omit unused limits in direct API requests. Before resolving an image, the server rejects unsupported fields and checks that each requested limit is a positive integer it can enforce without rounding. To enforce any CPU, memory or task limit, start the daemon with [a delegated cgroup v2 parent](limits.md) in `BOLT_CGROUP_PARENT`. A parent-side launch failure, including unavailable controllers, returns HTTP 500. Failures during child setup appear as exit status 125. The server never retries without the requested limits.
+
+## MCP Code Mode
+
+To manage these records from an AI client, connect [MCP Code Mode](mcp.md#connect-the-linux-api-and-compose) to this exact socket. Use `bolt.api.list()` inside a program. Native services have separate IDs.

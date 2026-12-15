@@ -28,3 +28,7 @@ bolt run edited cat /tmp/state
 - Snapshot jobs use a supervisor as PID 1. A low task limit must allow at least the supervisor and command. The supervisor waits for all descendants. Background services must shut down before capture.
 - Capture includes regular files, symlinks and directories. The runtime recreates /proc and /dev. Other special files abort the snapshot. File ownership is flattened and hard links can become separate copies. Environment variables, memory, network connections and live process state are outside the snapshot.
 - Use sanitized, trusted data. Files containing credentials or user data will persist in the image. Shut down a database cleanly inside the setup command before capturing its filesystem.
+
+## MCP Code Mode
+
+[MCP Code Mode](mcp.md) exposes `bolt.images.clone()` and `bolt.images.snapshot()` on Linux and Windows. A snapshot needs the run grant and can persist files written by the job.

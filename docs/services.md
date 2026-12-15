@@ -192,3 +192,7 @@ During shutdown, the supervisor cancels exec commands, probes and retries. `ps` 
 SIGTERM and SIGINT to the supervisor also request the default grace period. A second signal forces cleanup. Startup failures and automatic teardown after a service failure still trigger immediate cleanup. For [Docker API jobs](api.md#send-a-signal-or-stop-a-job), use `docker stop` with the Bolt socket. The default grace period is also one second. The API accepts a per-job stop signal and timeout.
 
 If a service disappears from `bolt ps`, check that you are using the same store. Run the command without `-d` and `--name` to see startup errors and the final exit code. If a port cannot bind, choose another host port or stop the service already using it. See the [operations guide](operations.md) for host requirements and recovery.
+
+## MCP Code Mode
+
+In [MCP Code Mode](mcp.md), list native services with `bolt.containers.list()`. Use both the returned name and ID for log and stop requests so a replacement with the same name stays untouched.

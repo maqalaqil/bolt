@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased companion
+
+- Add [MCP Code Mode](docs/mcp.md) for local agents. Discover operations with `search` and run JavaScript workflows with `execute`. Install the companion separately from the desktop prerelease.
+
 ## 0.3.0-dev.17 · Unreleased
 
 - Connect Docker Compose services by name and alias on an [internal bridge](docs/networking.md#share-an-internal-bridge-with-docker). Publish TCP services on IPv4 localhost.

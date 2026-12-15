@@ -173,3 +173,7 @@ For background containers follow the [Containers steps](#background-containers) 
 ## Verification scope for Lima
 
 The Foundation bridge tests run on Linux and macOS. They cover argument boundaries, validation, image selection data, output limits, exit codes and cancellation. The development build and offline guest were exercised on Apple Silicon. We also exercised the Swift bridge on Apple Silicon with Lima 2.3.1 and a fresh Debian 13.8 ARM64 guest using Apple Virtualization, two virtual CPUs, 1 GiB of RAM and no shared directories. The test checked the packaged Linux executable, image selection, all four examples, a read-only filesystem, literal script arguments, output limits, detached startup, process listing, logs, stop and cleanup. This covers the bridge and guest on that configuration. Other Lima versions and guest distributions still need testing.
+
+## MCP Code Mode
+
+For [MCP Code Mode](mcp.md), keep **Bolt Linux** running. The separate companion uses the existing BoltGuest helper and the same image store and containers shown in Desktop.

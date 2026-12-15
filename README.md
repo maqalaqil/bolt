@@ -7,7 +7,7 @@
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-292b30"></a>
 </p>
 <p align="center">
-  <a href="#linux-quick-start">Linux CLI</a> · <a href="#run-a-background-service">Services</a> · <a href="#desktop-apps">Desktop apps</a> · <a href="docs/compatibility.md">Docker compatibility</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.17/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="#run-a-background-service">Services</a> · <a href="#desktop-apps">Desktop apps</a> · <a href="docs/compatibility.md">Docker compatibility</a> · <a href="docs/api.md">API</a> · <a href="docs/mcp.md">MCP Code Mode</a> · <a href="results/0.3-dev.17/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Run a web server in the background, supervise a stack with workers and persistent data, or launch a fresh container for each CI task. Bolt has a Rust CLI and desktop apps for macOS, Linux and Windows.
@@ -118,10 +118,23 @@ bolt serve --socket "$BOLT_HOME/run/bolt.sock" </dev/null
 
 In another terminal, use the same store and replace `local:demo` with `alpine:demo` if you followed the quick start. Follow the [Docker CLI walkthrough](docs/api.md#use-the-docker-cli). Stopping `bolt serve` stops its containers. Standalone and Compose services use their own supervisors.
 
+## MCP Code Mode
+
+Connect an AI agent to Bolt through the optional [Code Mode companion](docs/mcp.md). The client sees two tools. Use `search` to filter the operation catalog and `execute` to combine calls in one JavaScript function. For example, return only the names of unhealthy services.
+
+```js
+async () => (await bolt.containers.list())
+  .filter(c => c.health === "unhealthy")
+  .map(c => c.name)
+```
+
+Start with read-only access. The companion requires Node.js 22 or later and a separate install. The desktop prerelease does not bundle it.
+
 ## Documentation
 
 | Task | Guides |
 | --- | --- |
+| Connect an AI agent | [MCP Code Mode](docs/mcp.md) · [Access controls](docs/mcp.md#choose-permissions) |
 | Run applications | [Services](docs/services.md) · [Compose](docs/compose.md) · [Web stack](examples/stack/) |
 | Prepare images | [Pull and import](docs/registry.md) · [Dockerfiles](docs/build.md) · [Snapshots and clones](docs/snapshots.md) |
 | Connect and store data | [Networking](docs/networking.md) · [Bind mounts and volumes](docs/mounts.md) |

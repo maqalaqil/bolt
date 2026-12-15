@@ -150,3 +150,7 @@ The commands share scratch files, namespace state and resource limits. Use separ
 - Project DNS listens on `10.0.2.1` over UDP and TCP. It answers A queries for declared members and aliases, including services that have yet to start or have finished. Internal mode returns NXDOMAIN for unknown names. Each DNS label must be 1–63 ASCII letters, digits or interior hyphens. Each name must contain a letter. Aliases can contain up to 253 characters including dots. `localhost` and names ending in `.localhost` are reserved.
 - Bolt supplies a read-only `/etc/resolv.conf` in a disposable overlay, including for read-only jobs. Use a real `/etc` directory and a regular resolver file or leave them absent. Symlinks, overlapping mounts and `--snapshot` are rejected in both bridged modes. The image stays unchanged.
 - If a setup step fails, check `ip -Version`, kernel bridge and veth support, namespace permissions and the helper requirements above. A setup error returns 125. An unexpected helper exit stops the job or project. If internal names work but outside names fail, check the Linux host resolver first. The [helper's sandbox](https://github.com/rootless-containers/slirp4netns/blob/master/slirp4netns.1.md) needs the resolver file under `/etc` or `/run`.
+
+## MCP Code Mode
+
+Use [MCP Code Mode](mcp.md#connect-the-linux-api-and-compose) with a trusted Bolt socket to list networks or manage internal bridges. New MCP jobs start offline.

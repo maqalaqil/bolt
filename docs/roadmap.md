@@ -4,6 +4,7 @@ The goal is to let developers replace Docker for local development and CI. The [
 
 | Area | Current behavior | Next acceptance test |
 | --- | --- | --- |
+| Agent integration | [MCP Code Mode](mcp.md) with a separate local companion and permission controls | Exercise managed WSL on a physical Windows host and package the companion with signed desktop builds |
 | Launch latency | Fresh containers, parallel pools and atomic process handles with clone3 where available | Measure queue latency, complete lifecycle, peak memory and refill throughput at multiple concurrency levels on native x86-64 and arm64 |
 | Images | [Check local image settings](registry.md#check-image-compatibility-offline), pull with crane, defer a full pull until first use, [tag by exact name in Bolt](registry.md#tag-a-local-image) and [list or tag local images through the Docker CLI](docker-cli.md#list-and-tag-local-images-through-the-docker-cli) | Start from a remote indexed layer before every byte arrives, verify chunk integrity and report bytes read by application readiness |
 | Branches | Prepare a flattened snapshot, then share its digest | Add incremental capture and garbage collection without changing live references |

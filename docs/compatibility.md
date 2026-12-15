@@ -133,3 +133,7 @@ The script starts an isolated Bolt store and Unix socket. It supplies a fresh Do
 The [bridge project](../examples/docker-bridge.yaml) checks service and alias lookup, published HTTP, in-place restart and network cleanup. Set `BOLT_TEST_USERMAP=1` on a [configured host](registry.md#run-as-a-non-root-user) to run the two services as different users and check file ownership after restart.
 
 The fixture uses `docker run` to assign Compose metadata to jobs in two projects and adds an unrelated job bearing only a project label. It checks that `docker compose ls` excludes the unrelated job and that `docker compose ps` selects the right container IDs, names, states and exit status for one project. The localhost check verifies the HTTP status and body before and after a forced recreation and checks that the web container ID changed. The script stops the temporary daemon and removes its store on exit. It also runs the two-service example, checks that a second launch reuses the same containers, reads both logs, tests `exec` and a disposable `run`, and verifies that the data and unrelated jobs survive `down`. For the native project lifecycle, use the separate [web stack check](../examples/stack/README.md).
+
+## MCP Code Mode
+
+[MCP Code Mode](mcp.md) lets agents combine operations across these interfaces. The optional companion keeps native, Compose and API records separate. It does not require Docker Engine.
