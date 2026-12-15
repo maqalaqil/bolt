@@ -50,6 +50,8 @@ fn range(text: &str, login: &str, uid: u32, own_id: u32) -> Result<u32> {
         .context("need 65536 contiguous subordinate IDs delegated to the current user")
 }
 
+const HELPERS: [&str; 2] = ["/usr/bin/newuidmap", "/usr/bin/newgidmap"];
+
 struct Delegation {
     uid: u32,
     gid: u32,
@@ -60,6 +62,12 @@ struct Delegation {
 impl Delegation {
     fn prepare(uid: u32, gid: u32) -> Result<Self> {
         ensure!(uid != 0, "run Bolt from an unprivileged account");
+        // Without the helpers, starting a keeper would fail on every launch.
+        for helper in HELPERS {
+            let usable =
+                fs::metadata(helper).is_ok_and(|file| file.is_file() && file.mode() & 0o111 != 0);
+            ensure!(usable, "missing {helper}, install the uidmap package");
+        }
         let accounts = fs::read_to_string("/etc/passwd")?;
         let name = accounts
             .lines()
@@ -85,12 +93,12 @@ impl Delegation {
         // The launcher's unreaped child owns this PID until install returns.
         // Always use the system path and a clean environment, never PATH or
         // content from an image. The helpers enforce the kernel mapping rules.
-        for (kind, caller, first) in [
-            ("uid", self.uid, self.subuid),
-            ("gid", self.gid, self.subgid),
+        let [uidmap, gidmap] = HELPERS;
+        for (program, kind, caller, first) in [
+            (uidmap, "uid", self.uid, self.subuid),
+            (gidmap, "gid", self.gid, self.subgid),
         ] {
-            let program = format!("/usr/bin/new{kind}map");
-            let status = Command::new(&program)
+            let status = Command::new(program)
                 .env_clear()
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -255,7 +263,14 @@ fn keep(path: &Path) -> Result<File> {
                 match libc::fork() {
                     0 => {
                         let error = become_keeper(child, path);
-                        eprintln!("bolt: identity keeper: {error:#}");
+                        // The launcher closes the channel when it gives up
+                        // and reports the reason itself.
+                        let closed = error
+                            .downcast_ref::<io::Error>()
+                            .is_some_and(|e| e.kind() == io::ErrorKind::UnexpectedEof);
+                        if !closed {
+                            eprintln!("bolt: identity keeper: {error:#}");
+                        }
                         1
                     }
                     pid => i32::from(pid < 0),
