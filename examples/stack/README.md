@@ -2,6 +2,8 @@
 
 The `init` job creates a SQLite database on a named volume. Once it succeeds, `worker` increments the counter every second and `web` reads it through a read-only database connection. A single port on the Linux host's loopback interface serves the result.
 
+All three services share one image. Its Dockerfile sets `ENTRYPOINT` to run `python3 -u /counter.py` and `CMD` to `["web"]`. The web service uses both defaults. The other services set `command` to `["init"]` or `["worker"]`, which replaces only the default argument.
+
 Run these commands from this directory with [BuildKit and crane](../../docs/build.md) available. The builder needs access to the pinned Python base image on the first build.
 
 ```sh

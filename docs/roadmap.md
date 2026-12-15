@@ -7,7 +7,7 @@ Bolt targets trusted jobs and local services. The [working web stack](../example
 | Launch latency | Fresh containers, parallel pools and atomic process handles with clone3 where available | Measure queue latency, complete lifecycle, peak memory and refill throughput at multiple concurrency levels on native x86-64 and arm64 |
 | Images | Pull and validate with crane, optionally defer the full pull until first use | Start from a remote indexed layer before every byte arrives, verify chunk integrity and report bytes read by application readiness |
 | Branches | Prepare a flattened snapshot, then share its digest | Add incremental capture and garbage collection without changing live references |
-| Dockerfiles | Build a native Docker archive through BuildKit and import its filesystem | Preserve image command, entrypoint, environment and working directory across pulls, rebuilds and clones |
+| Dockerfiles | Build with BuildKit and retain startup defaults across pulls, clones and snapshots | Support non-root image users with verified UID and GID mappings and correct file ownership |
 | Storage | Directory binds and persistent named volumes | Validate ownership mapping and backup and restore with a running migration workload |
 | Compose | Build, supervise and stop a worker and web server backed by persistent SQLite | Run a separate database server with service DNS, private bridge networking, health checks and graceful shutdown |
 | Networking | Share private loopback and publish TCP ports to localhost | Verify opt-in outbound routing and DNS while retaining the isolated default |

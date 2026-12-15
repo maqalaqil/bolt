@@ -51,22 +51,31 @@ With the same server and imported `local:demo` image, target Bolt explicitly for
 )
 ```
 
-Use a local tag, an explicit command and detached mode. The CLI adapter recognizes [specific default fields](../src/api/detached-defaults.json) sent by Docker, including zero for an unspecified resource limit. Explicit non-default values still have to pass the same checks as a direct API request. Attached execution, TTY, auto-removal, custom names, image pulls through Docker, host mounts and network access through this API remain unsupported. `docker stop` requests immediate termination in Bolt.
+Use a local tag and detached mode. A raw root filesystem imported with `bolt import` needs an explicit executable. If you used `bolt pull` to store a trusted image as `app:demo`, you can check its defaults and run it without supplying a command when it has one.
+
+```bash
+socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+docker -H "unix://$socket" image inspect --format '{{json .Config}}' app:demo
+docker -H "unix://$socket" run -d --pull never --network none app:demo
+```
+
+The CLI adapter recognizes [specific default fields](../src/api/detached-defaults.json) sent by Docker, including zero for an unspecified resource limit. Explicit non-default values still have to pass the same checks as a direct API request. Attached execution, TTY, auto-removal, custom names, image pulls through Docker, host mounts and network access through this API remain unsupported. `docker stop` requests immediate termination in Bolt.
 
 ## Inspect jobs and retrieve output
 
 | Request | Result |
 | --- | --- |
 | `HEAD /_ping` or `GET /_ping` | API version and OS headers. GET also returns `OK`. |
+| `GET /images/{tag}/json` | Image ID, flattened root filesystem layer digest and saved execution defaults in `Config`. |
 | `GET /containers/json` | Running jobs, newest first. Set `all=1` for all records and `limit=N` for the newest N. |
-| `GET /containers/{id}/json` | Command, explicit environment, image, limits, state, timestamps, running PID, exit code and log truncation flag. |
+| `GET /containers/{id}/json` | Effective entrypoint, command, environment, working directory, image ID, limits, state, timestamps, running PID, exit code and log truncation flag. |
 | `GET /containers/{id}/logs?stdout=1&stderr=1` | Snapshot of the retained output. Select at least one stream. Use `tail=N` for the last N lines of selected output, or `tail=all` for all retained bytes. |
 
 Inspect and logs accept the full ID, a unique ID prefix of at least 12 characters or the generated `bolt-…` name displayed by `docker ps`. Supply the full ID to start, wait, stop, kill or remove. Filter expressions, disk size reporting, log following, timestamps on output, attach, events and exec are unsupported.
 
 The daemon drains stdout and stderr independently even without a log reader. It keeps the newest 256 KiB per job across both streams in memory, with a second limit of 1,024 consecutive runs of one stream. Earlier bytes may be discarded at either limit. Check `BoltLogsTruncated` in inspect or the `X-Bolt-Logs-Truncated` response header. The log response uses Docker's non-TTY binary format. Each frame has a one-byte stream ID (1 for stdout and 2 for stderr), three zero bytes and a four-byte big-endian length followed by the payload. Ordering within each stream is preserved. Interleaving reflects the order in which the daemon read the two pipes.
 
-Removing the record or stopping the daemon discards its logs. Anyone with socket access can read job arguments, explicit environment values and output. Keep credentials out of all three. Launch the daemon with standard input redirected from `/dev/null` as shown above.
+Removing the record or stopping the daemon discards its logs. Anyone with socket access can read job arguments, image and request environment values, and output. Keep credentials out of all three. Launch the daemon with standard input redirected from `/dev/null` as shown above.
 
 ## Scheduling and cleanup
 
@@ -80,7 +89,18 @@ Removing the record or stopping the daemon discards its logs. Anyone with socket
 
 ## Create options
 
-Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.com/reference/api/engine/version/v1.44/). Send a JSON body with Content-Length. Supply a local `Image` tag, a nonempty `Cmd` array of strings and `HostConfig`. Optional top-level values are `Env` (an array of `NAME=VALUE` strings), `WorkingDir` (an absolute path) and `Hostname`.
+Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.com/reference/api/engine/version/v1.44/). Send a JSON body with Content-Length. Supply a local `Image` tag and `HostConfig`. You may also set `Hostname`. At create time Bolt resolves the tag once and stores the resulting image ID and execution settings with the job. Changing the tag before start leaves existing jobs unchanged.
+
+| Request field | How Bolt selects the value |
+| --- | --- |
+| `Cmd` | An array of strings replaces the image arguments. Omit it or use `null` or `[]` to inherit the image command when the entrypoint allows it. |
+| `Entrypoint` | Omit it or use `null` to inherit the image entrypoint. A nonempty array of strings replaces the entrypoint and discards the default command. Supply the new arguments in `Cmd`. |
+| `Env` | An array of `NAME=VALUE` strings. Request values override matching image variables. |
+| `WorkingDir` | An absolute path overrides the image directory. The fallback is `/`. |
+
+Docker sends `Entrypoint: [""]` for `--entrypoint ""`. This clears both defaults and requires a command. The API also accepts `Entrypoint: []` to clear just the entrypoint and keep the image command if one is available. Bolt passes the combined argument list directly to the executable. It returns HTTP 400 if the result has no executable or if the image requests an unsupported user. The API never supplies an implicit shell.
+
+Container inspect shows the effective `Config.Entrypoint` and `Config.Cmd` separately. `Path` is the executable and `Args` contains the remaining arguments.
 
 | HostConfig field | Accepted value |
 | --- | --- |

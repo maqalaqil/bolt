@@ -3,6 +3,7 @@ compile_error!("Bolt needs a Linux kernel. On other hosts, build and run inside 
 mod api;
 mod build;
 mod compose;
+mod config;
 mod image;
 mod limits;
 mod mounts;
@@ -24,12 +25,13 @@ use std::{
 const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
   bolt import <tag> <rootfs.tar|rootfs.tar.gz>
   bolt images
+  bolt image inspect TAG
   bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--no-cache] CONTEXT
   bolt volume create NAME | ls | inspect NAME | rm NAME
   bolt pull [--lazy] SOURCE TAG
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
   bolt clone SOURCE NEW_TAG [--count N]
-  bolt pool [--size N] [--parallel N] [--runs N] [run options] TAG PROGRAM [args...]
+  bolt pool [--size N] [--parallel N] [--runs N] [run options] TAG [program [args...]]
   bolt compose [-f FILE] config | build | pull | up [--build] [-d] | ps | logs | down
   bolt run [options] <tag> [program [args...]]
   bolt ps | logs NAME | stop NAME    Manage detached CLI jobs
@@ -49,8 +51,9 @@ Run options (before tag)
   --cpus N              cgroup v2 CPU quota, e.g. 0.5
   --snapshot TAG        Save filesystem after a successful command
   --scratch-mb N        Write limit in MiB on the overlay (default 128)
-  -w, --workdir PATH    Working directory inside the image (default /)
+  -w, --workdir PATH    Override image working directory (fallback /)
   -e, --env NAME=VALUE  Pass a single explicit variable, repeatable
+  --entrypoint PATH     Replace image entrypoint and clear default arguments
   --hostname NAME       Container hostname (default bolt)
   --trace               Show elapsed time for launch stages
 
@@ -79,7 +82,9 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
     let mut job = Job {
         args: vec![],
         env: vec![],
-        cwd: "/".into(),
+        cwd: OsString::new(),
+        entrypoint: None,
+        clear_cmd: false,
         hostname: "bolt".into(),
         scratch_mb: 128,
         read_only: false,
@@ -124,6 +129,20 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
             key if key.starts_with("--mount=") => job.mounts.push(mounts::parse_long(&key[8..])?),
             key if key.starts_with("--volume=") => job.mounts.push(mounts::parse(&key[9..])?),
             key if key.starts_with("--publish=") => job.network.publish(&key[10..])?,
+            key if key == "--entrypoint" || key.starts_with("--entrypoint=") => {
+                ensure!(job.entrypoint.is_none(), "duplicate --entrypoint");
+                let path = if let Some(raw) = key.strip_prefix("--entrypoint=") {
+                    raw.to_owned()
+                } else {
+                    value()?
+                };
+                job.clear_cmd = true;
+                job.entrypoint = Some(if path.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![path.into()]
+                });
+            }
             "--trace" => job.trace = true,
             "--snapshot" => {
                 let name = value()?;
@@ -174,10 +193,10 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
             _ => {
                 image::validate_tag(&flag)?;
                 job.args = args.collect();
-                if job.args.is_empty() {
-                    job.args.push("/bin/sh".into());
-                }
-                ensure!(!job.args[0].is_empty(), "empty executable");
+                ensure!(
+                    job.args.first().is_none_or(|s| !s.is_empty()),
+                    "empty executable"
+                );
                 // Validate before a cold lookup can invoke a registry helper.
                 job.limits.settings()?;
                 if !job.mounts.is_empty() {
@@ -220,13 +239,17 @@ fn execute() -> Result<i32> {
                 !rest.is_empty(),
                 "specify a program to run, or use bolt clone for an unchanged copy"
             );
-            let (name, job) = job_from(
+            let (name, mut job) = job_from(
                 [OsString::from("--snapshot"), dst, src]
                     .into_iter()
                     .chain(rest)
                     .collect(),
             )?;
             let root = registry::resolve(&store()?, &name)?;
+            // The dedicated snapshot command names a setup program directly.
+            job.entrypoint = Some(vec![]);
+            job.clear_cmd = true;
+            root.apply(&mut job, false)?;
             return runtime::run(&root, &job);
         }
         Some("import") => {
@@ -239,6 +262,19 @@ fn execute() -> Result<i32> {
             let base = store()?;
             let digest = registry::import(&base, &tag, Path::new(&path))?;
             println!("{tag} sha256:{digest}");
+        }
+        Some("image") => {
+            ensure!(
+                args.next().as_deref() == Some(std::ffi::OsStr::new("inspect")),
+                "usage: bolt image inspect TAG"
+            );
+            let tag = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .context("missing tag")?;
+            ensure!(args.next().is_none(), "expected a single tag");
+            let image = registry::resolve(&store()?, &tag)?;
+            println!("{}", serde_json::to_string_pretty(&image.inspect(&tag)?)?);
         }
         Some("images") => {
             ensure!(args.next().is_none(), "too many arguments");
@@ -282,13 +318,14 @@ fn execute() -> Result<i32> {
             );
             let base = store()?;
             let image = registry::resolve(&base, &tag)?;
+            image.apply(&mut job, true)?;
             if opts.detach {
                 let name = opts
                     .name
                     .unwrap_or_else(|| format!("bolt-{}", std::process::id()));
                 let task = supervisor::Task {
                     name: &name,
-                    image,
+                    image: image.root,
                     job,
                     completed: vec![],
                     started: vec![],

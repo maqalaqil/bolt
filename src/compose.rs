@@ -57,7 +57,10 @@ struct Service {
     volumes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ports: Vec<String>,
-    command: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entrypoint: Option<Vec<String>>,
     #[serde(default)]
     depends_on: ListOrMap<Dependency>,
     #[serde(default)]
@@ -94,6 +97,17 @@ fn literal(value: &str) -> Result<String> {
         result.push(c);
     }
     Ok(result)
+}
+
+fn arguments(field: &str, values: &[String]) -> Result<Vec<OsString>> {
+    ensure!(
+        values.first().is_none_or(|value| !value.is_empty()),
+        "{field} must start with a nonempty string"
+    );
+    values
+        .iter()
+        .map(|value| literal(value).map(OsString::from))
+        .collect()
 }
 
 impl Service {
@@ -139,9 +153,10 @@ impl Service {
                 "expected a local build context"
             );
         }
+        let command = self.command.as_deref().unwrap_or_default();
         ensure!(
-            self.command.first().is_some_and(|s| !s.is_empty()),
-            "command must be a nonempty array with an executable"
+            !self.entrypoint.as_ref().is_some_and(Vec::is_empty) || !command.is_empty(),
+            "clearing entrypoint requires a command"
         );
         let mut args = Vec::<OsString>::new();
         if self.peer().is_some() {
@@ -228,10 +243,15 @@ impl Service {
             }
         }
         args.push(self.image.clone().into());
-        for arg in &self.command {
-            args.push(literal(arg)?.into());
-        }
+        args.extend(arguments("command", command)?);
         let mut job = job_from(args)?.1;
+        job.entrypoint = self
+            .entrypoint
+            .as_deref()
+            .map(|values| arguments("entrypoint", values))
+            .transpose()?;
+        job.clear_cmd =
+            job.entrypoint.is_some() || self.command.as_ref().is_some_and(Vec::is_empty);
         job.limits.cpus = self.cpus;
         job.limits.pids = self.pids_limit;
         if let Some(memory) = &self.mem_limit {
@@ -408,7 +428,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     // before deserializing into BTreeMaps, which would silently replace them.
     let yaml = yaml_serde::from_str(&text).context("invalid Compose YAML")?;
     let project: Project = yaml_serde::from_value(yaml).context("unsupported Compose structure")?;
-    let steps = project.plan(dir, &key)?;
+    let mut steps = project.plan(dir, &key)?;
     if let Some(name) = &exit_from {
         ensure!(
             project.services.contains_key(name),
@@ -462,6 +482,13 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         }
     }
     if action == "up" {
+        // A missing executable in a later service must fail before the first
+        // job can run, even in a sequential batch.
+        for step in &mut steps {
+            images[step.image]
+                .apply(&mut step.job, false)
+                .with_context(|| format!("service {}", step.name))?;
+        }
         let concurrent = project
             .services
             .values()
@@ -490,7 +517,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
                     .collect();
                 tasks.push(supervisor::Task {
                     name: s.name,
-                    image: images[s.image].clone(),
+                    image: images[s.image].root.clone(),
                     job: s.job,
                     completed,
                     started,

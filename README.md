@@ -12,7 +12,7 @@
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
 
-**0.3.0-dev.1** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
+**0.3.0-dev.2** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
 
 Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
@@ -35,7 +35,7 @@ Use Linux with unprivileged user namespaces, PID, network, mount, IPC and UTS na
 
 ## Run a local web stack
 
-The [three-container example](examples/stack/) builds a Python image from a Dockerfile. A setup job initializes SQLite, a worker increments a counter and a web process serves the value. Install [BuildKit and crane](docs/build.md) on Linux first. The build uses an existing BuildKit daemon. The running stack needs no Docker Engine.
+The [three-container example](examples/stack/) builds a Python image from a Dockerfile. A setup job initializes SQLite, a worker increments a counter and a web process serves the value. Install [BuildKit and crane](docs/build.md) on Linux first. The build uses an existing BuildKit daemon. The running stack needs no Docker Engine. Its web service starts from the Dockerfile’s `ENTRYPOINT` and `CMD`. The initializer and worker override just the final argument.
 
 ```bash
 export PATH="$PWD/target/release:$PATH"
@@ -51,9 +51,22 @@ Run `bolt compose up -d` again to see the counter resume from the named volume. 
 
 ### Docker compatibility
 
-On Linux, the [Docker CLI example](docs/api.md#use-the-docker-cli) runs a detached job against a Bolt socket, checks its status, reads its logs and removes it. Use an imported native image, an explicit command, `--network none` and `--pull never`. Bolt's own CLI and Compose support mounts and localhost publishing separately from the API.
+On Linux, the [Docker CLI example](docs/api.md#use-the-docker-cli) runs a detached job against a Bolt socket, checks its status, reads its logs and removes it. Use a native local image, `--network none` and `--pull never`. Built and pulled images can supply the command. Bolt's own CLI and Compose support mounts and localhost publishing separately from the API.
 
-Keep Docker for workflows that depend on bridge networking, outbound internet, service DNS, image entrypoints, interactive terminals, `exec`, restart policies or the full Compose and Engine APIs. Bolt accepts a strict subset and rejects unsupported settings. The Mac app runs offline jobs only in its built-in guest. Run service commands on a Linux host or inside a Linux VM.
+Keep Docker for workflows that depend on bridge networking, outbound internet, service DNS, non-root image users, interactive terminals, `exec`, restart policies or the full Compose and Engine APIs. Bolt accepts a strict subset and rejects unsupported settings. The Mac app runs offline jobs only in its built-in guest. Run service commands on a Linux host or inside a Linux VM.
+
+### Run an image with its defaults
+
+After [building](docs/build.md) or [pulling](docs/registry.md) an image, inspect its saved command, environment, working directory and user. For example, after building the stack above, you can check the image or run a different Python command.
+
+```sh
+bolt image inspect bolt-stack:local
+bolt run --entrypoint python3 bolt-stack:local --version
+```
+
+`bolt run TAG` uses the image's entrypoint and default arguments. Arguments after `TAG` replace `CMD`. Use `--entrypoint PROGRAM` to replace the entrypoint and discard the default arguments. Override individual variables with `-e NAME=VALUE` and the directory with `-w /path`. Bolt rejects execution if the image requests a user outside its single root mapping.
+
+**Upgrading from an older build?** Existing tags keep their old behavior. Pull or build them again to capture the defaults. Back up the store first. See [upgrade and rollback](docs/operations.md#upgrade-and-rollback).
 
 ## Prepare once and fork a job
 
@@ -96,7 +109,7 @@ These figures time container creation through removal inside a running Linux gue
 
 ## Run your own job
 
-Supply a native-architecture, flattened tar or tar.gz, such as a trusted Alpine minirootfs or a Docker container export. It must have real /dev, /proc and /tmp directories and a /bin directory or symlink. A multi-layer docker save archive is a different format. Use [bolt pull](docs/registry.md) for a registry or a Docker save archive. Supply the command explicitly.
+Supply a native-architecture, flattened tar or tar.gz, such as a trusted Alpine minirootfs or a Docker container export. It must have real /dev, /proc and /tmp directories and a /bin directory or symlink. A multi-layer docker save archive is a different format. Use [bolt pull](docs/registry.md) for a registry or a Docker save archive. A raw `bolt import` has no startup metadata. The CLI falls back to `/bin/sh` for those tags, while Compose and the API require an executable.
 
 ```bash
 export PATH="$PWD/target/release:$PATH"
@@ -109,7 +122,7 @@ bolt run --read-only local:demo /bin/sh -ec 'test ! -e /tmp/marker'
 bolt run --trace --scratch-mb 64 local:demo /bin/true
 ```
 
-By default the CLI discards changes on exit. Use --snapshot TAG to save a successful job’s filesystem. The default network has no active interface. Enable private loopback with --network loopback or publish a local TCP port with -p 127.0.0.1:18080:8080. The command receives explicit environment values plus HOME, PATH and HOSTNAME. Standard input, output and error come from the caller. Use -v /absolute/directory:/workspace:ro for a host directory or -v cache:/data for a persistent volume. Mounts cannot be combined with snapshots.
+By default the CLI discards changes on exit. Use --snapshot TAG to save a successful job’s filesystem. The default network has no active interface. Enable private loopback with --network loopback or publish a local TCP port with -p 127.0.0.1:18080:8080. Bolt starts with HOME, PATH and HOSTNAME, applies image variables, then applies your explicit values. Standard input, output and error come from the caller. Use -v /absolute/directory:/workspace:ro for a host directory or -v cache:/data for a persistent volume. Mounts cannot be combined with snapshots.
 
 | Outcome | Exit code |
 | --- | --- |
@@ -147,14 +160,14 @@ The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking e
 | GET /containers/json | List running records, or include stopped jobs with ?all=1 |
 | GET /containers/{id}/json | Inspect the command, state, limits and exit code |
 | GET /containers/{id}/logs | Read retained stdout and stderr using Docker stream frames |
-| GET /images/{tag}/json | Return the archive ID and uncompressed layer digest |
-| POST /containers/create | Require Image, Cmd and HostConfig.NetworkMode set to none. Accept Env, Hostname, WorkingDir, ReadonlyRootfs and [cgroup limits](docs/api.md#create-options) |
+| GET /images/{tag}/json | Return the local image ID, execution settings and flattened layer digest |
+| POST /containers/create | Require Image and HostConfig.NetworkMode set to none. Accept Cmd, Entrypoint, Env, Hostname, WorkingDir, ReadonlyRootfs and [cgroup limits](docs/api.md#create-options) |
 | POST /containers/{id}/start | Launch the job. Setup and command errors appear in the wait status |
 | POST /containers/{id}/wait | Wait for exit and return StatusCode |
 | POST /containers/{id}/stop or /kill | Immediately send SIGKILL if still running |
 | DELETE /containers/{id} | Remove the record. Use ?force=1 to terminate a running child |
 
-Create requests must have Content-Length. Bolt validates the job before fetching a deferred image. An unknown local tag returns 404. A failed deferred pull returns 500. The daemon retains up to 256 KiB of output per job in memory. Inspect and logs expose potentially sensitive information to anyone with socket access. Use a private directory and redirect daemon stdin from /dev/null. The benchmark client's [source](bench/api_control.py) shows the complete request sequence.
+Create requests must have Content-Length. Bolt checks request syntax before fetching a deferred image and verifies the resulting command and user after resolving the tag. An unknown local tag returns 404. A failed deferred pull returns 500. The daemon retains up to 256 KiB of output per job in memory. Inspect and logs expose potentially sensitive information to anyone with socket access. Use a private directory and redirect daemon stdin from /dev/null. The benchmark client's [source](bench/api_control.py) shows the complete request sequence.
 
 ## Build and test
 

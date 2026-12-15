@@ -27,15 +27,21 @@ trap 'rm -rf -- "$project"' EXIT
 cat > "$project/Dockerfile" <<'DOCKERFILE'
 FROM alpine:3.22.8@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS app
 ARG GREETING
-RUN printf '%s\n' "$GREETING" > /message
+WORKDIR /app
+RUN printf '%s\n' "$GREETING" > message
+ENTRYPOINT ["/bin/cat"]
+CMD ["message"]
 DOCKERFILE
 
 bolt build -t greeting:local --target app --build-arg 'GREETING=hello from Bolt' "$project"
-bolt run --read-only greeting:local /bin/cat /message
+bolt image inspect greeting:local
+bolt run --read-only greeting:local
+bolt run --read-only greeting:local /etc/alpine-release
+bolt run --read-only --entrypoint /bin/pwd greeting:local
 )
 ```
 
-The job should print `hello from Bolt`. Use a fresh tag to keep an existing image. If BuildKit exits unsuccessfully or archive validation fails, the previous tag remains unchanged.
+The three runs print `hello from Bolt`, the Alpine release and `/app`, respectively. Use a fresh tag to keep an existing image. If BuildKit exits unsuccessfully or archive validation fails, the previous tag remains unchanged.
 
 ## Options and limits
 
@@ -50,11 +56,18 @@ The job should print `hello from Bolt`. Use a fresh tag to keep an existing imag
 
 Bolt stages a single Docker archive in its private store, uses crane to validate and flatten it, and checks the target platform before publishing the local image. Allow disk space for the archive, uncompressed tar and extracted files. BuildKit manages its own cache separately. This command has no push or multi-platform export mode.
 
-The same [image limitations](registry.md#work-offline) apply to builds and pulls. The image needs real `/dev`, `/proc`, `/tmp` directories and a `/bin` directory or symlink. Only the filesystem is imported. Bolt discards Dockerfile runtime metadata such as `CMD`, `ENTRYPOINT`, `USER`, `ENV` and `WORKDIR`. Pass an explicit command and any needed `-e` and `-w` options. Jobs use Bolt's single mapped user.
+The same [image limitations](registry.md#work-offline) apply to builds and pulls. The image needs real `/dev`, `/proc`, `/tmp` directories and a `/bin` directory or symlink. Bolt keeps the Dockerfile's runtime defaults alongside the filesystem. Use `bolt image inspect TAG` to check them before launch.
+
+* With no command, `bolt run TAG` runs the image's `ENTRYPOINT` and `CMD` together. Arguments after the tag replace `CMD` and keep the entrypoint.
+* `--entrypoint PROGRAM` selects another executable and clears the default arguments. Use `--entrypoint ''` with a command after the tag to clear the entrypoint entirely.
+* `-e NAME=VALUE` overrides a single image `ENV` value. `-w /path` overrides `WORKDIR`. The directory must exist in the container.
+* Bolt runs as the single mapped root user inside the container. Images that request a non-root `USER` cannot run.
+
+See the [three-service example](../examples/stack/) for a single Dockerfile with different Compose commands.
 
 ## Verify the integration offline
 
-From a source checkout, point `BOLT_TEST_ROOTFS` at a trusted native Alpine minirootfs tar or tar.gz. With both tools on the path and a working daemon, run the following test. It builds a multi-stage Dockerfile from scratch with `ADD`, `COPY`, an ignore rule, a build argument and a `RUN` step. It then executes the resulting image through Bolt and checks the output. The test requires no base image pull.
+From a source checkout, point `BOLT_TEST_ROOTFS` at a trusted native Alpine minirootfs tar or tar.gz. With both tools on the path and a working daemon, run the following test. It builds a multi-stage Dockerfile from scratch with `ADD`, `COPY`, an ignore rule, a build argument and a `RUN` step. It runs the image through Bolt with its Dockerfile defaults and then with explicit overrides. This test needs neither Docker Engine nor a base image pull.
 
 ```sh
 BOLT_TEST_BUILDKIT=1 BOLT_TEST_ROOTFS=/path/to/alpine.tar.gz \

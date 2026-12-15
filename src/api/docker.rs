@@ -73,7 +73,7 @@ mod tests {
         for (key, value) in [
             ("AttachStdout", json!(true)),
             ("User", json!("nobody")),
-            ("Entrypoint", json!(["test"])),
+            ("Entrypoint", json!("test")),
             ("NetworkingConfig", json!({})),
             ("Other", json!(null)),
         ] {
@@ -81,5 +81,28 @@ mod tests {
             bad[key] = value;
             assert!(parse(&bad).is_err(), "{key}");
         }
+    }
+
+    #[test]
+    fn detached_defaults_preserve_command_intent() {
+        let mut create = defaults().clone();
+        create["Image"] = json!("demo");
+        create["HostConfig"]["NetworkMode"] = json!("none");
+        let parse = |v: &Value| parse_create(v.to_string().as_bytes()).unwrap().1;
+        for cmd in [Value::Null, json!([])] {
+            create["Cmd"] = cmd;
+            let job = parse(&create);
+            assert!(job.args.is_empty() && job.entrypoint.is_none());
+            assert!(job.cwd.is_empty());
+        }
+        create["Entrypoint"] = json!(["/bin/echo", "-n"]);
+        let job = parse(&create);
+        assert_eq!(job.entrypoint.unwrap(), ["/bin/echo", "-n"]);
+        assert!(job.args.is_empty());
+        create["Entrypoint"] = json!([""]);
+        create["Cmd"] = json!(["/bin/true"]);
+        let job = parse(&create);
+        assert!(job.entrypoint.unwrap().is_empty());
+        assert_eq!(job.args, ["/bin/true"]);
     }
 }

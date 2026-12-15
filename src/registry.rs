@@ -118,7 +118,7 @@ fn json_member(path: &Path, name: &str) -> Result<serde_json::Value> {
     }
     bail!("missing {name} in Docker save archive")
 }
-fn check_platform(path: &Path) -> Result<()> {
+fn image_defaults(path: &Path) -> Result<crate::config::Defaults> {
     let manifest = json_member(path, "manifest.json")?;
     ensure!(
         manifest.as_array().is_some_and(|a| a.len() == 1),
@@ -134,11 +134,17 @@ fn check_platform(path: &Path) -> Result<()> {
         config["os"],
         config["architecture"]
     );
-    Ok(())
+    crate::config::Defaults::from_oci(&config["config"])
 }
 
-fn publish(base: &Path, tag: &str, archive: &Path, scratch: &Path) -> Result<String> {
-    let digest = image::import_in(base, tag, archive, scratch)?;
+fn publish(
+    base: &Path,
+    tag: &str,
+    archive: &Path,
+    scratch: &Path,
+    config: Option<&crate::config::Defaults>,
+) -> Result<String> {
+    let digest = image::import_in(base, tag, archive, scratch, config)?;
     if let Err(e) = fs::remove_file(base.join("pending").join(tag)) {
         if e.kind() != io::ErrorKind::NotFound {
             return Err(e.into());
@@ -169,7 +175,7 @@ fn fetch(base: &Path, tag: &str, source: &str, scratch: &Path) -> Result<String>
             .stdin(Stdio::null()),
         "validate",
     )?;
-    check_platform(&archive)?;
+    let config = image_defaults(&archive)?;
     let rootfs = temp.0.join("rootfs.tar");
     crane(
         Command::new("crane")
@@ -178,13 +184,13 @@ fn fetch(base: &Path, tag: &str, source: &str, scratch: &Path) -> Result<String>
             .stdin(File::open(&archive)?),
         "export",
     )?;
-    publish(base, tag, &rootfs, &temp.0)
+    publish(base, tag, &rootfs, &temp.0, Some(&config))
 }
 
 /// A successful explicit import always supersedes a pending pull.
 pub fn import(base: &Path, tag: &str, archive: &Path) -> Result<String> {
     let _lock = lock(base, tag)?;
-    publish(base, tag, archive, base)
+    publish(base, tag, archive, base, None)
 }
 
 pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
@@ -212,11 +218,11 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
 }
 
 /// Keep the warm path identical to local images. No registry calls or locks.
-pub fn resolve(base: &Path, tag: &str) -> Result<PathBuf> {
+pub fn resolve(base: &Path, tag: &str) -> Result<image::Resolved> {
     resolve_in(base, tag, base)
 }
 
-pub(crate) fn resolve_in(base: &Path, tag: &str, scratch: &Path) -> Result<PathBuf> {
+pub(crate) fn resolve_in(base: &Path, tag: &str, scratch: &Path) -> Result<image::Resolved> {
     let initial = image::resolve(base, tag);
     if initial.is_ok() {
         return initial;

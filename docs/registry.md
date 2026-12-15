@@ -21,7 +21,7 @@ bolt run test /bin/sh -ec 'echo "$$"'
 
 The first argument identifies the source and the second is a local tag. For reproducible deployments use a trusted digest, such as the output of `crane digest --full-ref alpine:3.22.8`. Crane handles authentication through its normal Docker credential configuration. Keep access tokens and passwords out of references.
 
-`--lazy` records the source with no registry request. The first lookup downloads and verifies the **whole image** before starting the job. No per-file streaming is implemented. The first use of a mutable registry tag resolves its then-current content. A deferred local archive uses its canonical path and must remain available and unchanged until that lookup. A lookup includes a run, clone, pool, Compose pull, API container creation or API image inspection. The [API daemon](api.md#scheduling-and-cleanup) runs up to four first-use pulls in separate processes. Each has a five-minute deadline. CLI pulls run in the foreground without that deadline.
+`--lazy` records the source with no registry request. The first lookup downloads and verifies the **whole image** before starting the job. No per-file streaming is implemented. The first use of a mutable registry tag resolves its then-current content. A deferred local archive uses its canonical path and must remain available and unchanged until that lookup. A lookup includes a run, clone, pool, Compose pull, API container creation or image inspection through either the CLI or API. The [API daemon](api.md#scheduling-and-cleanup) runs up to four first-use pulls in separate processes. Each has a five-minute deadline. CLI pulls run in the foreground without that deadline.
 
 Pending tags live under `$BOLT_HOME/pending`. The image listing shows materialized tags. Concurrent first users of a tag share one successful download. Warm runs use the image store and require no crane installation or registry access. If a fetch fails, a later lookup can retry. A successful explicit import or eager pull supersedes the pending reference. A lazy registration refuses to replace a materialized tag.
 
@@ -30,12 +30,32 @@ Pending tags live under `$BOLT_HOME/pending`. The image listing shows materializ
 ```sh
 docker save -o app.tar example/app:latest
 bolt pull docker-archive:app.tar app
-bolt run app /bin/sh
+bolt image inspect app
+bolt run app
 ```
 
-Use `bolt import TAG FILE` instead when FILE is already a flattened rootfs tar, such as a container export. Pull validates a single-image archive with crane, checks Linux and the current architecture, then uses crane to merge layers before importing the result. Plan disk space for the compressed image, flattened tar and extracted tree. The local digest identifies the flattened tar. Registry manifests and image defaults such as environment variables, working directory and entrypoint are discarded. Supply the command explicitly.
+Use `bolt import TAG FILE` instead when FILE is already a flattened rootfs tar, such as a container export. Pull validates a single-image archive with crane, checks Linux and the current architecture, then uses crane to merge layers before importing the result. Plan disk space for the compressed image, flattened tar and extracted tree. The flattened tree and startup settings become visible together. A failed validation leaves the existing tag in place.
 
 Use trusted content only. Format and digest checks do not authenticate the publisher. Bolt requires /dev, /proc and /tmp directories and /bin as a directory or symlink. Some minimal images lack those paths. Keep local archives unchanged throughout a pull.
+
+## Image settings and identity
+
+`bolt image inspect TAG` prints one JSON object. Inspecting a deferred tag first downloads the image. The saved `Config` contains `Entrypoint`, `Cmd`, `Env`, `WorkingDir` and `User`. Inspect output can reveal sensitive environment values. Keep credentials out of the image.
+
+| Command | Result |
+| --- | --- |
+| `bolt run app` | Run the image entrypoint followed by its default arguments. Without an entrypoint, the first argument is the executable. |
+| `bolt run app --help` | Replace the image command with `--help`. This example requires an entrypoint. |
+| `bolt run --entrypoint /bin/sh app -ec 'pwd'` | Replace the entrypoint and its arguments. The image must contain a shell. |
+| `bolt run --entrypoint '' -w / -e MODE=test app /bin/pwd` | Clear the entrypoint, set the directory and one variable, then run the named executable. |
+
+Bolt passes argument arrays directly to the process. An image with neither a command nor an entrypoint needs an explicit executable. A working directory must be absolute and exist inside the job. The last value for a variable wins. Image variables override Bolt’s base environment and job values override image variables.
+
+Bolt maps only container UID and GID zero to the unprivileged caller. The user and group must be empty or identify root (`root` or `0`). A non-root image can be inspected or cloned, but attempts to run it fail even with an explicit command. The importer limits normalized settings to 128 KiB and each argument or environment array to 4,096 entries. Health checks, automatic volumes, exposed ports and stop signals from image metadata are unsupported.
+
+For built and pulled images, `Id` is the SHA-256 of Bolt’s versioned record containing the flattened archive digest and normalized settings. Two images with the same files can share storage and launch differently. `BoltRootFSDigest` identifies the stored archive bytes. `RootFS.Layers` lists the one uncompressed flattened layer. Use the original registry manifest digest to pin a remote source.
+
+A raw `bolt import` and tags from older Bolt versions have no retained defaults. Their ID remains the archive digest. To recover defaults, [back up the store](operations.md#upgrade-and-rollback) and pull or build the image again.
 
 ## Offline integration test
 

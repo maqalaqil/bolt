@@ -1,5 +1,7 @@
-//! The socket tests run without user namespaces. The lifecycle test additionally
-//! needs BOLT_TEST_ROOTFS and support for launching rootless containers.
+//! The socket tests run without user namespaces. Lifecycle tests additionally
+//! need BOLT_TEST_ROOTFS and support for launching rootless containers.
+mod common;
+
 use serde_json::{json, Value};
 use std::{
     env, fs,
@@ -77,7 +79,10 @@ impl Server {
     }
 
     fn create(&self, argv: &[&str], host: Value) -> String {
-        let body = json!({"Image":"demo","Cmd":argv,"HostConfig":host});
+        self.create_body(&json!({"Image":"demo","Cmd":argv,"HostConfig":host}))
+    }
+
+    fn create_body(&self, body: &Value) -> String {
         let create = self.request("POST", "/v1.44/containers/create", &body.to_string());
         let result = read_reply(create, 201);
         format!("/containers/{}", result["Id"].as_str().unwrap())
@@ -331,6 +336,19 @@ impl Server {
         server
     }
 
+    fn pull_configured(&self, config: Value) {
+        let image = self.base.join("configured.tar");
+        common::archive(&image, config);
+        let status = Command::new(env!("CARGO_BIN_EXE_bolt"))
+            .env("BOLT_HOME", &self.base)
+            .arg("pull")
+            .arg(format!("docker-archive:{}", image.display()))
+            .arg("configured")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
     fn logs(&self, path: &str, flags: &str, truncated: bool) -> [Vec<u8>; 2] {
         let mut raw = Vec::new();
         self.request("GET", &format!("{path}/logs?{flags}"), "")
@@ -352,6 +370,111 @@ impl Server {
         }
         channels
     }
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS, crane and Linux user namespaces"]
+fn image_defaults_overrides_and_pinned_identity() {
+    let mut server = Server::with_demo("defaults");
+    let create = |image: &str, mut options: Value| {
+        options["Image"] = json!(image);
+        options["HostConfig"] = json!({"NetworkMode":"none"});
+        options
+    };
+    for options in [json!({}), json!({"Cmd":null}), json!({"Cmd":[]})] {
+        let body = create("demo", options);
+        read_reply(
+            server.request("POST", "/containers/create", &body.to_string()),
+            400,
+        );
+    }
+    assert_eq!(server.call("GET", "/containers/json?all=1", 200), json!([]));
+
+    let defaults = json!({
+        "Entrypoint":["/bin/sh","-c"], "Cmd":["echo \"$MESSAGE:$PWD\""],
+        "Env":["MESSAGE=image","OTHER=kept"], "WorkingDir":"/tmp"
+    });
+    server.pull_configured(defaults.clone());
+    let image = server.call("GET", "/v1.44/images/configured/json", 200);
+    for field in ["Entrypoint", "Cmd", "Env", "WorkingDir"] {
+        assert_eq!(image["Config"][field], defaults[field]);
+    }
+    let run = |path: &str, expected: &[u8]| {
+        server.call("POST", &format!("{path}/start"), 204);
+        assert_eq!(
+            server.call("POST", &format!("{path}/wait"), 200)["StatusCode"],
+            0
+        );
+        assert_eq!(server.logs(path, "stdout=1", false)[0], expected);
+        server.call("DELETE", path, 204);
+    };
+    let configured = |options| server.create_body(&create("configured", options));
+    let pinned = configured(json!({}));
+    let inspect = server.call("GET", &format!("{pinned}/json"), 200);
+    assert_eq!(inspect["Image"], image["Id"]);
+    assert_eq!(inspect["Path"], "/bin/sh");
+    assert_eq!(inspect["Args"], json!(["-c", "echo \"$MESSAGE:$PWD\""]));
+    for field in ["Entrypoint", "Cmd", "Env", "WorkingDir"] {
+        assert_eq!(inspect["Config"][field], defaults[field]);
+    }
+    run(
+        &configured(json!({"Cmd":null,"Entrypoint":null})),
+        b"image:/tmp\n",
+    );
+    let changed = configured(json!({
+        "Cmd":["echo \"$MESSAGE:$OTHER:$PWD\""], "Env":["MESSAGE=request"], "WorkingDir":"/"
+    }));
+    let inspect = server.call("GET", &format!("{changed}/json"), 200);
+    assert_eq!(inspect["Config"]["Entrypoint"], defaults["Entrypoint"]);
+    assert_eq!(
+        inspect["Config"]["Env"],
+        json!(["MESSAGE=request", "OTHER=kept"])
+    );
+    assert_eq!(
+        inspect["Config"]["Cmd"],
+        json!(["echo \"$MESSAGE:$OTHER:$PWD\""])
+    );
+    assert_eq!(inspect["Config"]["WorkingDir"], "/");
+    run(&changed, b"request:kept:/\n");
+
+    let replaced = configured(json!({"Entrypoint":["/bin/echo","replacement"]}));
+    let inspect = server.call("GET", &format!("{replaced}/json"), 200);
+    assert_eq!(
+        inspect["Config"]["Entrypoint"],
+        json!(["/bin/echo", "replacement"])
+    );
+    assert_eq!(inspect["Config"]["Cmd"], Value::Null);
+    run(&replaced, b"replacement\n");
+    let cleared = configured(json!({"Entrypoint":[""],"Cmd":["/bin/echo","$MESSAGE"]}));
+    let inspect = server.call("GET", &format!("{cleared}/json"), 200);
+    assert_eq!(inspect["Config"]["Entrypoint"], Value::Null);
+    assert_eq!(inspect["Config"]["Cmd"], json!(["/bin/echo", "$MESSAGE"]));
+    run(&cleared, b"$MESSAGE\n");
+
+    // Reuse the same filesystem with new defaults before starting the first job.
+    server.pull_configured(json!({"Entrypoint":["/bin/echo"],"Cmd":["/bin/echo","new"]}));
+    let updated = server.call("GET", "/images/configured/json", 200);
+    assert_eq!(updated["RootFS"], image["RootFS"]);
+    assert_ne!(updated["Id"], image["Id"]);
+    let rows = server.call("GET", "/containers/json?all=1", 200);
+    assert_eq!(rows[0]["ImageID"], image["Id"]);
+    assert_eq!(
+        server.call("GET", &format!("{pinned}/json"), 200)["Image"],
+        image["Id"]
+    );
+    run(&pinned, b"image:/tmp\n");
+    run(&configured(json!({"Entrypoint":[]})), b"new\n");
+
+    // A command override must never override the image user's privileges.
+    server.pull_configured(json!({"User":"1001","Cmd":["/bin/true"]}));
+    let body = create("configured", json!({"Entrypoint":["/bin/true"]}));
+    let error = read_reply(
+        server.request("POST", "/containers/create", &body.to_string()),
+        400,
+    );
+    assert!(error["message"].as_str().unwrap().contains("USER"));
+    assert_eq!(server.call("GET", "/containers/json?all=1", 200), json!([]));
+    server.shutdown();
 }
 
 #[test]
@@ -467,7 +590,7 @@ fn output_larger_than_a_pipe_drains_without_a_log_client() {
 }
 
 #[test]
-#[ignore = "requires BOLT_TEST_ROOTFS, BOLT_TEST_DOCKER_CLI and Linux user namespaces"]
+#[ignore = "requires BOLT_TEST_ROOTFS, BOLT_TEST_DOCKER_CLI, crane and Linux user namespaces"]
 fn docker_client_monitoring() {
     let Some(executable) = env::var_os("BOLT_TEST_DOCKER_CLI") else {
         return;
@@ -540,6 +663,43 @@ fn docker_client_monitoring() {
     assert_eq!(docker(&["wait", full_id]).stdout, b"0\n");
     assert_eq!(docker(&["logs", "--tail", "1", full_id]).stdout, b"done\n");
     docker(&["rm", full_id]);
+
+    server.pull_configured(json!({
+        "Entrypoint":["/bin/sh","-c"], "Cmd":["echo \"$MESSAGE:$PWD\""],
+        "Env":["MESSAGE=image"], "WorkingDir":"/tmp"
+    }));
+    let image = docker(&[
+        "image",
+        "inspect",
+        "--format",
+        "{{json .Config.Cmd}}",
+        "configured",
+    ]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&image.stdout).unwrap(),
+        json!(["echo \"$MESSAGE:$PWD\""])
+    );
+    for (options, expected) in [
+        (vec!["configured"], "image:/tmp\n"),
+        (vec!["configured", "echo override"], "override\n"),
+        (vec!["--entrypoint", "/bin/echo", "configured"], "\n"),
+        (
+            vec!["--entrypoint", "", "configured", "/bin/echo", "clear"],
+            "clear\n",
+        ),
+    ] {
+        let mut args = vec!["run", "-d", "--network", "none", "--pull", "never"];
+        args.extend(options);
+        let detached = docker(&args);
+        let id = std::str::from_utf8(&detached.stdout).unwrap().trim();
+        assert_eq!(docker(&["wait", id]).stdout, b"0\n");
+        assert_eq!(
+            docker(&["logs", id]).stdout,
+            expected.as_bytes(),
+            "{args:?}"
+        );
+        docker(&["rm", id]);
+    }
     server.shutdown();
 }
 

@@ -1,5 +1,6 @@
 //! Verify the external buildctl contract without needing a daemon in normal CI.
 //! The optional live test builds an offline image and runs it through Bolt.
+use serde_json::{json, Value};
 use std::{
     fs::{self, File, Permissions},
     os::unix::fs::{symlink, DirBuilderExt, PermissionsExt},
@@ -35,6 +36,23 @@ impl Project {
         let path = self.0.join(name);
         fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
         fs::set_permissions(path, Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn layer(&self) {
+        let root = self.0.join("root");
+        for folder in ["bin", "dev", "proc", "tmp"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        fs::write(root.join("built"), "yes").unwrap();
+        let mut layer = tar::Builder::new(File::create(self.0.join("root.tar")).unwrap());
+        layer.append_dir_all(".", &root).unwrap();
+        layer.finish().unwrap();
+    }
+
+    fn inspect(&self, tag: &str) -> Value {
+        let out = self.cli().args(["image", "inspect", tag]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
     }
 
     fn check_cleanup(&self) {
@@ -85,9 +103,12 @@ fn reject_bad_requests_before_contacting_the_builder() {
 #[test]
 fn failed_build_or_validation_keeps_old_image_and_cleans_scratch() {
     let p = Project::new("failed");
-    fs::create_dir_all(p.0.join("store/tags")).unwrap();
-    let tag = p.0.join("store/tags/demo");
-    fs::write(&tag, "a".repeat(64)).unwrap();
+    p.layer();
+    ok(p.cli()
+        .args(["import", "demo", "root.tar"])
+        .output()
+        .unwrap());
+    let old = p.inspect("demo");
     p.helper("buildctl", "echo incomplete; exit 23");
     p.helper("crane", "> validated; exit 17");
     let args = ["-t", "demo", "app source"];
@@ -98,7 +119,7 @@ fn failed_build_or_validation_keeps_old_image_and_cleans_scratch() {
         let out = p.build(&args).output().unwrap();
         assert_eq!(out.status.code(), Some(125), "{out:?}");
         assert_eq!(p.0.join("validated").exists(), validation);
-        assert_eq!(fs::read_to_string(&tag).unwrap(), "a".repeat(64));
+        assert_eq!(p.inspect("demo"), old);
         p.check_cleanup();
     }
 }
@@ -142,7 +163,11 @@ esac"#,
         ("manifest.json", r#"[{"Config":"config.json"}]"#.to_string()),
         (
             "config.json",
-            format!(r#"{{"os":"linux","architecture":"{arch}"}}"#),
+            json!({
+                "os": "linux", "architecture": arch,
+                "config": {"Entrypoint": ["/bin/cat"], "Cmd": ["/built"], "WorkingDir": "/tmp"}
+            })
+            .to_string(),
         ),
     ] {
         let mut header = tar::Header::new_gnu();
@@ -153,14 +178,7 @@ esac"#,
             .unwrap();
     }
     image.finish().unwrap();
-    let root = p.0.join("root");
-    for folder in ["bin", "dev", "proc", "tmp"] {
-        fs::create_dir_all(root.join(folder)).unwrap();
-    }
-    fs::write(root.join("built"), "yes").unwrap();
-    let mut layer = tar::Builder::new(File::create(p.0.join("root.tar")).unwrap());
-    layer.append_dir_all(".", &root).unwrap();
-    layer.finish().unwrap();
+    p.layer();
     ok(p.cli()
         .args(["pull", "--lazy", "invalid.invalid/source", "demo:v1"])
         .output()
@@ -214,7 +232,15 @@ esac"#,
     );
     assert!(p.0.join("checked").is_file());
     assert!(!p.0.join("store/pending/demo:v1").exists());
-    let digest = fs::read_to_string(p.0.join("store/tags/demo:v1")).unwrap();
+    let image = p.inspect("demo:v1");
+    assert_eq!(image["Config"]["Entrypoint"], json!(["/bin/cat"]));
+    assert_eq!(image["Config"]["Cmd"], json!(["/built"]));
+    assert_eq!(image["Config"]["WorkingDir"], "/tmp");
+    let digest = image["BoltRootFSDigest"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("sha256:")
+        .unwrap();
     assert_eq!(
         fs::read_to_string(p.0.join("store/images").join(digest).join("built")).unwrap(),
         "yes"
@@ -244,7 +270,11 @@ fn build_and_run_real_dockerfile_offline() {
 ADD rootfs.tar /
 ARG MESSAGE
 COPY . /input/
-RUN test ! -e /input/hidden && printf '%s' "$MESSAGE" >/built
+RUN test ! -e /input/hidden && printf '%s' "$MESSAGE" >/input/built
+WORKDIR /input
+ENV PREFIX=default
+ENTRYPOINT ["/bin/sh", "-ec", "printf '%s ' \"$PREFIX\"; cat \"$1\"", "app"]
+CMD ["built"]
 FROM scratch AS other
 "#,
     )
@@ -263,12 +293,25 @@ FROM scratch AS other
         ])
         .output()
         .unwrap());
-    let job = p
-        .cli()
-        .args(["run", "--read-only", "demo", "/bin/cat", "/built"])
-        .output()
-        .unwrap();
-    assert_eq!(job.stdout, b"hello bolt", "{job:?}");
-    ok(job);
+    for (args, expected) in [
+        (&["run", "--read-only", "demo"][..], "default hello bolt"),
+        (
+            &[
+                "run",
+                "--read-only",
+                "-e",
+                "PREFIX=override",
+                "-w",
+                "/",
+                "demo",
+                "input/built",
+            ],
+            "override hello bolt",
+        ),
+    ] {
+        let job = p.cli().args(args).output().unwrap();
+        assert_eq!(job.stdout, expected.as_bytes(), "{job:?}");
+        ok(job);
+    }
     p.check_cleanup();
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0-dev.2 · Unreleased
+
+- Built and pulled images now retain `ENTRYPOINT`, `CMD`, `ENV`, `WORKDIR` and `USER`. Run them without repeating the command in the CLI, worker pools, Compose or the detached Docker API. Unsupported users fail before execution.
+- Inspect defaults with `bolt image inspect TAG`. Two images with identical files can now have different IDs and startup settings while sharing disk space.
+- Clones and snapshots preserve image defaults. API containers keep the selected settings when a tag changes. Compose checks the resolved commands and users before starting the project.
+- Existing tags still work. Rebuild or pull again for saved defaults. Back up the store before upgrading because older versions cannot read the new references. See [upgrade and rollback](docs/operations.md#upgrade-and-rollback).
+
 ## 0.3.0-dev.1 · Unreleased
 
 - Build a native Linux Dockerfile with an existing BuildKit daemon and crane. Compose can build local contexts.

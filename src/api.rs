@@ -4,7 +4,7 @@
 mod docker;
 pub(crate) mod logs;
 mod monitor;
-use crate::{job_from, registry, runtime};
+use crate::{image::Resolved, job_from, registry, runtime};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -34,6 +34,7 @@ struct Container {
     started: Option<SystemTime>,
     finished: Option<SystemTime>,
     logs: logs::Logs,
+    image_id: String,
     image: PathBuf,
     job: runtime::Job,
     child: Option<runtime::Child>,
@@ -113,6 +114,23 @@ fn boolean(value: Option<&str>) -> Result<bool> {
     }
 }
 
+fn command_array(value: &Value, field: &str) -> Result<Option<Vec<OsString>>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let args = value
+        .as_array()
+        .with_context(|| format!("{field} must be an array"))?;
+    let mut result = Vec::with_capacity(args.len());
+    for arg in args {
+        let arg = arg
+            .as_str()
+            .with_context(|| format!("{field} arguments must be strings"))?;
+        result.push(arg.into());
+    }
+    Ok(Some(result))
+}
+
 // Parsing must have no registry side effects, even for a deferred tag.
 fn parse_create(body: &[u8]) -> Result<(String, runtime::Job)> {
     let mut v: Value = serde_json::from_slice(body)?;
@@ -131,7 +149,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job)> {
     if let Some(field) = obj.keys().find(|k| {
         !matches!(
             k.as_str(),
-            "Image" | "Cmd" | "HostConfig" | "WorkingDir" | "Env" | "Hostname"
+            "Image" | "Cmd" | "Entrypoint" | "HostConfig" | "WorkingDir" | "Env" | "Hostname"
         )
     }) {
         anyhow::bail!("unsupported create option {field:?}");
@@ -170,17 +188,31 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job)> {
         }
     }
     argv.push(tag.into());
-    let cmd = v["Cmd"].as_array().context("Cmd must be an array")?;
-    ensure!(!cmd.is_empty(), "empty command");
-    for arg in cmd {
-        argv.push(arg.as_str().context("commands must be strings")?.into());
-    }
+    argv.extend(command_array(&v["Cmd"], "Cmd")?.unwrap_or_default());
+    let mut entrypoint = command_array(&v["Entrypoint"], "Entrypoint")?;
     use std::os::unix::ffi::OsStrExt;
     ensure!(
-        argv.iter().all(|arg| !arg.as_bytes().contains(&0)),
+        argv.iter()
+            .chain(entrypoint.iter().flatten())
+            .all(|arg| !arg.as_bytes().contains(&0)),
         "NUL in create option or command"
     );
     let (tag, mut job) = job_from(argv)?;
+    if let Some(args) = &mut entrypoint {
+        // The API's [] clears only the entrypoint. A nonempty override
+        // (including [""]) also discards the default command.
+        job.clear_cmd = !args.is_empty();
+        if args.first().is_some_and(|arg| arg.is_empty()) {
+            ensure!(args.len() == 1, "empty entrypoint executable");
+            // Docker's --entrypoint "" sends [""], discarding both defaults.
+            ensure!(
+                !job.args.is_empty(),
+                "clearing entrypoint requires a command"
+            );
+            args.clear();
+        }
+    }
+    job.entrypoint = entrypoint;
     if host.len() == 1 {
         return Ok((tag, job));
     }
@@ -286,10 +318,10 @@ struct State {
     next: u64,
 }
 impl State {
-    fn lookup(&mut self, base: &Path, tag: &str) -> std::result::Result<PathBuf, Reply> {
+    fn lookup(&mut self, base: &Path, tag: &str) -> std::result::Result<Resolved, Reply> {
         crate::image::validate_tag(tag).map_err(|_| error(400, "invalid local tag"))?;
-        if let Ok(path) = crate::image::resolve(base, tag) {
-            return Ok(path);
+        if let Ok(image) = crate::image::resolve(base, tag) {
+            return Ok(image);
         }
         let absent = |dir: &str| matches!(base.join(dir).join(tag).try_exists(), Ok(false));
         if !absent("pending") {
@@ -357,22 +389,13 @@ impl State {
                     Ok(p) => p,
                     Err(reply) => return Ok(reply),
                 };
-                let hex = image
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .context("missing digest")?;
-                let diff = fs::read_to_string(base.join("layers").join(hex));
-                let Some(diff) = diff.ok().filter(|d| crate::image::valid_digest(d)) else {
-                    return Ok(error(
-                        500,
-                        "invalid or missing rootfs digest, reimport this image",
-                    ));
-                };
-                return Ok(Http(
-                    200,
-                    json!({"Id":format!("sha256:{hex}"),"RootFS":{"Type":"layers",
-                    "Layers":[format!("sha256:{diff}")]}}),
-                ));
+                return Ok(match image.inspect(name) {
+                    Ok(details) => Http(200, details),
+                    Err(e) => {
+                        eprintln!("bolt: inspecting image {name}: {e:#}");
+                        error(500, "failed to inspect local image, reimport this image")
+                    }
+                });
             }
             ("POST", "containers/create") => {
                 ensure!(
@@ -383,11 +406,12 @@ impl State {
                 if self.jobs.len() >= 64 {
                     return Ok(error(409, "remove containers before creating more"));
                 }
-                let (tag, job) = parse_create(body)?;
+                let (tag, mut job) = parse_create(body)?;
                 let image = match self.lookup(base, &tag) {
                     Ok(p) => p,
                     Err(reply) => return Ok(reply),
                 };
+                image.apply(&mut job, false)?;
                 self.next += 1;
                 let created = SystemTime::now();
                 // The first 12 characters must distinguish even adjacent IDs
@@ -410,7 +434,8 @@ impl State {
                     started: None,
                     finished: None,
                     logs: logs::Logs::default(),
-                    image,
+                    image_id: format!("sha256:{}", image.id()),
+                    image: image.root,
                     job,
                     child: None,
                     pidfd: None,
@@ -947,12 +972,19 @@ mod tests {
     #[test]
     fn malformed_requests_are_rejected_before_image_lookup() {
         let mut state = State::default();
-        for (cmd, message) in [
-            (json!(null), "Cmd must be an array"),
-            (json!([]), "empty command"),
-            (json!(["echo", "a\0b"]), "NUL"),
+        for (field, value, message) in [
+            ("Cmd", json!("shell"), "Cmd must be an array"),
+            ("Cmd", json!([null]), "must be strings"),
+            ("Cmd", json!([""]), "empty executable"),
+            ("Cmd", json!(["echo", "a\0b"]), "NUL"),
+            ("Entrypoint", json!("echo"), "Entrypoint must be an array"),
+            ("Entrypoint", json!([0]), "must be strings"),
+            ("Entrypoint", json!(["echo", "a\0b"]), "NUL"),
+            ("Entrypoint", json!(["", "arg"]), "empty entrypoint"),
+            ("Entrypoint", json!([""]), "requires a command"),
         ] {
-            let body = json!({"Image":"demo","Cmd":cmd,"HostConfig":{"NetworkMode":"none"}});
+            let mut body = json!({"Image":"demo","HostConfig":{"NetworkMode":"none"}});
+            body[field] = value;
             let e = state
                 .dispatch(
                     Path::new("/no_bolt_store"),
@@ -961,7 +993,7 @@ mod tests {
                     body.to_string().as_bytes(),
                 )
                 .unwrap_err();
-            assert!(e.to_string().contains(message));
+            assert!(e.to_string().contains(message), "{body}: {e}");
         }
         assert!(state.jobs.is_empty());
     }

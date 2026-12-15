@@ -13,7 +13,7 @@ bolt logs clock
 bolt stop clock
 ```
 
-Place all options before the image tag. The command prints the job name after launch. Omit `--name` for a generated name such as `bolt-1234`. Names must start with an ASCII letter or digit and contain only letters, digits, dots, underscores and hyphens, up to 128 bytes. A name must be unique among active detached CLI jobs in the same store.
+Place all options before the image tag. A detached job uses the same [image defaults and overrides](registry.md#image-settings-and-identity) as a foreground run. The command prints the job name after launch. Omit `--name` for a generated name such as `bolt-1234`. Names must start with an ASCII letter or digit and contain only letters, digits, dots, underscores and hyphens, up to 128 bytes. A name must be unique among active detached CLI jobs in the same store.
 
 | Command | What to expect |
 | --- | --- |
@@ -36,7 +36,7 @@ The following example uses the Python image from the [counter project](../exampl
   site=$(mktemp -d)
   printf '%s\n' 'Hello from Bolt' > "$site/index.html"
   bolt run -d --name preview -v "$site:/srv:ro" -p 127.0.0.1:18081:8080 \
-    bolt-stack:local python3 -u -m http.server 8080 --bind 127.0.0.1 --directory /srv
+    --entrypoint python3 bolt-stack:local -u -m http.server 8080 --bind 127.0.0.1 --directory /srv
   trap 'bolt stop preview; rm "$site/index.html"; rmdir "$site"' EXIT
   curl --retry 5 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:18081/
   bolt logs preview

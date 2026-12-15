@@ -2,7 +2,7 @@
 
 Bolt supports two workflows in one Compose file format. **Batch mode** runs finite commands one at a time. **Service mode** runs independent commands concurrently under a local supervisor. Both require trusted images, commands and callers on Linux. Review build contexts, published ports and writable mounts before starting a project.
 
-When moving a Docker Compose project, start with `bolt compose config`. Supply explicit commands even if the Dockerfile has a `CMD` or `ENTRYPOINT`. Replace service-name addresses with the private loopback ports described below. Bolt has no default bridge, restart policies or health checks. Recreate a running project with `down` followed by `up`.
+When moving a Docker Compose project, start with `bolt compose config`. Check how each service uses [image defaults](#image-defaults-and-overrides). Replace service-name addresses with the private loopback ports described below. Bolt has no default bridge, restart policies or health checks. Recreate a running project with `down` followed by `up`.
 
 ## Try an offline batch
 
@@ -18,7 +18,7 @@ The first job prints `prepared` and writes a temporary file. The second prints `
 
 ## Run a web service and worker
 
-The [counter project](../examples/stack/) builds one Python image. Its `init` job creates a SQLite database on a named volume. After a successful initialization, the worker increments the counter and the web service returns its value over HTTP.
+The [counter project](../examples/stack/) builds one Python image. The web service inherits the image command. The other two services pass `init` or `worker` to the same entrypoint. The `init` job creates a SQLite database on a named volume. After a successful initialization, the worker increments the counter and the web service returns its value over HTTP.
 
 Install [BuildKit and crane](build.md) first. The builder needs access to the pinned base image on the first build. Run these commands on the Linux host from the repository root.
 
@@ -49,7 +49,7 @@ Use `bolt compose -f FILE COMMAND` or `--file FILE`. Without a path Bolt looks i
 | `config --services` | Print the dependency order with lexical tie-breaking. Concurrent jobs may finish in a different order. |
 | `build` | Build each declared local context and import its image under the specified tag. |
 | `pull` | Resolve each unique tag, fetching full images for [deferred aliases](registry.md). Existing local tags stay unchanged. |
-| `up` | Build missing declared images, resolve all tags, then run in the foreground. Add `--build` to rebuild declared images first. |
+| `up` | Build missing declared images, resolve all tags and check the resulting commands before launching any service in the foreground. Add `--build` to rebuild declared images first. |
 | `up -d` | Start a supervised project in the background. `--detach` is equivalent. The command prints the project key after startup. |
 | `up --exit-code-from SERVICE` | Run in the foreground and stop the stack when that service exits. A failing sibling can also end the run. Use this for integration tests. |
 | `ps` | List launched services and their status while the supervisor is active. |
@@ -74,11 +74,38 @@ The dependent waits for `init` to exit successfully and for `web` to start. **St
 
 A failing service stops the supervised project. A successful one-shot job can exit while other services keep running. When all jobs finish, the supervisor exits and its logs disappear. Use foreground mode for a batch expected to finish quickly. Detached startup has a 120-second budget once supervision begins, including time spent waiting for required successful exits. Builds and image resolution happen first. See [service controls and shutdown](services.md) for log retention and stop behavior.
 
+## Image defaults and overrides
+
+For a built or pulled image with `ENTRYPOINT ["python3", "-u", "/counter.py"]` and `CMD ["web"]`, these services run different commands from the same image.
+
+```yaml
+services:
+  web:
+    image: counter
+  worker:
+    image: counter
+    command: [worker]
+  version:
+    image: counter
+    entrypoint: []
+    command: [python3, --version]
+```
+
+- `web` runs `python3 -u /counter.py web`. An omitted field and an explicit `null` both inherit the image default.
+- `worker` runs `python3 -u /counter.py worker`. A command array replaces `CMD`. An empty array removes the default arguments and runs the entrypoint alone.
+- `version` runs `python3 --version`. Setting `entrypoint` to any array discards the image's `CMD`. An empty array also removes the entrypoint, so supply an executable in `command`.
+
+Both fields require arrays of strings when set. Quote numbers and booleans. Invoke a shell explicitly for shell syntax, for example `entrypoint: [/bin/sh, -c]` with `command: ['echo "$$HOME"']`. Service `environment` values override matching image variables. An explicit `working_dir` replaces the image working directory.
+
+A root filesystem loaded with `bolt import` has no image command. Supply an executable in `command` or `entrypoint` for these tags. Bolt never supplies an implicit shell for Compose jobs.
+
+Offline `config` cannot check image metadata. After applying defaults, `up` checks that every service specifies a program and that each image supports Bolt's single user mapping. An empty command line or an unsupported image `USER` stops the project before any service starts. The runtime checks whether a program exists and can execute when it launches that service.
+
 ## Supported Compose fields
 
 A document can contain `services` and optional `volumes`, up to 256 services and 1 MiB of YAML. Unsupported fields fail validation.
 
-- Each service needs an `image` local tag and a nonempty `command` string array. Invoke `/bin/sh` explicitly for shell syntax. A `build` string specifies a local context relative to the Compose directory or an absolute path. Only one service may define the build for a shared tag.
+- Each service needs a local `image` tag. See [image defaults and overrides](#image-defaults-and-overrides) for `command` and `entrypoint`. A `build` string specifies a local context relative to the Compose directory or an absolute path. Only one service may define the build for a shared tag.
 - `environment` accepts a string map or an array of explicit `NAME=VALUE` strings. Quote numbers and booleans. Use `$$` for a literal dollar sign, such as `$$RESULT` for the job's shell. Bolt does not expand host variables.
 - `working_dir` must be an absolute directory available inside the job after mounting. `hostname` and `read_only` match `bolt run`. Set `cpus`, `pids_limit` and `mem_limit` such as `64m` or `1g` with [delegated cgroup v2 controllers](limits.md).
 - Service `volumes` use short syntax, such as `["./src:/workspace:ro", "data:/data"]`. Bind sources may be absolute or start with `./`. A single `.` selects the project directory. See [mount restrictions](mounts.md).

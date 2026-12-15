@@ -1,0 +1,227 @@
+//! Normalized execution settings from a single Linux image. These are data,
+//! never CLI flags, shell fragments for the host or host environment lookups.
+use crate::runtime::Job;
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::BTreeMap, ffi::OsString, path::Path};
+
+// Bound the cost of parsing and retaining a tag, even in the daemon. Encoded
+// JSON size also accounts for escaping, environment values and empty arguments.
+pub const MAX_CONFIG: usize = 128 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct Defaults {
+    entrypoint: Vec<String>,
+    cmd: Vec<String>,
+    env: Vec<String>,
+    working_dir: String,
+    user: String,
+}
+
+impl Defaults {
+    pub fn from_oci(value: &Value) -> Result<Self> {
+        ensure!(value.is_null() || value.is_object(), "invalid image config");
+        // The archive contains many optional fields. Accept only the known
+        // execution fields, and reject malformed types instead of coercing.
+        let strings = |key: &str| -> Result<Vec<String>> {
+            if value[key].is_null() {
+                return Ok(Vec::new());
+            }
+            let values = value[key]
+                .as_array()
+                .with_context(|| format!("invalid image {key}"))?;
+            ensure!(values.len() <= 4096, "too many entries in image {key}");
+            values
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .with_context(|| format!("non-string in image {key}"))
+                })
+                .collect()
+        };
+        let string = |key: &str| -> Result<String> {
+            if value[key].is_null() {
+                return Ok(String::new());
+            }
+            value[key]
+                .as_str()
+                .map(str::to_owned)
+                .with_context(|| format!("invalid image {key}"))
+        };
+        let mut settings = Self {
+            entrypoint: strings("Entrypoint")?,
+            cmd: strings("Cmd")?,
+            env: strings("Env")?,
+            working_dir: string("WorkingDir")?,
+            user: string("User")?,
+        };
+        // Docker represents an explicitly reset entrypoint as [""].
+        if settings.entrypoint == [""] {
+            settings.entrypoint.clear();
+        }
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.entrypoint.len() <= 4096 && self.cmd.len() <= 4096 && self.env.len() <= 4096,
+            "too many image arguments or variables"
+        );
+        ensure!(
+            self.working_dir.is_empty() || Path::new(&self.working_dir).is_absolute(),
+            "image WorkingDir must be absolute"
+        );
+        ensure!(
+            self.entrypoint
+                .iter()
+                .chain(&self.cmd)
+                .chain(&self.env)
+                .chain([&self.working_dir, &self.user])
+                .all(|x| !x.contains('\0')),
+            "NUL in image settings"
+        );
+        ensure!(
+            self.entrypoint
+                .first()
+                .or(self.cmd.first())
+                .is_none_or(|s| !s.is_empty()),
+            "empty image executable"
+        );
+        for pair in &self.env {
+            ensure!(
+                pair.split_once('=').is_some_and(|(key, _)| !key.is_empty()),
+                "expected NAME=VALUE in image Env"
+            );
+        }
+        ensure!(
+            serde_json::to_vec(self)?.len() <= MAX_CONFIG,
+            "image settings exceed 128 KiB"
+        );
+        Ok(())
+    }
+
+    fn check_user(&self) -> Result<()> {
+        // A rootless single-ID mapping cannot honor an arbitrary user. Never
+        // silently substitute namespace root for a non-root image request.
+        ensure!(
+            matches!(
+                self.user.as_str(),
+                "" | "0" | "root" | "0:0" | "root:root" | "root:0" | "0:root"
+            ),
+            "image USER is unsupported by the single-UID runtime. Use a trusted image configured for container UID and GID 0"
+        );
+        Ok(())
+    }
+}
+
+/// Called once in the parent, before any worker starts. The same resolution
+/// path is used for CLI runs, parallel workers, Compose and API containers.
+pub fn apply(config: Option<&Defaults>, job: &mut Job, allow_shell: bool) -> Result<()> {
+    let overridden = job.entrypoint.is_some();
+    if let Some(config) = config {
+        config.check_user()?;
+        if !overridden && !config.entrypoint.is_empty() {
+            job.entrypoint = Some(config.entrypoint.iter().map(OsString::from).collect());
+        }
+        if job.args.is_empty() && !job.clear_cmd {
+            job.args = config.cmd.iter().map(OsString::from).collect();
+        }
+        if job.cwd.is_empty() && !config.working_dir.is_empty() {
+            job.cwd = OsString::from(&config.working_dir);
+        }
+        if !config.env.is_empty() {
+            let mut env = BTreeMap::<OsString, OsString>::new();
+            for pair in &config.env {
+                let (k, v) = pair.split_once('=').context("invalid image environment")?;
+                env.insert(k.into(), v.into());
+            }
+            env.extend(std::mem::take(&mut job.env));
+            job.env = env.into_iter().collect();
+        }
+    } else if allow_shell && job.args.is_empty() && !overridden && !job.clear_cmd {
+        // Backward compatibility for a raw rootfs import with no manifest.
+        job.args.push("/bin/sh".into());
+    }
+    if job.cwd.is_empty() {
+        job.cwd = "/".into();
+    }
+    if let Some(prefix) = &job.entrypoint {
+        job.args.splice(0..0, prefix.iter().cloned());
+    }
+    ensure!(
+        job.args.first().is_some_and(|s| !s.is_empty()),
+        "no executable. Supply a command or an image with CMD or ENTRYPOINT"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn prepare(value: Value, args: &[&str]) -> Result<Job> {
+        let config = Defaults::from_oci(&value)?;
+        let (_, mut job) = crate::job_from(args.iter().map(OsString::from).collect())?;
+        apply(Some(&config), &mut job, false)?;
+        Ok(job)
+    }
+
+    #[test]
+    fn overrides_preserve_arguments_without_host_expansion() -> Result<()> {
+        let base = json!({"Entrypoint":["tool","--verbose"],"Cmd":["$HOME","a b",""],"WorkingDir":"/app","User":"0:0",
+            "Env":["A=ignored","A=second","B=x=y","C=$HOME"]});
+        let job = prepare(base.clone(), &["demo"])?;
+        assert_eq!(job.args, ["tool", "--verbose", "$HOME", "a b", ""]);
+        assert_eq!(job.cwd, "/app");
+        let job = prepare(base.clone(), &["-w", "/", "-e", "A=", "demo", "--help"])?;
+        assert_eq!(job.args, ["tool", "--verbose", "--help"]);
+        assert_eq!(job.cwd, "/");
+        assert_eq!(
+            job.env,
+            vec![
+                ("A".into(), "".into()),
+                ("B".into(), "x=y".into()),
+                ("C".into(), "$HOME".into())
+            ]
+        );
+        assert_eq!(
+            prepare(base.clone(), &["--entrypoint=/bin/true", "demo"])?.args,
+            ["/bin/true"]
+        );
+        assert_eq!(
+            prepare(base.clone(), &["--entrypoint", "", "demo", "/bin/ls"])?.args,
+            ["/bin/ls"]
+        );
+        assert!(prepare(base, &["--entrypoint=", "demo"]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_metadata_and_unmapped_users_fail_closed() {
+        for bad in [
+            json!({"Cmd":"echo hello"}),
+            json!({"Entrypoint":[1]}),
+            json!({"Cmd":[""]}),
+            json!({"WorkingDir":"relative"}),
+            json!({"Env":["X"]}),
+            json!({"Env":["=abc"]}),
+            json!({"User":1000}),
+            json!({"Entrypoint":["a\0b"]}),
+            json!({"Env":["K=\0"]}),
+            json!({"Cmd":["x".repeat(MAX_CONFIG)]}),
+            json!({"Cmd":vec!["";4097]}),
+        ] {
+            assert!(Defaults::from_oci(&bad).is_err());
+        }
+        for user in ["1000", "nobody", "0:5", "daemon:daemon", "-1"] {
+            assert!(prepare(json!({"User":user,"Cmd":["true"]}), &["demo"]).is_err());
+        }
+        assert!(prepare(json!({"Cmd":null,"Entrypoint":[]}), &["demo"]).is_err());
+        assert!(prepare(json!({"Cmd":["true"],"Entrypoint":[""]}), &["demo"]).is_ok());
+    }
+}

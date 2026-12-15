@@ -34,15 +34,11 @@ pub fn branch(base: &Path, args: Vec<OsString>) -> Result<i32> {
         available(base, tag)?;
     }
     let resolved = registry::resolve(base, src)?;
-    let digest = resolved
-        .file_name()
-        .context("no image digest")?
-        .to_str()
-        .context("bad digest")?;
+    let digest = resolved.id();
     // Only hard-link the tiny metadata file. An import replaces a reference
     // via rename rather than modifying the shared inode.
     let tmp = Temp::new(base)?;
-    fs::write(&tmp.0, digest)?;
+    resolved.write_reference(&tmp.0)?;
     for tag in targets {
         let _guard = registry::lock(base, &tag)?;
         available(base, &tag)?;
@@ -82,20 +78,21 @@ impl Drop for Temp {
     }
 }
 
-pub fn save(image: &Path, job: &crate::runtime::Job, tag: &str) -> Result<i32> {
+pub fn save(image: &image::Resolved, job: &crate::runtime::Job, tag: &str) -> Result<i32> {
     let base = image
+        .root
         .parent()
         .and_then(Path::parent)
         .context("invalid image path")?;
     available(base, tag)?;
     let tmp = Temp::new(base)?;
     let output = File::options().write(true).open(&tmp.0)?;
-    let mut child = crate::runtime::spawn_snapshot(image, job, output)?;
+    let mut child = crate::runtime::spawn_snapshot(&image.root, job, output)?;
     let code = child.wait()?;
     if code == 0 {
         let _guard = registry::lock(base, tag)?;
         available(base, tag)?;
-        let digest = image::import(base, tag, &tmp.0)?;
+        let digest = image::import_in(base, tag, &tmp.0, base, image.defaults())?;
         eprintln!("snapshot {tag} sha256:{digest}");
     }
     Ok(code)

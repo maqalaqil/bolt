@@ -254,7 +254,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         parallel,
         args,
     } = options(args)?;
-    let (tag, job) = job_from(args)?;
+    let (tag, mut job) = job_from(args)?;
     ensure!(
         job.snapshot.is_none(),
         "snapshot output is unsupported in pool mode"
@@ -264,6 +264,8 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         "pool workers require --network none"
     );
     let image = registry::resolve(base, &tag)?;
+    image.apply(&mut job, true)?;
+    let image = image.root;
     let mut slots = VecDeque::with_capacity(size);
     for _ in 0..size {
         slots.push_back(Slot::prepare(&image, &job, parallel > 1)?);

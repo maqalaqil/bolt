@@ -10,6 +10,8 @@ bolt run lab-2 cat /tmp/state
 bolt run lab-1 cat /tmp/state
 ```
 
+`bolt snapshot SOURCE NEW_TAG PROGRAM` runs the setup program directly with the source image’s environment and working directory. To use the image entrypoint during setup, use `bolt run --snapshot NEW_TAG SOURCE [args...]`. Both snapshots and clones preserve the source image’s [startup settings](registry.md#image-settings-and-identity). Per-run command, directory and environment overrides stay local to the setup job. Files written by that job can still contain those values.
+
 Both reads return `ready`. Clones share the same immutable base digest. Each run receives its own writable overlay and discards it on exit. To retain changes, explicitly create a new tag.
 
 ```bash

@@ -1,3 +1,5 @@
+mod common;
+
 use std::{
     env, fs,
     os::unix::fs::DirBuilderExt,
@@ -76,6 +78,36 @@ fn config_checks_dependencies_offline_and_roundtrips() {
 }
 
 #[test]
+fn config_distinguishes_inherited_and_cleared_image_defaults() {
+    let store = Store::new();
+    let yaml = r#"
+services:
+  a: {image: demo}
+  b: {image: demo, entrypoint: null, command: null}
+  c: {image: demo, command: []}
+  d: {image: demo, entrypoint: [], command: [echo, '$$HOME']}
+  e: {image: demo, entrypoint: [echo, '$$PATH']}
+"#;
+    let normalized = String::from_utf8(store.compose(yaml, &["config"], 0).stdout).unwrap();
+    let project: yaml_serde::Value = yaml_serde::from_str(&normalized).unwrap();
+    let services = &project["services"];
+    assert_eq!(services["a"], services["b"]);
+    assert!(services["a"].get("command").is_none());
+    assert!(services["a"].get("entrypoint").is_none());
+    assert_eq!(services["c"]["command"].as_sequence().unwrap().len(), 0);
+    assert_eq!(services["d"]["entrypoint"].as_sequence().unwrap().len(), 0);
+    assert_eq!(services["d"]["command"][1], "$$HOME");
+    assert_eq!(services["e"]["entrypoint"][1], "$$PATH");
+    assert_eq!(
+        store
+            .compose(&normalized, &["config", "--services"], 0)
+            .stdout,
+        b"a\nb\nc\nd\ne\n"
+    );
+    assert!(!store.0.join("store").exists());
+}
+
+#[test]
 fn reject_invalid_or_unsupported_jobs_before_launch() {
     let store = Store::new();
     for option in [
@@ -107,7 +139,17 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
     for spec in [
         "services: {}",
         "services: {job: {image: demo, command: echo}}",
-        "services: {job: {image: demo, command: []}}",
+        "services: {job: {image: demo, command: ['']}}",
+        "services: {job: {image: demo, command: [echo, 7]}}",
+        "services: {job: {image: demo, command: [echo, '$HOME']}}",
+        r#"services: {job: {image: demo, command: [echo, "a\0b"]}}"#,
+        "services: {job: {image: demo, entrypoint: echo}}",
+        "services: {job: {image: demo, entrypoint: ['']}}",
+        "services: {job: {image: demo, entrypoint: [echo, false]}}",
+        "services: {job: {image: demo, entrypoint: [echo, '$PATH']}}",
+        r#"services: {job: {image: demo, entrypoint: [echo, "a\0b"]}}"#,
+        "services: {job: {image: demo, entrypoint: []}}",
+        "services: {job: {image: demo, entrypoint: [], command: []}}",
         "services: {job: {image: '-e', command: [echo]}}",
         "services: {job: {image: demo, command: [echo]}, job: {image: demo, command: [echo]}}",
         "services: {a: {image: demo, command: [echo], depends_on: [b]}, b: {image: demo, command: [echo], depends_on: [a]}}",
@@ -141,6 +183,83 @@ fn actual_isolated_jobs_and_error_propagation() {
     assert!(store.compose(&fail, &["up"], 41).stdout.is_empty());
     let missing = EXAMPLE.replacen("alpine:demo", "missing:demo", 1);
     assert!(store.compose(&missing, &["up"], 125).stdout.is_empty());
+}
+
+#[test]
+#[ignore = "requires crane, a native Alpine rootfs and rootless namespaces"]
+fn image_defaults_and_service_overrides_in_batch_and_supervised_jobs() {
+    let store = Store::new();
+    common::archive(
+        &store.0.join("image.tar"),
+        serde_json::json!({
+            "Entrypoint": ["/bin/sh", "-ec", "echo \"$GREETING:$PWD:$#:$*\"", "image"],
+            "Cmd": ["default", "args"],
+            "Env": ["GREETING=image"],
+            "WorkingDir": "/tmp"
+        }),
+    );
+    let pull = store
+        .bolt()
+        .args(["pull", "docker-archive:image.tar", "demo"])
+        .output()
+        .unwrap();
+    assert!(pull.status.success(), "{pull:?}");
+    let yaml = r#"
+services:
+  a: {image: demo}
+  b: {image: demo, entrypoint: null, command: null}
+  c:
+    image: demo
+    working_dir: /
+    environment: {GREETING: override}
+    command: ["two words", "$$literal"]
+  d: {image: demo, command: []}
+  e: {image: demo, entrypoint: [/bin/echo, '$$entry']}
+  f: {image: demo, entrypoint: [], command: [/bin/echo, replacement]}
+  g: {image: demo, entrypoint: [/bin/echo, custom], command: [arguments]}
+"#;
+    let out = store.compose(yaml, &["up"], 0);
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "image:/tmp:2:default args\nimage:/tmp:2:default args\noverride:/:2:two words $literal\nimage:/tmp:0:\n$entry\nreplacement\ncustom arguments\n"
+    );
+    let supervised = store.compose(
+        "services: {web: {image: demo}}",
+        &["up", "--exit-code-from", "web"],
+        0,
+    );
+    assert_eq!(supervised.stdout, b"image:/tmp:2:default args\n");
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
+fn missing_image_command_fails_before_any_service_starts() {
+    let store = setup();
+    let yaml = r#"
+services:
+  first:
+    image: demo
+    volumes: ["./seed:/seed"]
+    command: [touch, /seed/started]
+  last:
+    image: demo
+    depends_on:
+      first: {condition: service_completed_successfully}
+"#;
+    store.compose(yaml, &["config"], 0);
+    store.compose(yaml, &["pull"], 0);
+    for args in [
+        &["up"][..],
+        &["up", "-d"],
+        &["up", "--exit-code-from", "last"],
+    ] {
+        let failure = store.compose(yaml, args, 125);
+        assert!(
+            String::from_utf8_lossy(&failure.stderr).contains("service last"),
+            "{failure:?}"
+        );
+        assert!(!store.0.join("seed/started").exists());
+    }
 }
 
 const STACK: &str = r#"

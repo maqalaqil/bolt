@@ -13,7 +13,7 @@ target/release/bolt pool --size 2 --runs 6 -w /tmp lab /bin/sh -ec \
 
 ## Choose a batch size and concurrency
 
-Place pool settings before the usual run options. The image is resolved once for the batch. A pool cannot publish a snapshot.
+Place pool settings before the usual run options. Bolt resolves the image and its [startup settings](registry.md#image-settings-and-identity) once for the batch. Omit the command to use the image defaults. Each worker receives the same effective arguments, directory and environment. A pool cannot publish a snapshot.
 
 | Option | Default | Meaning |
 | --- | --- | --- |

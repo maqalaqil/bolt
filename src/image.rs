@@ -1,5 +1,6 @@
 //! Per-user store for trusted, flattened root filesystems. Imports publish a
 //! complete tree first and atomically change the tag last. Readers never lock.
+use crate::config::Defaults;
 use anyhow::{ensure, Context, Result};
 use flate2::read::MultiGzDecoder;
 use sha2::{Digest, Sha256};
@@ -23,18 +24,120 @@ pub(crate) fn valid_digest(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn digest_for(base: &Path, tag: &str) -> Result<String> {
-    validate_tag(tag)?;
-    let digest = fs::read_to_string(base.join("tags").join(tag))
-        .with_context(|| format!("cannot read local image {tag:?}, import it first"))?;
-    ensure!(valid_digest(&digest), "invalid image digest for {tag:?}");
-    Ok(digest)
+// A tag is either a legacy archive digest or one versioned record. The
+// filesystem and its execution settings must change in a single rename.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reference {
+    version: u8,
+    rootfs: String,
+    config: Option<Defaults>,
 }
 
-pub fn resolve(base: &Path, tag: &str) -> Result<PathBuf> {
-    let path = absolute(base)?.join("images").join(digest_for(base, tag)?);
-    ensure!(path.symlink_metadata()?.is_dir(), "invalid image directory");
-    Ok(path)
+impl Reference {
+    fn read(base: &Path, tag: &str) -> Result<Self> {
+        validate_tag(tag)?;
+        const LIMIT: usize = crate::config::MAX_CONFIG + 256;
+        let mut bytes = Vec::with_capacity(65);
+        File::open(base.join("tags").join(tag))
+            .with_context(|| format!("cannot read local image {tag:?}, import it first"))?
+            .take((LIMIT + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= LIMIT,
+            "oversized image reference for {tag:?}"
+        );
+        if bytes.len() == 64 && bytes.iter().all(u8::is_ascii_hexdigit) {
+            return Ok(Self {
+                version: 1,
+                rootfs: String::from_utf8(bytes)?,
+                config: None,
+            });
+        }
+        let record: Self = serde_json::from_slice(&bytes)
+            .with_context(|| format!("invalid image reference for {tag:?}"))?;
+        ensure!(record.version == 1, "unsupported image reference version");
+        ensure!(
+            valid_digest(&record.rootfs),
+            "invalid image digest for {tag:?}"
+        );
+        record
+            .config
+            .as_ref()
+            .context("missing image settings")?
+            .validate()?;
+        Ok(record)
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        if self.config.is_none() {
+            return self.rootfs.as_bytes().to_vec();
+        }
+        // Only strings, arrays and an integer are serialized, in struct order.
+        serde_json::to_vec(self).expect("serializing image settings")
+    }
+
+    fn id(&self) -> String {
+        if self.config.is_none() {
+            return self.rootfs.clone();
+        }
+        format!("{:x}", Sha256::digest(self.bytes()))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub root: PathBuf,
+    reference: Reference,
+}
+
+impl Resolved {
+    pub fn id(&self) -> String {
+        self.reference.id()
+    }
+
+    pub fn defaults(&self) -> Option<&Defaults> {
+        self.reference.config.as_ref()
+    }
+
+    pub fn apply(&self, job: &mut crate::runtime::Job, allow_shell: bool) -> Result<()> {
+        crate::config::apply(self.defaults(), job, allow_shell)
+    }
+
+    pub fn write_reference(&self, path: &Path) -> Result<()> {
+        Ok(fs::write(path, self.reference.bytes())?)
+    }
+
+    pub fn inspect(&self, tag: &str) -> Result<serde_json::Value> {
+        let base = self
+            .root
+            .parent()
+            .and_then(Path::parent)
+            .context("invalid image path")?;
+        let digest = &self.reference.rootfs;
+        let mut diff = String::with_capacity(65);
+        File::open(base.join("layers").join(digest))?
+            .take(65)
+            .read_to_string(&mut diff)?;
+        ensure!(
+            valid_digest(&diff),
+            "invalid rootfs digest, reimport this image"
+        );
+        Ok(serde_json::json!({
+            "Id":format!("sha256:{}", self.id()),
+            "RepoTags":[tag],
+            "Config":self.defaults().unwrap_or(&Defaults::default()),
+            "RootFS":{"Type":"layers","Layers":[format!("sha256:{diff}")]},
+            "BoltRootFSDigest":format!("sha256:{digest}")
+        }))
+    }
+}
+
+pub fn resolve(base: &Path, tag: &str) -> Result<Resolved> {
+    let reference = Reference::read(base, tag)?;
+    let root = absolute(base)?.join("images").join(&reference.rootfs);
+    ensure!(root.symlink_metadata()?.is_dir(), "invalid image directory");
+    Ok(Resolved { root, reference })
 }
 
 pub fn list(base: &Path) -> Result<Vec<(String, String)>> {
@@ -48,7 +151,7 @@ pub fn list(base: &Path) -> Result<Vec<(String, String)>> {
             .file_name()
             .into_string()
             .map_err(|_| anyhow::anyhow!("invalid tag filename"))?;
-        let digest = digest_for(base, &name)?;
+        let digest = Reference::read(base, &name)?.id();
         result.push((name, digest));
     }
     result.sort_unstable();
@@ -115,13 +218,20 @@ fn unpack(mut reader: impl Read, root: &Path) -> Result<()> {
 
 /// Import a local tar or tar.gz. The returned SHA-256 identifies the exact
 /// archive bytes. The caller must keep the source unchanged during import.
+#[cfg(test)]
 pub fn import(base: &Path, tag: &str, archive: &Path) -> Result<String> {
-    import_in(base, tag, archive, base)
+    import_in(base, tag, archive, base, None)
 }
 
 // Pull helpers stage all unpublished content under a private directory
 // owned by the daemon, so even an interrupted extraction can be cleaned up.
-pub(crate) fn import_in(base: &Path, tag: &str, archive: &Path, scratch: &Path) -> Result<String> {
+pub(crate) fn import_in(
+    base: &Path,
+    tag: &str,
+    archive: &Path,
+    scratch: &Path,
+    config: Option<&Defaults>,
+) -> Result<String> {
     validate_tag(tag)?;
     let mut input = BufReader::new(
         File::open(archive).with_context(|| format!("opening {}", archive.display()))?,
@@ -180,10 +290,15 @@ pub(crate) fn import_in(base: &Path, tag: &str, archive: &Path, scratch: &Path) 
         destination.symlink_metadata()?.is_dir(),
         "invalid image directory"
     );
-    let reference = stage.0.join("tag");
-    fs::write(&reference, &digest)?;
-    fs::rename(reference, tags.join(tag))?;
-    Ok(digest)
+    let reference = Reference {
+        version: 1,
+        rootfs: digest,
+        config: config.cloned(),
+    };
+    let path = stage.0.join("tag");
+    fs::write(&path, reference.bytes())?;
+    fs::rename(path, tags.join(tag))?;
+    Ok(reference.id())
 }
 
 #[cfg(test)]
@@ -216,11 +331,14 @@ mod tests {
         let id = import(base, "z", &tar)?;
         assert_eq!(id, format!("{:x}", Sha256::digest(fs::read(&tar)?)));
         let original = resolve(base, "z")?;
-        let inode = original.metadata()?.ino();
+        let inode = original.root.metadata()?.ino();
         import(base, "a:latest", &tar)?;
         assert_eq!(original, resolve(base, "a:latest")?);
-        assert_eq!(original.metadata()?.ino(), inode);
-        assert_eq!(fs::read_to_string(original.join("bin/test"))?, "fixture");
+        assert_eq!(original.root.metadata()?.ino(), inode);
+        assert_eq!(
+            fs::read_to_string(original.root.join("bin/test"))?,
+            "fixture"
+        );
         assert_eq!(
             list(base)?,
             vec![("a:latest".into(), id.clone()), ("z".into(), id)]
@@ -257,6 +375,51 @@ mod tests {
         assert!(import(base, "test", &tar).is_err());
         assert_eq!(resolve(base, "test")?, original);
         assert_eq!(fs::read_dir(base.join("images"))?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn configured_tags_share_trees_and_pin_their_settings() -> Result<()> {
+        let stage = Stage::new(&std::env::temp_dir())?;
+        let base = &stage.0;
+        let tar = sample(base);
+        let original = import(base, "raw", &tar)?;
+        let first = Defaults::from_oci(&serde_json::json!({"Cmd":["one"]}))?;
+        let second = Defaults::from_oci(&serde_json::json!({"Cmd":["two"]}))?;
+        let id = import_in(base, "demo", &tar, base, Some(&first))?;
+        let pinned = resolve(base, "demo")?;
+        let updated = import_in(base, "demo", &tar, base, Some(&second))?;
+        assert_ne!(id, original);
+        assert_ne!(id, updated);
+        assert_eq!(pinned.id(), id);
+        assert_eq!(pinned.defaults(), Some(&first));
+        let latest = resolve(base, "demo")?;
+        assert_eq!(latest.root, pinned.root);
+        assert_eq!(latest.defaults(), Some(&second));
+        assert_eq!(fs::read_dir(base.join("images"))?.count(), 1);
+        pinned.write_reference(&base.join("tags/clone"))?;
+        assert_eq!(resolve(base, "clone")?, pinned);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_tag_never_downgrades_to_a_raw_import() -> Result<()> {
+        let stage = Stage::new(&std::env::temp_dir())?;
+        let base = &stage.0;
+        let id = import(base, "demo", &sample(base))?;
+        let path = base.join("tags/demo");
+        let config = Defaults::default();
+        for bad in [
+            serde_json::json!({"version":2,"rootfs":id,"config":config}),
+            serde_json::json!({"version":1,"rootfs":id,"config":null}),
+            serde_json::json!({"version":1,"rootfs":"../","config":config}),
+            serde_json::json!({"version":1,"rootfs":id,"config":{"Env":[1]}}),
+        ] {
+            fs::write(&path, serde_json::to_vec(&bad)?)?;
+            assert!(resolve(base, "demo").is_err());
+        }
+        fs::write(&path, vec![b'a'; crate::config::MAX_CONFIG + 257])?;
+        assert!(resolve(base, "demo").is_err());
         Ok(())
     }
 

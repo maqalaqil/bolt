@@ -62,14 +62,6 @@ impl Container {
         }
     }
 
-    fn image_id(&self) -> String {
-        // Images are resolved into store/images/<hex digest> at create time.
-        format!(
-            "sha256:{}",
-            self.image.file_name().unwrap().to_string_lossy()
-        )
-    }
-
     pub(super) fn inspect(&self, id: &str, query: &str) -> Result<Reply> {
         ensure!(
             query.is_empty() || query == "size=0",
@@ -82,7 +74,9 @@ impl Container {
             .as_ref()
             .filter(|_| running)
             .map_or(0, |c| c.pid());
-        let cmd: Vec<_> = job.args.iter().map(|s| s.to_string_lossy()).collect();
+        let argv: Vec<_> = job.args.iter().map(|s| s.to_string_lossy()).collect();
+        // Config keeps the two arrays separate. Path and Args describe exec.
+        let (entrypoint, cmd) = argv.split_at(job.entrypoint.as_ref().map_or(0, Vec::len));
         let env: Vec<_> = job
             .env
             .iter()
@@ -92,13 +86,15 @@ impl Container {
             200,
             json!({
                 "Id":id, "Name":name(id), "Created":timestamp(Some(self.created)),
-                "Image":self.image_id(), "Path":cmd[0], "Args":&cmd[1..],
+                "Image":self.image_id, "Path":argv[0], "Args":&argv[1..],
                 "State":{
                     "Status":self.state(), "Running":running, "Pid":pid, "ExitCode":self.exit.get().unwrap_or(0),
                     "StartedAt":timestamp(self.started), "FinishedAt":timestamp(self.finished)
                 },
                 "Config":{
-                    "Image":self.tag, "Cmd":cmd, "Hostname":job.hostname, "Env":env,
+                    "Image":self.tag, "Hostname":job.hostname, "Env":env,
+                    "Entrypoint":(!entrypoint.is_empty()).then_some(entrypoint),
+                    "Cmd":(!cmd.is_empty()).then_some(cmd),
                     "WorkingDir":job.cwd.to_string_lossy(), "Tty":false, "Labels":{}
                 },
                 "HostConfig":{
@@ -166,7 +162,7 @@ impl State {
                     command.push('…');
                 }
                 json!({
-                    "Id":id, "Names":[name(id)], "Image":c.tag, "ImageID":c.image_id(),
+                    "Id":id, "Names":[name(id)], "Image":c.tag, "ImageID":c.image_id,
                     "Command":command, "Created":seconds(c.created), "State":c.state(),
                     "Status":c.status(), "Labels":{}, "Ports":[], "Mounts":[],
                     "HostConfig":{"NetworkMode":"none"}, "NetworkSettings":{"Networks":{}}

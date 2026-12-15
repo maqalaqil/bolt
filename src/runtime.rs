@@ -18,6 +18,11 @@ compile_error!("This prototype only supports Linux x86-64 and aarch64");
 
 pub struct Job {
     pub args: Vec<OsString>,
+    // None inherits the image entrypoint. Some([]) clears it. After
+    // resolution the effective prefix is also present at the start of args.
+    pub entrypoint: Option<Vec<OsString>>,
+    // An omitted command can inherit CMD unless the caller cleared it.
+    pub clear_cmd: bool,
     pub env: Vec<(OsString, OsString)>,
     pub cwd: OsString,
     pub hostname: String,
@@ -318,11 +323,11 @@ fn child(
     })
 }
 
-pub fn run(image: &Path, job: &Job) -> Result<i32> {
+pub fn run(image: &crate::image::Resolved, job: &Job) -> Result<i32> {
     if let Some(tag) = job.snapshot.as_deref() {
         return crate::snapshot::save(image, job, tag);
     }
-    let mut process = spawn(image, job)?;
+    let mut process = spawn(&image.root, job)?;
     let code = process.wait()?;
     if job.trace {
         eprintln!("bolt: reaped {:?}", process.start.elapsed());
@@ -413,6 +418,10 @@ fn launch(
     capture: Option<(OwnedFd, OwnedFd)>,
     monitored: bool,
 ) -> Result<Child> {
+    anyhow::ensure!(
+        !job.args.is_empty() && !job.cwd.is_empty(),
+        "unresolved job"
+    );
     let volumes = if job.mounts.is_empty() {
         Vec::new()
     } else {

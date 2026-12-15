@@ -44,6 +44,10 @@ Use `bolt stop NAME` for standalone detached jobs and `bolt compose down` from e
 
 ## Upgrade and rollback
 
+Starting with `0.3.0-dev.2`, newly built and pulled tags include the image’s startup settings. The new executable still reads old tags. Rebuild or pull from the original trusted digest to recover the defaults. Inspect the result with `bolt image inspect TAG` and review existing commands. Positional arguments now replace `CMD` and are passed to an image entrypoint. Use `--entrypoint ''` to run a complete replacement command.
+
+Older executables cannot read the new tag format. Use a separate `BOLT_HOME` for a trial and keep a matching store backup for rollback. Preserve any newer application data separately before restoring a backup.
+
 1. Keep the previous executable, source commit, checksums and original image archives. Stop new submissions, wait for active jobs, record results and delete completed records.
 2. Send SIGTERM to the supervised daemon and confirm its children and socket have gone away. SIGTERM stops remaining jobs and pulls. Jobs and API history do not survive a restart.
 3. Back up the stopped store with permissions and hard links preserved. Install the new binary under a versioned path, test in a separate store, then switch the supervisor to the tested version.
