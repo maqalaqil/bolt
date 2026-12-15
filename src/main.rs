@@ -4,6 +4,7 @@ mod api;
 mod build;
 mod compose;
 mod config;
+mod exec;
 mod image;
 mod limits;
 mod mounts;
@@ -32,8 +33,10 @@ const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
   bolt clone SOURCE NEW_TAG [--count N]
   bolt pool [--size N] [--parallel N] [--runs N] [run options] TAG [program [args...]]
-  bolt compose [-f FILE] config | build | pull | up [--build] [-d] | ps | logs | down
+  bolt compose [-f FILE] config | build | pull | up [--build] [-d] | ps | logs | exec | down
   bolt run [options] <tag> [program [args...]]
+  bolt exec [-i] [-e NAME=VALUE] [-w PATH] NAME PROGRAM [args...]
+  bolt compose [-f FILE] exec [-T] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]
   bolt ps | logs NAME | stop NAME    Manage detached CLI jobs
   bolt serve --socket PATH   Concurrent local lifecycle API
   bolt --version
@@ -291,6 +294,7 @@ fn execute() -> Result<i32> {
             ensure!(args.next().is_none(), "too many arguments");
             api::serve(&store()?, Path::new(&socket))?;
         }
+        Some("exec") => return exec::execute(&store()?, None, args.collect()),
         Some("ps") => {
             ensure!(args.next().is_none(), "usage: bolt ps");
             return supervisor::list(&store()?);

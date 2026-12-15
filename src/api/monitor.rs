@@ -112,7 +112,7 @@ impl Container {
 }
 
 impl State {
-    // Only read operations allow a generated name or the short ID shown in ps.
+    // Inspect, logs and exec allow a generated name or the short ID shown in ps.
     // Resolve uniquely even if two records have the same prefix.
     pub(super) fn read_id(&self, requested: &str) -> Option<String> {
         let prefix = requested.strip_prefix("bolt-").unwrap_or(requested);

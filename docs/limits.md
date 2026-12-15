@@ -20,6 +20,8 @@ cat "$BOLT_CGROUP_PARENT/cgroup.subtree_control"
 bolt run --memory-mb 64 --pids-limit 8 --cpus 0.375 local:demo /bin/sh -ec 'cat /proc/self/cgroup'
 ```
 
+A command started by [exec](services.md#run-a-command-inside-a-service) shares the service's cgroup and consumes its existing CPU, memory and task budget. Linux must support `clone3` with `CLONE_INTO_CGROUP` for that command. If the running job already fills its `pids.max`, exec fails. Reserve space for diagnostic commands and any processes they may spawn.
+
 Bolt verifies the filesystem, creates a fresh leaf and checks the kernel values before launch. The child joins before the payload executes. Missing delegation, a missing controller, a denied migration or an invalid value prevents execution. Normal cleanup removes the leaf when the launcher reaps the child. Abrupt launcher termination can leave empty directories that the delegation owner should inspect.
 
 ## Verify the integration

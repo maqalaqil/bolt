@@ -1,0 +1,238 @@
+//! A short-lived, single-threaded helper enters the running job's namespaces.
+//! setns changes the PID namespace only for *future* children. CLONE_PARENT
+//! makes the new payload a direct child of our launcher, so the normal pidfd,
+//! waitpid and cancellation paths remain its only owners.
+use super::{check, process_for, restrict, Child, Job};
+use crate::exec::Options;
+use anyhow::{ensure, Context, Result};
+use std::{
+    ffi::OsStr,
+    fs::File,
+    io,
+    mem::size_of,
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::process::CommandExt,
+    },
+    time::Instant,
+};
+
+// CLONE_PARENT makes the launcher responsible for the new PID immediately.
+// Have the kernel publish it before the command can run. If the helper is
+// killed just after clone, no userspace send or acknowledgement can be lost.
+#[repr(C)]
+struct Outcome {
+    pid: libc::pid_t,
+    error: [u8; 256],
+}
+
+struct Handoff(*mut Outcome);
+
+impl Handoff {
+    fn new() -> io::Result<Self> {
+        // SAFETY: an anonymous mapping is page-aligned, zero-filled and
+        // shared only with our immediate fork and its short pre-exec path.
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                size_of::<Outcome>(),
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(ptr.cast()))
+    }
+
+    fn pid_slot(&self) -> *mut libc::pid_t {
+        // SAFETY: a live mapping is retained by the helper through clone.
+        unsafe { std::ptr::addr_of_mut!((*self.0).pid) }
+    }
+
+    fn report_error(&self, error: &anyhow::Error) {
+        let message = format!("{error:#}");
+        // SAFETY: only the helper writes on a failed setup. The parent
+        // cannot read the mapping until it has waited for the helper.
+        unsafe {
+            let buf = &mut (*self.0).error;
+            let len = buf.len().min(message.len());
+            buf[..len].copy_from_slice(&message.as_bytes()[..len]);
+        }
+    }
+
+    fn result(&self) -> Result<libc::pid_t> {
+        // SAFETY: called after waitpid. No concurrent writer remains.
+        let outcome = unsafe { self.0.read_volatile() };
+        if outcome.pid > 1 {
+            return Ok(outcome.pid);
+        }
+        let msg = String::from_utf8_lossy(&outcome.error);
+        let msg = msg.trim_end_matches('\0');
+        ensure!(!msg.is_empty(), "exec helper exited without a PID");
+        anyhow::bail!("cannot start exec: {msg}")
+    }
+}
+
+impl Drop for Handoff {
+    fn drop(&mut self) {
+        // SAFETY: releases only this process's own mapping.
+        unsafe {
+            libc::munmap(self.0.cast(), size_of::<Outcome>());
+        }
+    }
+}
+
+impl Child {
+    /// The caller must have observed successful startup of this exact job.
+    /// Neither a name lookup nor a PID supplied by a client can select it.
+    pub(crate) fn spawn_exec(
+        &self,
+        job: &Job,
+        options: &Options,
+        stdio: [OwnedFd; 3],
+    ) -> Result<Self> {
+        options.validate()?;
+        ensure!(self.code.is_none(), "container has exited");
+        ensure!(
+            stdio.iter().all(|fd| fd.as_raw_fd() >= 3),
+            "invalid exec descriptors"
+        );
+        let start = Instant::now();
+        // The scheduler may already own the monitored pidfd. The single
+        // reaper has not waited on this child so its PID cannot be recycled.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid, 0u32) } as i32;
+        check(fd).context("opening running container pidfd")?;
+        // SAFETY: pidfd_open returned a new, owned descriptor.
+        let target = unsafe { OwnedFd::from_raw_fd(fd) };
+        let cgroup = self.group.as_ref().map(|g| g.directory()).transpose()?;
+        let handoff = Handoff::new()?;
+        // SAFETY: as in launch(), no thread or shared descriptor table.
+        // The helper and the payload always exit without unwinding into the
+        // parent, even after joining a different mount namespace.
+        let helper = unsafe { libc::fork() };
+        check(helper).context("forking exec helper")?;
+        if helper == 0 {
+            let result = join(&target, job, cgroup.as_ref(), &handoff);
+            let code = match result {
+                Ok(0) => payload(job, options, &stdio).unwrap_or_else(|e| {
+                    eprintln!("bolt: exec: {e:#}");
+                    125
+                }),
+                Ok(_) => 0,
+                Err(e) => {
+                    handoff.report_error(&e);
+                    125
+                }
+            };
+            unsafe { libc::_exit(code) }
+        }
+        // Wait only for the namespace helper. It never opens a path in the
+        // container or waits for stdin, the user program or its output.
+        loop {
+            let got = unsafe { libc::waitpid(helper, std::ptr::null_mut(), 0) };
+            if got == helper {
+                break;
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::Interrupted {
+                return Err(err).context("waiting for exec helper");
+            }
+        }
+        let pid = handoff.result()?;
+        Ok(Child {
+            pid,
+            handle: None,
+            exec_group: true,
+            code: None,
+            start,
+            // The service still owns these. Linux tears down all members
+            // when its PID 1 exits, before its parent releases the locks.
+            group: None,
+            volumes: Vec::new(),
+        })
+    }
+}
+
+fn join(
+    target: &OwnedFd,
+    job: &Job,
+    cgroup: Option<&File>,
+    handoff: &Handoff,
+) -> Result<libc::pid_t> {
+    // The networked supervisor already lives in the project's private
+    // loopback namespace. Joining it again from a nested user namespace
+    // would require authority over the parent. Isolated jobs always join
+    // their own namespace. Never retry any subset of requested namespaces.
+    let flags = libc::CLONE_NEWUSER
+        | libc::CLONE_NEWNS
+        | libc::CLONE_NEWPID
+        | libc::CLONE_NEWIPC
+        | libc::CLONE_NEWUTS
+        | job.network.clone_flags()?;
+    // SAFETY: a pidfd for the unreaped child, never an untrusted /proc path.
+    check(unsafe { libc::setns(target.as_raw_fd(), flags) })
+        .context("entering container namespaces with setns (requires Linux 5.8+)")?;
+    // SAFETY: fork-like clone with no shared memory, stack or TLS. The
+    // exit signal is inherited from the helper with CLONE_PARENT. A limited
+    // payload must be born in the service leaf, or fail with no fallback.
+    let pid = unsafe {
+        let flags = libc::CLONE_PARENT | libc::CLONE_PARENT_SETTID;
+        if let Some(dir) = cgroup {
+            // The musl libc bindings do not provide this 64-bit Linux flag.
+            const CLONE_INTO_CGROUP: u64 = 1 << 33;
+            let mut args: libc::clone_args = std::mem::zeroed();
+            args.flags = flags as u64 | CLONE_INTO_CGROUP;
+            args.parent_tid = handoff.pid_slot() as u64;
+            args.cgroup = dir.as_raw_fd() as u64;
+            libc::syscall(libc::SYS_clone3, &args, std::mem::size_of_val(&args))
+        } else {
+            libc::syscall(
+                libc::SYS_clone,
+                flags | libc::SIGCHLD,
+                0usize,
+                handoff.pid_slot(),
+                0usize,
+                0usize,
+            )
+        }
+    } as libc::pid_t;
+    check(pid).context("creating exec process in the container")?;
+    Ok(pid)
+}
+
+fn payload(job: &Job, options: &Options, stdio: &[OwnedFd; 3]) -> Result<i32> {
+    // SAFETY: all descriptors are private to this child. Use only the
+    // validated I/O endpoints and discard all launch and control handles.
+    unsafe {
+        for (index, fd) in stdio.iter().enumerate() {
+            if libc::dup2(fd.as_raw_fd(), index as i32) < 0 {
+                libc::_exit(125);
+            }
+        }
+        check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0))?;
+        // A dedicated session keeps cancellation scoped to this command
+        // and its subprocesses, even when the service has a terminal.
+        check(libc::setsid()).context("creating exec session")?;
+        check(libc::chdir(c"/".as_ptr()))?;
+    }
+    restrict(None, None)?;
+    let cwd = options.cwd.as_deref().map(OsStr::new).unwrap_or(&job.cwd);
+    std::env::set_current_dir(cwd).context("set working directory")?;
+    let mut command = process_for(job, OsStr::new(&options.argv[0]));
+    command.args(&options.argv[1..]);
+    for pair in &options.env {
+        let (key, value) = pair.split_once('=').context("invalid exec variable")?;
+        command.env(key, value);
+    }
+    let e = command.exec();
+    eprintln!("bolt: exec {:?}: {e}", options.argv[0]);
+    Ok(if e.kind() == io::ErrorKind::NotFound {
+        127
+    } else {
+        126
+    })
+}

@@ -135,9 +135,13 @@ pub fn list(base: &Path) -> Result<i32> {
     Ok(0)
 }
 
-pub fn request(base: &Path, key: &str, action: &str, service: Option<&str>) -> Result<i32> {
+pub(crate) fn connect(base: &Path, key: &str) -> Result<UnixStream> {
     let endpoint = Endpoint::open(base, key, false)?;
-    let mut client = UnixStream::connect(&endpoint.path).context("project is not running")?;
+    UnixStream::connect(&endpoint.path).context("project is not running")
+}
+
+pub fn request(base: &Path, key: &str, action: &str, service: Option<&str>) -> Result<i32> {
+    let mut client = connect(base, key)?;
     let timeout = Some(Duration::from_secs(10));
     client.set_read_timeout(timeout)?;
     client.set_write_timeout(timeout)?;
@@ -154,12 +158,12 @@ pub fn request(base: &Path, key: &str, action: &str, service: Option<&str>) -> R
     Ok(0)
 }
 
-struct Startup {
-    ack: File,
-    ready: bool,
+pub(crate) struct Startup {
+    pub(crate) ack: File,
+    pub(crate) ready: bool,
 }
 impl Startup {
-    fn executed(&mut self) -> Result<bool> {
+    pub(crate) fn executed(&mut self) -> Result<bool> {
         let mut byte = [0];
         loop {
             match self.ack.read(&mut byte) {
@@ -178,6 +182,7 @@ impl Startup {
 }
 
 struct Running {
+    job: runtime::Job,
     pidfd: Option<OwnedFd>,
     startup: Option<Startup>,
     child: runtime::Child,
@@ -185,17 +190,140 @@ struct Running {
     code: Option<i32>,
 }
 
+impl Running {
+    // A foreground job retains its real exit code (including 126/127) on
+    // startup failure. Only a successful exec can satisfy a dependency or
+    // authorize another process to join the namespaces.
+    fn check_startup(&mut self, detached: bool) -> Result<bool> {
+        let Some(startup) = &mut self.startup else {
+            return Ok(false);
+        };
+        match startup.executed() {
+            Ok(false) => Ok(false),
+            Ok(true) => {
+                self.startup = None;
+                Ok(true)
+            }
+            Err(e) if detached => Err(e),
+            Err(_) => {
+                self.startup = None;
+                Ok(false)
+            }
+        }
+    }
+}
+
+// Exec commands have independent process handles and output streams. Only
+// the final exit byte travels over the control channel. Keep monitoring the
+// service and responding to stop/ps while a command or its consumer stalls.
+struct Invocation {
+    child: runtime::Child,
+    pidfd: Option<OwnedFd>,
+    client: UnixStream,
+    slot: usize,
+}
+
+impl Invocation {
+    fn watch(&mut self, fds: &mut Vec<libc::pollfd>) {
+        self.slot = fds.len();
+        for fd in std::iter::once(self.client.as_raw_fd())
+            .chain(self.pidfd.iter().map(AsRawFd::as_raw_fd))
+        {
+            fds.push(libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
+    }
+
+    fn pending(&mut self, fds: &[libc::pollfd]) -> bool {
+        // The peer sends nothing after its request. A disconnect cancels
+        // just this command via Child::drop. Never kill by a recorded PID.
+        if fds[self.slot].revents != 0 {
+            return false;
+        }
+        let code = match self.child.try_wait() {
+            Ok(None) => return true,
+            Ok(Some(code)) => code,
+            Err(_) => 125,
+        };
+        let _ = self.client.write_all(&[code as u8]);
+        false
+    }
+}
+
+fn control_header(client: &mut UnixStream) -> Result<String> {
+    // Legacy clients end the header with a write-side shutdown. Exec needs
+    // the same connection after its newline. Bound total header time even
+    // when a partial sender makes slow progress.
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let mut buf = [0u8; 160];
+    let mut used = 0;
+    loop {
+        client.set_read_timeout(Some(
+            deadline
+                .checked_duration_since(Instant::now())
+                .context("service request timed out")?,
+        ))?;
+        let n = client.read(&mut buf[used..])?;
+        if n == 0 {
+            break;
+        }
+        used += n;
+        ensure!(used < buf.len(), "control command too long");
+        if buf[used - 1] == b'\n' {
+            used -= 1;
+            break;
+        }
+    }
+    Ok(std::str::from_utf8(&buf[..used])?.to_owned())
+}
+
 fn handle(
     mut client: UnixStream,
+    commands: &mut Vec<Invocation>,
     jobs: &BTreeMap<&str, Running>,
+    started: &BTreeSet<&str>,
     detached: bool,
 ) -> Result<Option<UnixStream>> {
     let timeout = Some(Duration::from_millis(250));
-    client.set_read_timeout(timeout)?;
     client.set_write_timeout(timeout)?;
-    let mut command = String::new();
-    (&mut client).take(160).read_to_string(&mut command)?;
+    let command = control_header(&mut client)?;
     let (action, filter) = command.split_once(' ').context("invalid command")?;
+    if action == "exec" {
+        let Some(target) = jobs
+            .get(filter)
+            .filter(|j| j.code.is_none() && started.contains(filter))
+        else {
+            client.write_all(b"\x01no running service with this name")?;
+            return Ok(None);
+        };
+        if commands.len() >= 32 {
+            client.write_all(b"\x01too many simultaneous exec commands")?;
+            return Ok(None);
+        }
+        client.set_read_timeout(timeout)?;
+        client.write_all(&[0])?;
+        let (options, stdio) = crate::exec::receive(&mut client)?;
+        client.set_nonblocking(true)?;
+        match target.child.spawn_exec(&target.job, &options, stdio) {
+            Ok(mut child) => commands.push(Invocation {
+                pidfd: child.pidfd().ok(),
+                child,
+                client,
+                slot: 0,
+            }),
+            Err(e) => {
+                // A launcher diagnostic follows 125 only for setup failures.
+                // A program that itself returns 125 sends just the status.
+                let mut reply = vec![125];
+                let _ = write!(reply, "{e:#}");
+                let _ = client.write_all(&reply);
+            }
+        }
+        return Ok(None);
+    }
     if action == "down" {
         return Ok(Some(client));
     }
@@ -266,6 +394,7 @@ fn run<'a>(
     let mut session = network::Session::start(tasks.iter_mut().map(|task| &mut task.job.network))?;
     let detached = notify.is_some();
     let mut jobs: BTreeMap<&'a str, Running> = BTreeMap::new();
+    let mut commands = Vec::<Invocation>::new();
     let mut completed = BTreeSet::new();
     let mut pending: Vec<_> = tasks.into_iter().map(Some).collect();
     let mut remaining = pending.len();
@@ -298,22 +427,20 @@ fn run<'a>(
                 let task = slot.take().unwrap();
                 remaining -= 1;
                 let mut logs = Logs::default();
-                let (gate, startup) = if detached {
-                    let (gate, ack) = crate::pool::Gate::immediate()?;
-                    (Some(gate), Some(Startup { ack, ready: false }))
-                } else {
-                    started.insert(task.name);
-                    (None, None)
-                };
+                // Never expose a process for exec until it has pivoted to
+                // its private root and successfully exec'd its first program.
+                let (gate, ack) = crate::pool::Gate::immediate()?;
+                let startup = Some(Startup { ack, ready: false });
                 let mut child = if detached {
-                    logs.spawn_gated(&task.image, &task.job, gate)?
+                    logs.spawn_gated(&task.image, &task.job, Some(gate))?
                 } else {
                     eprintln!("bolt: starting {}", task.name);
-                    runtime::spawn_gated(&task.image, &task.job, None, true)?
+                    runtime::spawn_gated(&task.image, &task.job, Some(gate), true)?
                 };
                 jobs.insert(
                     task.name,
                     Running {
+                        job: task.job,
                         pidfd: child.pidfd().ok(),
                         child,
                         logs,
@@ -353,7 +480,12 @@ fn run<'a>(
                 });
             }
         }
-        let timeout = if jobs.values().any(|j| j.code.is_none() && j.pidfd.is_none()) {
+        for command in &mut commands {
+            command.watch(&mut fds);
+        }
+        let timeout = if commands.iter().any(|c| c.pidfd.is_none())
+            || jobs.values().any(|j| j.code.is_none() && j.pidfd.is_none())
+        {
             50
         } else {
             1000
@@ -368,29 +500,24 @@ fn run<'a>(
         if notify.is_some() && fds[1].revents != 0 {
             anyhow::bail!("startup client disconnected");
         }
+        commands.retain_mut(|command| command.pending(&fds));
         let mut exit = None;
         for (&name, job) in &mut jobs {
             if job.code.is_some() {
                 continue;
             }
             job.logs.drain(Some(&fds));
-            if let Some(ack) = job.startup.as_mut() {
-                if ack
-                    .executed()
-                    .with_context(|| format!("starting service {name}"))?
-                {
-                    started.insert(name);
-                    job.startup = None;
-                }
+            let status = job.child.try_wait()?;
+            if job
+                .check_startup(detached)
+                .with_context(|| format!("starting service {name}"))?
+            {
+                started.insert(name);
             }
-            if let Some(code) = job.child.try_wait()? {
-                // A fast successful command can exit after the nonblocking
-                // read above but before waitpid. Its ack must now be final.
-                if let Some(ack) = job.startup.as_mut() {
-                    ensure!(ack.executed()?, "incomplete startup for {name}");
-                    started.insert(name);
-                    job.startup = None;
-                }
+            if let Some(code) = status {
+                // The parent's wait guarantees that the final ack is now
+                // readable, even for an executable that exits immediately.
+                ensure!(job.startup.is_none(), "incomplete startup for {name}");
                 job.pidfd = None;
                 job.code = Some(code);
                 job.logs.drain(None);
@@ -428,7 +555,7 @@ fn run<'a>(
         }
         if fds[0].revents & libc::POLLIN != 0 {
             if let Ok((client, _)) = control.listener.accept() {
-                if let Ok(Some(client)) = handle(client, &jobs, detached) {
+                if let Ok(Some(client)) = handle(client, &mut commands, &jobs, &started, detached) {
                     shutdown = Some(client);
                     break 0;
                 }
@@ -436,6 +563,7 @@ fn run<'a>(
         }
     };
     // Acknowledge down only after workers, listeners and volume locks are gone.
+    drop(commands);
     drop(jobs);
     drop(session);
     drop(control);

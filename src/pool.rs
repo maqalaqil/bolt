@@ -26,19 +26,17 @@ fn pipe() -> io::Result<(File, File)> {
 }
 
 pub struct Gate {
-    release: File,
+    release: Option<File>,
     ack: File,
 }
 impl Gate {
-    /// Supervised services don't wait in a warm pool. Queue their release
-    /// up front and retain the same ready / exec-failed / CLOEXEC protocol.
+    /// A service never waits for release. One close-on-exec pipe carries
+    /// the readiness byte and any execution failure back to its supervisor.
     pub fn immediate() -> Result<(Self, File)> {
-        let (release, mut tx) = pipe()?;
         let (rx, ack) = pipe()?;
-        tx.write_all(b"G")?;
-        let gate = Self { release, ack };
+        let gate = Self { release: None, ack };
         ensure!(
-            gate.descriptors()[0] >= 3,
+            rx.as_raw_fd() >= 3 && gate.descriptors().all(|fd| fd >= 3),
             "services require open standard descriptors"
         );
         // SAFETY: only the supervisor reads this end. Keep child writes blocking.
@@ -47,15 +45,20 @@ impl Gate {
         }
         Ok((gate, rx))
     }
-    pub fn descriptors(&self) -> [u32; 2] {
-        let mut fds = [self.release.as_raw_fd() as u32, self.ack.as_raw_fd() as u32];
-        fds.sort_unstable();
-        fds
+    pub fn descriptors(&self) -> impl Iterator<Item = u32> {
+        let ack = self.ack.as_raw_fd() as u32;
+        let release = self.release.as_ref().map(|r| r.as_raw_fd() as u32);
+        // restrict closes gaps in ascending order.
+        let first = release.map_or(ack, |fd| fd.min(ack));
+        std::iter::once(first).chain(release.map(|fd| fd.max(ack)))
     }
     pub fn park(&mut self) -> Result<()> {
         self.ack.write_all(b"R")?;
+        let Some(release) = &mut self.release else {
+            return Ok(());
+        };
         let mut signal = [0];
-        self.release
+        release
             .read_exact(&mut signal)
             .context("pool ended before release")?;
         ensure!(signal == *b"G", "invalid release command");
@@ -78,11 +81,11 @@ impl Slot {
         let (rx, release) = pipe()?;
         let (ack, tx) = pipe()?;
         let gate = Gate {
-            release: rx,
+            release: Some(rx),
             ack: tx,
         };
         ensure!(
-            gate.descriptors()[0] >= 3,
+            gate.descriptors().all(|fd| fd >= 3),
             "pool requires open standard descriptors"
         );
         let child = runtime::spawn_gated(image, job, Some(gate), monitored)?;

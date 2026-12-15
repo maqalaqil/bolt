@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "bolt compose [-f FILE] config [--services] | build | pull | up [-d] [--build] [--exit-code-from SERVICE] | ps | logs [SERVICE] | down";
+const USAGE: &str = "bolt compose [-f FILE] config [--services] | build | pull | up [-d] [--build] [--exit-code-from SERVICE] | ps | logs [SERVICE] | exec [-T] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -383,6 +383,11 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         .next()
         .and_then(|a| a.into_string().ok())
         .context(USAGE)?;
+    if action == "exec" {
+        // Only the existing project socket identifies the target. The file
+        // may have changed since startup, so never rebuild or reload it here.
+        return crate::exec::execute(base, Some(&key), args.collect());
+    }
     let mut list = false;
     let mut detached = false;
     let mut rebuild = false;

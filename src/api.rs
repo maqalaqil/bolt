@@ -1,7 +1,8 @@
 //! Small Unix-only Docker lifecycle API for trusted, local batch clients.
 //! One nonblocking HTTP/1.1 loop owns all child processes. No managed networking,
-//! arbitrary mounts, attach streams or persistent container state.
+//! arbitrary mounts, primary process attachment or persistent container state.
 mod docker;
+mod exec;
 pub(crate) mod logs;
 mod monitor;
 use crate::{image::Resolved, job_from, registry, runtime};
@@ -40,9 +41,29 @@ struct Container {
     child: Option<runtime::Child>,
     pidfd: Option<OwnedFd>,
     exit: Exit,
+    startup: Option<crate::supervisor::Startup>,
+    ready: bool,
 }
 
 impl Container {
+    // The ready byte is sent only after the job has entered its root and
+    // dropped capabilities. EOF then confirms exec closed the ack descriptor.
+    fn refresh_startup(&mut self) {
+        if let Some(startup) = &mut self.startup {
+            match startup.executed() {
+                Ok(false) => return,
+                Ok(true) => self.ready = true,
+                Err(_) => {} // Startup failure goes through the usual wait path.
+            }
+            self.startup = None;
+        }
+    }
+
+    fn can_exec(&mut self) -> Result<bool> {
+        self.refresh_startup();
+        Ok(self.ready && self.exit.get().is_none() && self.reap(false)?.is_none())
+    }
+
     fn reap(&mut self, stop: bool) -> Result<Option<i32>> {
         let child = self.child.as_mut().context("not started")?;
         let code = if stop {
@@ -51,6 +72,7 @@ impl Container {
             child.try_wait()?
         };
         if code.is_some() && self.exit.get().is_none() {
+            self.startup = None;
             self.logs.drain(None);
             self.finished = Some(SystemTime::now());
             self.pidfd = None;
@@ -85,6 +107,7 @@ enum Reply {
     Wait(Pending),
     Ping { head: bool },
     Logs(Vec<u8>, bool),
+    Exec(exec::Attached),
 }
 use Reply::Http;
 
@@ -313,11 +336,30 @@ impl Drop for Pull {
 
 #[derive(Default)]
 struct State {
+    // Drop order matters. Reap every exec before waiting on namespace PID 1.
+    execs: HashMap<String, exec::Record>,
     jobs: HashMap<String, Container>,
     pulls: HashMap<String, Pull>,
     next: u64,
 }
 impl State {
+    fn new_id(&mut self, created: SystemTime) -> String {
+        self.next += 1;
+        // The first 12 characters must distinguish even adjacent IDs
+        // because Docker prints those characters in its default view.
+        let mut digest = Sha256::new();
+        digest.update(std::process::id().to_be_bytes());
+        digest.update(self.next.to_be_bytes());
+        digest.update(
+            created
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+                .to_be_bytes(),
+        );
+        format!("{:x}", digest.finalize())
+    }
+
     fn lookup(&mut self, base: &Path, tag: &str) -> std::result::Result<Resolved, Reply> {
         crate::image::validate_tag(tag).map_err(|_| error(400, "invalid local tag"))?;
         if let Ok(image) = crate::image::resolve(base, tag) {
@@ -350,15 +392,39 @@ impl State {
         })
     }
 
+    #[cfg(test)]
     fn dispatch(&mut self, base: &Path, method: &str, url: &str, body: &[u8]) -> Result<Reply> {
+        self.dispatch_http(base, method, url, body, false)
+    }
+
+    fn dispatch_http(
+        &mut self,
+        base: &Path,
+        method: &str,
+        url: &str,
+        body: &[u8],
+        upgrade: bool,
+    ) -> Result<Reply> {
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
         let path = path
             .strip_prefix("/v1.44/")
             .or_else(|| path.strip_prefix('/'))
             .unwrap_or(path);
+        if let Some(tail) = path.strip_prefix("exec/") {
+            ensure!(query.is_empty(), "unsupported exec query");
+            return self.exec_request(method, tail, body, upgrade);
+        }
+        if let ("POST", Some(id)) = (
+            method,
+            path.strip_prefix("containers/")
+                .and_then(|p| p.strip_suffix("/exec")),
+        ) {
+            ensure!(query.is_empty(), "unsupported exec query");
+            return self.create_exec(id, body);
+        }
         ensure!(
             body.is_empty() || (method == "POST" && path == "containers/create"),
-            "only container creation accepts a request body"
+            "unexpected request body for this operation"
         );
         match (method, path) {
             ("HEAD" | "GET", "_ping") => {
@@ -412,21 +478,8 @@ impl State {
                     Err(reply) => return Ok(reply),
                 };
                 image.apply(&mut job, false)?;
-                self.next += 1;
                 let created = SystemTime::now();
-                // The first 12 characters must distinguish even adjacent IDs
-                // because Docker prints those characters in its default view.
-                let mut digest = Sha256::new();
-                digest.update(std::process::id().to_be_bytes());
-                digest.update(self.next.to_be_bytes());
-                digest.update(
-                    created
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_nanos()
-                        .to_be_bytes(),
-                );
-                let id = format!("{:x}", digest.finalize());
+                let id = self.new_id(created);
                 let c = Container {
                     sequence: self.next,
                     tag,
@@ -440,6 +493,8 @@ impl State {
                     child: None,
                     pidfd: None,
                     exit: Exit::default(),
+                    startup: None,
+                    ready: false,
                 };
                 self.jobs.insert(id.clone(), c);
                 return Ok(Http(201, json!({"Id":id,"Warnings":[]})));
@@ -470,7 +525,11 @@ impl State {
                 if c.child.is_some() {
                     return Ok(error(409, "already started"));
                 }
-                let mut child = match c.logs.spawn(&c.image, &c.job) {
+                let mut child = match crate::pool::Gate::immediate().and_then(|(gate, ack)| {
+                    let child = c.logs.spawn_gated(&c.image, &c.job, Some(gate))?;
+                    c.startup = Some(crate::supervisor::Startup { ack, ready: false });
+                    Ok(child)
+                }) {
                     Ok(child) => child,
                     Err(e) => {
                         // Release pre-start subscribers but allow a later retry.
@@ -502,6 +561,7 @@ impl State {
             }
             ("POST", "stop" | "kill") => {
                 ensure!(query.is_empty(), "unsupported stop or kill query");
+                exec::stop_for(&mut self.execs, id)?;
                 c.reap(true)?;
             }
             ("DELETE", "") => {
@@ -509,12 +569,16 @@ impl State {
                     query.is_empty() || query == "force=1",
                     "unsupported delete query"
                 );
+                if query == "force=1" {
+                    exec::stop_for(&mut self.execs, id)?;
+                }
                 if c.child.is_some() && c.reap(query == "force=1")?.is_none() {
                     return Ok(error(409, "still running"));
                 }
                 if c.child.is_none() {
                     c.exit.set(Some(125));
                 }
+                self.execs.retain(|_, r| r.owner != id);
                 self.jobs.remove(id);
             }
             _ => return Ok(error(404, "unsupported operation")),
@@ -530,8 +594,8 @@ fn exited(code: i32) -> Reply {
 const MAX_HEADER: usize = 16 * 1024;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_CLIENTS: usize = 128;
-// Pending job waits and deferred pulls share a cap. Leave connections
-// available for stop, kill and removal even during a burst of cold starts.
+// Pending waits, deferred pulls and attached exec streams share a cap.
+// Leave connections available for stop, kill and removal.
 const MAX_WAITERS: usize = 96;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -541,6 +605,7 @@ struct Request<'a> {
     body: &'a [u8],
     consumed: usize,
     close: bool,
+    upgrade: bool,
 }
 
 // Only consume complete, unambiguous frames. Leave pipelined bytes for the
@@ -557,12 +622,15 @@ fn parse(input: &[u8]) -> Result<Option<Request<'_>>> {
         input[..header].ends_with(b"\r\n\r\n"),
         "invalid header terminator"
     );
+    let path = req.path.context("path")?;
+    ensure!(path.starts_with('/'), "expected absolute API path");
     let mut length = None;
     let mut close = req.version != Some(1);
+    let mut upgrade = false;
+    let mut conn_upgrade = false;
     for item in req.headers.iter() {
         ensure!(
             !item.name.eq_ignore_ascii_case("transfer-encoding")
-                && !item.name.eq_ignore_ascii_case("upgrade")
                 && !item.name.eq_ignore_ascii_case("expect"),
             "unsupported HTTP framing"
         );
@@ -571,12 +639,38 @@ fn parse(input: &[u8]) -> Result<Option<Request<'_>>> {
             ensure!(item.value.iter().all(u8::is_ascii_digit), "invalid length");
             length = Some(std::str::from_utf8(item.value)?.parse::<usize>()?);
         }
+        if item.name.eq_ignore_ascii_case("upgrade") {
+            ensure!(
+                !upgrade && item.value.eq_ignore_ascii_case(b"tcp"),
+                "unsupported HTTP upgrade"
+            );
+            upgrade = true;
+        }
         if item.name.eq_ignore_ascii_case("connection") {
+            conn_upgrade |= item
+                .value
+                .split(|b| *b == b',')
+                .any(|s| s.trim_ascii().eq_ignore_ascii_case(b"upgrade"));
             close |= item
                 .value
                 .split(|b| *b == b',')
                 .any(|s| s.trim_ascii().eq_ignore_ascii_case(b"close"));
         }
+    }
+    if upgrade || conn_upgrade {
+        let tail = path
+            .strip_prefix("/v1.44/exec/")
+            .or_else(|| path.strip_prefix("/exec/"));
+        ensure!(
+            upgrade
+                && conn_upgrade
+                && !close
+                && req.method == Some("POST")
+                && tail.is_some_and(|s| s
+                    .split_once('/')
+                    .is_some_and(|(id, action)| !id.is_empty() && action == "start")),
+            "only exec start supports HTTP Upgrade"
+        );
     }
     let n = length.unwrap_or(0);
     ensure!(n <= MAX_BODY, "request too large");
@@ -586,10 +680,11 @@ fn parse(input: &[u8]) -> Result<Option<Request<'_>>> {
     };
     Ok(Some(Request {
         method: req.method.context("method")?,
-        path: req.path.context("path")?,
+        path,
         body,
         consumed,
         close,
+        upgrade,
     }))
 }
 
@@ -600,6 +695,7 @@ struct Client {
     written: usize,
     close: bool,
     waiting: Option<Pending>,
+    attached: Option<exec::Attached>,
     buffered: bool,
     deadline: Instant,
 }
@@ -614,13 +710,28 @@ impl Client {
             written: 0,
             close: false,
             waiting: None,
+            attached: None,
             buffered: false,
             deadline: Instant::now() + IO_TIMEOUT,
         })
     }
 
+    fn pending(&self) -> bool {
+        self.waiting.is_some() || self.attached.is_some()
+    }
+
     fn interest(&self, timeout: &mut i32) -> i16 {
-        if !self.output.is_empty() {
+        if let Some(exec) = &self.attached {
+            let mut events = if self.output.is_empty() {
+                0
+            } else {
+                libc::POLLOUT
+            };
+            if exec.wants_input() && self.input.is_empty() {
+                events |= libc::POLLIN;
+            }
+            events
+        } else if !self.output.is_empty() {
             libc::POLLOUT
         } else if let Some(pending) = &self.waiting {
             if pending.ready() {
@@ -647,6 +758,17 @@ impl Client {
             Reply::Logs(bytes, truncated) => {
                 write!(self.output, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nX-Bolt-Logs-Truncated: {truncated}\r\nContent-Length: {}\r\nConnection: {mode}\r\n\r\n", bytes.len())?;
                 self.output.extend_from_slice(&bytes);
+                return Ok(());
+            }
+            Reply::Exec(attached) => {
+                let status = if attached.upgrade {
+                    "101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp"
+                } else {
+                    "200 OK\r\nConnection: close"
+                };
+                write!(self.output, "HTTP/1.1 {status}\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n\r\n")?;
+                self.attached = Some(attached);
+                self.close = true;
                 return Ok(());
             }
             Reply::Wait(pending) => {
@@ -681,7 +803,13 @@ impl Client {
 
     // Process at most one request per turn. A client cannot monopolize the
     // launcher by flooding it with pipelined requests or by ceasing to read.
-    fn advance(&mut self, base: &Path, state: &mut State, events: i16) -> io::Result<bool> {
+    fn advance(
+        &mut self,
+        base: &Path,
+        state: &mut State,
+        events: i16,
+        allow_stream: bool,
+    ) -> io::Result<bool> {
         if events & (libc::POLLERR | libc::POLLNVAL | libc::POLLHUP) != 0 {
             return Ok(false);
         }
@@ -700,7 +828,22 @@ impl Client {
             self.buffered = true;
             self.deadline = Instant::now() + IO_TIMEOUT;
         }
-        if let Some(Pending::NextExit(exit)) = &self.waiting {
+        if let Some(exec) = &mut self.attached {
+            exec.forward_input(&mut self.stream, &mut self.input, events)?;
+            if self.output.is_empty() {
+                if !exec.frame(&mut self.output)? {
+                    return Ok(false);
+                }
+                if self.output.is_empty() {
+                    return Ok(true);
+                }
+                self.deadline = Instant::now() + IO_TIMEOUT;
+            } else if Instant::now() >= self.deadline {
+                return Ok(false);
+            } else if events & libc::POLLOUT == 0 {
+                return Ok(true);
+            }
+        } else if let Some(Pending::NextExit(exit)) = &self.waiting {
             if self.output.is_empty() {
                 let Some(code) = exit.get() else {
                     return Ok(true);
@@ -737,9 +880,22 @@ impl Client {
             let reply = match parse(&self.input) {
                 Ok(None) => return Ok(true),
                 Ok(Some(r)) => {
-                    let reply = state
-                        .dispatch(base, r.method, r.path, r.body)
-                        .unwrap_or_else(|e| error(400, &e.to_string()));
+                    // Reject overload before starting any exec process or
+                    // switching protocols. Existing controls still work.
+                    let path = r.path.strip_prefix("/v1.44").unwrap_or(r.path);
+                    let reply = if !allow_stream
+                        && r.method == "POST"
+                        && path.starts_with("/exec/")
+                        && path.ends_with("/start")
+                    {
+                        self.close = true;
+                        self.respond(error(503, "too many pending waits"))?;
+                        return Ok(true);
+                    } else {
+                        state
+                            .dispatch_http(base, r.method, r.path, r.body, r.upgrade)
+                            .unwrap_or_else(|e| error(400, &e.to_string()))
+                    };
                     self.close = r.close;
                     if !matches!(reply, Reply::Wait(Pending::Pull(_))) {
                         self.input.drain(..r.consumed);
@@ -769,7 +925,7 @@ impl Client {
             self.output.clear();
             self.written = 0;
             self.deadline = Instant::now() + IO_TIMEOUT;
-            return Ok(!self.close || self.waiting.is_some());
+            return Ok(!self.close || self.pending());
         }
         Ok(true)
     }
@@ -813,12 +969,28 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
         ));
         let mut waiters = 0;
         for c in &clients {
-            waiters += usize::from(c.waiting.is_some());
+            waiters += usize::from(c.pending());
             fds.push(pollfd(c.stream.as_raw_fd(), c.interest(&mut timeout)));
         }
         let first_child = fds.len();
+        for client in &clients {
+            if let Some(exec) = &client.attached {
+                exec.watch(
+                    &mut fds,
+                    &mut timeout,
+                    !client.input.is_empty(),
+                    !client.output.is_empty(),
+                );
+            }
+        }
+        for record in state.execs.values() {
+            record.watch(&mut fds, &mut timeout);
+        }
         for c in state.jobs.values_mut() {
             if c.child.is_some() && c.exit.get().is_none() {
+                if let Some(startup) = &c.startup {
+                    fds.push(pollfd(startup.ack.as_raw_fd(), libc::POLLIN));
+                }
                 c.logs.watch(&mut fds);
                 if let Some(fd) = &c.pidfd {
                     fds.push(pollfd(fd.as_raw_fd(), libc::POLLIN));
@@ -842,9 +1014,13 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
             let now = Instant::now();
             state.pulls.retain(|tag, pull| pull.running(tag, now));
         }
+        for record in state.execs.values_mut() {
+            record.reap(false)?;
+        }
         let ready = fds[first_child..].iter().any(|fd| fd.revents != 0);
         for c in state.jobs.values_mut() {
             if (ready || c.pidfd.is_none()) && c.child.is_some() && c.exit.get().is_none() {
+                c.refresh_startup();
                 c.logs.drain(Some(&fds));
                 c.reap(false)?;
             }
@@ -852,11 +1028,19 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
         let mut events = fds[1..first_child].iter();
         clients.retain_mut(|c| {
             let event = events.next().unwrap();
-            let was_waiting = c.waiting.is_some();
-            let keep = c.advance(base, &mut state, event.revents).unwrap_or(false);
+            let was_waiting = c.pending();
+            let keep = c
+                .advance(base, &mut state, event.revents, waiters < MAX_WAITERS)
+                .unwrap_or(false);
+            if !keep {
+                if let Some(record) = c.attached.as_ref().and_then(|a| state.execs.get_mut(&a.id)) {
+                    // A disconnected reader cannot leave a blocked producer.
+                    let _ = record.reap(true);
+                }
+            }
             if was_waiting {
-                waiters -= usize::from(!keep || c.waiting.is_none());
-            } else if keep && c.waiting.is_some() {
+                waiters -= usize::from(!keep || !c.pending());
+            } else if keep && c.pending() {
                 if waiters >= MAX_WAITERS {
                     c.waiting = None;
                     // A next-exit header is staged, never written, on the
@@ -956,16 +1140,28 @@ mod tests {
         let mut state = State::default();
         let path = Path::new("/");
         client.deadline = Instant::now();
-        assert!(!client.advance(path, &mut state, 0)?);
+        assert!(!client.advance(path, &mut state, 0, true)?);
         let exit = Exit::default();
         client.respond(Reply::Wait(Pending::Job(exit.clone())))?;
-        assert!(client.advance(path, &mut state, 0)?);
+        assert!(client.advance(path, &mut state, 0, true)?);
         exit.set(Some(42));
         let mut timeout = 100;
         client.interest(&mut timeout);
         assert_eq!(timeout, 0);
-        assert!(client.advance(path, &mut state, 0)?);
+        assert!(client.advance(path, &mut state, 0, true)?);
         assert!(client.waiting.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn overload_rejects_exec_before_switching_protocols() -> Result<()> {
+        let (local, mut peer) = UnixStream::pair()?;
+        let mut client = Client::new(local)?;
+        let mut state = State::default();
+        peer.write_all(b"POST /v1.44/exec/id/start HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 2\r\n\r\n{}")?;
+        assert!(client.advance(Path::new("/"), &mut state, libc::POLLIN, false)?);
+        assert!(client.output.starts_with(b"HTTP/1.1 503 "));
+        assert!(!client.pending());
         Ok(())
     }
 

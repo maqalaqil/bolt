@@ -20,19 +20,29 @@ struct Reader {
     slot: usize,
 }
 
-fn pipe() -> io::Result<(Reader, OwnedFd)> {
+// Make only the daemon's end nonblocking. The payload sees an ordinary
+// blocking pipe regardless of which direction the bytes travel.
+pub(super) fn output_pipe() -> io::Result<(File, OwnedFd)> {
+    pipe(0)
+}
+
+pub(super) fn input_pipe() -> io::Result<(File, OwnedFd)> {
+    pipe(1)
+}
+
+fn pipe(daemon: usize) -> io::Result<(File, OwnedFd)> {
     let mut pair = [-1; 2];
     // SAFETY: pipe2 initializes both unique descriptors on success.
     unsafe {
         if libc::pipe2(pair.as_mut_ptr(), libc::O_CLOEXEC) < 0 {
             return Err(io::Error::last_os_error());
         }
-        let file = File::from_raw_fd(pair[0]);
-        let writer = OwnedFd::from_raw_fd(pair[1]);
+        let file = File::from_raw_fd(pair[daemon]);
+        let payload = OwnedFd::from_raw_fd(pair[1 - daemon]);
         if libc::fcntl(file.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok((Reader { file, slot: 0 }, writer))
+        Ok((file, payload))
     }
 }
 
@@ -50,20 +60,16 @@ impl Logs {
         self.bytes.iter().copied()
     }
 
-    pub(crate) fn spawn(&mut self, image: &Path, job: &runtime::Job) -> Result<runtime::Child> {
-        self.spawn_gated(image, job, None)
-    }
-
     pub(crate) fn spawn_gated(
         &mut self,
         image: &Path,
         job: &runtime::Job,
         gate: Option<crate::pool::Gate>,
     ) -> Result<runtime::Child> {
-        let (out, stdout) = pipe()?;
-        let (err, stderr) = pipe()?;
+        let (out, stdout) = output_pipe()?;
+        let (err, stderr) = output_pipe()?;
         let child = runtime::spawn_captured(image, job, stdout, stderr, gate)?;
-        self.readers = [Some(out), Some(err)];
+        self.readers = [out, err].map(|file| Some(Reader { file, slot: 0 }));
         Ok(child)
     }
 

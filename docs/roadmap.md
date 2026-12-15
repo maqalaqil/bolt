@@ -12,6 +12,6 @@ Bolt targets trusted jobs and local services. The [working web stack](../example
 | Compose | Build, supervise and stop a worker and web server backed by persistent SQLite | Run a separate database server with service DNS, private bridge networking, health checks and graceful shutdown |
 | Networking | Share private loopback and publish TCP ports to localhost | Verify opt-in outbound routing and DNS while retaining the isolated default |
 | Resource controls | Enforce delegated cgroup v2 memory, CPU and task limits | Validate nested delegation, cancellation, crash recovery and sustained pressure |
-| Engine API | Docker CLI detached runs, ps, inspect, wait, bounded logs and removal | Add attach, live logs, exec and events with client conformance tests |
+| Engine API | Docker CLI detached runs, exec with piped input, ps, inspect, wait, bounded logs and removal | Add TTY sessions, attach, live logs and events with client conformance tests |
 | macOS | Standalone Apple Silicon guest, session history and optional Lima connection | Test a signed and notarized download on clean Macs and qualify repeated VM launches |
 | Isolation | Namespaces, read-only procfs and capability removal | Independent review of runtime and archive handling, syscall policy, cancellation and host-resource limits before considering untrusted execution |

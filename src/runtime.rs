@@ -2,6 +2,7 @@
 //!
 //! This module assumes a single-threaded caller. The raw clone is fork-like
 //! (no CLONE_VM/CLONE_FILES). Never use this launcher from a thread pool.
+mod exec;
 use anyhow::{bail, Context, Result};
 use std::{
     ffi::{CStr, CString, OsString},
@@ -193,8 +194,8 @@ fn restrict(gate: Option<&crate::pool::Gate>, archive: Option<&fs::File>) -> Res
             }
         }
         check(libc::syscall(libc::SYS_capset, &header, empty.as_ptr()) as i32)?;
-        // A prewarmed job retains precisely two O_CLOEXEC pipe ends until
-        // release. Other slots' descriptors are never passed to the payload.
+        // Supervised commands keep one O_CLOEXEC acknowledgement pipe.
+        // A pooled job also retains a release pipe until dispatch.
         let mut first = 3u32;
         if let Some(archive) = archive {
             let fd = archive.as_raw_fd() as u32;
@@ -297,17 +298,8 @@ fn child(
     if job.trace {
         eprintln!("bolt: pre-exec {:?}", start.elapsed());
     }
-    let mut command = Command::new(&job.args[0]);
-    command
-        .args(&job.args[1..])
-        .env_clear()
-        .env(
-            "PATH",
-            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        )
-        .env("HOME", "/root")
-        .env("HOSTNAME", &job.hostname)
-        .envs(job.env.iter().map(|(k, v)| (k, v)));
+    let mut command = process_for(job, &job.args[0]);
+    command.args(&job.args[1..]);
     if let Some(gate) = &mut gate {
         gate.park()?;
     }
@@ -321,6 +313,20 @@ fn child(
     } else {
         126
     })
+}
+
+fn process_for(job: &Job, program: &std::ffi::OsStr) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env_clear()
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
+        .env("HOME", "/root")
+        .env("HOSTNAME", &job.hostname)
+        .envs(job.env.iter().map(|(k, v)| (k, v)));
+    command
 }
 
 pub fn run(image: &crate::image::Resolved, job: &Job) -> Result<i32> {
@@ -464,6 +470,7 @@ fn launch(
         unsafe { libc::_exit(code) }
     }
     Ok(Child {
+        exec_group: false,
         pid,
         handle,
         code: None,
@@ -475,6 +482,7 @@ fn launch(
 
 /// An unreaped child owns its PID until the one launcher thread calls waitpid.
 pub struct Child {
+    exec_group: bool,
     handle: Option<OwnedFd>,
     pid: libc::pid_t,
     code: Option<i32>,
@@ -535,7 +543,21 @@ impl Child {
         self.reap(libc::WNOHANG)
     }
     pub fn stop(&mut self) -> Result<i32> {
-        if self.try_wait()?.is_none() {
+        if self.code.is_none() && self.exec_group {
+            // The unreaped leader pins its PID and hence the process group.
+            // Kill the leader first to cover cancellation before setsid and
+            // then terminate the rest of its session's initial group. No
+            // unrelated group can have this ID while the PID is reserved.
+            anyhow::ensure!(self.pid > 1, "invalid exec PID");
+            for target in [self.pid, -self.pid] {
+                // SAFETY: the sole waiter has not yet reaped this child.
+                if let Err(e) = check(unsafe { libc::kill(target, libc::SIGKILL) }) {
+                    if e.raw_os_error() != Some(libc::ESRCH) {
+                        return Err(e.into());
+                    }
+                }
+            }
+        } else if self.try_wait()?.is_none() {
             // SAFETY: this PID still belongs to our unreaped child.
             check(unsafe { libc::kill(self.pid, libc::SIGKILL) })?;
         }

@@ -31,11 +31,12 @@ def read_counter():
 
 
 def check(store):
-    def compose(*args):
-        subprocess.run(
+    def compose(*args, capture=False):
+        return subprocess.run(
             ["bolt", "compose", *args],
             env=dict(os.environ, BOLT_HOME=store),
             cwd=Path(__file__).resolve().parent,
+            stdout=subprocess.PIPE if capture else None,
             check=True,
         )
 
@@ -55,6 +56,18 @@ def check(store):
         second = read_counter()
         if second <= first:
             raise RuntimeError("The worker did not update the counter")
+        # Read the same volume from a command inside the running worker.
+        probe = compose(
+            "exec", "-T", "-w", "/data", "worker", "python3", "-c",
+            "import sqlite3\n"
+            "db = sqlite3.connect('file:counter.db?mode=ro', uri=True)\n"
+            "print(db.execute('SELECT ticks FROM counter WHERE id = 1').fetchone()[0])",
+            capture=True,
+        )
+        stored = int(probe.stdout)
+        if stored < second:
+            raise RuntimeError("Worker database trails the HTTP response")
+        print(f"Live worker reported {stored} ticks from SQLite.")
         compose("logs")
     finally:
         stop()
@@ -62,7 +75,7 @@ def check(store):
     compose("up", "-d")
     try:
         resumed = read_counter()
-        if resumed < second:
+        if resumed < stored:
             raise RuntimeError("The counter did not survive shutdown")
     finally:
         stop()

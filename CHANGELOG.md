@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0-dev.3 · Unreleased
+
+- Run commands inside live services with `bolt exec` or `bolt compose exec`. Stream output separately from service logs, pipe input with `-i`, override variables or the working directory for one command and receive its exit code.
+- Run `docker exec`, `docker exec -i` and `docker exec -d` through the private [Engine API](docs/api.md#execute-a-command-in-a-running-container). Interactive terminals remain unsupported.
+- Join only a running, initialized job. Exec uses its existing filesystem, namespaces and resource budget. Linux 5.8 or newer with pidfd-based `setns` is required. Limited jobs also need `clone3` with `CLONE_INTO_CGROUP`.
+- The [counter project](examples/stack/) now checks the live SQLite value from inside the worker before verifying persistence across a restart.
+
 ## 0.3.0-dev.2 · Unreleased
 
 - Built and pulled images now retain `ENTRYPOINT`, `CMD`, `ENV`, `WORKDIR` and `USER`. Run them without repeating the command in the CLI, worker pools, Compose or the detached Docker API. Unsupported users fail before execution.

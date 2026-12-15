@@ -19,9 +19,37 @@ Place all options before the image tag. A detached job uses the same [image defa
 | --- | --- |
 | `bolt ps` | List active detached CLI jobs in the current store. Use `bolt compose ps` for a project. |
 | `bolt logs NAME` | Print a snapshot of captured standard output and error. Early calls may return no data if the program has yet to write or flush it. |
+| `bolt exec NAME PROGRAM [args...]` | Run a second process in an active job and return its exit status. |
 | `bolt stop NAME` | Terminate the job immediately, wait for cleanup and release its name. |
 
 Use the same Linux account and `BOLT_HOME` for all commands. `--detach` is equivalent to `-d`. The `--name` option requires detached mode. Detached jobs cannot produce filesystem snapshots. For an exit code or output from a short command, use foreground `bolt run`.
+
+## Run a command inside a service
+
+Start a job with a writable scratch layer, then use two commands to share a file. Both commands run inside the same container as `sleep`. They can see its files and mounts even if the original image tag has since changed.
+
+```sh
+(
+  set -eu
+  bolt run -d --name lab -e MODE=service -w /tmp alpine:demo /bin/sleep 120
+  trap 'bolt stop lab' EXIT
+  printf '%s\n' 'hello' | bolt exec -i lab /bin/sh -ec 'cat > note'
+  bolt exec -e MODE=probe -w / lab /bin/sh -ec 'echo "$MODE $(cat /tmp/note)"'
+  bolt exec lab /bin/sh -ec 'echo "$MODE $PWD"'
+)
+```
+
+The output is `probe hello` followed by `service /tmp`. The changed file lasts until the service stops. Files written to a writable bind or named volume follow the [mount’s persistence rules](mounts.md).
+
+- Put options before the name. Use `-i` or `--interactive` for piped stdin. The default is `/dev/null`. Standard output and error stream to the caller separately and do not enter `bolt logs`. There is no pseudo-terminal.
+- The command starts with the service's configured environment and working directory. Later changes internal to PID 1 stay private to that process. Repeat `-e NAME=VALUE` or `--env NAME=VALUE` to override variables, and use `-w` or `--workdir` with an existing absolute directory. Overrides last for one command.
+- Supply the executable directly. Bolt skips the image entrypoint and passes arguments literally. Invoke a shell explicitly for redirection, pipelines or expansion. The request accepts UTF-8, up to 4,096 arguments and 4,096 variables, within a 64 KiB encoded request.
+- Exit codes match `bolt run`. A launcher failure returns 125, an unexecutable file returns 126, and a missing program returns 127. A command failure leaves the service running. A supervisor accepts up to 32 concurrent exec commands.
+- Closing the client cancels its running command and initial process group. Programs that start separate sessions or background work can outlive the client. Stop the service to end every process in its PID namespace.
+
+Use `bolt compose exec -T SERVICE PROGRAM [args...]` for a [supervised Compose project](compose.md). Use [`docker exec`](api.md#execute-a-command-in-a-running-container) for a container started through the API. Choose the same control path that launched the service.
+
+Exec requires Linux 5.8 or newer with `pidfd_open` and `setns` enabled. Resource-limited services also require `clone3` with `CLONE_INTO_CGROUP`. An unavailable namespace or a full task budget prevents launch. The command cannot request a different user, new mounts, broader network access or extra privileges.
 
 ## Publish a local TCP port
 

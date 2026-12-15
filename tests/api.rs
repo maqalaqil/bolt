@@ -356,20 +356,202 @@ impl Server {
             .unwrap();
         let split = raw.windows(4).position(|s| s == b"\r\n\r\n").unwrap();
         let header = std::str::from_utf8(&raw[..split]).unwrap();
-        let mut data = &raw[split + 4..];
+        let data = &raw[split + 4..];
         assert!(header.starts_with("HTTP/1.1 200 OK"), "{header}");
         assert!(header.contains("Content-Type: application/vnd.docker.multiplexed-stream"));
         assert!(header.contains(&format!("X-Bolt-Logs-Truncated: {truncated}")));
         assert!(header.contains(&format!("Content-Length: {}", data.len())));
-        let mut channels = [Vec::new(), Vec::new()];
-        while !data.is_empty() {
-            assert_eq!(&data[1..4], b"\0\0\0");
-            let size = u32::from_be_bytes(data[4..8].try_into().unwrap()) as usize;
-            channels[data[0] as usize - 1].extend_from_slice(&data[8..8 + size]);
-            data = &data[8 + size..];
-        }
-        channels
+        demux(data)
     }
+}
+
+impl Server {
+    fn exec_create(&self, owner: &str, options: Value) -> String {
+        // Container start returns before the child completes namespace setup.
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let mut response = String::new();
+            self.request("POST", &format!("{owner}/exec"), &options.to_string())
+                .read_to_string(&mut response)
+                .unwrap();
+            if response.starts_with("HTTP/1.1 201 ") {
+                let body: Value =
+                    serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+                return format!("/exec/{}", body["Id"].as_str().unwrap());
+            }
+            assert!(
+                response.starts_with("HTTP/1.1 409 ") && Instant::now() < deadline,
+                "{response}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn exec_start(&self, id: &str) -> UnixStream {
+        let mut stream = self.connect();
+        let body = r#"{"Detach":false,"Tty":false}"#;
+        write!(stream, "POST /v1.44{id}/start HTTP/1.1\r\nContent-Length: {}\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n{body}",body.len()).unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            header.push(byte[0]);
+        }
+        let header = String::from_utf8(header).unwrap();
+        assert!(
+            header.starts_with("HTTP/1.1 101 ") && header.contains("Upgrade: tcp"),
+            "{header}"
+        );
+        stream
+    }
+
+    fn exec_wait(&self, id: &str) -> Value {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let result = self.call("GET", &format!("{id}/json"), 200);
+            if result["Running"] == false {
+                return result;
+            }
+            assert!(Instant::now() < deadline, "exec did not finish: {result}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn demux(mut data: &[u8]) -> [Vec<u8>; 2] {
+    let mut channels = [Vec::new(), Vec::new()];
+    while !data.is_empty() {
+        assert_eq!(&data[1..4], b"\0\0\0");
+        let size = u32::from_be_bytes(data[4..8].try_into().unwrap()) as usize;
+        channels[data[0] as usize - 1].extend_from_slice(&data[8..8 + size]);
+        data = &data[8 + size..];
+    }
+    channels
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn api_exec_status_output_reaping_and_cleanup() {
+    let mut server = Server::with_demo("exec");
+    let owner = server.create_body(&json!({
+        "Image":"demo", "Cmd":["/bin/sleep", "60"], "Env":["MSG=base", "KEEP=ok"],
+        "WorkingDir":"/tmp", "HostConfig":{"NetworkMode":"none"}
+    }));
+    let create = format!("{owner}/exec");
+    let body = r#"{"Cmd":["/bin/true"]}"#;
+    read_reply(server.request("POST", &create, body), 409);
+    read_reply(
+        server.request("POST", "/containers/missing/exec", body),
+        404,
+    );
+    read_reply(
+        server.request("POST", &format!("{create}?tty=1"), body),
+        400,
+    );
+    server.call("POST", &format!("{owner}/start"), 204);
+    let id = server.exec_create(&owner, json!({
+        "Cmd":["/bin/sh","-ec", r#"printf '%s:%s:%s' "$MSG" "$KEEP" "$PWD" > /tmp/written; cat /tmp/written; echo warning >&2; exit 23"#],
+        "Env":["MSG=changed"],"WorkingDir":"/etc", "AttachStdout":true, "AttachStderr":true
+    }));
+    let inspect = format!("{id}/json");
+    let start = format!("{id}/start");
+    let created = server.call("GET", &inspect, 200);
+    assert_eq!(created["Running"], false);
+    assert!(created["ExitCode"].is_null());
+    assert_eq!(created["ProcessConfig"]["entrypoint"], "/bin/sh");
+    assert_eq!(
+        created["ContainerID"],
+        owner.strip_prefix("/containers/").unwrap()
+    );
+    for bad in [
+        r#"{"Tty":true}"#,
+        r#"{"Extra":true}"#,
+        r#"{"Detach":"true"}"#,
+    ] {
+        read_reply(server.request("POST", &start, bad), 400);
+    }
+    let mut data = Vec::new();
+    let mut stream = server.exec_start(&id);
+    // A client may close its write half while still reading all output.
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    stream.read_to_end(&mut data).unwrap();
+    assert_eq!(
+        demux(&data),
+        [b"changed:ok:/etc".to_vec(), b"warning\n".to_vec()]
+    );
+    let inspected = server.call("GET", &inspect, 200);
+    assert_eq!(inspected["ExitCode"], 23);
+    assert_eq!(inspected["Running"], false);
+    read_reply(server.request("POST", &start, "{}"), 409);
+    let long = server.exec_create(&owner,json!({
+        "Cmd":["/bin/sh","-ec",r#"test "$MSG:$PWD" = base:/tmp && test "$(cat written)" = changed:ok:/etc && head -c 1048576 /dev/zero && echo done >&2"#],
+        "AttachStdout":true, "AttachStderr":true
+    }));
+    let mut stream = server.exec_start(&long);
+    // A command offering more data than the socket can hold cannot block
+    // concurrent inspection, even when its client has not started reading.
+    assert_eq!(
+        server.call("GET", &format!("{owner}/json"), 200)["State"]["Running"],
+        true
+    );
+    data.clear();
+    stream.read_to_end(&mut data).unwrap();
+    assert_eq!(demux(&data), [vec![0; 1048576], b"done\n".to_vec()]);
+    assert_eq!(server.exec_wait(&long)["ExitCode"], 0);
+    // Plain HTTP clients can use an EOF-delimited response without an
+    // Upgrade handshake. A descendant keeping stdout open cannot delay EOF.
+    let plain = server.exec_create(
+        &owner,
+        json!({
+            "Cmd":["sh", "-ec", "sleep 45 & echo ordinary; echo warning >&2"],
+            "AttachStdout":true
+        }),
+    );
+    let mut data = Vec::new();
+    server
+        .request("POST", &format!("{plain}/start"), "{}")
+        .read_to_end(&mut data)
+        .unwrap();
+    let split = data.windows(4).position(|s| s == b"\r\n\r\n").unwrap();
+    let headers = std::str::from_utf8(&data[..split]).unwrap();
+    assert!(headers.starts_with("HTTP/1.1 200 OK") && headers.contains("Connection: close"));
+    assert_eq!(
+        demux(&data[split + 4..]),
+        [b"ordinary\n".to_vec(), Vec::new()]
+    );
+    assert_eq!(server.exec_wait(&plain)["ExitCode"], 0);
+    let background = server.exec_create(&owner, json!({"Cmd":["/bin/sh", "-ec", "exit 9"]}));
+    read_reply(
+        server.request("POST", &format!("{background}/start"), r#"{"Detach":true}"#),
+        200,
+    );
+    assert_eq!(server.exec_wait(&background)["ExitCode"], 9);
+    assert_eq!(
+        server.logs(&owner, "stdout=1&stderr=1", false),
+        [Vec::<u8>::new(), Vec::new()]
+    );
+    let blocked = || {
+        server.exec_create(
+            &owner,
+            json!({"Cmd":["/bin/sleep","30"],"AttachStdout":true}),
+        )
+    };
+    let abandoned = blocked();
+    drop(server.exec_start(&abandoned));
+    assert!(server.exec_wait(&abandoned)["ExitCode"].as_i64().unwrap() > 0);
+    let busy = blocked();
+    let mut waiting = server.exec_start(&busy);
+    assert_eq!(
+        server.call("GET", &format!("{busy}/json"), 200)["Running"],
+        true
+    );
+    server.call("POST", &format!("{owner}/stop"), 204);
+    assert_eq!(waiting.read(&mut [0]).unwrap(), 0);
+    assert!(server.exec_wait(&busy)["ExitCode"].as_i64().unwrap() > 0);
+    read_reply(server.request("POST", &create, body), 409);
+    server.call("DELETE", &owner, 204);
+    server.call("GET", &inspect, 404);
+    server.shutdown();
 }
 
 #[test]
@@ -700,6 +882,57 @@ fn docker_client_monitoring() {
         );
         docker(&["rm", id]);
     }
+    let owner = server.launch(&["/bin/sleep", "60"]);
+    let id = owner.strip_prefix("/containers/").unwrap();
+    let probe = server.exec_create(&owner, json!({"Cmd":["/bin/true"]}));
+    read_reply(
+        server.request("POST", &format!("{probe}/start"), r#"{"Detach":true}"#),
+        200,
+    );
+    assert_eq!(server.exec_wait(&probe)["ExitCode"], 0);
+    let attached = docker(&[
+        "exec",
+        "-w",
+        "/tmp",
+        "-e",
+        "MSG=live",
+        &id[..12],
+        "sh",
+        "-ec",
+        r#"echo "$MSG:$PWD"; echo warning >&2"#,
+    ]);
+    assert_eq!(attached.stdout, b"live:/tmp\n");
+    assert_eq!(attached.stderr, b"warning\n");
+    let detached = docker(&["exec", "-d", id, "sh", "-ec", "echo saved > /tmp/written"]);
+    assert!(detached.stdout.is_empty() && detached.stderr.is_empty());
+    let output = docker(&["exec", id, "sh", "-ec", "for i in 1 2 3 4 5; do if test -s /tmp/written; then cat /tmp/written; exit; fi; sleep 0.1; done; exit 1"]);
+    assert_eq!(output.stdout, b"saved\n");
+    let mut interactive = Command::new(&executable)
+        .env_clear()
+        .env("HOME", &server.base)
+        .env("PATH", "/usr/bin:/bin")
+        .arg("-H")
+        .arg(format!("unix://{}", server.base.join("api.sock").display()))
+        .args([
+            "exec",
+            "-i",
+            id,
+            "/bin/sh",
+            "-ec",
+            "cat; echo eof >&2; exit 19",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let binary = b"\0\xffhello\nbinary\x01\0";
+    interactive.stdin.take().unwrap().write_all(binary).unwrap();
+    let result = interactive.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(19), "{result:?}");
+    assert_eq!(result.stdout, binary);
+    assert_eq!(result.stderr, b"eof\n");
+    docker(&["rm", "-f", id]);
     server.shutdown();
 }
 
@@ -731,5 +964,102 @@ fn next_exit_subscribers_receive_headers_before_start_and_finish_on_cancel() {
             server.call("DELETE", &job, 204);
         }
     }
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn api_exec_ends_with_its_namespace_and_daemon() {
+    let mut server = Server::with_demo("exec-teardown");
+    let owner = server.launch(&[
+        "/bin/sh",
+        "-ec",
+        "while ! test -e /tmp/exit; do sleep 0.05; done; exit 17",
+    ]);
+    let id = server.exec_create(
+        &owner,
+        json!({
+            "Cmd":["/bin/sh","-ec","touch /tmp/exit; exec sleep 60"],
+            "AttachStdout":true
+        }),
+    );
+    let mut stream = server.exec_start(&id);
+    assert_eq!(
+        server.call("POST", &format!("{owner}/wait"), 200)["StatusCode"],
+        17
+    );
+    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    assert!(server.exec_wait(&id)["ExitCode"].as_i64().unwrap() > 0);
+    server.call("DELETE", &owner, 204);
+    for stop_daemon in [false, true] {
+        let owner = server.launch(&["/bin/sleep", "60"]);
+        let id = server.exec_create(
+            &owner,
+            json!({"Cmd":["/bin/sleep","60"],"AttachStdout":true}),
+        );
+        let mut stream = server.exec_start(&id);
+        if stop_daemon {
+            server.shutdown();
+        } else {
+            server.call("DELETE", &format!("{owner}?force=1"), 204);
+            server.call("GET", &format!("{id}/json"), 404);
+        }
+        assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    }
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn api_exec_forwards_binary_input_and_output_concurrently() {
+    let mut server = Server::with_demo("exec-stdio");
+    let owner = server.launch(&["/bin/sleep", "60"]);
+    // Emit more than a socket's worth of output before reading stdin. The
+    // client writes independently, so both sides must keep draining output.
+    let id = server.exec_create(
+        &owner,
+        json!({
+            "Cmd":["/bin/sh", "-ec", "head -c 1048576 /dev/zero; cat; echo eof >&2"],
+            "AttachStdin":true, "AttachStdout":true, "AttachStderr":true,
+        }),
+    );
+    for body in ["{}", r#"{"Detach":true}"#] {
+        read_reply(server.request("POST", &format!("{id}/start"), body), 400);
+    }
+    let mut stream = server.exec_start(&id);
+    let mut writer = stream.try_clone().unwrap();
+    let write = thread::spawn(move || {
+        let binary = (0..=255u8).collect::<Vec<_>>().repeat(4096);
+        writer.write_all(&binary).unwrap();
+        writer.shutdown(std::net::Shutdown::Write).unwrap();
+        binary
+    });
+    assert_eq!(
+        server.call("GET", &format!("{owner}/json"), 200)["State"]["Running"],
+        true
+    );
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let [out, err] = demux(&raw);
+    assert_eq!(out.len(), 2 * 1048576);
+    assert!(out[..1048576].iter().all(|b| *b == 0));
+    assert!(out[1048576..] == write.join().unwrap());
+    assert_eq!(err, b"eof\n");
+    assert_eq!(server.exec_wait(&id)["ExitCode"], 0);
+    // No input or output from the command reaches the primary process.
+    assert_eq!(
+        server.logs(&owner, "stdout=1&stderr=1", false),
+        [Vec::<u8>::new(), Vec::new()]
+    );
+    let abandoned = server.exec_create(
+        &owner,
+        json!({
+            "Cmd":["/bin/sleep","60"],"AttachStdin":true, "AttachStdout":true
+        }),
+    );
+    let mut blocked = server.exec_start(&abandoned);
+    blocked.write_all(&vec![0; 64 * 1024]).unwrap();
+    drop(blocked);
+    assert!(server.exec_wait(&abandoned)["ExitCode"].as_i64().unwrap() > 0);
+    server.call("DELETE", &format!("{owner}?force=1"), 204);
     server.shutdown();
 }

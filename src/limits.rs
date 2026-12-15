@@ -74,16 +74,22 @@ impl Limits {
             .write(true)
             .open(leaf.path.join("cgroup.procs"))
             .context("opening delegated cgroup.procs")?;
-        Ok(Some(Group { procs, _leaf: leaf }))
+        Ok(Some(Group { procs, leaf }))
     }
 }
 
 pub struct Group {
     procs: File,
-    _leaf: Leaf,
+    leaf: Leaf,
 }
 
 impl Group {
+    /// Pin our existing leaf for clone3(CLONE_INTO_CGROUP). An exec must
+    /// consume a task slot from birth, even when pids.max is already full.
+    pub(crate) fn directory(&self) -> Result<File> {
+        File::open(&self.leaf.path).context("opening the running job's cgroup")
+    }
+
     /// Only the freshly cloned child calls this. Write zero to migrate the caller.
     pub fn enter(&self) -> Result<()> {
         (&self.procs)

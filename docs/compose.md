@@ -33,11 +33,12 @@ Install [BuildKit and crane](build.md) first. The builder needs access to the pi
   curl --retry 5 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:18080/
   sleep 2
   curl -fsS http://127.0.0.1:18080/
+  bolt compose exec -T -w /data worker /bin/ls -l counter.db
   bolt compose logs web
 )
 ```
 
-The second response should show a larger `ticks` value. The subshell stops the project on exit. Running `bolt compose up -d` again in that directory reuses the database. To check startup, persistence across restarts and port cleanup automatically, run `python3 examples/stack/check.py` from the repository root with port 18080 free. The check uses a temporary store.
+The second response should show a larger `ticks` value. The exec command lists the database file inside the running worker. The subshell stops the project on exit. Running `bolt compose up -d` again in that directory reuses the database. To check startup, persistence across restarts and port cleanup automatically, run `python3 examples/stack/check.py` from the repository root with port 18080 free. The check uses a temporary store.
 
 ## Choose a command
 
@@ -54,7 +55,10 @@ Use `bolt compose -f FILE COMMAND` or `--file FILE`. Without a path Bolt looks i
 | `up --exit-code-from SERVICE` | Run in the foreground and stop the stack when that service exits. A failing sibling can also end the run. Use this for integration tests. |
 | `ps` | List launched services and their status while the supervisor is active. |
 | `logs [SERVICE]` | Read the in-memory output tail of one or all detached services. Foreground output goes directly to the terminal. |
+| `exec [-T] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]` | Run a command inside one running service. Use `-i` for piped input. Bolt always runs without a TTY and accepts `-T` for compatibility. |
 | `down` | Stop the supervised project and release its ports and volume locks. Images and named volumes remain. |
+
+The [exec options](services.md#run-a-command-inside-a-service) work with both detached and foreground service projects. Exec uses the active supervisor’s configuration. Editing the YAML does not change running jobs. A pending service, a completed initializer or an offline sequential batch cannot accept exec commands.
 
 ### Dependency and exit behavior
 

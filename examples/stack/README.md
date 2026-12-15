@@ -12,13 +12,14 @@ bolt compose ps
 curl --retry 5 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:18080/
 sleep 2
 curl -fsS http://127.0.0.1:18080/
+bolt compose exec -T -w /data worker /bin/ls -l counter.db
 bolt compose logs
 bolt compose down
 ```
 
-Both requests return JSON such as `{"ticks": 12}`. The second value should be higher. Start the stack again with `bolt compose up -d` to see the counter resume from the saved value. Run `bolt compose down` when finished. The named volume survives shutdown.
+The exec command lists the SQLite file in the running worker’s mounted volume. Both requests return JSON such as `{"ticks": 12}`. The second value should be higher. Start the stack again with `bolt compose up -d` to see the counter resume from the saved value. Run `bolt compose down` when finished. The named volume survives shutdown.
 
-With the stack stopped, run `python3 check.py` to automate the build, both HTTP checks, restart and port cleanup in a temporary Bolt store. BuildKit retains its own cache.
+With the stack stopped, run `python3 check.py` to automate the build, both HTTP checks, a read-only SQLite query inside the worker, restart and port cleanup in a temporary Bolt store. BuildKit retains its own cache.
 
 For comparison, stop the Bolt stack and run `docker compose build init`, then `docker compose up --pull never -d` from this directory. Docker uses a separate volume. Stop it with `docker compose down`.
 
