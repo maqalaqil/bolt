@@ -93,7 +93,7 @@ def main():
         report = Path(work) / "result.txt"
         print("Checking the installed executable and first WSL launch", flush=True)
         first = subprocess.run([package / "Bolt.exe", "--check-install", report],
-                               stdin=subprocess.DEVNULL, timeout=450)
+                               stdin=subprocess.DEVNULL, timeout=150)
         status = report.read_text(encoding="utf-8").strip() if report.is_file() else ""
         print(f"First launch exited with {first.returncode}. {status}", flush=True)
         with (DESKTOP.parent / "Cargo.toml").open("rb") as cargo:
