@@ -1,8 +1,8 @@
 # Share directories and persist job data
 
-Use a **bind mount** to expose an existing Linux directory to a job. Use a **named volume** when Bolt should manage a directory across runs. Both can be writable, even when the rest of the container is read-only. Ordinary jobs without mounts still discard all filesystem changes on exit.
+Use a **bind mount** to expose an existing Linux directory to a job. Use a **named volume** when Bolt should manage a directory across runs. Both can be writable, even when the rest of the container is read-only. Native jobs discard temporary writes when they exit. [Docker API restarts](api.md#restart-a-container) retain the writable layer until removal or daemon shutdown. Use a volume for data that must survive either event.
 
-**Share only directories you trust the job to access.** Writable mounts let the job change and delete real files as your Linux user. Read-only mounts still expose file contents and may contain live Unix sockets. Keep credentials, runtime sockets and private data out of shared trees. Use a dedicated account and review every mount in a Compose file. See the [security policy](../SECURITY.md).
+**Share only directories you trust the job to access.** Writable mounts let jobs change and delete real files. With a [mapped user](registry.md#run-as-a-non-root-user), check access for the corresponding host IDs. Read-only mounts still expose file contents and may contain live Unix sockets. Keep credentials, runtime sockets and private data out of shared trees. Use a dedicated account and review every mount in a Compose file. See the [security policy](../SECURITY.md).
 
 The [Docker API](api.md#use-named-volumes) uses the same volume store. An API container holds a lease from creation until its record is removed, including while stopped. To pass a host directory through the socket, first [grant access to the directory](api.md#share-a-host-directory) when starting `bolt serve`.
 
@@ -47,17 +47,82 @@ bolt run --mount "type=bind,source=$(pwd -P),target=/work,readonly" local:demo /
 - Targets must be absolute. On writable roots Bolt creates missing target directories in the disposable layer. With `--read-only` the target must already be a directory. Mounted data hides any existing contents until the job exits. Bolt never copies those contents into an empty volume.
 - Paths must name directories. Bolt rejects symlink components, empty components, `.`, `..`, the filesystem root and paths at or under `/dev`, `/proc` or `/sys`. Mounts cannot be used with snapshots. Permissions on the underlying filesystem still apply.
 
+## Host requirements
+
+Directory mounts require Linux 5.12 or newer with [open_tree](https://man7.org/linux/man-pages/man2/open_tree.2.html), [mount_setattr](https://man7.org/linux/man-pages/man2/mount_setattr.2.html) and [move_mount](https://man7.org/linux/man-pages/man2/move_mount.2.html) enabled. Bolt pins source and target directories, applies `nodev`, `nosuid` and the requested read-only flag before attachment, and preserves stricter host mount flags. Bind mounts are non-recursive. Choose a source without nested mount points. A kernel or policy that denies a required operation causes setup to fail before the job command runs.
+
 ## Manage local volumes
 
-Bolt creates a missing volume at launch, including for a read-only mount. A later setup failure can leave the empty volume in the store. Names must start with an ASCII letter or digit. They may also contain dots, underscores and hyphens, up to 128 bytes.
+Bolt creates a missing volume at launch, including for a read-only mount. A later setup failure can leave the empty volume in the store. Use [labels](#volume-labels) to track ownership and [prune empty volumes](#prune-empty-volumes) to clean up. Names must start with an ASCII letter or digit. They may also contain dots, underscores and hyphens, up to 128 bytes.
 
 | Command | Behavior |
 | --- | --- |
 | `bolt volume create NAME` | Create a private directory or reuse the existing one. |
 | `bolt volume ls` | Print one name per line, in lexical order. |
-| `bolt volume inspect NAME` | Print a JSON array with the name, local driver, scope and absolute mountpoint. |
+| `bolt volume inspect NAME` | Print a JSON array with the name, labels, local driver, scope and absolute mountpoint. |
 | `bolt volume rm NAME` | Remove one empty volume. Refuse if a Bolt job is using it or if any files remain. |
 
 Data lives under `$BOLT_HOME/volumes/NAME`. The default store is `$HOME/.local/share/bolt`. Writes bypass the scratch-layer size limit. Monitor free space, stop writers before backup and coordinate concurrent writers at the application level. `--rm` only discards the job's scratch state. Volumes survive job failure and Compose shutdown.
 
-Directory mounts require Linux 5.12 or newer with [open_tree](https://man7.org/linux/man-pages/man2/open_tree.2.html), [mount_setattr](https://man7.org/linux/man-pages/man2/mount_setattr.2.html) and [move_mount](https://man7.org/linux/man-pages/man2/move_mount.2.html) enabled. Bolt pins source and target directories, applies `nodev`, `nosuid` and the requested read-only flag before attachment, and preserves stricter host mount flags. Bind mounts are non-recursive. Choose a source without nested mount points. A kernel or policy that denies a required operation causes setup to fail before the job command runs.
+## Volume labels
+
+Use labels to find a project’s caches and other persistent data. The native CLI works without a daemon.
+
+```sh
+bolt volume create --label project=demo --label cache demo-cache
+bolt volume ls --filter label=project=demo --filter label=cache
+bolt volume inspect demo-cache
+```
+
+Repeat `--label` for each unique key. A bare key gets an empty value. The CLI also accepts `-l` for labels and `-f` for filters. Native `volume ls` supports label filters only. It prints matching names in alphabetical order.
+
+With the [local API](api.md#run-a-job) running on the same store, point the Docker CLI at Bolt in a second shell.
+
+```sh
+export BOLT_HOME="${BOLT_HOME:-$HOME/.local/share/bolt}"
+socket="unix://$BOLT_HOME/run/bolt.sock"
+docker --host "$socket" volume create --label project=demo --label cache demo-cache
+docker --host "$socket" volume ls --filter label=project=demo --filter label=cache
+docker --host "$socket" volume ls --format '{{.Labels}}'
+docker --host "$socket" volume inspect demo-cache
+```
+
+Volume events report the local driver. Use list or inspect to read volume labels.
+
+The API accepts a string map in `Labels` on `POST /volumes/create`. Omitting the field, passing `null` or sending an empty map creates an unlabeled volume. Reusing an existing name preserves its labels, even when a later command supplies different labels. Implicit creation during a mount creates an unlabeled volume.
+
+Both clients require every label condition to match. A key alone checks presence, `key=` checks for an empty value and `key=value` checks for an exact value. Only the first equals sign separates the key from the value.
+
+`GET /volumes` accepts label filters as arrays or as objects with values set to `true`. You can combine these with `driver`, `name` and `dangling` filters. For example, use the following JSON as the URL-encoded `filters` query parameter.
+
+```json
+{"label":["project=demo","cache"],"dangling":["true"]}
+```
+
+Bolt allows up to 64 unique label keys and 8 KiB of compact JSON per volume. Keys must be 1–256 bytes and may contain neither control characters nor `=`. Values may be empty and must be free of NUL bytes. Anyone with socket or store access can read labels. Keep secrets out of them.
+
+## Storage and deletion
+
+Back up both `$BOLT_HOME/volumes/` and `$BOLT_HOME/volume-labels/` together. The second directory appears when the first labeled volume is created. Only the data directory is mounted into a container. Existing volumes without a metadata file still work.
+
+If a label file is malformed or repeats a key, Bolt refuses to inspect, remove or prune that volume. Stop clients writing to the store and restore the matching label file from a trusted backup. Check the result with `bolt volume inspect NAME` before retrying cleanup. Deleting the label file would remove any protection provided by label filters.
+
+Only the local driver without driver options is supported. An unused **empty** volume can be removed with `docker --host "$socket" volume rm demo-cache` or `bolt volume rm demo-cache`. Both remove its labels. A failed removal of a busy or nonempty volume preserves its data and labels, even with `--force`. Stopped containers can still hold a volume until they are removed. Generated names do not trigger automatic cleanup.
+
+## Prune empty volumes
+
+Use the Docker CLI against the [Bolt socket](api.md#run-a-job). List unused volumes for a project first, then review the names before confirming the prune. The second command removes matching **empty** volumes unless they carry the `keep` label.
+
+```sh
+socket="unix://${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+docker --host "$socket" volume ls --filter dangling=true --filter label=project=demo
+docker --host "$socket" volume prune --all --filter label=project=demo --filter 'label!=keep'
+```
+
+Without `--all`, Docker requests only anonymous volumes. Bolt gives every volume a persistent name, including generated names, so the default prune removes nothing. With `--all`, an unfiltered prune can remove every empty, unused volume in this store. `--force` skips the confirmation prompt. It cannot bypass the checks for data or active leases.
+
+Created, running and exited containers hold leases until their records are removed. Leases held by other Bolt processes also prevent deletion. A volume listed as dangling can still contain files, so the list can include more names than the final report.
+
+`POST /volumes/prune` accepts an empty body and URL-encoded `filters` such as `{"all":["true"],"label":["project=demo"],"label!":["keep"]}`. Every inclusion condition must match. A volume matching all exclusion conditions is protected. The response lists `VolumesDeleted` and reports `SpaceReclaimed` as zero because pruning deletes no data files. Each removal emits a volume `destroy` event.
+
+Invalid filters return HTTP 400 before deletion. A scan exceeding 1,024 entries fails before deletion with HTTP 500. A later storage error can interrupt the operation after some removals. If this happens, list the remaining volumes before retrying.

@@ -21,7 +21,7 @@ For a local disk image, open `Bolt-macOS-arm64.dmg`, drag **Bolt** to **Applicat
 
 ### Background containers
 
-Open **Containers** with Command-1. The page lists active background jobs in the selected Linux account and store. Compose projects and Docker API jobs have separate controls.
+Open **Containers** with Command-1. The page lists active background jobs in the selected Linux account and store. Compose projects and Docker API jobs have separate controls. See [desktop and CLI capabilities](compatibility.md#what-can-i-do-in-bolt-desktop) before choosing a launch method.
 
 Choose **Run container…** from Containers or Images, or choose **Run…** beside a specific image. The review sheet lets you choose an image, edit the generated name and decide how the container should start. Names can contain up to 128 ASCII letters, numbers, dots, underscores or hyphens and must begin with a letter or number.
 

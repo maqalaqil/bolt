@@ -27,7 +27,7 @@ To use an existing WSL 2 guest, enter its name in **Runtime** and choose **Conne
 3. The new row opens **Logs**. You should see `Hello from Bolt!` and then a UTC timestamp every five seconds. Choose **Inspect** for the image, status, start time, Linux process ID, container ID, restart count, network, file access and any published ports.
 4. Select **Stop…**, review the name and ID, then confirm **Stop container**. Save any output you need first. Stopping discards the logs and temporary files.
 
-The list includes active background containers started with Bolt Desktop or `bolt run -d` in the same account and store. Compose projects and Docker API jobs have separate controls. A container can outlive the window. On Windows it depends on the selected WSL distribution staying up. Bolt does not shut down WSL.
+The list includes active background containers started with Bolt Desktop or `bolt run -d` in the same account and store. Compose projects and Docker API jobs have separate controls. See [desktop and CLI capabilities](https://github.com/maqalaqil/bolt/blob/master/docs/compatibility.md#what-can-i-do-in-bolt-desktop) before choosing a launch method. A container can outlive the window. On Windows it depends on the selected WSL distribution staying up. Bolt does not shut down WSL.
 
 ## Run a different image
 

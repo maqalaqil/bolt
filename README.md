@@ -20,11 +20,11 @@ Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and p
 
 ## Desktop apps
 
-Bolt opens on [**Containers**](assets/bolt-home.png). Click **Run container**, leave the bundled `alpine:demo` image on **Keep running** and click **Run**. Select the new row to follow its logs, inspect the container or stop it. The starter prints the time every five seconds until you stop it.
+Bolt opens on [**Containers**](assets/bolt-home.png). Click [**Run container**](assets/bolt-run.png), leave the bundled `alpine:demo` image on **Keep running** and click **Run**. Select the new row to follow its logs, inspect the container or stop it. The starter prints the time every five seconds until you stop it.
 
 You can also click **Run** beside an image in **Images**. Bolt uses the image’s configured command when available. Choose **Custom command** to override it. **Scripts** and **History** are separate views for short tasks.
 
-The desktop packages include the engine and Alpine image. Desktop jobs use isolated networking. You can get started without installing Docker Desktop or Lima.
+The desktop packages include the engine and Alpine image. [Desktop launches](docs/compatibility.md#what-can-i-do-in-bolt-desktop) start offline. You can get started without installing Docker Desktop or Lima.
 
 ![Bolt showing the container list and live logs on macOS](assets/bolt-containers.png)
 
@@ -74,7 +74,7 @@ bolt exec preview /bin/cat /etc/alpine-release
 bolt logs preview
 ```
 
-The server keeps running after the terminal closes. Stop it with `bolt stop preview`. The supervisor can retry a failed process up to three times in this example. It does not restore services after a host reboot. Each attempt starts with fresh scratch storage. Mount a [named volume](docs/volumes.md) for data that should survive restarts.
+The server keeps running after the terminal closes. Stop it with `bolt stop preview`. The supervisor can retry a failed process up to three times in this example. It does not restore services after a host reboot. Each attempt starts with fresh scratch storage. Mount a [named volume](docs/mounts.md#manage-local-volumes) for data that should survive restarts.
 
 See [background services](docs/services.md) for health checks, restart policies, log retention and graceful shutdown.
 
@@ -124,7 +124,7 @@ In another terminal, use the same store and replace `local:demo` with `alpine:de
 | --- | --- |
 | Run applications | [Services](docs/services.md) · [Compose](docs/compose.md) · [Web stack](examples/stack/) |
 | Prepare images | [Pull and import](docs/registry.md) · [Dockerfiles](docs/build.md) · [Snapshots and clones](docs/snapshots.md) |
-| Connect and store data | [Networking](docs/networking.md) · [Bind mounts](docs/mounts.md) · [Volumes](docs/volumes.md) |
+| Connect and store data | [Networking](docs/networking.md) · [Bind mounts and volumes](docs/mounts.md) |
 | Automate work | [Parallel workers](docs/pool.md) · [Engine API](docs/api.md) · [Docker commands](docs/docker-cli.md) |
 | Operate safely | [Operations](docs/operations.md) · [Resource limits](docs/limits.md) · [Security](SECURITY.md) |
 | Develop Bolt | [Contributing](CONTRIBUTING.md) · [Roadmap](docs/roadmap.md) · [Releases](docs/releasing.md) |

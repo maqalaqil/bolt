@@ -217,12 +217,12 @@ The Docker adapter and `bolt volume` share [local storage](mounts.md) under the 
 | `POST /volumes/create` | Send `{"Name":"cache","Driver":"local"}` to create or reuse a volume. An empty object generates a persistent 64-character name. Returns 201 with the volume record. |
 | `GET /volumes` | List volumes in the store. Use `filters` with `name`, `driver`, `label` or `dangling`. Bolt scans up to 1,024 entries and returns at most 1 MiB of JSON. A larger list fails with HTTP 500 without returning partial results. Narrow the filters for a smaller response. For larger stores, use `bolt volume ls` or inspect by name. |
 | `GET /volumes/{name}` | Inspect a volume, including its local driver, scope and absolute Linux mountpoint. A missing name returns 404. |
-| `POST /volumes/prune` | [Prune empty volumes](volumes.md#prune-empty-volumes). Encode `all=true` in `filters` to include persistent names. Optional `label` and `label!` narrow selection. |
+| `POST /volumes/prune` | [Prune empty volumes](mounts.md#prune-empty-volumes). Encode `all=true` in `filters` to include persistent names. Optional `label` and `label!` narrow selection. |
 | `DELETE /volumes/{name}` | Remove an empty, unused volume. Returns 204 on success or 409 if leased or nonempty. `?force=1` tolerates a missing name. It never bypasses leases or deletes files recursively. |
 
 `docker -H "unix://$socket" volume ls --filter driver=local --filter dangling=true` selects unused volumes. The `name` filter supports the [fixed-width patterns](#names-and-list-filters) used by container lists. `driver` matches exactly. `dangling` takes one boolean and checks for a lease, including leases held by other Bolt processes using this store. An unused volume can still contain data.
 
-Volume names start with an ASCII letter or digit and may contain letters, digits, dots, underscores and hyphens, up to 128 bytes. Only the local driver is supported. Set [volume labels](volumes.md) at creation for inspection and filtering. Driver options are unsupported.
+Volume names start with an ASCII letter or digit and may contain letters, digits, dots, underscores and hyphens, up to 128 bytes. Only the local driver is supported. Set [volume labels](mounts.md#volume-labels) at creation for inspection and filtering. Driver options are unsupported.
 
 Bolt creates missing named volumes when the API creates a container, including for a read-only mount. A volume stays leased until the record is removed, even before start and after exit. `--rm` and `docker rm -v` leave named volumes intact. Every mount needs an explicit source. To generate a name, run `docker volume create` first as in the example.
 
@@ -261,7 +261,7 @@ Choose up to 64 existing, non-overlapping absolute directories. The shares canno
 - Supply a total of at most 64 mounts in `HostConfig.Binds` and `HostConfig.Mounts`. Each target must be an absolute directory path and targets cannot overlap. On a read-only root, targets must already exist. A writable mount can still change persistent data on a read-only root.
 - `Binds` accepts strings such as `cache:/data:rw,nocopy` and `/srv/project:/input:ro`. `rw` is the default. `nocopy` applies only to volumes.
 - `Mounts` accepts objects such as `{"Type":"bind","Source":"/srv/project","Target":"/input","ReadOnly":true}`. Set `Type` to `volume` for a named volume. `VolumeOptions.NoCopy` may be true. Bind mounts are private and non-recursive. Shared propagation, file mounts, anonymous mounts and volume subpaths are unsupported.
-- Mounts require [Linux 5.12 or newer and the mount syscalls](mounts.md#manage-local-volumes). Bolt rejects symlink components, the filesystem root, paths under `/dev`, `/proc` or `/sys`, and empty, `.` or `..` components.
+- Mounts require [Linux 5.12 or newer and the mount syscalls](mounts.md#host-requirements). Bolt rejects symlink components, the filesystem root, paths under `/dev`, `/proc` or `/sys`, and empty, `.` or `..` components.
 - List and inspect show effective `Mounts` including the source, destination and `RW` flag. Inspect also preserves the requested forms in `HostConfig.Binds` and `HostConfig.Mounts`.
 
 ## Publish a local TCP port

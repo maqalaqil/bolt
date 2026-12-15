@@ -165,7 +165,7 @@ volumes:
 
 This example looks up `shared-data` in Bolt’s local volume store. If you omit `name`, Bolt looks up `data` with no project prefix. `config --volumes` still prints the declaration key, `data`. Only `name` can accompany `external: true`. Aliases for the same stored volume must agree on whether it is external.
 
-`up` checks every referenced external volume before building images or starting any job. A missing volume fails startup. A service retry also requires the volume to exist. `config`, `build` and `pull` leave the volume store alone. `down` preserves data and [volume labels](volumes.md). Use `:ro` to prevent writes from a service. External ownership alone allows writes.
+`up` checks every referenced external volume before building images or starting any job. A missing volume fails startup. A service retry also requires the volume to exist. `config`, `build` and `pull` leave the volume store alone. `down` preserves data and [volume labels](mounts.md#volume-labels). Use `:ro` to prevent writes from a service. External ownership alone allows writes.
 
 ### Environment files
 

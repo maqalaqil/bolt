@@ -10,7 +10,7 @@
 - [Publish localhost services through Docker Compose](docs/compatibility.md#publish-a-web-service-with-docker-compose). Reject ambiguous duplicate labels in restored volume metadata before cleanup.
 - Start and remove [offline Docker Compose projects](docs/compatibility.md#run-a-docker-compose-project-offline) on the Bolt socket with local images, ordered startup and shared named volumes.
 - [Inspect API networks](docs/networking.md#inspect-networks-with-docker) and [filter container logs by time](docs/docker-cli.md#container-log-timestamps) through the Docker CLI.
-- [Check local images](docs/registry.md#check-image-compatibility-offline) before migration and [prune empty, unused volumes](docs/volumes.md#prune-empty-volumes) with Docker label filters.
+- [Check local images](docs/registry.md#check-image-compatibility-offline) before migration and [prune empty, unused volumes](docs/mounts.md#prune-empty-volumes) with Docker label filters.
 - [Reran 140,400 timed jobs](results/0.3-dev.17/) against Kiri Lite and Docker. Bolt led 81 of 84 pooled comparisons against Kiri and all 84 against Docker. Kiri won three sustained maximum-latency comparisons.
 - Serve ready API clients before preparing the next single-use worker. Reap unused workers and the cleanup helper between requests when a reserve expires.
 - Inspect the server with [`docker info`](docs/docker-cli.md#inspect-a-bolt-server), [inspect and tag local images](docs/docker-cli.md#tag-a-local-image) by name or ID and [show timestamps](docs/docker-cli.md#container-log-timestamps) on retained and live container logs.
@@ -21,7 +21,7 @@
 - [Compare the packaged engine with Kiri and Docker](results/0.3-dev.16/) across 140,400 timed jobs. The two-client no-op maximum favored Bolt in all three guests. Kiri led two other comparisons in the pooled results.
 - Respond to repeated slow foreground launches by preparing single-use workers earlier during sustained offline traffic. Keep the existing resource checks and total reserve limit.
 - List local images with Docker, find jobs by image, network or TCP port, and [prune completed jobs](docs/api.md#remove-completed-containers) by label and age. Running and never-started jobs remain intact.
-- Create and filter [persistent volume labels](docs/volumes.md) from Docker or Bolt. Add [local image tags](docs/registry.md#tag-a-local-image) without pulling or duplicating a filesystem.
+- Create and filter [persistent volume labels](docs/mounts.md#volume-labels) from Docker or Bolt. Add [local image tags](docs/registry.md#tag-a-local-image) without pulling or duplicating a filesystem.
 - Load ordered service environment files with [Bolt Compose](docs/compose.md). List images and volumes or validate quietly with `compose config`. Use `bolt build --pull` to refresh BuildKit base images.
 
 ## 0.3.0-dev.15 · Unreleased

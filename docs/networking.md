@@ -59,7 +59,7 @@ With the Docker CLI alone, use `docker network create --internal NAME`, then sel
 - `POST /networks/create` requires `Internal: true` and the local bridge driver. Docker Compose’s implicit network lacks that setting. Explicitly declare an internal network, choose [offline services](compatibility.md#run-a-docker-compose-project-offline) or use [private loopback](compatibility.md#publish-a-web-service-with-docker-compose). Use [native slirp](#try-the-private-bridge) for outbound access.
 - One named network per container is supported. Bolt rejects static addresses, custom IPAM, IPv6, driver options and renaming a bridged container. Live connect, disconnect and network pruning are unavailable. If setup fails, check the server logs and the prerequisites above. Bolt never retries on the host network.
 
-If a bridge helper exits unexpectedly, Bolt stops the running containers on that bridge. Other projects keep running. Check the server log, save any needed container logs and remove the affected containers before recreating the network. For the example, use `docker compose down` and `up` with the same socket, project name and file. Removing containers discards their writable layers. Keep persistent data in [volumes](volumes.md).
+If a bridge helper exits unexpectedly, Bolt stops the running containers on that bridge. Other projects keep running. Check the server log, save any needed container logs and remove the affected containers before recreating the network. For the example, use `docker compose down` and `up` with the same socket, project name and file. Removing containers discards their writable layers. Keep persistent data in [volumes](mounts.md#manage-local-volumes).
 
 ## Try the private bridge
 
