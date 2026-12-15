@@ -8,7 +8,15 @@ Bolt can place each job in its own ephemeral [cgroup v2](https://docs.kernel.org
 | `--pids-limit 8` | `pids.max` | Eight kernel tasks including threads and the job's initial process. |
 | `--cpus 0.375` | `cpu.max` | 37,500 µs of CPU time per 100,000 µs period, shared across tasks. |
 
-Each option can stand alone. Use positive whole numbers for MiB and tasks, and at least 0.01 for CPU quota. A parent cgroup can impose stricter limits. Scratch storage has a separate `--scratch-mb` setting. The memory budget includes charged tmpfs writes.
+Each option can stand alone. Use positive whole numbers for MiB and tasks, and at least 0.01 for CPU quota. A parent cgroup can impose stricter limits. The memory budget includes charged tmpfs writes.
+
+### Limit the writable layer
+
+Files that a container writes outside volumes have no fixed limit. Set one with `--scratch-mb N` for `bolt run`.
+
+On Linux 6.6 and later the writable layer is kept in memory, where it can grow to half of the machine's RAM. Put large outputs on a [volume](mounts.md), and set `--scratch-mb` or `--memory-mb` when several jobs write a lot at once. On earlier kernels, such as the one in Ubuntu 22.04, the layer is a temporary directory in the Bolt store and can use its free disk space. An explicit `--scratch-mb` always selects memory. On those kernels it then cannot remove or replace directories that came with the image.
+
+`/dev/shm` is writable by every user of the container and holds up to 64 MiB.
 
 ## Run a limited job
 

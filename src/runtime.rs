@@ -5,11 +5,13 @@
 pub(crate) mod accounts;
 pub(crate) mod capabilities;
 mod exec;
+mod hosts;
 pub(crate) mod identity;
 mod layer;
 mod privileges;
 mod probe;
 mod resolver;
+mod scratch;
 pub(crate) mod seccomp;
 pub(crate) mod standby;
 mod terminal;
@@ -28,6 +30,7 @@ use std::{
     path::Path,
     process::Command,
     ptr,
+    rc::Rc,
 };
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -47,7 +50,9 @@ pub struct Job {
     pub env: Vec<(OsString, OsString)>,
     pub cwd: OsString,
     pub hostname: String,
-    pub scratch_mb: u32,
+    /// Without a limit the writable layer can use half of the memory, or the
+    /// store's disk on kernels before 6.6.
+    pub scratch_mb: Option<u32>,
     pub read_only: bool,
     pub trace: bool,
     pub limits: crate::limits::Limits,
@@ -147,6 +152,7 @@ fn setup_root(
     job: &Job,
     private_session: bool,
     publish: Option<&std::os::unix::net::UnixStream>,
+    disk: Option<&str>,
 ) -> Result<()> {
     // All subsequent mount points live inside this mount namespace. Paths in
     // overlay options are relative to the store so commas in HOME are harmless.
@@ -170,17 +176,26 @@ fn setup_root(
         SAFE
     };
     let nameserver = job.network.resolver();
-    if job.read_only && nameserver.is_none() {
+    let address = job.network.host_address();
+    let complete = || hosts::targets_exist(&Path::new("images").join(digest));
+    if job.read_only && nameserver.is_none() && (address.is_none() || complete()) {
         // A non-recursive private bind needs no tmpfs upper, work directories
         // or overlay superblock.
         let lower = CString::new(format!("images/{digest}"))?;
         mount(&lower, c"launch", c"", libc::MS_BIND, None)?;
         std::env::set_current_dir("launch")?;
     } else {
-        let size = CString::new(format!("size={}m,mode=700", job.scratch_mb))?;
+        let size = CString::new(match job.scratch_mb {
+            Some(limit) => format!("size={limit}m,mode=700"),
+            None => "mode=700".to_owned(),
+        })?;
         mount(c"tmpfs", c"launch", c"tmpfs", SAFE, Some(&size))?;
-        for name in ["launch/upper", "launch/work", "launch/root"] {
-            fs::create_dir(name)?;
+        fs::create_dir("launch/root")?;
+        let layer = disk.unwrap_or("launch");
+        if disk.is_none() {
+            for name in ["launch/upper", "launch/work"] {
+                fs::create_dir(name)?;
+            }
         }
         let restored = job
             .restart_layer
@@ -190,13 +205,13 @@ fn setup_root(
             .unwrap_or(false);
         if !restored {
             let overlay = CString::new(format!(
-                "lowerdir=images/{digest},upperdir=launch/upper,workdir=launch/work,userxattr"
+                "lowerdir=images/{digest},upperdir={layer}/upper,workdir={layer}/work,userxattr"
             ))?;
             // The merged root directory takes its attributes from the upper.
             let lower = fs::metadata(format!("images/{digest}"))?;
             if lower.mode() & 0o777 != 0o755 {
                 fs::set_permissions(
-                    "launch/upper",
+                    format!("{layer}/upper"),
                     fs::Permissions::from_mode(lower.mode() & 0o777),
                 )?;
             }
@@ -216,6 +231,9 @@ fn setup_root(
         if let Some(address) = nameserver {
             resolver::install(address, &job.mounts)
                 .context("installing private /etc/resolv.conf")?;
+        }
+        if address.is_some() && job.read_only {
+            hosts::prepare(Path::new("launch/root"))?;
         }
         std::env::set_current_dir("launch/root")?;
     }
@@ -250,8 +268,14 @@ fn setup_root(
         c"dev",
         c"tmpfs",
         SAFE | libc::MS_NOEXEC,
-        Some(c"size=4m,mode=755"),
+        Some(c"size=64m,mode=755"),
     )?;
+    fs::create_dir("dev/shm")?;
+    fs::set_permissions("dev/shm", fs::Permissions::from_mode(0o1777))?;
+    // A snapshot contains only files of the image and the job.
+    if let Some(address) = address.filter(|_| job.snapshot.is_none()) {
+        hosts::install(job, address)?;
+    }
     // /dev/tty resolves to the calling process's controlling terminal. Only
     // expose it in sessions that cannot inherit the launcher's terminal. An
     // exec can allocate its own PTY even when PID 1 only has pipes.
@@ -331,7 +355,7 @@ fn map_identity(uid: u32, gid: u32) -> Result<()> {
 
 fn child(
     job: &Job,
-    image: &Path,
+    (image, disk): (&Path, Option<&str>),
     (uid, gid, link): (u32, u32, Option<crate::network::Link>),
     (account, io): (Option<Account>, JobIo),
     start: std::time::Instant,
@@ -376,7 +400,7 @@ fn child(
     if job.trace {
         eprintln!("bolt: namespace and id setup {:?}", start.elapsed());
     }
-    setup_root(image, job, private_session, publish.as_ref())?;
+    setup_root(image, job, private_session, publish.as_ref(), disk)?;
     drop(publish);
     run_payload(job, account, archive, start, gate, private_session)
 }
@@ -694,6 +718,19 @@ fn clone_waiting(flags: i32, job: impl FnOnce() -> i32) -> Result<libc::pid_t> {
 const PRIVATE_NAMESPACES: i32 =
     libc::CLONE_NEWPID | libc::CLONE_NEWNS | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS;
 
+/// A restarted container continues with the layer it already has.
+fn writable_layer(image: &Path, job: &Job) -> Result<Option<Rc<scratch::Directory>>> {
+    let retained = job.restart_layer.as_ref();
+    if retained.is_some_and(layer::Layer::saved) {
+        return Ok(retained.and_then(layer::Layer::held));
+    }
+    let directory = scratch::Directory::prepare(store(image)?, job)?.map(Rc::new);
+    if let Some(layer) = retained {
+        layer.hold(directory.clone());
+    }
+    Ok(directory)
+}
+
 /// Several Linux users need delegated IDs. A root-only job runs without them.
 /// Return root's account if this job is certain to see the image's own files.
 fn prepare_identity(image: &Path, job: &Job) -> Result<Option<Account>> {
@@ -737,6 +774,8 @@ fn launch(
     let group = job.limits.prepare()?;
     let start = std::time::Instant::now();
     let account = prepare_identity(image, job)?;
+    let scratch = writable_layer(image, job)?;
+    let disk = scratch.as_ref().and_then(|directory| directory.relative());
     let flags = identity::namespace_flag() | PRIVATE_NAMESPACES | job.network.clone_flags()?;
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let owner = job.network.bridge_owner();
@@ -751,7 +790,7 @@ fn launch(
             let identity = (uid, gid, None);
             child(
                 job,
-                image,
+                (image, disk),
                 identity,
                 (account, io),
                 start,
@@ -778,6 +817,7 @@ fn launch(
             start,
             group,
             volumes,
+            scratch,
         });
     }
     let (pid, handle) = if let Some(owner) = owner {
@@ -794,7 +834,7 @@ fn launch(
     if pid == 0 {
         let code = child(
             job,
-            image,
+            (image, disk),
             (uid, gid, link),
             (account, io),
             start,
@@ -816,6 +856,7 @@ fn launch(
         start,
         group,
         volumes,
+        scratch,
     };
     if let Some(link) = link {
         // On failure Child::drop terminates and reaps the waiting child.
@@ -834,6 +875,7 @@ pub struct Child {
     group: Option<crate::limits::Group>,
     volumes: Vec<fs::File>,
     start: std::time::Instant,
+    scratch: Option<Rc<scratch::Directory>>,
 }
 impl Child {
     pub fn pid(&self) -> libc::pid_t {
@@ -972,6 +1014,7 @@ mod tests {
             code: None,
             group: None,
             volumes: Vec::new(),
+            scratch: None,
             start: Instant::now(),
         };
         let mut member = Command::new("/bin/sleep")

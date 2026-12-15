@@ -2,6 +2,7 @@
 //! overlay. It refers to the live merged tree, never a client-supplied path.
 //! Only an explicit restart consumes this mount. The next attempt hands
 //! back a new detached clone before any application code runs.
+use super::scratch::Directory;
 use anyhow::{Context, Result};
 use std::{
     cell::RefCell,
@@ -9,12 +10,15 @@ use std::{
     io,
     os::fd::{AsRawFd, FromRawFd},
     os::unix::net::UnixStream,
+    rc::Rc,
 };
 
 #[derive(Default)]
 pub struct Layer {
     root: RefCell<Option<File>>,
     pending: RefCell<Option<UnixStream>>,
+    // Dropped last, after the mount that uses it.
+    scratch: RefCell<Option<Rc<Directory>>>,
 }
 
 impl Layer {
@@ -44,6 +48,16 @@ impl Layer {
             *pending = None;
         }
         self.saved()
+    }
+
+    /// Keep a writable layer on disk for as long as its container record.
+    pub(super) fn hold(&self, scratch: Option<Rc<Directory>>) {
+        self.scratch.replace(scratch);
+    }
+
+    /// The directory behind the saved root, if it is not in memory.
+    pub(super) fn held(&self) -> Option<Rc<Directory>> {
+        self.scratch.borrow().clone().filter(|_| self.saved())
     }
 
     pub(super) fn save(&self, root: File) {

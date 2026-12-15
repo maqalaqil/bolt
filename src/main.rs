@@ -98,7 +98,7 @@ Run options (before tag)
   --pids-limit N        cgroup v2 task count limit
   --cpus N              cgroup v2 CPU quota, e.g. 0.5
   --snapshot TAG        Save filesystem after a successful command
-  --scratch-mb N        Write limit in MiB on the overlay (default 128)
+  --scratch-mb N        Write limit in MiB on the overlay (default none)
   -w, --workdir PATH    Override image working directory (fallback /)
   -e, --env NAME=VALUE  Pass a single explicit variable, repeatable
   --entrypoint PATH     Replace image entrypoint and clear default arguments
@@ -198,7 +198,7 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
         entrypoint: None,
         clear_cmd: false,
         hostname: "bolt".into(),
-        scratch_mb: 128,
+        scratch_mb: None,
         read_only: false,
         trace: false,
         limits: limits::Limits::default(),
@@ -323,11 +323,12 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
                 );
             }
             "--scratch-mb" => {
-                job.scratch_mb = value()?.parse()?;
+                let limit = value()?.parse()?;
                 ensure!(
-                    (1..=65536).contains(&job.scratch_mb),
+                    (1..=65536).contains(&limit),
                     "scratch size must be in 1..=65536 MiB"
                 );
+                job.scratch_mb = Some(limit);
             }
             "-e" | "--env" => {
                 let pair = value()?;

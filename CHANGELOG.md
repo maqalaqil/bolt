@@ -30,6 +30,10 @@ Upgrade from dev.18 or earlier. Stop containers, Compose projects and `bolt serv
 - Run unmodified service images such as Redis, PostgreSQL, MySQL, MongoDB and ClickHouse with their default entrypoints on [hosts with delegated IDs](docs/registry.md#run-as-a-non-root-user). Select users and groups by name, add groups with `--group-add` and pick a user for `exec`. File owners survive imports, builds, snapshots and volumes.
 - Container root now has Docker's default capabilities inside its own namespaces. Containers also see a read-only `/sys`.
 - Explain a missing `uidmap` package when a container needs several users, without a warning on every other launch.
+- Write as much as the machine allows instead of 128 MiB per container. Set a limit with [`--scratch-mb`](docs/limits.md#limit-the-writable-layer).
+- Remove or replace directories of an image on Linux before 6.6, where it failed with an I/O error. LocalStack 3.8 was affected.
+- Resolve `localhost` and the container's hostname in every [connected container](docs/networking.md), and use `/dev/shm` as any user.
+- Run images built from scratch and distroless images without `/bin`, `/dev`, `/proc` or `/tmp`.
 - Change capabilities with [`--cap-add`, `--cap-drop` and `--privileged`](docs/registry.md#change-capabilities), also for `exec` and in Compose. Setuid programs and file capabilities in images now work on hosts with delegated IDs. Turn them off with `--security-opt no-new-privileges`.
 - Listen on [ports below 1024](docs/networking.md) as any container user. Images such as `nginx:alpine` run on their standard port.
 - Inspect or delete files owned by container users with [`bolt unshare`](docs/registry.md#file-ownership).
