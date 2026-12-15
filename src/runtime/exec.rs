@@ -263,6 +263,7 @@ impl Child {
             // when its PID 1 exits, before its parent releases the locks.
             group: None,
             volumes: Vec::new(),
+            scratch: None,
         })
     }
 }

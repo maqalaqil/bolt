@@ -51,7 +51,7 @@ bolt image inspect app
 bolt run app
 ```
 
-Use `bolt import TAG FILE` instead when FILE is already a flattened rootfs tar, such as a container export. Pull validates a single-image archive with crane, checks Linux and the current architecture, then uses crane to merge layers before importing the result. Plan disk space for the compressed image, flattened tar and extracted tree. The flattened tree and startup settings become visible together. A failed validation leaves the existing tag in place.
+Use `bolt import TAG FILE` instead when FILE is already a flattened rootfs tar, such as a container export. Images built from scratch need no directories of their own. Pull validates a single-image archive with crane, checks Linux and the current architecture, then uses crane to merge layers before importing the result. Plan disk space for the compressed image, flattened tar and extracted tree. The flattened tree and startup settings become visible together. A failed validation leaves the existing tag in place.
 
 Use trusted content only. Format and digest checks do not authenticate the publisher. Bolt requires /dev, /proc and /tmp directories and /bin as a directory or symlink. Some minimal images lack those paths. Keep local archives unchanged throughout a pull.
 
