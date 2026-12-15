@@ -110,7 +110,8 @@ impl Container {
                     "StopTimeout":self.options.stop.timeout,
                     "Entrypoint":(!entrypoint.is_empty()).then_some(entrypoint),
                     "Cmd":(!cmd.is_empty()).then_some(cmd),
-                    "WorkingDir":job.cwd.to_string_lossy(), "Tty":self.options.stdio.terminal.is_some(), "Labels":{}
+                    "WorkingDir":job.cwd.to_string_lossy(), "Tty":self.options.stdio.terminal.is_some(),
+                    "Labels":self.options.labels.map()
                 },
                 "HostConfig":{
                     "NetworkMode":self.network_mode(), "ReadonlyRootfs":job.read_only,
@@ -149,7 +150,9 @@ impl State {
             .jobs
             .iter()
             .filter_map(|(id, c)| {
-                if !filters.matches_mounts(&c.job.mounts) {
+                if !filters.matches_labels(&c.options.labels)
+                    || !filters.matches_mounts(&c.job.mounts)
+                {
                     return None;
                 }
                 let name = c.name(id);
@@ -181,7 +184,7 @@ impl State {
                 json!({
                     "Id":id, "Names":[name], "Image":c.tag, "ImageID":c.image_id,
                     "Command":command, "Created":seconds(c.created), "State":c.state(),
-                    "Status":c.status(), "Labels":{}, "Ports":c.summary_ports(), "Mounts":c.mount_points(),
+                    "Status":c.status(), "Labels":c.options.labels.map(), "Ports":c.summary_ports(), "Mounts":c.mount_points(),
                     "HostConfig":{"NetworkMode":c.network_mode()}, "NetworkSettings":{"Networks":{}}
                 })
             })

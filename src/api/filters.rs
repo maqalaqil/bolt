@@ -1,7 +1,41 @@
 //! Bounded Docker list filters. Parse once per request, before scanning jobs.
 use anyhow::{ensure, Context, Result};
-use serde::Deserialize;
-use std::collections::BTreeMap;
+use serde::{de, Deserialize};
+use std::{collections::BTreeMap, fmt, marker::PhantomData};
+
+// Docker filter sets and container labels are both bounded string-keyed
+// objects. A normal map deserializer silently overwrites earlier keys.
+pub(super) struct UniqueMap<V>(pub(super) BTreeMap<String, V>);
+
+impl<'de, V: Deserialize<'de>> Deserialize<'de> for UniqueMap<V> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Entries<V>(PhantomData<V>);
+        impl<'de, V: Deserialize<'de>> de::Visitor<'de> for Entries<V> {
+            type Value = UniqueMap<V>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object with up to 64 unique keys")
+            }
+
+            fn visit_map<M: de::MapAccess<'de>>(
+                self,
+                mut input: M,
+            ) -> Result<Self::Value, M::Error> {
+                let mut map = BTreeMap::new();
+                while let Some((key, value)) = input.next_entry()? {
+                    if map.len() == 64 {
+                        return Err(de::Error::custom("expected at most 64 keys"));
+                    }
+                    if map.insert(key, value).is_some() {
+                        return Err(de::Error::custom("duplicate key"));
+                    }
+                }
+                Ok(UniqueMap(map))
+            }
+        }
+        d.deserialize_map(Entries(PhantomData))
+    }
+}
 
 // Split the query on delimiters first. Never interpret a decoded byte as
 // another escape or as a second query parameter.
@@ -30,7 +64,7 @@ pub(super) fn decode_query_value(encoded: &str) -> Result<String> {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Values {
-    Set(BTreeMap<String, bool>),
+    Set(UniqueMap<bool>),
     Array(Vec<String>),
 }
 
@@ -38,7 +72,9 @@ pub(super) fn values<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Strin
     use serde::de::Error;
     let items = match Values::deserialize(d)? {
         Values::Array(items) => items,
-        Values::Set(set) if set.values().all(|&enabled| enabled) => set.into_keys().collect(),
+        Values::Set(UniqueMap(set)) if set.values().all(|&enabled| enabled) => {
+            set.into_keys().collect()
+        }
         _ => return Err(D::Error::custom("expected true for each filter value")),
     };
     if !(1..=64).contains(&items.len()) {
@@ -50,6 +86,7 @@ pub(super) fn values<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Strin
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Query {
+    label: super::labels::Filter,
     #[serde(deserialize_with = "values")]
     name: Vec<String>,
     #[serde(deserialize_with = "values")]
@@ -102,6 +139,7 @@ impl Pattern {
 
 #[derive(Default)]
 pub(super) struct Filters {
+    labels: super::labels::Filter,
     names: Vec<Pattern>,
     ids: Vec<Pattern>,
     states: Vec<String>,
@@ -139,6 +177,7 @@ impl Filters {
             );
         }
         Ok(Self {
+            labels: query.label,
             names: query
                 .name
                 .into_iter()
@@ -152,6 +191,10 @@ impl Filters {
             states: query.status,
             volumes: query.volume,
         })
+    }
+
+    pub(super) fn matches_labels(&self, labels: &super::labels::Labels) -> bool {
+        self.labels.matches(labels.map())
     }
 
     pub(super) fn matches_mounts(&self, entries: &[crate::mounts::Mount]) -> bool {

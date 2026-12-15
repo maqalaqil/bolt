@@ -12,7 +12,7 @@
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
 
-**0.3.0-dev.12** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
+**0.3.0-dev.13** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
 
 Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
@@ -134,7 +134,7 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
-### Current build · Bolt 0.3.0-dev.12
+### Bolt 0.3.0-dev.12
 
 On default LinuxKit, Bolt led **44/44 pooled short-job comparisons** against Kiri Lite 0.3.3 across [five guests](results/0.3-dev.12/head-to-head/). The score stayed at 44/44 when we omitted any one guest. Pooled eight-client no-op p99 was 18.14 ms for Bolt and 31.57 ms for Kiri.
 

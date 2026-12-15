@@ -72,7 +72,7 @@ fn channel() -> io::Result<(Rc<UnixStream>, UnixStream)> {
     sender.set_nonblocking(true)?;
     // A queued message pins a complete mount tree. Bound the buffer even
     // on systems with large defaults, allowing a short burst of reaps.
-    let bytes: libc::c_int = 8192;
+    let bytes: libc::c_int = 16 * 1024;
     // SAFETY: setsockopt reads exactly one integer from a live stack slot.
     if unsafe {
         libc::setsockopt(
@@ -112,6 +112,22 @@ impl Drop for Worker {
     }
 }
 
+// sendmsg makes a second reference. If a fast helper immediately closes it,
+// the API thread may still own the last reference and pay for tearing down
+// the mount tree. The next message from the single-threaded daemon proves
+// that the previous Pin has finished dropping its local descriptor. Hold
+// only that most recent reference until the next message or idle shutdown.
+#[derive(Default)]
+struct Handoff(Option<OwnedFd>);
+
+impl Handoff {
+    fn advance(&mut self, receiver: &UnixStream) -> Result<()> {
+        let [next] = crate::exec::receive_fds::<1>(receiver)?;
+        self.0 = Some(next);
+        Ok(())
+    }
+}
+
 /// Private exec entry point. Only receive and close descriptors, never
 /// interpret them as paths, enter namespaces, or perform mount operations.
 pub(crate) fn run() -> Result<i32> {
@@ -124,9 +140,8 @@ pub(crate) fn run() -> Result<i32> {
     let receiver = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
     receiver.peer_addr()?;
     // EOF also covers a daemon exit before PR_SET_PDEATHSIG was armed.
-    while let Ok([namespace]) = crate::exec::receive_fds::<1>(&receiver) {
-        drop(namespace);
-    }
+    let mut handoff = Handoff::default();
+    while handoff.advance(&receiver).is_ok() {}
     Ok(0)
 }
 
@@ -161,6 +176,36 @@ mod tests {
         );
         drop(fd);
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[test]
+    fn fast_receiver_waits_for_the_next_transfer_or_shutdown() {
+        let (sender, receiver) = channel().unwrap();
+        let mut handoff = Handoff::default();
+        let (first, mut first_peer) = UnixStream::pair().unwrap();
+        first_peer.set_nonblocking(true).unwrap();
+
+        // Make the helper win the race with the sender's local close.
+        crate::exec::send_fds_raw(&sender, [first.as_raw_fd()]).unwrap();
+        handoff.advance(&receiver).unwrap();
+        drop(first);
+        assert_eq!(
+            first_peer.read(&mut [0]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+
+        let (last, mut last_peer) = pin(&sender);
+        drop(last);
+        handoff.advance(&receiver).unwrap();
+        assert_eq!(first_peer.read(&mut [0]).unwrap(), 0);
+        assert_eq!(
+            last_peer.read(&mut [0]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(sender);
+        assert!(handoff.advance(&receiver).is_err());
+        drop(handoff);
+        assert_eq!(last_peer.read(&mut [0]).unwrap(), 0);
     }
 
     #[test]

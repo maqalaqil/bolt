@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0-dev.13 · Unreleased
+
+- Keep mount teardown off the API thread when the cleanup helper receives a descriptor before the sender closes its copy. Check all preparing workers for readiness, even when the oldest one is still starting.
+- Set container labels at creation and filter lists and events by label. Inspect and list responses preserve labels through renames.
+
 ## 0.3.0-dev.12 · Unreleased
 
 - Prepare up to 32 single-use workers during sustained offline API loads on Linux kernels with fallback tunnels. Each worker has its own namespaces and root filesystem and runs at most one command.

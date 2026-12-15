@@ -6,6 +6,7 @@ mod docker;
 mod events;
 mod exec;
 mod filters;
+mod labels;
 pub(crate) mod logs;
 mod monitor;
 mod mounts;
@@ -42,6 +43,7 @@ use std::{
 #[derive(Debug, Default)]
 struct CreateOptions {
     attach: [bool; 2],
+    labels: labels::Labels,
     stdio: stdio::Config,
     stop: signals::Config,
     auto_remove: bool,
@@ -303,9 +305,11 @@ fn command_array(value: &Value, field: &str) -> Result<Option<Vec<OsString>>> {
 // Parsing must have no registry side effects, even for a deferred tag.
 fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     let mut v: Value = serde_json::from_slice(body)?;
+    let labels = labels::Labels::parse(body, &v)?;
     docker::strip_defaults(&mut v);
     let obj = v.as_object().context("expected JSON object")?;
     let mut options = CreateOptions {
+        labels,
         stdio: stdio::Config::parse(&v)?,
         stop: signals::Config::parse(&v)?,
         ..CreateOptions::default()
@@ -327,6 +331,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "ExposedPorts"
                 | "WorkingDir"
                 | "Env"
+                | "Labels"
                 | "Hostname"
                 | "StopSignal"
                 | "StopTimeout"
@@ -742,9 +747,13 @@ impl State {
                 let created = SystemTime::now();
                 let id = self.new_id(created);
                 let c = Container {
-                    events: self
-                        .events
-                        .container(&id, custom_name.as_deref(), &tag, created),
+                    events: self.events.container(
+                        &id,
+                        custom_name.as_deref(),
+                        &tag,
+                        options.labels.clone(),
+                        created,
+                    ),
                     sequence: self.next,
                     custom_name,
                     logs: logs::Logs::new(options.stdio),

@@ -2,14 +2,14 @@
 //! JSON only for a reader. An idle or disconnected client never holds up a job.
 use super::{
     filters::{decode_query_value, values},
-    query_args, Pending, Reply,
+    labels, query_args, Pending, Reply,
 };
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     io::{self, Write},
     rc::Rc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -23,6 +23,7 @@ enum Actor {
         id: String,
         name: String,
         image: String,
+        labels: labels::Labels,
     },
     Volume(String),
 }
@@ -44,21 +45,42 @@ struct Event {
 }
 
 impl Event {
-    fn encode(&self) -> Vec<u8> {
-        let (kind, id, mut attrs) = match self.actor.as_ref() {
-            Actor::Container { id, name, image } => {
-                ("container", id, json!({"name": name, "image": image}))
+    fn attributes(&self) -> BTreeMap<String, String> {
+        let mut attrs = match self.actor.as_ref() {
+            Actor::Container {
+                name,
+                image,
+                labels,
+                ..
+            } => {
+                // Keep the full user map in inspect and ps, but never let
+                // metadata forge a lifecycle event or its exit status.
+                let mut attrs = labels.map().clone();
+                for key in ["oldName", "signal", "exitCode"] {
+                    attrs.remove(key);
+                }
+                attrs.insert("name".into(), name.clone());
+                attrs.insert("image".into(), image.clone());
+                attrs
             }
-            Actor::Volume(name) => ("volume", name, json!({"driver":"local"})),
+            Actor::Volume(_) => BTreeMap::from([("driver".into(), "local".into())]),
         };
         match &self.detail {
-            Detail::None => {}
-            Detail::Exit(code) => attrs["exitCode"] = Value::String(code.to_string()),
-            Detail::Signal(sig) => attrs["signal"] = Value::String(sig.to_string()),
-            Detail::PreviousName(old) => attrs["oldName"] = Value::String(format!("/{old}")),
-        }
+            Detail::None => None,
+            Detail::Exit(code) => attrs.insert("exitCode".into(), code.to_string()),
+            Detail::Signal(sig) => attrs.insert("signal".into(), sig.to_string()),
+            Detail::PreviousName(old) => attrs.insert("oldName".into(), format!("/{old}")),
+        };
+        attrs
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let (kind, id) = match self.actor.as_ref() {
+            Actor::Container { id, .. } => ("container", id),
+            Actor::Volume(name) => ("volume", name),
+        };
         let mut msg = json!({
-            "Type":kind, "Action":self.action, "Actor":{"ID":id,"Attributes":attrs},
+            "Type":kind, "Action":self.action, "Actor":{"ID":id,"Attributes":self.attributes()},
             "scope":"local", "time":self.at.as_secs(), "timeNano":self.at.as_nanos()
         });
         // Older API clients still look for the original container fields.
@@ -107,12 +129,14 @@ impl Journal {
         id: &str,
         name: Option<&str>,
         image: &str,
+        labels: labels::Labels,
         created: SystemTime,
     ) -> Publisher {
         let actor = Rc::new(Actor::Container {
             id: id.into(),
             name: name.map_or_else(|| format!("bolt-{}", &id[..12]), str::to_owned),
             image: image.into(),
+            labels,
         });
         self.append(actor.clone(), "create", Detail::None, created);
         Publisher {
@@ -246,6 +270,7 @@ fn timestamp(encoded: &str) -> Result<Duration> {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Filters {
+    label: labels::Filter,
     #[serde(rename = "type", deserialize_with = "values")]
     kind: Vec<String>,
     #[serde(deserialize_with = "values")]
@@ -266,8 +291,10 @@ impl Filters {
         if !exact(&self.event, entry.action) || !exact(&self.scope, "local") {
             return false;
         }
-        match entry.actor.as_ref() {
-            Actor::Container { id, name, image } => {
+        let actor_matches = match entry.actor.as_ref() {
+            Actor::Container {
+                id, name, image, ..
+            } => {
                 exact(&self.kind, "container")
                     && self.volume.is_empty()
                     && exact(&self.image, image)
@@ -283,7 +310,10 @@ impl Filters {
                     && self.image.is_empty()
                     && (self.volume.is_empty() || self.volume.iter().any(|s| name.starts_with(s)))
             }
-        }
+        };
+        // Docker event label filters operate on the final actor attributes,
+        // including the name and image as they were when the event occurred.
+        actor_matches && (self.label.is_empty() || self.label.matches(&entry.attributes()))
     }
 }
 
@@ -399,7 +429,13 @@ mod tests {
     fn nanosecond_ranges_are_inclusive_and_exact() -> Result<()> {
         let db = Journal::default();
         let at = UNIX_EPOCH + Duration::new(1_790_000_000, 1);
-        let job = db.container("1234567890abcdef", None, "demo", at);
+        let job = db.container(
+            "1234567890abcdef",
+            None,
+            "demo",
+            labels::Labels::default(),
+            at,
+        );
         job.record("start", at + Duration::from_nanos(1));
         let replay = listen(
             &db,
@@ -412,6 +448,49 @@ mod tests {
         assert!(!past.advance(&mut bytes)?);
         assert_eq!(bytes, b"0\r\n\r\n");
         assert_eq!(timestamp("12.01")?, Duration::new(12, 10_000_000));
+        Ok(())
+    }
+
+    #[test]
+    fn event_filters_see_historical_attributes_and_cannot_spoof_lifecycle_fields() -> Result<()> {
+        let db = Journal::default();
+        let body = json!({"Labels":{
+            "project":"lab","name":"fake","image":"spoof","oldName":"fake",
+            "exitCode":"0","signal":"1"
+        }});
+        let labels = labels::Labels::parse(&serde_json::to_vec(&body)?, &body)?;
+        let mut job = db.container("id", Some("before"), "demo", labels.clone(), UNIX_EPOCH);
+        job.rename("after");
+        job.signal(9);
+        job.exit(137, SystemTime::now());
+        drop(job);
+        db.volume("cache", "create");
+        let replay = listen(
+            &db,
+            r#"since=0&filters={"label":["project=lab","image=demo"]}"#,
+        )?;
+        assert_eq!(replay.replay.len(), 4);
+        let attrs = |index: usize| replay.replay[index].attributes();
+        assert_eq!(attrs(0)["name"], "before");
+        assert!(!attrs(0).contains_key("oldName"));
+        assert!(!attrs(0).contains_key("exitCode"));
+        assert!(!attrs(0).contains_key("signal"));
+        assert_eq!(attrs(1)["oldName"], "/before");
+        assert_eq!(attrs(1)["name"], "after");
+        assert_eq!(attrs(2)["signal"], "9");
+        assert_eq!(attrs(3)["exitCode"], "137");
+        assert_eq!(labels.map()["name"], "fake");
+        assert_eq!(labels.map()["exitCode"], "0");
+        for (filter, action) in [
+            ("name=before", "create"),
+            ("exitCode=137", "die"),
+            ("driver=local", "create"),
+        ] {
+            let query = format!("since=0&filters={}", json!({"label":[filter]}));
+            let replay = listen(&db, &query)?;
+            assert_eq!(replay.replay.len(), 1);
+            assert_eq!(replay.replay[0].action, action);
+        }
         Ok(())
     }
 }

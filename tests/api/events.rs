@@ -40,7 +40,7 @@ fn next(stream: &mut BufReader<UnixStream>, action: &str, id: &str) -> Value {
     row
 }
 
-fn until(offset: Duration) -> String {
+pub(super) fn until(offset: Duration) -> String {
     let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + offset;
     format!("{}.{:09}", at.as_secs(), at.subsec_nanos())
 }
@@ -59,7 +59,9 @@ fn invalid_event_requests_and_empty_until() {
         "filters=[]",
         r#"filters={"container":[""]}"#,
         r#"filters={"event":[]}"#,
-        r#"filters={"label":["unsupported"]}"#,
+        r#"filters={"label":["=bad"]}"#,
+        r#"filters={"label":{"name":false,"name":true}}"#,
+        r#"filters={"label":["a"],"label":["b"]}"#,
         r#"filters={"event":{"die":false}}"#,
         "stream=1",
     ] {
@@ -79,15 +81,22 @@ fn invalid_event_requests_and_empty_until() {
 fn stream_replay_rename_and_automatic_cleanup() {
     let mut server = Server::with_demo("events-clean");
     let old = server.create(&["true"], json!({"NetworkMode":"none"}));
-    let mut live = subscribe(&server, "");
-    let job = server.create(
-        &["sh", "-c", "exit 17"],
-        json!({"NetworkMode":"none","AutoRemove":true}),
-    );
+    let mut live = subscribe(&server, r#"?filters={"label":["project=demo","service"]}"#);
+    let other = server.create_body(&json!({
+        "Image":"demo","Cmd":["true"],"Labels":{"project":"demo"},
+        "HostConfig":{"NetworkMode":"none"}
+    }));
+    let job = server.create_body(&json!({
+        "Image":"demo","Cmd":["sh","-c","exit 17"],
+        "Labels":{"project":"demo","service":"web","name":"wrong","exitCode":"0"},
+        "HostConfig":{"NetworkMode":"none","AutoRemove":true}
+    }));
     let id = job.rsplit('/').next().unwrap();
     let original = format!("bolt-{}", &id[..12]);
     let created = next(&mut live, "create", id);
     assert_eq!(created["Actor"]["Attributes"]["name"], original);
+    assert_eq!(created["Actor"]["Attributes"]["service"], "web");
+    assert!(created["Actor"]["Attributes"].get("exitCode").is_none());
     server.call("POST", &format!("{job}/rename?name=events-new"), 204);
     let renamed = next(&mut live, "rename", id);
     assert_eq!(renamed["Actor"]["Attributes"]["name"], "events-new");
@@ -106,8 +115,8 @@ fn stream_replay_rename_and_automatic_cleanup() {
     next(&mut live, "destroy", id);
     drop(live);
 
-    let filters =
-        json!({"container":[&id[..12]],"type":["container"],"event":{"create":true,"die":true}});
+    let filters = json!({"container":[&id[..12]],"type":["container"],"event":{"create":true,"die":true},
+               "label":{"service=web":true,"project=demo":true}});
     let mut history = subscribe(
         &server,
         &format!("?since=0&until={}&filters={filters}", until(Duration::ZERO)),
@@ -116,6 +125,7 @@ fn stream_replay_rename_and_automatic_cleanup() {
     assert_eq!(next(&mut history, "die", id), died);
     assert!(read_chunk(&mut history).is_empty());
     server.call("DELETE", &old, 204);
+    server.call("DELETE", &other, 204);
     server.shutdown();
 }
 

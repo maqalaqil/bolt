@@ -118,10 +118,32 @@ Use `POST /containers/create?name=report-job` or pass `--name report-job` to `do
 
 - `POST /containers/report-job/rename?name=report-done` returns 204 on success. The previous name immediately becomes available. The ID, process, hostname, logs, pending waits and existing exec records stay with the same container.
 - A name stays taken after exit until removal or rename. A conflicting name returns 409. Invalid names and renaming to the same name return 400. Names live only in the current daemon. A later request by name can refer to a replacement job, so use the full ID for cleanup as in the example above.
-- The [Docker list filters](https://docs.docker.com/reference/cli/docker/container/ls/#filtering---filter) supported here are `name`, `id`, `status` and `volume`. Combine keys to narrow a result. Multiple values for one key match any of those values. Filters apply before the limit. A positive limit or an explicit status includes non-running records. Without those options use `-a` to see stopped jobs.
+- The [Docker list filters](https://docs.docker.com/reference/cli/docker/container/ls/#filtering---filter) supported here are `name`, `id`, `status`, `label` and `volume`. Combine keys to narrow a result. Multiple values for one key are alternatives except for `label`, where every condition must match. Filters apply before the limit. A positive limit or an explicit status includes non-running records. Without those options use `-a` to see stopped jobs.
 - Name and ID expressions match substrings. Use `^` and `$` to anchor the start and end. A dot matches one character, and `\.` matches a literal dot. For example, `--filter 'name=^/worker\.1$'` selects only `worker.1`. Bolt supports these fixed-width patterns and rejects other regex operators. Name matching checks both the bare and slash-prefixed forms. Bolt reports `created`, `running` and `exited`. The other Docker statuses match no jobs.
 - `docker -H "unix://$socket" ps -a --filter volume=cache` matches the exact name of a mounted volume. Use `--filter volume=/data` to match an exact mount destination for either a volume or a bind mount. A host source path does not select containers.
 - Send the URL-encoded `filters` JSON object to `GET /containers/json`. Both `{"name":["worker"],"status":["running"]}` and Docker's `{"name":{"worker":true},"status":{"running":true}}` are accepted. Supply 1 to 64 values per key. Unknown keys or invalid expressions return 400.
+
+### Find containers by label
+
+Set labels when you create a job. This example finds completed and running jobs that match both the project and service.
+
+```bash
+(
+  set -eu
+  socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+  client() { docker -H "unix://$socket" "$@"; }
+  id=$(client run -d --pull never --network none --label project=lab --label service=web local:demo /bin/true)
+  trap 'client rm -f "$id" >/dev/null || true' EXIT
+  client ps -a --filter label=project=lab --filter label=service=web
+  client inspect --format '{{json .Config.Labels}}' "$id"
+)
+```
+
+Use `label=key` to check for a key, `label=key=` for an empty value and `label=key=value` for an exact, case-sensitive match. Only the first equals sign in the expression separates the key from the value. For example, the API filter `{"label":["project=lab","service"]}` selects jobs in project `lab` with any service label. URL-encode the complete JSON object, including literal plus signs and ampersands.
+
+Labels remain attached to the original container through rename and exit. Inspect returns them under `Config.Labels` and list returns them under `Labels`. Bolt uses labels supplied in the create request. It does not import image labels or add labels to the process environment. Anyone with socket access can read them, including in event history after removal. Keep secrets out of labels.
+
+The list endpoint supports the project, service and config-hash label selectors used for Docker Compose discovery. This does not provide full Docker Compose orchestration. The [roadmap](roadmap.md) tracks remaining gaps.
 
 ## Watch lifecycle events
 
@@ -139,7 +161,8 @@ docker -H "unix://$socket" events --since 5m --filter type=container \
 - Without time parameters you receive only new events. Setting `since` or `until` also searches the latest 256 events in this daemon. Both bounds are inclusive. Use Unix seconds with up to nine fractional digits in API requests. The Docker CLI converts relative times such as `5m`. The stream closes at `until` once matching records have drained.
 - Container actions include `create`, `start`, `rename`, `kill`, `die`, `stop` and `destroy`. Attributes preserve the name and image at the time of the event. Rename includes `oldName`, kill includes `signal` and die includes `exitCode`. A kill event records a signal request and a die event records the actual exit.
 - Volume actions are `create` and `destroy`. The actor ID is the volume name. Explicit and implicit creation through this daemon emit one event for each new volume. Changes from another daemon or the standalone Bolt CLI are outside the journal.
-- Use the same URL-encoded arrays or sets as [container list filters](#names-and-list-filters). `type`, `event`, `scope` and `image` use exact matches. `container` matches an ID or name prefix and `volume` matches a volume name prefix. Values for a key are alternatives. All supplied keys must match. Each key accepts 1–64 nonempty values of up to 128 bytes. Exec, network and image lifecycle events and label filtering are unsupported.
+- Use the same URL-encoded arrays or sets as [container list filters](#names-and-list-filters). `type`, `event`, `scope` and `image` use exact matches. `container` matches an ID or name prefix and `volume` matches a volume name prefix. Each of these keys accepts 1–64 alternatives of up to 128 bytes each. All supplied keys must match. Exec, network and image lifecycle events are unsupported.
+- Event `label` filters use the [same conditions](#find-containers-by-label) as container lists and check the final `Actor.Attributes`. For example, `--filter label=project=lab --filter label=service=web` requires both attributes. Container labels appear alongside lifecycle data. Bolt reserves `name`, `image`, `oldName`, `signal` and `exitCode` for actual event data. Colliding labels remain visible in inspect and list. The same filter can match `driver=local` on volume events.
 - The journal clears on restart. A reader that falls behind the retained history gets an incomplete HTTP stream. Reconnect using `since` and deduplicate records at the inclusive boundary. If records aged out, refresh your view with list and inspect.
 
 ## Use named volumes
@@ -173,7 +196,7 @@ The Docker adapter and `bolt volume` share [local storage](mounts.md) under the 
 
 `docker -H "unix://$socket" volume ls --filter driver=local --filter dangling=true` selects unused volumes. The `name` filter supports the [fixed-width patterns](#names-and-list-filters) used by container lists. `driver` matches exactly. `dangling` takes one boolean and checks for a lease, including leases held by other Bolt processes using this store. An unused volume can still contain data.
 
-Volume names start with an ASCII letter or digit and may contain letters, digits, dots, underscores and hyphens, up to 128 bytes. Only the local driver is supported. Labels and driver options are unsupported.
+Volume names start with an ASCII letter or digit and may contain letters, digits, dots, underscores and hyphens, up to 128 bytes. Only the local driver is supported. Volume labels and driver options are unsupported.
 
 Bolt creates missing named volumes when the API creates a container, including for a read-only mount. A volume stays leased until the record is removed, even before start and after exit. `--rm` and `docker rm -v` leave named volumes intact. Every mount needs an explicit source. To generate a name, run `docker volume create` first as in the example.
 
@@ -292,7 +315,7 @@ The daemon permits 32 simultaneous exec commands and retains up to 128 exec reco
 | `HEAD /_ping` or `GET /_ping` | API version and OS headers. GET also returns `OK`. |
 | `GET /images/{tag}/json` | Image ID, flattened root filesystem layer digest and saved execution defaults in `Config`. |
 | `GET /containers/json` | Running jobs, newest first. Set `all=1` for all records and `limit=N` for the newest N. |
-| `GET /containers/{id}/json` | Effective entrypoint, command, environment, working directory, image ID, limits, state, timestamps, running PID, exit code and log truncation flag. |
+| `GET /containers/{id}/json` | Effective entrypoint, command, environment, labels, working directory, image ID, limits, state, timestamps, running PID, exit code and log truncation flag. |
 | `GET /containers/{id}/logs?stdout=1&stderr=1` | Snapshot of the retained output. Select at least one stream. Use `tail=N` for the last N lines of selected output, or `tail=all` for all retained bytes. Set `follow=1` to continue reading a running job. |
 | `POST /containers/{id}/attach?stream=1&stdout=1&stderr=1` | Subscribe before start or while running. Select at least one of `stdin`, `stdout` and `stderr`. Use `stdin=1` only if created with `OpenStdin`. |
 | `POST /containers/{id}/resize?h=42&w=113` | Resize the main terminal and update `HostConfig.ConsoleSize` in inspect. Returns 200 on success, 400 without a TTY or 409 if the terminal job is inactive. |
@@ -347,7 +370,7 @@ The daemon prepares workers for one resolved image, read-only setting and scratc
 
 Each worker creates its own namespaces and root filesystem before accepting a command. It runs at most one job as PID 1. Bolt supplies that job’s arguments, environment, working directory, hostname and output pipes at dispatch. If no worker is ready or the encoded command exceeds the internal 32 KiB limit, Bolt can launch the job directly. The API body limit remains 64 KiB. Once Bolt hands off the pipes, it never retries the command. Check the exit status and logs for setup failures.
 
-While a reserve is active, matching start requests can queue in arrival order. The daemon targets one admission every 830 microseconds and allows up to two close together after a gap. A queued start stays tied to the original container ID through a rename. If another client removes the container before dispatch, the queued start returns HTTP 404. Pacing can add queue time and reduce peak throughput. Use [`--no-standby`](operations.md#budget-for-standby-workers) to disable preparation and pacing. The separate [offline network cleanup](#offline-network-cleanup) policy still applies.
+While a reserve is active, matching start requests can queue in arrival order. The daemon targets one admission every 760 microseconds and allows up to two close together after a gap. A queued start stays tied to the original container ID through a rename. If another client removes the container before dispatch, the queued start returns HTTP 404. Pacing can add queue time and reduce peak throughput. Use [`--no-standby`](operations.md#budget-for-standby-workers) to disable preparation and pacing. The separate [offline network cleanup](#offline-network-cleanup) policy still applies.
 
 ## Create options
 
@@ -358,6 +381,7 @@ Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.co
 | `Cmd` | An array of strings replaces the image arguments. Omit it or use `null` or `[]` to inherit the image command when the entrypoint allows it. |
 | `Entrypoint` | Omit it or use `null` to inherit the image entrypoint. A nonempty array of strings replaces the entrypoint and discards the default command. Supply the new arguments in `Cmd`. |
 | `Env` | An array of `NAME=VALUE` strings. Request values override matching image variables. |
+| `Labels` | A [map of string labels](#find-containers-by-label). Omit it or send `null` or `{}` for none. Up to 64 unique keys and 8 KiB of compact JSON. Each key must be 1–256 UTF-8 bytes without control characters or `=`. Empty values are allowed. NUL bytes and duplicate label keys or `Labels` fields return 400. |
 | `AttachStdin`, `AttachStdout`, `AttachStderr` | Optional booleans recorded in inspect. The attach request selects the actual streams. Setting `AttachStdin` to true requires `OpenStdin`. |
 | `OpenStdin` | Set to true to allow input over an upgraded attach connection. Defaults to false. |
 | `StdinOnce` | Set to true to close piped stdin when the first input writer finishes. Requires `OpenStdin`. Defaults to false. |

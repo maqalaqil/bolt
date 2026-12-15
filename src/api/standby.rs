@@ -15,7 +15,7 @@ use std::{
 // Leave enough time between launches for setup and the kernel's teardown
 // work. Allow a second launch after an idle tick but never accumulate credit
 // for a large burst. Only matching jobs in a sustained stream are paced.
-const STEP: Duration = Duration::from_micros(830);
+const STEP: Duration = Duration::from_micros(760);
 const IDLE: Duration = Duration::from_millis(40);
 const REFRESH: Duration = Duration::from_millis(250);
 const BACKOFF: Duration = Duration::from_secs(1);
@@ -56,11 +56,15 @@ impl Batch {
         }
     }
     fn take(&mut self) -> std::io::Result<Option<Worker>> {
-        while let Some(first) = self.preparing.front_mut() {
-            if !first.ready()? {
-                break;
+        // Preparation can finish out of order. Check each pending socket
+        // once so a slow namespace cannot hide later ready workers.
+        for _ in 0..self.preparing.len() {
+            let mut worker = self.preparing.pop_front().unwrap();
+            if worker.ready()? {
+                self.ready.push_back(worker);
+            } else {
+                self.preparing.push_back(worker);
             }
-            self.ready.push_back(self.preparing.pop_front().unwrap());
         }
         Ok(self.ready.pop_front())
     }
@@ -319,6 +323,27 @@ mod tests {
         clock.tick(next, None, &mut timeout);
         assert!(clock.admit(next, None));
         assert!(!clock.admit(next, None));
+    }
+
+    #[test]
+    fn a_ready_worker_can_pass_a_slow_predecessor() -> anyhow::Result<()> {
+        use crate::runtime::standby::tests::fixture;
+        use std::io::Write;
+
+        let (first, mut slow, job) = fixture()?;
+        let (second, mut fast, _) = fixture()?;
+        let mut batch = Batch::new(Path::new("image"), &job, 8, Instant::now());
+        batch.preparing.extend([first, second]);
+        assert!(batch.take()?.is_none());
+        fast.write_all(b"R")?;
+        assert!(batch.take()?.is_some());
+        assert_eq!(batch.preparing.len(), 1);
+        assert!(batch.take()?.is_none());
+        slow.write_all(b"R")?;
+        assert!(batch.take()?.is_some());
+        assert!(batch.preparing.is_empty());
+        assert!(batch.take()?.is_none());
+        Ok(())
     }
 
     #[test]

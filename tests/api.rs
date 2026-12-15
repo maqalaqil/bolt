@@ -3,6 +3,8 @@
 mod common;
 #[path = "api/events.rs"]
 mod events;
+#[path = "api/labels.rs"]
+mod labels;
 #[path = "api/mounts.rs"]
 mod mounts;
 #[path = "api/offline.rs"]
@@ -994,7 +996,7 @@ fn list_filters_use_current_names_and_apply_before_limit() {
     );
     assert_eq!(list(&id), ids[1..2]);
     for q in [
-        "filters=%7B%22label%22%3A%5B%22x%22%5D%7D",
+        "filters=%7B%22label%22%3A%5B%22%3Dbad%22%5D%7D",
         "filters=%7B%7D&filters=%7B%7D",
         "filters=%7B%22name%22%3A%5B%22.*%22%5D%7D",
     ] {

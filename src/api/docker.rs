@@ -54,6 +54,19 @@ mod tests {
         create["HostConfig"]["NetworkMode"] = json!("none");
         let parse = |v: &Value| parse_create(v.to_string().as_bytes());
         assert!(parse(&create).is_ok());
+        for value in [
+            Value::Null,
+            json!({}),
+            json!({"com.docker.compose.project":"demo"}),
+        ] {
+            let mut body = create.clone();
+            body["Labels"] = value.clone();
+            let labels = parse(&body).unwrap().2.labels;
+            assert_eq!(
+                json!(labels.map()),
+                if value.is_null() { json!({}) } else { value }
+            );
+        }
         let mut foreground = create.clone();
         foreground["AttachStdout"] = json!(true);
         assert_eq!(parse(&foreground).unwrap().2.attach, [true, false]);

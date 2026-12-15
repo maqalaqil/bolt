@@ -215,13 +215,13 @@ fn serve(mut channel: UnixStream, image: &Path, template: &Job, uid: u32, gid: u
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{fs::File, os::unix::ffi::OsStringExt};
 
     // Exercise the wire protocol without cloning from a threaded test
     // process. A child with a recorded exit status never signals or waits.
-    fn fixture() -> Result<(Worker, UnixStream, Job)> {
+    pub(crate) fn fixture() -> Result<(Worker, UnixStream, Job)> {
         let (_, mut job) = crate::job_from(vec!["test".into(), "/bin/true".into()])?;
         job.cwd = "/".into();
         let (channel, peer) = UnixStream::pair()?;
