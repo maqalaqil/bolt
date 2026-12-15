@@ -53,15 +53,32 @@ static VZVirtioBlockDeviceConfiguration *disk(NSURL *url, BOOL readOnly) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc != 4 || strcmp(argv[1], "run") ||
-            (strcmp(argv[2], "ro") && strcmp(argv[2], "rw")) ||
-            !strlen(argv[3]) || strlen(argv[3]) > 16384) {
-            fail(@"Expected run, ro or rw, and a script of up to 16 KiB.");
+        BOOL useInput = argc == 3 && !strcmp(argv[1], "run-stdin");
+        if ((!useInput && (argc != 4 || strcmp(argv[1], "run"))) ||
+            (strcmp(argv[2], "ro") && strcmp(argv[2], "rw"))) {
+            fail(@"Expected run-stdin ro|rw, or run ro|rw SCRIPT.");
         }
+        char buffer[16385];
+        const char *program = useInput ? buffer : argv[3];
+        size_t length = useInput ? fread(buffer, 1, sizeof buffer, stdin) : strlen(program);
+        if ((useInput && ferror(stdin)) || !length || length > 16384 || memchr(program, 0, length))
+            fail(@"Expected a script of 1 to 16384 bytes without NUL characters.");
         if (![VZVirtualMachine isSupported]) fail(@"Virtualization is unavailable on this Mac.");
-        NSURL *kernel = [NSURL fileURLWithPath:@"/Applications/Docker.app/Contents/Resources/linuxkit/kernel"];
         NSURL *contents = [[[NSURL fileURLWithPath:@(argv[0])] URLByDeletingLastPathComponent]
                             URLByDeletingLastPathComponent];
+        NSFileManager *files = NSFileManager.defaultManager;
+        NSString *override = NSProcessInfo.processInfo.environment[@"BOLT_KERNEL"];
+        if (!override.length) override = nil;
+        NSURL *kernel = [contents URLByAppendingPathComponent:@"Resources/vmlinuz"];
+        BOOL bundled = override == nil && [files isReadableFileAtPath:kernel.path];
+        if (!bundled) {
+            NSString *path = override ?: @"/Applications/Docker.app/Contents/Resources/linuxkit/kernel";
+            BOOL directory = NO;
+            if (![path hasPrefix:@"/"] || ![files fileExistsAtPath:path isDirectory:&directory]
+                || directory || ![files isReadableFileAtPath:path])
+                fail(@"No readable ARM64 kernel. Use a complete Bolt build or set BOLT_KERNEL.");
+            kernel = [NSURL fileURLWithPath:path];
+        }
         NSURL *image = [contents URLByAppendingPathComponent:@"Resources/guest.img"];
         // Never interpolate the script into a shell command on the host.
         char *path = strdup([NSTemporaryDirectory() stringByAppendingPathComponent:@"bolt-job.XXXXXX"].fileSystemRepresentation);
@@ -75,14 +92,20 @@ int main(int argc, char **argv) {
         termination = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
         dispatch_source_set_event_handler(termination, ^{ exit(143); });
         dispatch_resume(termination);
-        size_t length = strlen(argv[3]);
         if (ftruncate(requestFD, 512 * 1024) || dprintf(requestFD, "%s %zu\n", argv[2], length) < 0 ||
-            pwrite(requestFD, argv[3], length, 512) != (ssize_t)length) {
+            pwrite(requestFD, program, length, 512) != (ssize_t)length) {
             fail(@"Could not write the guest request.");
         }
         VZVirtualMachineConfiguration *config = [VZVirtualMachineConfiguration new];
         VZLinuxBootLoader *loader = [[VZLinuxBootLoader alloc] initWithKernelURL:kernel];
-        loader.commandLine = @"console=hvc0 panic=0 quiet root=/dev/vda ro rootfstype=ext4 init=/init";
+        if (bundled) {
+            loader.initialRamdiskURL = [contents URLByAppendingPathComponent:@"Resources/initramfs"];
+            if (![files isReadableFileAtPath:loader.initialRamdiskURL.path])
+                fail(@"The bundled Linux boot files are incomplete. Rebuild or reinstall Bolt.");
+            loader.commandLine = @"console=hvc0 panic=1 quiet rdinit=/bolt-boot";
+        } else {
+            loader.commandLine = @"console=hvc0 panic=1 quiet root=/dev/vda ro rootfstype=ext4 init=/init";
+        }
         config.bootLoader = loader;
         config.CPUCount = 2;
         config.memorySize = 512UL * 1024 * 1024;

@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a reproducible problem with the engine, desktop app or tools.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security concerns, follow the [private reporting instructions](https://github.com/maqalaqil/bolt/security/policy).
+        Remove credentials, private image names and personal paths from all examples.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did the problem occur?
+      options:
+        - Linux CLI or local API
+        - macOS desktop app
+        - Image import or registry
+        - Benchmarks
+        - Build or installation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Bolt version
+      description: Paste the output of `bolt --version`, the app version or a commit ID.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the OS, kernel and CPU architecture. For the Mac app, tell us which backend you selected.
+      placeholder: Ubuntu 24.04, Linux 6.8, x86-64
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Include the shortest example you can share and the expected result.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened?
+      description: Include the exit status or relevant error message if available.
+    validations:
+      required: true

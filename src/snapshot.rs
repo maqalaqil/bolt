@@ -24,12 +24,6 @@ pub fn branch(base: &Path, args: Vec<OsString>) -> Result<i32> {
         "count must be in 1..=10000"
     );
     image::validate_tag(stem)?;
-    let resolved = registry::resolve(base, src)?;
-    let digest = resolved
-        .file_name()
-        .context("no image digest")?
-        .to_str()
-        .context("bad digest")?;
     let tags = base.join("tags");
     let targets = if let Some(n) = count {
         (1..=n).map(|i| format!("{stem}-{i}")).collect::<Vec<_>>()
@@ -39,6 +33,12 @@ pub fn branch(base: &Path, args: Vec<OsString>) -> Result<i32> {
     for tag in &targets {
         available(base, tag)?;
     }
+    let resolved = registry::resolve(base, src)?;
+    let digest = resolved
+        .file_name()
+        .context("no image digest")?
+        .to_str()
+        .context("bad digest")?;
     // Only hard-link the tiny metadata file. An import replaces a reference
     // via rename rather than modifying the shared inode.
     let tmp = Temp::new(base)?;

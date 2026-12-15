@@ -1,23 +1,35 @@
-# Bolt
+<p align="center"><img src="assets/bolt.svg" alt="Bolt" width="126" height="126"></p>
 
-Bolt runs disposable Linux containers from Rust. It can prepare single-use workers before a batch, save the filesystem produced by a setup command, and branch that image without copying its contents. The CLI works without a daemon. An optional private Unix socket provides a small Docker lifecycle API.
+<h1 align="center">Bolt</h1>
+<p align="center"><strong>Run a Linux job. Keep the result. Discard the container.</strong></p>
+<p align="center">
+  <a href="https://github.com/maqalaqil/bolt/actions/workflows/ci.yml"><img alt="Build and tests" src="https://github.com/maqalaqil/bolt/actions/workflows/ci.yml/badge.svg?branch=master"></a>
+  <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
+</p>
+<p align="center">
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-**Release candidate · 0.2.0-rc.1** · [Benchmark data](results/0.2-rc.1/) · [macOS setup](docs/macos.md) · [Roadmap](docs/roadmap.md)
+Bolt is a rootless container runner written in Rust for **short, trusted Linux jobs**. Run a single command without a daemon, prepare parallel workers for a batch, or capture a filesystem once and use it for many independent jobs. A private Unix socket supports a subset of the Docker lifecycle API.
 
-Use trusted inputs on a dedicated, unprivileged account. Bolt has no independent security audit, default per-job resource quotas or custom seccomp policy. Keep the service private. The project currently targets short jobs that run without external networking.
+**0.2.0-rc.2** is an MIT-licensed release candidate. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
-## Quick start
+## Mac desktop
+
+On Apple Silicon, [build Bolt.app](docs/macos.md#build-the-local-app) and click **Run job**. The app includes its own Linux kernel and Alpine guest. It works offline without Docker Desktop or a running VM. Use the numbered shell editor, inspect an exit status, copy output or repeat a job from the last 20 runs. History stays in memory. Each built-in job gets a new VM with no network or host file shares. Lima is an optional second runtime.
+
+## Linux quick start
 
 Build with stable Rust on Linux x86-64 or arm64. The demo checks the SHA-256 of a pinned Alpine minirootfs, runs two jobs to verify that writes disappear and times 30 launches per workload. It uses a temporary store. It needs Bash, curl, gzip, sha256sum and Python 3.9+.
 
 ```bash
-git clone --branch bolt-concurrent-runtime https://github.com/maqalaqil/bolt.git
+git clone https://github.com/maqalaqil/bolt.git
 cd bolt
 cargo build --locked --release
 bash demo.sh
 ```
 
-Use Linux with unprivileged user namespaces, PID, network, mount, IPC and UTS namespaces, procfs, tmpfs, close_range and rootless OverlayFS. The demo chooses a matching, pinned Alpine image on both supported architectures. For concurrent batches the kernel must support pidfd_open. On Apple Silicon, open the packaged [Bolt app](docs/macos.md) to run a local Alpine job using the installed Docker Desktop Linux kernel. The Docker daemon can stay stopped. You can also connect to a running Lima guest.
+Use Linux with unprivileged user namespaces, PID, network, mount, IPC and UTS namespaces, procfs, tmpfs, close_range and rootless OverlayFS. The demo chooses a matching, pinned Alpine image on both supported architectures. For concurrent batches the kernel must support pidfd_open. Use the [operations guide](docs/operations.md) to check the host, configure resource budgets and plan rollback.
 
 ## Prepare once and fork a job
 
@@ -44,7 +56,7 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
-In an [8,400-job ARM64 trial](results/0.2-rc.1/), Bolt completed the no-op API lifecycle in **1.282 ms** at the median, compared with **2.596 ms** for Kiri Lite and **54.821 ms** for Docker. Bolt led throughput at one, two, four and eight clients for both cached Alpine jobs. At eight clients it reached **1,550.6 no-op jobs/s** and **1,392.4 shell jobs/s**. Kiri Lite had a lower p99 in four of the eight concurrent tests. All engines shared a hardware-virtualized Linux guest with RAM-backed storage. The [benchmark guide](docs/benchmarking.md) describes how to repeat the trial.
+In the 0.2.0-rc.1 [8,400-job ARM64 trial](results/0.2-rc.1/), Bolt completed the no-op API lifecycle in **1.282 ms** at the median, compared with **2.596 ms** for Kiri Lite and **54.821 ms** for Docker. Bolt led throughput at one, two, four and eight clients for both cached Alpine jobs. At eight clients it reached **1,550.6 no-op jobs/s** and **1,392.4 shell jobs/s**. Kiri Lite had a lower p99 in four of the eight concurrent tests. All engines shared a hardware-virtualized Linux guest with RAM-backed storage. The [benchmark guide](docs/benchmarking.md) describes how to repeat the trial.
 
 In the earlier [0.2.0-dev trial](results/0.2-dev/), the median API lifecycle for a shell job was **66.27 ms for Bolt**, **153.00 ms for Kiri Lite** and **2,516.80 ms for Docker** across 20 samples each. The [0.1 results](results/README.md) remain available for comparison. The three engines ran in a software-emulated Linux VM. That can exaggerate client startup costs and change the ranking. Native Bolt-only data is separate. The tests measure short job lifecycles, with cached images and no external network. Real application readiness, build speed, sustained throughput and RAM usage require different tests.
 
@@ -87,11 +99,12 @@ The runtime uses a single-threaded parent. Do not call the raw clone path from a
 Run the daemon in a private directory. The socket is created with mode 0600. Supply an unused path and keep the process in the foreground to inspect output.
 
 ```bash
+export BOLT_HOME="${BOLT_HOME:-$HOME/.local/share/bolt}"
 mkdir -p -m 700 "$BOLT_HOME/run"
 bolt serve --socket "$BOLT_HOME/run/bolt.sock" </dev/null
 ```
 
-The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking event loop. Use separate connections for overlapping jobs. Up to 96 requests can wait for exit while other clients continue to start, stop or remove jobs. A first-use deferred pull can still block the loop. Preload images before timing. The server retains up to 64 records until removal. Restarting clears them. SIGINT and SIGTERM stop children and remove the socket. After an abrupt crash, verify that the old daemon exited before removing a stale socket. The prefix /v1.44 is optional.
+The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking event loop. Use separate connections for overlapping jobs. Up to 96 requests can wait for exit while other clients continue to start, stop or remove jobs. Up to four first-use image pulls run outside the event loop. Requests for the same tag share one pull. Each pull has a five-minute deadline. Preload images before timing. The server retains up to 64 records until removal. Restarting clears them. SIGINT and SIGTERM stop children and remove the socket. After an abrupt crash, verify that the old daemon exited before removing a stale socket. The prefix /v1.44 is optional.
 
 | Request | Behavior |
 | --- | --- |
@@ -106,6 +119,8 @@ The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking e
 Create requests must have Content-Length. Bolt validates the job before fetching a deferred image. An unknown local tag returns 404. A failed deferred pull returns 500. The daemon inherits the caller's standard streams and provides no attach, log or input API. Use the CLI for interactive output. The benchmark client's [source](bench/api_control.py) shows the complete request sequence.
 
 ## Build and test
+
+See the [contributor guide](CONTRIBUTING.md) for the native integration suite and [release procedure](docs/releasing.md) for static archives and Mac signing.
 
 Use current stable Rust on Linux. The ARM64 release candidate was built with Rust 1.97.1 and the musl target. Run the namespace tests with a trusted native Alpine root filesystem.
 
@@ -146,3 +161,7 @@ For a separate Bolt-only timing with an already imported bolt-local:bench tag, u
 ```bash
 BOLT_CMD=target/release/bolt python3 bench/compare.py --engines bolt --runs 200 --warmups 10 --output native.json
 ```
+
+## Project resources
+
+[Contributing](CONTRIBUTING.md) · [Report a security issue](SECURITY.md) · [Roadmap](docs/roadmap.md) · [MIT license](LICENSE) · [Third-party software](THIRD_PARTY.md)

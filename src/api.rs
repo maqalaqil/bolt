@@ -14,8 +14,10 @@ use std::{
     os::unix::{
         fs::{MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
+        process::CommandExt,
     },
     path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -47,10 +49,26 @@ impl Container {
 
 // A waiting client keeps the exit code even if a second client removes the record.
 type Exit = Rc<Cell<Option<i32>>>;
+type PullStatus = Rc<Cell<Option<bool>>>;
+#[derive(Debug)]
+enum Pending {
+    Job(Exit),
+    Pull(PullStatus),
+}
+
+impl Pending {
+    fn ready(&self) -> bool {
+        match self {
+            Self::Job(exit) => exit.get().is_some(),
+            Self::Pull(status) => status.get().is_some(),
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Reply {
     Http(u16, Value),
-    Wait(Exit),
+    Wait(Pending),
 }
 use Reply::Http;
 
@@ -153,33 +171,117 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job)> {
     Ok((tag, job))
 }
 
-fn lookup(base: &Path, tag: &str) -> std::result::Result<PathBuf, Reply> {
-    crate::image::validate_tag(tag).map_err(|_| error(400, "invalid local tag"))?;
-    registry::resolve(base, tag).map_err(|e| {
-        let absent = |dir: &str| matches!(base.join(dir).join(tag).try_exists(), Ok(false));
-        if absent("pending") && absent("tags") {
-            error(404, "unknown image")
-        } else {
-            eprintln!("bolt: resolving image {tag}: {e:#}");
-            error(500, "failed to resolve local or deferred image")
+// A first-use image pull can wait on a separate process's tag lock, run
+// crane, or unpack a large tar. Never perform that work on the event loop.
+const MAX_PULLS: usize = 4;
+const PULL_TIMEOUT: Duration = Duration::from_secs(300);
+
+struct Pull {
+    child: Child,
+    status: PullStatus,
+    deadline: Instant,
+    _scratch: registry::Temp,
+}
+
+impl Pull {
+    fn start(base: &Path, tag: &str) -> Result<Self> {
+        let scratch = registry::Temp::new(base)?;
+        // The child gets its own process group, including any crane helpers.
+        // /proc/self/exe pins this daemon version across an on-disk upgrade.
+        let child = Command::new("/proc/self/exe")
+            .args(["--resolve-pending", tag])
+            .arg(&scratch.0)
+            .env("BOLT_HOME", base)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()?;
+        Ok(Self {
+            child,
+            status: PullStatus::default(),
+            deadline: Instant::now() + PULL_TIMEOUT,
+            _scratch: scratch,
+        })
+    }
+
+    fn running(&mut self, tag: &str, now: Instant) -> bool {
+        match self.child.try_wait() {
+            Ok(Some(status)) => self.status.set(Some(status.success())),
+            Ok(None) if now < self.deadline => return true,
+            Ok(None) => eprintln!("bolt: timed out resolving {tag}"),
+            Err(e) => eprintln!("bolt: failed to monitor pull for {tag}: {e}"),
         }
-    })
+        false
+    }
+}
+
+impl Drop for Pull {
+    fn drop(&mut self) {
+        if self.status.get().is_none() {
+            // SAFETY: the unreaped worker owns this process group ID. Kill
+            // its descendants before reclaiming the private staging tree.
+            let pgid = self.child.id() as libc::pid_t;
+            if unsafe { libc::kill(-pgid, libc::SIGKILL) } != 0 {
+                let _ = self.child.kill();
+            }
+            let _ = self.child.wait();
+            self.status.set(Some(false));
+        }
+    }
 }
 
 #[derive(Default)]
 struct State {
     jobs: HashMap<String, Container>,
+    pulls: HashMap<String, Pull>,
     next: u64,
 }
 impl State {
+    fn lookup(&mut self, base: &Path, tag: &str) -> std::result::Result<PathBuf, Reply> {
+        crate::image::validate_tag(tag).map_err(|_| error(400, "invalid local tag"))?;
+        if let Ok(path) = crate::image::resolve(base, tag) {
+            return Ok(path);
+        }
+        let absent = |dir: &str| matches!(base.join(dir).join(tag).try_exists(), Ok(false));
+        if !absent("pending") {
+            if let Some(pull) = self.pulls.get(tag) {
+                return Err(Reply::Wait(Pending::Pull(pull.status.clone())));
+            }
+            if self.pulls.len() >= MAX_PULLS {
+                return Err(error(503, "too many concurrent image pulls"));
+            }
+            let pull = Pull::start(base, tag).map_err(|e| {
+                eprintln!("bolt: starting pull for {tag}: {e:#}");
+                error(500, "could not launch image resolver")
+            })?;
+            let status = pull.status.clone();
+            self.pulls.insert(tag.into(), pull);
+            return Err(Reply::Wait(Pending::Pull(status)));
+        }
+        // Another importer can publish the image between the two lookups.
+        crate::image::resolve(base, tag).map_err(|e| {
+            if absent("tags") {
+                error(404, "unknown image")
+            } else {
+                eprintln!("bolt: resolving image {tag}: {e:#}");
+                error(500, "failed to resolve local image")
+            }
+        })
+    }
+
     fn dispatch(&mut self, base: &Path, method: &str, url: &str, body: &[u8]) -> Result<Reply> {
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
         let path = path
             .strip_prefix("/v1.44/")
             .or_else(|| path.strip_prefix('/'))
             .unwrap_or(path);
+        ensure!(
+            body.is_empty() || (method == "POST" && path == "containers/create"),
+            "only container creation accepts a request body"
+        );
         match (method, path) {
             ("GET", "version") => {
+                ensure!(query.is_empty(), "unsupported version query");
                 let ver = env!("CARGO_PKG_VERSION");
                 return Ok(Http(
                     200,
@@ -188,13 +290,14 @@ impl State {
                 ));
             }
             ("GET", p) if p.starts_with("images/") && p.ends_with("/json") => {
+                ensure!(query.is_empty(), "unsupported image query");
                 let Some(name) = p
                     .strip_prefix("images/")
                     .and_then(|s| s.strip_suffix("/json"))
                 else {
                     return Ok(error(404, "unknown image"));
                 };
-                let image = match lookup(base, name) {
+                let image = match self.lookup(base, name) {
                     Ok(p) => p,
                     Err(reply) => return Ok(reply),
                 };
@@ -202,8 +305,13 @@ impl State {
                     .file_name()
                     .and_then(|s| s.to_str())
                     .context("missing digest")?;
-                let diff = fs::read_to_string(base.join("layers").join(hex))
-                    .context("missing rootfs digest, reimport this image")?;
+                let diff = fs::read_to_string(base.join("layers").join(hex));
+                let Some(diff) = diff.ok().filter(|d| crate::image::valid_digest(d)) else {
+                    return Ok(error(
+                        500,
+                        "invalid or missing rootfs digest, reimport this image",
+                    ));
+                };
                 return Ok(Http(
                     200,
                     json!({"Id":format!("sha256:{hex}"),"RootFS":{"Type":"layers",
@@ -216,7 +324,7 @@ impl State {
                     return Ok(error(409, "remove containers before creating more"));
                 }
                 let (tag, job) = parse_create(body)?;
-                let image = match lookup(base, &tag) {
+                let image = match self.lookup(base, &tag) {
                     Ok(p) => p,
                     Err(reply) => return Ok(reply),
                 };
@@ -243,6 +351,7 @@ impl State {
         };
         match (method, action) {
             ("POST", "start") => {
+                ensure!(query.is_empty(), "unsupported start query");
                 if c.child.is_some() {
                     return Ok(error(409, "already started"));
                 }
@@ -264,13 +373,18 @@ impl State {
                 );
                 return Ok(match c.reap(false)? {
                     Some(code) => exited(code),
-                    None => Reply::Wait(c.exit.clone()),
+                    None => Reply::Wait(Pending::Job(c.exit.clone())),
                 });
             }
             ("POST", "stop" | "kill") => {
+                ensure!(query.is_empty(), "unsupported stop or kill query");
                 c.reap(true)?;
             }
             ("DELETE", "") => {
+                ensure!(
+                    query.is_empty() || query == "force=1",
+                    "unsupported delete query"
+                );
                 if c.child.is_some() && c.reap(query == "force=1")?.is_none() {
                     return Ok(error(409, "still running"));
                 }
@@ -289,8 +403,8 @@ fn exited(code: i32) -> Reply {
 const MAX_HEADER: usize = 16 * 1024;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_CLIENTS: usize = 128;
-// Pending waits have no deadline. Leave connections available for stop,
-// kill and removal even if clients share a large number of wait requests.
+// Pending job waits and deferred pulls share a cap. Leave connections
+// available for stop, kill and removal even during a burst of cold starts.
 const MAX_WAITERS: usize = 96;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -358,7 +472,7 @@ struct Client {
     output: Vec<u8>,
     written: usize,
     close: bool,
-    waiting: Option<Exit>,
+    waiting: Option<Pending>,
     buffered: bool,
     deadline: Instant,
 }
@@ -379,8 +493,8 @@ impl Client {
     }
 
     fn interest(&self, timeout: &mut i32) -> i16 {
-        if let Some(exit) = &self.waiting {
-            if exit.get().is_some() {
+        if let Some(pending) = &self.waiting {
+            if pending.ready() {
                 *timeout = 0;
             }
             // poll still reports a disconnected peer while the job runs.
@@ -397,8 +511,8 @@ impl Client {
 
     fn respond(&mut self, reply: Reply) -> io::Result<()> {
         let (code, value) = match reply {
-            Reply::Wait(exit) => {
-                self.waiting = Some(exit);
+            Reply::Wait(pending) => {
+                self.waiting = Some(pending);
                 return Ok(());
             }
             Http(code, value) => (code, value),
@@ -429,7 +543,22 @@ impl Client {
         if events & (libc::POLLERR | libc::POLLNVAL | libc::POLLHUP) != 0 {
             return Ok(false);
         }
-        if let Some(exit) = &self.waiting {
+        if let Some(Pending::Pull(status)) = &self.waiting {
+            let Some(ready) = status.get() else {
+                return Ok(true);
+            };
+            self.waiting = None;
+            if !ready {
+                self.close = true;
+                self.respond(error(500, "failed to resolve deferred image"))?;
+                return Ok(true);
+            }
+            // Replay the retained frame against the newly published tag.
+            // Neither create nor inspect has taken effect at this point.
+            self.buffered = true;
+            self.deadline = Instant::now() + IO_TIMEOUT;
+        }
+        if let Some(Pending::Job(exit)) = &self.waiting {
             let Some(code) = exit.get() else {
                 return Ok(true);
             };
@@ -457,8 +586,10 @@ impl Client {
                         .dispatch(base, r.method, r.path, r.body)
                         .unwrap_or_else(|e| error(400, &e.to_string()));
                     self.close = r.close;
-                    self.input.drain(..r.consumed);
-                    self.buffered = !self.input.is_empty();
+                    if !matches!(reply, Reply::Wait(Pending::Pull(_))) {
+                        self.input.drain(..r.consumed);
+                        self.buffered = !self.input.is_empty();
+                    }
                     reply
                 }
                 Err(e) => {
@@ -515,7 +646,7 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
     let mut fds = Vec::with_capacity(MAX_CLIENTS + 65);
     while !STOP.load(Ordering::Relaxed) {
         // Bound the idle tick for timeouts and signals just before poll.
-        let mut timeout = 500;
+        let mut timeout = if state.pulls.is_empty() { 500 } else { 20 };
         fds.clear();
         fds.push(pollfd(
             listener.as_raw_fd(),
@@ -550,6 +681,10 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
         }
         if STOP.load(Ordering::Relaxed) {
             break;
+        }
+        if !state.pulls.is_empty() {
+            let now = Instant::now();
+            state.pulls.retain(|tag, pull| pull.running(tag, now));
         }
         let ready = fds[first_child..].iter().any(|fd| fd.revents != 0);
         for c in state.jobs.values_mut() {
@@ -663,7 +798,7 @@ mod tests {
         client.deadline = Instant::now();
         assert!(!client.advance(path, &mut state, 0)?);
         let exit = Exit::default();
-        client.respond(Reply::Wait(exit.clone()))?;
+        client.respond(Reply::Wait(Pending::Job(exit.clone())))?;
         assert!(client.advance(path, &mut state, 0)?);
         exit.set(Some(42));
         let mut timeout = 100;
@@ -755,14 +890,14 @@ mod tests {
     }
 
     #[test]
-    fn distinguish_missing_images_from_failed_pulls() -> Result<()> {
+    fn distinguish_missing_images_from_broken_tags() -> Result<()> {
         let base = std::env::temp_dir().join(format!("bolt-api-test-{}", std::process::id()));
         fs::create_dir(&base)?;
         let mut state = State::default();
         let endpoint = "/images/demo/json";
         let missing = state.dispatch(&base, "GET", endpoint, &[])?;
-        fs::create_dir(base.join("pending"))?;
-        fs::write(base.join("pending/demo"), "docker-archive:")?;
+        fs::create_dir(base.join("tags"))?;
+        fs::write(base.join("tags/demo"), "invalid digest")?;
         let broken = state.dispatch(&base, "GET", endpoint, &[])?;
         fs::remove_dir_all(&base)?;
         assert!(matches!(missing, Http(404, _)));

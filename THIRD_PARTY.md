@@ -1,0 +1,19 @@
+# Third-party software
+
+Bolt's own code and original artwork use the [MIT license](LICENSE). Other components retain their upstream copyrights and licenses.
+
+## Linux executable
+
+The locked Rust dependency graph is in [Cargo.lock](Cargo.lock). Run `python3 scripts/licenses.py aarch64-unknown-linux-musl` or use the x86_64 target to generate third-party notices for a build. The executable also links the Rust standard library and the musl C runtime. See [Rust's licensing information](https://github.com/rust-lang/rust/blob/master/COPYRIGHT) and [musl's copyright notices](https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT). Distributors should include the notices for the actual toolchain and target they build.
+
+## Local Mac builds
+
+The Mac build downloads [Alpine Linux 3.22.8 for aarch64](https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/) and verifies both inputs against the SHA-256 digests in `macos/package.sh` before extracting them. It uses the minirootfs and the virtual ISO's ARM64 kernel and initramfs. The app includes an additional first-boot script. It does not copy any files from Docker Desktop.
+
+Alpine includes separately licensed components, including Linux, BusyBox and musl. Linux is distributed under GPL-2.0-only with the syscall exception. The Alpine package database in the guest lists the installed packages, versions and licenses. The kernel and early boot files come from the ISO. See [Alpine's package recipes](https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.22-stable), [source archive](https://distfiles.alpinelinux.org/distfiles/) and the [Linux license](https://www.kernel.org/doc/html/latest/process/license-rules.html).
+
+The public Bolt source tree contains the build instructions and original code. It does not contain Alpine binaries. Before distributing a bundled Mac app, review the licenses of every included package and make the corresponding source, build scripts, modifications and required notices available under their applicable terms. Signing and notarization are separate steps.
+
+## Optional tools
+
+Lima, crane, Docker, Kiri Lite and QEMU are independent tools. They are not part of the Bolt source distribution. Benchmark data identifies the versions tested. Product names belong to their respective owners.

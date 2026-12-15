@@ -131,10 +131,14 @@ fn job_from(args: Vec<OsString>) -> Result<(String, Job)> {
             }
             flag if flag.starts_with('-') => bail!("unsupported option {flag}"),
             _ => {
+                image::validate_tag(&flag)?;
                 job.args = args.collect();
                 if job.args.is_empty() {
                     job.args.push("/bin/sh".into());
                 }
+                ensure!(!job.args[0].is_empty(), "empty executable");
+                // Validate before a cold lookup can invoke a registry helper.
+                job.limits.settings()?;
                 return Ok((flag, job));
             }
         }
@@ -145,12 +149,24 @@ fn execute() -> Result<i32> {
     let mut args = env::args_os().skip(1);
     match args.next().as_deref().and_then(|s| s.to_str()) {
         Some("--version" | "-V" | "version") => println!("bolt {}", env!("CARGO_PKG_VERSION")),
+        // Private subprocess entry point for the API. Keeping a separate
+        // process preserves the launcher's single-threaded clone contract.
+        Some("--resolve-pending") => {
+            let tag = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .context("missing tag")?;
+            let scratch = args.next().context("missing staging directory")?;
+            ensure!(args.next().is_none(), "unexpected resolver argument");
+            registry::resolve_in(&store()?, &tag, Path::new(&scratch))?;
+        }
         Some("pull") => return registry::execute(&store()?, args.collect()),
         Some("compose") => return compose::execute(&store()?, args.collect()),
         Some("pool") => return pool::execute(&store()?, args.collect()),
         Some("clone") => return snapshot::branch(&store()?, args.collect()),
         Some("snapshot") => {
             let src = args.next().context("expected source tag")?;
+            image::validate_tag(src.to_str().context("expected UTF-8 source tag")?)?;
             let dst = args.next().context("expected new tag")?;
             let rest: Vec<_> = args.collect();
             ensure!(
@@ -178,6 +194,7 @@ fn execute() -> Result<i32> {
             println!("{tag} sha256:{digest}");
         }
         Some("images") => {
+            ensure!(args.next().is_none(), "too many arguments");
             for (name, digest) in image::list(&store()?)? {
                 println!("{name} sha256:{digest}")
             }
@@ -232,6 +249,11 @@ mod tests {
             "--privileged foo",
             "--network host foo",
             "--scratch-mb 0 foo",
+            "--memory-mb 8796093022208 foo",
+            "--pids-limit 2147483648 foo",
+            "--cpus 0.001 foo",
+            "--cpus 100001 foo",
+            "not/a/tag",
             "--env foo",
             "-w relative foo",
             "--rm",

@@ -1,8 +1,13 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 public enum BridgeError: LocalizedError {
     case invalidVM, invalidImage, invalidCommand, missingLima
-    case missingGuest, missingKernel, unsupportedMac, invalidOfflineImage
+    case missingGuest, missingKernel, missingRamdisk, invalidKernel, unsupportedMac, invalidOfflineImage
     public var errorDescription: String? {
         switch self {
         case .invalidVM: return "Enter a Lima instance name, for example bolt."
@@ -10,45 +15,70 @@ public enum BridgeError: LocalizedError {
         case .invalidCommand: return "Enter a shell command of up to 16 KiB."
         case .missingLima: return "Install Lima with brew install lima, or set BOLT_LIMACTL to the full path of limactl."
         case .missingGuest: return "This build is missing BoltGuest or guest.img. Open the complete Bolt app or use Lima."
-        case .missingKernel: return "The built-in guest needs the Linux kernel from Docker Desktop in /Applications/Docker.app. You can also use Lima."
+        case .missingKernel: return "No Linux kernel found. Reinstall the complete Bolt app or set BOLT_KERNEL to a compatible ARM64 kernel."
+        case .missingRamdisk: return "The built-in Linux boot files are incomplete. Reinstall the complete Bolt app."
+        case .invalidKernel: return "BOLT_KERNEL must be an absolute path to a readable ARM64 Linux kernel file."
         case .unsupportedMac: return "The built-in guest requires an Apple Silicon Mac. Use Lima on Intel Macs."
         case .invalidOfflineImage: return "The built-in guest runs alpine:demo. Use Lima to select another image."
         }
     }
 }
 
-func validateScript(_ script: String) throws {
+public func validateScript(_ script: String) throws {
     guard script.utf8.count <= 16_384, !script.utf8.contains(0),
           !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { throw BridgeError.invalidCommand }
 }
 
-/// The local image and version are bundled with the app. Only an actual job
-/// launches the helper, and the entire script remains a single argument.
+/// The local image and version are bundled with the app. Send shell text over
+/// a private input descriptor so it will not appear in the Mac process list.
 public enum OfflineGuest {
     public static let image = "alpine:demo"
-    public static let version = "Bolt 0.2.0-rc.1"
+    public static var version: String {
+        let info = Bundle.main.infoDictionary
+        let number = info?["BoltEngineVersion"] as? String ?? info?["CFBundleShortVersionString"] as? String
+        return number.map { "Bolt " + $0 } ?? "Bolt"
+    }
+
+    static func kernel(override: String?, resources: URL, readable: (String) -> Bool) throws -> String {
+        if let override {
+            guard override.hasPrefix("/"), readable(override) else { throw BridgeError.invalidKernel }
+            return override
+        }
+        let bundled = resources.appendingPathComponent("vmlinuz").path
+        if readable(bundled) {
+            guard readable(resources.appendingPathComponent("initramfs").path) else { throw BridgeError.missingRamdisk }
+            return bundled
+        }
+        let fallback = "/Applications/Docker.app/Contents/Resources/linuxkit/kernel"
+        guard readable(fallback) else { throw BridgeError.missingKernel }
+        return fallback
+    }
 
     public static func executable() throws -> URL {
         #if os(macOS) && arch(arm64)
         let contents = Bundle.main.bundleURL.appendingPathComponent("Contents")
         let helper = contents.appendingPathComponent("MacOS/BoltGuest")
         let disk = contents.appendingPathComponent("Resources/guest.img")
-        let kernel = URL(fileURLWithPath: "/Applications/Docker.app/Contents/Resources/linuxkit/kernel")
         let files = FileManager.default
         guard files.isExecutableFile(atPath: helper.path), files.isReadableFile(atPath: disk.path)
         else { throw BridgeError.missingGuest }
-        guard files.isReadableFile(atPath: kernel.path) else { throw BridgeError.missingKernel }
+        _ = try kernel(override: ProcessInfo.processInfo.environment["BOLT_KERNEL"],
+                       resources: contents.appendingPathComponent("Resources")) { path in
+            var directory: ObjCBool = false
+            return files.fileExists(atPath: path, isDirectory: &directory)
+                && !directory.boolValue && files.isReadableFile(atPath: path)
+        }
         return helper
         #else
         throw BridgeError.unsupportedMac
         #endif
     }
 
-    public static func arguments(image: String, script: String, readOnly: Bool) throws -> [String] {
+    public static func request(image: String, script: String, readOnly: Bool) throws -> (arguments: [String], input: Data) {
         guard image == Self.image else { throw BridgeError.invalidOfflineImage }
         try validateScript(script)
-        return ["run", readOnly ? "ro" : "rw", script]
+        return (["run-stdin", readOnly ? "ro" : "rw"], Data(script.utf8))
     }
 }
 
@@ -95,11 +125,13 @@ public struct Lima: Sendable {
     }
 
     public static func imageNames(in output: String) -> [String] {
-        output.split(whereSeparator: \.isNewline).compactMap { row in
+        var seen = Set<String>()
+        return output.split(whereSeparator: \.isNewline).compactMap { row in
             let parts = row.split(whereSeparator: \.isWhitespace)
             guard parts.count == 2, parts[1].hasPrefix("sha256:"),
                   valid(String(parts[0]), extras: "_.:-", max: 128) else { return nil }
-            return String(parts[0])
+            let name = String(parts[0])
+            return seen.insert(name).inserted ? name : nil
         }
     }
 }
@@ -109,41 +141,95 @@ public struct Output: Sendable {
     public let code: Int32
 }
 
-public final class Client {
+/// A client owns one child process and one output reader. Call collect() once
+/// off the main thread. cancel() can run concurrently and is idempotent.
+public final class Client: @unchecked Sendable {
     private let pipe = Pipe()
     private let process = Process()
+    private let lock = NSLock()
+    private var cancelling = false
 
-    public init(executable: URL, arguments: [String]) throws {
+    public init(executable: URL, arguments: [String], input: Data? = nil) throws {
         process.executableURL = executable
         process.arguments = arguments
-        process.standardInput = FileHandle.nullDevice
+        let stdin = try input.map(Self.inputHandle)
+        defer { try? stdin?.close() }
+        process.standardInput = stdin ?? FileHandle.nullDevice
         process.standardOutput = pipe
         process.standardError = pipe
         try process.run()
         try? pipe.fileHandleForWriting.close()
     }
 
-    public func cancel() {
-        if process.isRunning { process.terminate() }
+    // Stage the complete small script in a socket buffer before spawning the
+    // helper. A partial write fails closed, without executing a partial script.
+    private static func inputHandle(_ data: Data) throws -> FileHandle {
+        guard !data.isEmpty, data.count <= 16_384 else { throw BridgeError.invalidCommand }
+        var pair = [Int32](repeating: -1, count: 2)
+        #if canImport(Darwin)
+        let stream = SOCK_STREAM
+        #else
+        let stream = Int32(SOCK_STREAM.rawValue)
+        #endif
+        guard socketpair(AF_UNIX, stream, 0, &pair) == 0 else { throw POSIXError(.EIO) }
+        let reader = FileHandle(fileDescriptor: pair[0], closeOnDealloc: true)
+        defer { close(pair[1]) }
+        var capacity: Int32 = 65_536
+        guard setsockopt(pair[1], SOL_SOCKET, SO_SNDBUF, &capacity, socklen_t(MemoryLayout<Int32>.size)) == 0
+        else { throw POSIXError(.ENOBUFS) }
+        let written = data.withUnsafeBytes { send(pair[1], $0.baseAddress, $0.count, Int32(MSG_DONTWAIT)) }
+        guard written == data.count else { throw POSIXError(.EIO) }
+        return reader
     }
 
-    /// Call once on a worker queue. Drain combined stdout and stderr, capping
-    /// retained output while continuing to read so the child never blocks.
+    public func cancel() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !cancelling, process.isRunning else { return }
+        cancelling = true
+        kill(process.processIdentifier, SIGTERM)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.process.isRunning else { return }
+            kill(self.process.processIdentifier, SIGKILL)
+        }
+    }
+
+    /// Drain stdout and stderr together, including buffered bytes at exit.
+    /// A descendant holding the pipe open must not keep the client alive.
     public func collect() throws -> Output {
         defer {
-            if process.isRunning { process.terminate() }
+            if process.isRunning { cancel() }
             try? pipe.fileHandleForReading.close()
         }
         var retained = Data()
         var omitted = false
         let limit = 256 * 1024
-        while let chunk = try pipe.fileHandleForReading.read(upToCount: 8192), !chunk.isEmpty {
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        var descriptor = pollfd(fd: pipe.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        while true {
+            let ready = poll(&descriptor, 1, 100)
+            if ready < 0 {
+                if errno == EINTR { continue }
+                throw POSIXError(.EIO)
+            }
+            if ready == 0 {
+                if !process.isRunning { break }
+                continue
+            }
+            let count = read(descriptor.fd, &buffer, buffer.count)
+            if count == 0 { break }
+            if count < 0 {
+                if errno == EINTR || errno == EAGAIN { continue }
+                throw POSIXError(.EIO)
+            }
             let left = limit - retained.count
-            if chunk.count > left { omitted = true }
-            retained.append(chunk.prefix(left))
+            if count > left { omitted = true }
+            retained.append(contentsOf: buffer.prefix(min(count, left)))
+            if omitted && !process.isRunning { break }
         }
         process.waitUntilExit()
         let suffix = omitted ? "\n… Output capped at 256 KiB." : ""
-        return Output(text: String(decoding: retained, as: UTF8.self) + suffix, code: process.terminationStatus)
+        let code = process.terminationStatus + (process.terminationReason == .uncaughtSignal ? 128 : 0)
+        return Output(text: String(decoding: retained, as: UTF8.self) + suffix, code: code)
     }
 }

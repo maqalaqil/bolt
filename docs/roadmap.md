@@ -9,6 +9,6 @@ The first release targets trusted, short-lived Linux jobs. The acceptance tests 
 | Branches | Prepare a flattened snapshot, then share its digest | Add incremental capture, volume support and lifecycle management for unused layers |
 | Compose | Run finite, dependency-ordered jobs with no external network | Start a web service, worker and database, verify one real HTTP response, then tear down ports and volumes |
 | Resource controls | Enforce delegated cgroup v2 memory, CPU and task limits | Validate nested delegation, cancellation, crash recovery and sustained pressure |
-| Engine API | Concurrent local clients, wait and stop, read-only roots and resource limits | Separate slow registry work from the event loop, then add streamed output, exec, events and Docker client conformance tests |
-| macOS | Local Apple Silicon app for offline Alpine jobs or a running Lima Linux VM | Validate more kernel versions, profile repeated VM launches, then add Developer ID signing and notarization |
+| Engine API | Concurrent job control and bounded background image pulls | Add streamed output, exec, events and Docker client conformance tests |
+| macOS | Standalone Apple Silicon guest, session history and optional Lima connection | Test a signed and notarized download on clean Macs and qualify repeated VM launches |
 | Isolation | Namespaces, read-only procfs and capability removal | Independent review of runtime and archive handling, syscall policy, cancellation and host-resource limits before considering untrusted execution |

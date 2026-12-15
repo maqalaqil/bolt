@@ -76,9 +76,9 @@ pub(crate) fn lock(base: &Path, tag: &str) -> Result<File> {
     Ok(file)
 }
 
-struct Temp(PathBuf);
+pub(crate) struct Temp(pub(crate) PathBuf);
 impl Temp {
-    fn new(base: &Path) -> Result<Self> {
+    pub(crate) fn new(base: &Path) -> Result<Self> {
         for n in 0u64.. {
             let p = base.join(format!(".pull-{}-{n}", std::process::id()));
             match DirBuilder::new().mode(0o700).create(&p) {
@@ -137,8 +137,8 @@ fn check_platform(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn publish(base: &Path, tag: &str, archive: &Path) -> Result<String> {
-    let digest = image::import(base, tag, archive)?;
+fn publish(base: &Path, tag: &str, archive: &Path, scratch: &Path) -> Result<String> {
+    let digest = image::import_in(base, tag, archive, scratch)?;
     if let Err(e) = fs::remove_file(base.join("pending").join(tag)) {
         if e.kind() != io::ErrorKind::NotFound {
             return Err(e.into());
@@ -147,8 +147,8 @@ fn publish(base: &Path, tag: &str, archive: &Path) -> Result<String> {
     Ok(digest)
 }
 
-fn fetch(base: &Path, tag: &str, source: &str) -> Result<String> {
-    let temp = Temp::new(base)?;
+fn fetch(base: &Path, tag: &str, source: &str, scratch: &Path) -> Result<String> {
+    let temp = Temp::new(scratch)?;
     let archive = if let Some(path) = source.strip_prefix(ARCHIVE) {
         PathBuf::from(path)
     } else {
@@ -178,13 +178,13 @@ fn fetch(base: &Path, tag: &str, source: &str) -> Result<String> {
             .stdin(File::open(&archive)?),
         "export",
     )?;
-    publish(base, tag, &rootfs)
+    publish(base, tag, &rootfs, &temp.0)
 }
 
 /// A successful explicit import always supersedes a pending pull.
 pub fn import(base: &Path, tag: &str, archive: &Path) -> Result<String> {
     let _lock = lock(base, tag)?;
-    publish(base, tag, archive)
+    publish(base, tag, archive, base)
 }
 
 pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
@@ -205,7 +205,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         fs::rename(meta, base.join("pending").join(tag))?;
         println!("{tag} pending (full pull on first use)");
     } else {
-        let digest = fetch(base, tag, &source)?;
+        let digest = fetch(base, tag, &source, base)?;
         println!("{tag} sha256:{digest}");
     }
     Ok(0)
@@ -213,6 +213,10 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
 
 /// Keep the warm path identical to local images. No registry calls or locks.
 pub fn resolve(base: &Path, tag: &str) -> Result<PathBuf> {
+    resolve_in(base, tag, base)
+}
+
+pub(crate) fn resolve_in(base: &Path, tag: &str, scratch: &Path) -> Result<PathBuf> {
     let initial = image::resolve(base, tag);
     if initial.is_ok() {
         return initial;
@@ -228,7 +232,7 @@ pub fn resolve(base: &Path, tag: &str) -> Result<PathBuf> {
         return Ok(path);
     }
     let source = source_name(&fs::read_to_string(pending)?)?;
-    fetch(base, tag, &source)?;
+    fetch(base, tag, &source, scratch)?;
     image::resolve(base, tag)
 }
 

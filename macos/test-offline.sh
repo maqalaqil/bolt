@@ -19,3 +19,31 @@ out=$("$guest" run ro 'echo "spaces and ☀"; echo "error" >&2; exit 37') || rc=
 bytes=$("$guest" run ro 'head -c 310000 /dev/zero' | wc -c)
 [[ $bytes -eq 262145 ]]
 echo 'Offline guest passed architecture, isolation, read-only, output and exit-status checks.'
+
+# Exercise the same stdin protocol as the editor, including the byte limit.
+
+# The guest evaluates uname.
+# shellcheck disable=SC2016
+out=$(printf '%s\n' 'echo "guest $(uname -r)"' | "$guest" run-stdin ro)
+if [[ -z ${BOLT_KERNEL:-} && -f "$app/Contents/Resources/vmlinuz" ]]; then
+    [[ $out == "guest 6.12.115-0-virt" ]]
+else
+    [[ $out == "guest "* ]]
+fi
+python3 -c 'import sys;sys.stdout.write("echo full\n#".ljust(16384,"x"))' |
+    "$guest" run-stdin ro | grep -qx full
+for payload in empty nul oversize; do
+    rc=0
+    python3 -c 'import sys;sys.stdout.buffer.write({"empty":b"","nul":b"echo bad\0","oversize":b"x"*16385}[sys.argv[1]])' "$payload" |
+        "$guest" run-stdin ro >/dev/null 2>&1 || rc=$?
+    [[ $rc -eq 125 ]]
+done
+# A long-running job must terminate promptly, including helper cleanup.
+"$guest" run ro 'sleep 45' >/dev/null &
+pid=$!
+sleep 1
+kill -TERM "$pid"
+rc=0
+wait "$pid" || rc=$?
+[[ $rc -eq 143 ]]
+echo 'Verified the boot kernel, script transport, input limits and cancellation.'

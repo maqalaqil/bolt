@@ -3,57 +3,114 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "37 13 * * 3" # Weekly read-only RustSec audit, Wednesday UTC.
+
 permissions:
   contents: read
+
 concurrency:
-  group: bolt-${{ github.workflow }}-${{ github.ref }}
+  group: bolt-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
+
 jobs:
-  linux:
+  audit:
+    name: RustSec dependency audit
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check Rust code and run tests
+      - name: Audit Cargo.lock with RustSec
+        run: |
+          tool=cargo-audit-x86_64-unknown-linux-musl-v0.23.0
+          curl -q -fsSL --proto '=https' --retry 2 --max-time 120 -o "$RUNNER_TEMP/audit.tgz" \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$tool.tgz"
+          (cd "$RUNNER_TEMP" && echo '4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  audit.tgz' | sha256sum -c -)
+          tar -xzf "$RUNNER_TEMP/audit.tgz" -C "$RUNNER_TEMP" "$tool/cargo-audit"
+          PATH="$RUNNER_TEMP/$tool:$PATH" cargo audit --deny warnings
+
+  checks:
+    if: github.event_name != 'schedule'
+    name: Rust, scripts and benchmarks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check Rust code and run unit tests
         run: |
           rustup component add rustfmt clippy
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
-          cargo build --locked --release
-      - name: Test benchmark tools
+      - name: Check the minimum supported compiler
         run: |
+          rustup toolchain install 1.85.0 --profile minimal
+          cargo +1.85.0 check --locked --all-targets
+      - name: Check scripts and benchmark tools
+        run: |
+          shellcheck --severity=warning -x -P bench demo.sh bench/*.sh macos/*.sh scripts/*.sh
           python3 -B -m unittest discover -s bench -p 'test_*.py'
           python3 bench/report.py
-      - name: Exercise isolated jobs on supported runners
-        shell: bash
-        run: |
-          if ! unshare -Urnmpf --mount-proc true 2>/dev/null; then
-            echo "::warning::Runner has no rootless namespaces. Use the VM comparison script or a delegated Linux test host."
-            exit 0
-          fi
-          source bench/alpine.sh
-          work=$(mktemp -d)
-          trap 'rm -rf -- "$work"' EXIT
-          prepare_alpine "$work"
-          export BOLT_TEST_ROOTFS="$work/layer.tar"
-          cargo test --locked --test api --test containers --test snapshot --test pool --test compose --test limits -- --ignored
-  macos:
-    runs-on: macos-15
-    timeout-minutes: 15
+
+  linux:
+    if: github.event_name != 'schedule'
+    name: Linux ${{ matrix.arch }} · isolated jobs
+    # Jammy permits rootless user namespaces without runner policy changes.
+    # Missing support must fail the job instead of silently skipping the tests.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build SwiftUI companion and test the guest bridge
+      - name: Check host CPU and prepare native musl target
+        run: |
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          rustup target add '${{ matrix.arch }}-unknown-linux-musl'
+      - name: Run Linux integration tests and exercise the static CLI
+        run: bash scripts/check-linux.sh
+
+  macos:
+    if: github.event_name != 'schedule'
+    name: macOS · Swift tests and app bundle
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the guest scripts and Swift bridge
         working-directory: macos
         run: |
+          for script in *.sh; do bash -n "$script"; done
+          for script in Offline/bolt-boot Offline/init Offline/run-job; do sh -n "$script"; done
+          plutil -lint Offline/Info.plist Offline/entitlements.plist
           swift test
-          swift build -c release
-          clang -Wall -Wextra -Werror -fobjc-arc -fsyntax-only Offline/Guest.m Offline/Icon.m
-          bash -n package.sh
-          bash -n test-offline.sh
-          sh -n Offline/init
-          sh -n Offline/run-job
+      # Apple Silicon hosted runners cannot launch a nested VM. Exercise the
+      # complete local packaging path and verify its signature without booting.
+      - name: Build and verify the Apple Silicon app
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          rustup target add aarch64-unknown-linux-musl
+          brew list --versions e2fsprogs >/dev/null || brew install e2fsprogs
+          e2fsprogs=$(brew --prefix e2fsprogs)
+          export PATH="$e2fsprogs/sbin:$PATH"
+          bash macos/package.sh "$RUNNER_TEMP/Bolt.app"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Bolt.app"
+          test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/Bolt"
+          test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/BoltGuest"
+          resources="$RUNNER_TEMP/Bolt.app/Contents/Resources"
+          for asset in Bolt.icns guest.img vmlinuz initramfs; do test -s "$resources/$asset"; done

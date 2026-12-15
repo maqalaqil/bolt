@@ -191,6 +191,11 @@ fn concurrent_wait_stop_and_remove() {
 
     for force in [false, true] {
         let long = server.launch(&["/bin/sleep", "30"]);
+        // A requested alternate signal or timeout must never turn into SIGKILL.
+        server.call("POST", &format!("{long}/kill?signal=HUP"), 400);
+        server.call("POST", &format!("{long}/stop?t=9"), 400);
+        server.call("DELETE", &format!("{long}?unknown=1"), 400);
+        read_reply(server.request("POST", &format!("{long}/stop"), "{}"), 400);
         let wait = format!("{long}/wait?condition=not-running");
         let waiters = [
             server.request("POST", &wait, ""),
@@ -231,4 +236,90 @@ fn concurrent_wait_stop_and_remove() {
     }
     server.launch(&["/bin/sleep", "30"]);
     server.shutdown();
+}
+
+// Block a first use on the same advisory tag lock held by a real importer.
+// The intentionally incomplete source will fail locally if we release the
+// lock without publishing. This exercises both paths without crane or a VM.
+fn block_pull(server: &Server, tag: &str) -> fs::File {
+    use std::os::fd::AsRawFd;
+    let locks = server.base.join("pull-locks");
+    let pending = server.base.join("pending");
+    fs::create_dir_all(&locks).unwrap();
+    fs::create_dir_all(&pending).unwrap();
+    let lock = fs::File::create_new(locks.join(tag)).unwrap();
+    // SAFETY: keep the descriptor alive until the test publishes or aborts.
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    fs::write(pending.join(tag), "docker-archive:").unwrap();
+    lock
+}
+
+fn pending_pulls(server: &Server) -> usize {
+    fs::read_dir(&server.base)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b".pull-")
+        })
+        .count()
+}
+
+#[test]
+fn deferred_pulls_are_bounded_shared_and_cancellable() {
+    let mut server = Server::start("pulls");
+    let demo = block_pull(&server, "demo");
+    let broken = block_pull(&server, "broken");
+    let _third = block_pull(&server, "third");
+    let _fourth = block_pull(&server, "fourth");
+    let _fifth = block_pull(&server, "fifth");
+
+    // An invalid job must never start the deferred pull.
+    let bad = r#"{"Image":"demo","Cmd":[""],"HostConfig":{"NetworkMode":"none"}}"#;
+    read_reply(server.request("POST", "/containers/create", bad), 400);
+    assert_eq!(pending_pulls(&server), 0);
+
+    let inspect = server.request("GET", "/images/demo/json", "");
+    let mut pipeline = server.connect();
+    let job = r#"{"Image":"demo","Cmd":["true"],"HostConfig":{"NetworkMode":"none"}}"#;
+    write!(pipeline, "POST /containers/create HTTP/1.1\r\nContent-Length: {}\r\n\r\n{job}GET /version HTTP/1.1\r\nConnection: close\r\n\r\n", job.len()).unwrap();
+    server.call("GET", "/version", 200);
+    assert_eq!(pending_pulls(&server), 1, "same tag should share one pull");
+
+    let failure = server.request("GET", "/images/broken/json", "");
+    let _third_client = server.request("GET", "/images/third/json", "");
+    let _fourth_client = server.request("GET", "/images/fourth/json", "");
+    server.call("GET", "/version", 200);
+    assert_eq!(pending_pulls(&server), 4);
+    server.call("GET", "/images/fifth/json", 503);
+
+    // Model another writer completing its atomic import while holding the lock.
+    let digest = "a".repeat(64);
+    fs::create_dir_all(server.base.join("images").join(&digest)).unwrap();
+    fs::create_dir(server.base.join("layers")).unwrap();
+    fs::create_dir(server.base.join("tags")).unwrap();
+    fs::write(server.base.join("layers").join(&digest), &digest).unwrap();
+    fs::write(server.base.join("tags/demo"), &digest).unwrap();
+    fs::remove_file(server.base.join("pending/demo")).unwrap();
+    drop(demo);
+    assert_eq!(read_reply(inspect, 200)["Id"], format!("sha256:{digest}"));
+    let mut responses = String::new();
+    pipeline.read_to_string(&mut responses).unwrap();
+    assert!(responses.starts_with("HTTP/1.1 201 Created"), "{responses}");
+    assert_eq!(responses.matches("HTTP/1.1 201 Created").count(), 1);
+    assert_eq!(responses.matches("HTTP/1.1 200 OK").count(), 1);
+
+    fs::write(server.base.join("layers").join(&digest), "bad").unwrap();
+    server.call("GET", "/images/demo/json", 500);
+    drop(broken);
+    read_reply(failure, 500);
+    assert!(server.base.join("pending/broken").exists());
+    server.call("GET", "/images/broken/json", 500);
+    assert_eq!(pending_pulls(&server), 2);
+    server.shutdown();
+    assert_eq!(pending_pulls(&server), 0);
+    assert!(!server.base.join("api.sock").exists());
 }

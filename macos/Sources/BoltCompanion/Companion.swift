@@ -7,418 +7,349 @@ struct BoltCompanion: App {
     var body: some Scene {
         Window("Bolt", id: "bolt") {
             Dashboard()
-                .frame(minWidth: 790, minHeight: 555)
+                .frame(minWidth: 820, minHeight: 565)
                 .onAppear {
                     NSApp.setActivationPolicy(.regular)
                     NSApp.activate(ignoringOtherApps: true)
                 }
         }
-        .defaultSize(width: 960, height: 650)
+        .defaultSize(width: 1020, height: 690)
+        .commands {
+            CommandGroup(replacing: .help) {
+                Link("Bolt for macOS", destination: guideURL)
+            }
+        }
+        Settings { Preferences() }
     }
 }
 
-enum Backend: Hashable {
-    case offline, lima
+let guideURL = URL(string: "https://github.com/maqalaqil/bolt/blob/master/docs/macos.md")!
+
+extension Color {
+    static let mintAction = Color(red: 0.086, green: 0.639, blue: 0.47)
+    static let evergreen = Color(red: 0.071, green: 0.235, blue: 0.208)
+    static let console = Color(red: 0.055, green: 0.107, blue: 0.109)
 }
 
-@MainActor
-final class Session: ObservableObject {
-    @Published var backend: Backend {
-        didSet { if backend != oldValue { reset() } }
-    }
-    @Published var selection: String?
-    @Published private(set) var version = ""
-    @Published private(set) var tags: [String] = []
-    @Published private(set) var status = ""
-    @Published private(set) var output = ""
-    @Published private(set) var availability: String?
-    @Published private(set) var failed = false
-    @Published private(set) var busy = false
-    @Published private(set) var elapsed: String?
-    private var current: Client?
-    private var timer: Task<Void, Never>?
-
-    init() {
-        backend = (try? OfflineGuest.executable()) == nil ? .lima : .offline
-        reset()
-    }
-
-    func reset() {
-        guard !busy else { return }
-        version = ""
-        tags = []
-        selection = nil
-        output = ""
-        failed = false
-        elapsed = nil
-        availability = nil
-        do {
-            switch backend {
-            case .offline:
-                _ = try OfflineGuest.executable()
-                version = OfflineGuest.version
-                tags = [OfflineGuest.image]
-                selection = OfflineGuest.image
-                status = "Ready to run offline"
-            case .lima:
-                _ = try Lima.executable()
-                status = "Connect to a running Lima instance."
-            }
-        } catch {
-            availability = error.localizedDescription
-            status = backend == .offline ? "Built-in guest unavailable" : "Lima unavailable"
-            failed = true
+extension Outcome {
+    var icon: String {
+        switch self {
+        case .exited(0): return "checkmark.circle.fill"
+        case .cancelled: return "stop.circle"
+        case .timedOut: return "clock.badge.exclamationmark"
+        default: return "exclamationmark.circle.fill"
         }
     }
 
-    func cancel(_ message: String? = nil) {
-        guard let client = current else { return }
-        current = nil
-        timer?.cancel()
-        client.cancel()
-        busy = false
-        failed = true
-        status = message ?? (backend == .offline ? "Cancelled the local guest." :
-            "Disconnected. The job may run until its 60-second deadline.")
-    }
-
-    func connect(instance: String) {
-        guard !busy else { return }
-        reset()
-        if backend == .lima && availability == nil {
-            launch(instance: instance, action: .version)
-        }
-    }
-
-    func run(instance: String, script: String, readOnly: Bool) {
-        guard let image = selection, !version.isEmpty else { return }
-        launch(instance: instance, action: .run(image: image, script: script, readOnly: readOnly))
-    }
-
-    private func launch(instance: String, action: Action) {
-        guard !busy else { return }
-        output = ""
-        elapsed = nil
-        failed = false
-        let start = ProcessInfo.processInfo.systemUptime
-        do {
-            let executable: URL
-            let arguments: [String]
-            switch backend {
-            case .offline:
-                guard case let .run(image, script, readOnly) = action else { return }
-                executable = try OfflineGuest.executable()
-                arguments = try OfflineGuest.arguments(image: image, script: script, readOnly: readOnly)
-                status = "Starting the local guest and running your job…"
-            case .lima:
-                executable = try Lima.executable()
-                arguments = try Lima(instance: instance).arguments(action)
-                status = "Waiting for \(instance)…"
-            }
-            let client = try Client(executable: executable, arguments: arguments)
-            current = client
-            busy = true
-            timer = Task { [weak self] in
-                do { try await Task.sleep(nanoseconds: 80_000_000_000) } catch { return }
-                guard let self, self.current === client else { return }
-                self.cancel(self.backend == .offline ? "The local guest timed out." :
-                    "Lima timed out. Check the guest connection.")
-            }
-            Task { [weak self] in
-                let result = await Task.detached { try client.collect() }.result
-                guard let self, self.current === client else { return }
-                self.current = nil
-                self.timer?.cancel()
-                self.busy = false
-                do {
-                    let response = try result.get()
-                    if case .run = action {
-                        let seconds = ProcessInfo.processInfo.systemUptime - start
-                        self.elapsed = String(format: "%.2f s", seconds)
-                        self.output = response.text
-                    }
-                    if response.code != 0 {
-                        self.output = response.text
-                        self.failed = true
-                        switch action {
-                        case .run:
-                            self.status = response.code == 124 ? "Exit 124 · Check the job timeout." :
-                                "Job failed · Exit \(response.code)"
-                        case .version, .images:
-                            self.status = "Check that \(instance) is running and Bolt is installed in the guest."
-                        }
-                        return
-                    }
-                    switch action {
-                    case .version:
-                        self.version = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        self.launch(instance: instance, action: .images)
-                    case .images:
-                        self.tags = Lima.imageNames(in: response.text)
-                        self.selection = self.tags.first
-                        self.status = self.tags.isEmpty ? "Import an image in the guest, then refresh." :
-                            "Connected to \(instance)"
-                    case .run:
-                        self.status = "Completed · Exit 0"
-                    }
-                } catch {
-                    self.failed = true
-                    self.status = error.localizedDescription
-                }
-            }
-        } catch {
-            status = error.localizedDescription
-            failed = true
+    var tone: Color {
+        switch self {
+        case .exited(0): return .mintAction
+        case .cancelled: return .secondary
+        case .timedOut: return .orange
+        default: return .red
         }
     }
 }
 
-// Shell syntax must survive macOS's smart quotes, dash substitution and
-// automatic spell correction. Keep the editor in plain text mode.
-private struct ShellEditor: NSViewRepresentable {
-    @Binding var script: String
-    let editable: Bool
+enum Sample: String, CaseIterable {
+    case welcome = "Check environment"
+    case temporary = "Write a temporary file"
+    case isolation = "Check for previous writes"
+    case status = "Return a nonzero exit code"
 
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        let text: Binding<String>
-        init(_ text: Binding<String>) { self.text = text }
-        func textDidChange(_ notification: Notification) {
-            if let editor = notification.object as? NSTextView { text.wrappedValue = editor.string }
+    var script: String {
+        switch self {
+        case .welcome: return "echo 'Hello from Bolt'\nuname -sm\nid"
+        case .temporary: return "echo 'Temporary data' > /tmp/bolt-example\ncat /tmp/bolt-example"
+        case .isolation: return "test ! -e /tmp/bolt-example\necho 'Clean filesystem confirmed'"
+        case .status: return "echo 'Example error' >&2\nexit 37"
         }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator($script) }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
-        guard let editor = scroll.documentView as? NSTextView else { return scroll }
-        editor.isRichText = false
-        editor.allowsUndo = true
-        editor.isAutomaticQuoteSubstitutionEnabled = false
-        editor.isAutomaticDashSubstitutionEnabled = false
-        editor.isAutomaticTextReplacementEnabled = false
-        editor.isAutomaticSpellingCorrectionEnabled = false
-        editor.isContinuousSpellCheckingEnabled = false
-        editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        editor.textContainerInset = NSSize(width: 10, height: 12)
-        editor.delegate = context.coordinator
-        editor.setAccessibilityLabel("Shell command")
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let editor = scroll.documentView as? NSTextView else { return }
-        if editor.string != script { editor.string = script }
-        editor.isEditable = editable
     }
 }
 
 @MainActor
 struct Dashboard: View {
-    private static let example = "echo 'Hello from Bolt'\nuname -sm\nid"
     @AppStorage("bolt.lima.instance") private var instance = "bolt"
+    @AppStorage("bolt.editorSize") private var editorSize = 14
+    @AppStorage("bolt.keepHistory") private var keepHistory = true
+    @Environment(\.colorScheme) private var scheme
     @StateObject private var session = Session()
-    @State private var script = Dashboard.example
+    @State private var script = Sample.welcome.script
     @State private var readOnly = true
+    @State private var showingHelp = false
+    @State private var showingHistory: RunRecord?
+    @State private var confirmingClear = false
 
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                sidebar
-                    .frame(width: 230)
-                    .background(Color(nsColor: .controlBackgroundColor))
-                Divider()
-                VStack(alignment: .leading, spacing: 16) {
-                    jobHeader
-                    command
-                    console
-                }
-                .padding(22)
-            }
-            Divider()
-            HStack(spacing: 8) {
-                if session.busy {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Circle().fill(indicator).frame(width: 8, height: 8)
-                }
-                Text(session.status).lineLimit(2).textSelection(.enabled)
-                Spacer()
-                Text(session.version).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .font(.callout)
-            .padding(.horizontal, 18).padding(.vertical, 10)
-        }
-        .onDisappear { session.cancel() }
+    private var currentInstance: String? { session.backend == .offline ? nil : instance }
+    private var fontSize: CGFloat { CGFloat(max(11, min(editorSize, 22))) }
+    private var canRun: Bool {
+        guard session.ready, !session.busy else { return false }
+        do { try validateScript(script); return true } catch { return false }
     }
 
-    private var indicator: Color {
-        if session.failed { return .red }
-        return session.version.isEmpty ? .secondary : .green
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+                .frame(width: 238)
+                .background(Color(nsColor: .windowBackgroundColor))
+            Divider()
+            VStack(alignment: .leading, spacing: 18) {
+                header
+                scriptPanel
+                Console(output: session.output, outcome: session.outcome, elapsed: session.elapsed,
+                        started: session.started, hint: outputHint, fontSize: fontSize,
+                        onClear: { session.clearOutput() })
+            }
+            .padding(22)
+            .background(scheme == .light ? Color.white : Color(nsColor: .controlBackgroundColor))
+        }
+        .tint(scheme == .light ? .evergreen : .mintAction)
+        .onAppear { session.rememberRuns = keepHistory }
+        .onChange(of: keepHistory) { active in
+            session.rememberRuns = active
+            if !active { showingHistory = nil; session.clearHistory() }
+        }
+        .onDisappear { session.cancel() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            session.cancel()
+        }
+        .sheet(isPresented: $showingHelp) { QuickStart() }
+        .sheet(item: $showingHistory) { record in
+            RunDetail(record: record, fontSize: fontSize,
+                      canRun: session.ready && !session.busy && record.job.canRepeat(on: currentInstance, images: session.tags)) { run in
+                let job = record.job
+                script = job.script
+                readOnly = job.readOnly
+                session.clearOutput()
+                if run {
+                    session.selection = job.image
+                    session.run(instance: instance, script: script, readOnly: readOnly)
+                }
+            }
+        }
+        .alert("Clear recent runs?", isPresented: $confirmingClear) {
+            Button("Clear history", role: .destructive) { session.clearHistory() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This removes this window’s history. The editor and current output stay visible.")
+        }
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
-                Image(systemName: "bolt.fill").font(.title3).foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 8))
-                Text("Bolt").font(.title2.bold())
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Runtime").font(.headline)
-                Picker("Runtime", selection: $session.backend) {
-                    Text("Built-in").tag(Backend.offline)
-                    Text("Lima").tag(Backend.lima)
-                }
-                .pickerStyle(.segmented).labelsHidden().disabled(session.busy)
-                if session.backend == .lima {
-                    TextField("Instance name", text: $instance)
-                        .textFieldStyle(.roundedBorder).disabled(session.busy)
-                        .onChange(of: instance) { _ in session.reset() }
-                        .onSubmit { session.connect(instance: instance) }
-                }
-                if let reason = session.availability {
-                    Text(reason).font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    Button("Check again") { session.reset() }
-                } else if session.backend == .lima {
-                    Button(session.version.isEmpty ? "Connect" : "Refresh images") {
-                        session.connect(instance: instance)
-                    }.disabled(session.busy)
-                } else {
-                    Text("A fresh Linux guest starts for each job. No Lima setup is needed.")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Divider()
-            Text("Local images").font(.headline)
-            if session.tags.isEmpty {
-                Text(session.version.isEmpty ? "Choose an available runtime to load images." :
-                        "Import an image in the guest, then refresh.")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable().frame(width: 41, height: 41).accessibilityHidden(true)
+                Text("Bolt").font(.system(size: 23, weight: .bold)).kerning(-0.6)
                 Spacer()
-            } else {
-                ScrollView {
-                    VStack(spacing: 4) {
+                if session.ready {
+                    Label(session.busy ? "Running" : "Ready", systemImage: "circle.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .labelStyle(ReadyLabel()).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.bottom, 21)
+            runtime
+            Divider().padding(.vertical, 17)
+            HStack {
+                sectionTitle("Recent runs")
+                Spacer()
+                if !session.history.records.isEmpty {
+                    Button { confirmingClear = true } label: {
+                        Image(systemName: "trash").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain).help("Clear recent runs").accessibilityLabel("Clear recent runs")
+                }
+            }
+            .padding(.bottom, 9)
+            history
+            Divider().padding(.vertical, 12)
+            HStack {
+                Button { showingHelp = true } label: {
+                    Label("Quick start", systemImage: "questionmark.circle")
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                if !session.version.isEmpty {
+                    Text(session.version.replacingOccurrences(of: "Bolt ", with: ""))
+                        .font(.system(size: 11, design: .monospaced)).lineLimit(1).foregroundStyle(.secondary)
+                        .help(session.version)
+                }
+            }
+        }
+        .padding(.horizontal, 17).padding(.top, 19).padding(.bottom, 15)
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title.uppercased()).font(.system(size: 11, weight: .semibold)).tracking(0.75)
+            .foregroundStyle(.secondary)
+    }
+
+    private var runtime: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("Runtime")
+            Picker("Runtime", selection: $session.backend) {
+                Text("Built-in").tag(Backend.offline)
+                Text("Lima").tag(Backend.lima)
+            }
+            .pickerStyle(.segmented).labelsHidden().disabled(session.busy)
+            if session.backend == .lima, session.available {
+                TextField("Lima instance", text: $instance)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: instance) { _ in session.reset() }
+                    .onSubmit { session.connect(instance: instance) }
+                    .disabled(session.busy)
+                Button(session.version.isEmpty ? "Connect" : "Refresh images") { session.connect(instance: instance) }
+                    .disabled(session.busy || instance.isEmpty)
+            }
+            if let reason = session.notice {
+                Text(reason).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                if !session.available {
+                    Button("Check again") { session.reset() }.disabled(session.busy)
+                }
+            } else if session.backend == .offline {
+                Text("A fresh Linux VM for every run. Changes disappear on exit.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if !session.tags.isEmpty {
+                sectionTitle("Image").padding(.top, 8)
+                if session.backend == .offline {
+                    HStack(spacing: 8) {
+                        Image(systemName: "shippingbox.fill")
+                        Text(OfflineGuest.image).font(.system(.body, design: .monospaced).weight(.medium))
+                        Spacer()
+                        Image(systemName: "checkmark").font(.caption.bold())
+                    }
+                    .padding(.horizontal, 11).frame(height: 35)
+                    .foregroundStyle(scheme == .light ? Color.evergreen : Color.mint)
+                    .background(Color.mintAction.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                } else {
+                    Picker("Image", selection: $session.selection) {
                         ForEach(session.tags, id: \.self) { tag in
-                            Button { session.selection = tag } label: {
-                                HStack {
-                                    Image(systemName: "shippingbox")
-                                    Text(tag).lineLimit(1).truncationMode(.middle)
-                                    Spacer()
-                                    if session.selection == tag { Image(systemName: "checkmark") }
-                                }
-                                .padding(9)
-                                .background(session.selection == tag ? Color.accentColor.opacity(0.14) : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 7))
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain).help(tag).disabled(session.busy)
+                            Text(tag).tag(Optional(tag))
                         }
+                    }.labelsHidden().frame(maxWidth: .infinity).disabled(session.busy)
+                        .help(session.selection ?? "Select an image")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var history: some View {
+        if session.history.records.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(keepHistory ? "No runs yet" : "History is off").font(.body.weight(.medium))
+                Text(keepHistory ? "Run a job to see its script and output here until you quit Bolt." :
+                        "Enable session history in Settings to revisit jobs.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.padding(.top, 5)
+            Spacer(minLength: 0)
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(session.history.records) { record in
+                        HistoryRow(record: record) { showingHistory = record }.disabled(session.busy)
                     }
                 }
             }
         }
-        .padding(17)
-        .frame(maxHeight: .infinity, alignment: .top)
     }
 
-    private var jobHeader: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(session.selection ?? "Select an image").font(.title2.bold())
-                    .lineLimit(1).truncationMode(.middle)
-                Label("External networking off", systemImage: "network.slash")
-                    .font(.callout).foregroundStyle(.secondary)
+    private var header: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Shell job").font(.system(size: 25, weight: .bold)).kerning(-0.5)
+                HStack(spacing: 16) {
+                    Label("Network off", systemImage: "network.slash")
+                    Label("60 s limit", systemImage: "timer")
+                    if session.backend == .offline { Label("512 MiB", systemImage: "memorychip") }
+                }
+                .font(.callout).foregroundStyle(.secondary)
             }
-            Spacer()
+            Spacer(minLength: 4)
             if session.busy {
-                Button(session.backend == .offline ? "Cancel job" : "Cancel client") { session.cancel() }
-                    .controlSize(.large)
+                Button { session.cancel() } label: {
+                    Label(session.backend == .offline ? "Cancel job" : "Cancel client", systemImage: "stop.fill")
+                }.controlSize(.large).keyboardShortcut(".", modifiers: .command).disabled(session.stopping != nil)
             } else {
                 Button {
                     session.run(instance: instance, script: script, readOnly: readOnly)
                 } label: {
-                    Label("Run job", systemImage: "play.fill").padding(.horizontal, 6)
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.fill").font(.system(size: 11))
+                        Text("Run job").font(.body.weight(.semibold))
+                        Text("⌘↩").font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.8))
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 17).frame(height: 36).foregroundColor(.white)
+                    .background(canRun ? Color.evergreen : Color.gray.opacity(0.65), in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.mintAction.opacity(scheme == .dark && canRun ? 0.65 : 0)))
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .keyboardShortcut(.return, modifiers: .command)
-                .help("Run this job (⌘ Return)")
-                .disabled(session.selection == nil || session.version.isEmpty ||
-                          script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
+                .disabled(!canRun).help("Run this job (⌘ Return)").accessibilityLabel("Run job")
             }
         }
     }
 
-    private var command: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text("Shell command").font(.headline)
-                Text("/bin/sh").font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+    private var scriptPanel: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 9) {
+                Label("Script", systemImage: "chevron.left.forwardslash.chevron.right").font(.headline)
+                Text("/bin/sh").font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
                 Spacer()
                 Menu("Examples") {
-                    Button("Check environment") {
-                        script = Self.example
-                        readOnly = true
-                    }
-                    Button("Write a temporary file") {
-                        script = "echo 'Temporary data' > /tmp/bolt-example\ncat /tmp/bolt-example"
-                        readOnly = false
+                    ForEach(Sample.allCases, id: \.self) { sample in
+                        Button(sample.rawValue) {
+                            script = sample.script
+                            readOnly = sample != .temporary
+                            session.clearOutput()
+                        }
                     }
                 }.fixedSize().disabled(session.busy)
             }
-            ShellEditor(script: $script, editable: !session.busy)
-                .frame(minHeight: 110, idealHeight: 145, maxHeight: 185)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
-            HStack(spacing: 10) {
+            .padding(.horizontal, 14).frame(height: 42)
+            Divider()
+            ShellEditor(script: $script, editable: !session.busy, pointSize: fontSize)
+                .frame(minHeight: 105, idealHeight: 157, maxHeight: 280)
+            Divider()
+            HStack(spacing: 9) {
                 Toggle("Read-only root", isOn: $readOnly).disabled(session.busy)
-                Text(readOnly ? "Root filesystem writes are blocked." : "Changes are discarded on exit.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private var console: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Label("Output", systemImage: "terminal").font(.headline)
-                if let elapsed = session.elapsed {
-                    Text(elapsed).monospacedDigit().foregroundStyle(.secondary)
-                        .help("Total time including guest startup and command execution")
+                if !readOnly {
+                    Text("Writes disappear on exit").font(.callout).foregroundStyle(.secondary)
                 }
-                Spacer()
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(session.output, forType: .string)
-                } label: {
-                    Label("Copy", systemImage: "doc.on.doc")
+                Spacer(minLength: 0)
+                if script.utf8.count > 16_384 {
+                    Text("Script exceeds 16 KiB").foregroundStyle(.red)
+                } else if script.utf8.contains(0) {
+                    Text("Remove null characters").foregroundStyle(.red)
+                } else {
+                    Text("\(script.utf8.count) / 16,384 B").monospacedDigit().foregroundStyle(.secondary)
                 }
-                .buttonStyle(.borderless)
-                .disabled(session.output.isEmpty)
-            }
-            .padding(.bottom, 9)
-            ScrollView {
-                Text(verbatim: session.output.isEmpty ? outputHint : session.output)
-                    .font(.system(.body, design: .monospaced))
-                    .foregroundColor(session.output.isEmpty ? .white.opacity(0.68) : .white)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .padding(14)
-            }
-            .frame(maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
-            .background(Color(red: 0.085, green: 0.10, blue: 0.13), in: RoundedRectangle(cornerRadius: 9))
+            }.font(.callout).padding(.horizontal, 14).frame(height: 39)
         }
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.7))
+        .clipShape(RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color(nsColor: .separatorColor), lineWidth: 1))
     }
 
     private var outputHint: String {
-        if session.busy { return "Waiting for output…" }
-        if session.elapsed != nil { return "The job produced no output." }
-        if session.failed { return session.availability ?? session.status }
-        if session.selection == nil { return "Connect to a guest and select an image to run a job." }
-        return "Press ⌘ Return to run the command."
+        if session.stopping != nil { return "Stopping…" }
+        if session.busy { return session.ready ? "Waiting for the job to finish…" : "Connecting to Lima…" }
+        if let outcome = session.outcome {
+            if outcome == .exited(124) { return "Exit 124. Check the job timeout." }
+            return "The job produced no output."
+        }
+        if !session.ready { return session.notice ?? "Connect to a Lima VM and select an image." }
+        return "Press ⌘ Return to run this script."
+    }
+}
+
+private struct ReadyLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon.font(.system(size: 7)).foregroundStyle(Color.mintAction)
+            configuration.title
+        }
     }
 }

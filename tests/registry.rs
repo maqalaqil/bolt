@@ -108,3 +108,25 @@ fn local_save_materializes_once_for_concurrent_jobs() {
         .output()
         .unwrap());
 }
+
+#[test]
+fn reject_invalid_jobs_before_a_cold_pull() {
+    let store = Store::new("invalid");
+    fs::create_dir(store.0.join("pending")).unwrap();
+    fs::write(store.0.join("pending/test"), "docker-archive:").unwrap();
+    for args in [
+        &["run", "--cpus", "0.0001", "test", "/bin/true"][..],
+        &["pool", "--memory-mb", "8796093022208", "test", "/bin/true"],
+        &["run", "--pids-limit", "2147483648", "test", "/bin/true"],
+        &["snapshot", "--read-only", "target", "test", "/bin/true"],
+        &["clone", "test", &"a".repeat(128), "--count", "2"],
+        &["run", "test", ""],
+    ] {
+        let out = store.cli().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(125), "{args:?}: {out:?}");
+        assert!(
+            !store.0.join("pull-locks/test").exists(),
+            "invalid request attempted a pull: {args:?}"
+        );
+    }
+}

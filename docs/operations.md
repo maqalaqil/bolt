@@ -1,0 +1,46 @@
+# Operating Bolt
+
+Bolt targets short, trusted jobs. Start with a private pilot on a dedicated Linux host, separate from unrelated workloads. A user namespace is part of the isolation model and the host kernel remains shared. See the [security policy](../SECURITY.md).
+
+## Preflight
+
+Use a regular user on Linux x86-64 or ARM64 with user namespaces, rootless OverlayFS and a writable private local filesystem. The following commands verify permission to create the required namespaces and check that the intended engine is on the path.
+
+```bash
+test "$(id -u)" -ne 0
+unshare -Urnmpf --mount-proc true
+bolt --version
+umask 077
+export BOLT_HOME="${BOLT_HOME:-$HOME/.local/share/bolt}"
+mkdir -p "$BOLT_HOME/run"
+stat -c '%U %a %n' "$BOLT_HOME" "$BOLT_HOME/run"
+```
+
+Both directories should belong to the runtime user and have mode 700. If a preflight fails, use a supported guest or consult the host administrator. Do not relax host-wide security policies for a demo. Use a trusted local filesystem with atomic rename and advisory file locks. Keep image data out of shared home directories.
+
+1. Run the [demo](../demo.sh) in a separate temporary store with `BOLT_BIN="$(command -v bolt)" bash demo.sh` from a source checkout.
+2. Import a known-good native image by digest or verify its archive with the publisher before import. Run a read-only probe. Preload images before a burst of requests.
+3. Apply a host-level service budget and configure [per-job limits](limits.md). Verify each controller with a real job before admitting traffic. Scratch writes default to 128 MiB per writable job.
+4. If using the [Unix API](api.md), place the socket in the private run directory. Use a supervisor that captures stdout and stderr, sets a deadline, and manages the whole process group. Run one daemon per socket.
+
+## Signals to monitor
+
+| Observation | Action |
+| --- | --- |
+| `GET /version` fails or hangs | Check the supervisor and socket ownership. Verify a full create, start, wait and remove cycle with a cached image. |
+| HTTP 503 | Stop adding work and retry with bounded backoff. Check the active waits and number of different cold image pulls. |
+| HTTP 409 on create | Remove completed records after recording their exit status. The server keeps up to 64 jobs. |
+| Job status 125 or HTTP 500 | Inspect the daemon log and verify namespace permission, image state, free space and controller delegation. Avoid automatic retries of non-idempotent jobs. |
+| Increasing disk usage | Check the store, retained images, snapshot archives and logs. There is no automatic image garbage collection. |
+| Unexpected latency | Separate import time, queueing and execution. Compare on the same CPU, image, storage, kernel and concurrency. |
+
+Check the job's returned status even after HTTP 200. For sensitive workloads use your own log retention and redaction policy. Multiple jobs share the daemon's output streams.
+
+## Upgrade and rollback
+
+1. Keep the previous executable, source commit, checksums and original image archives. Stop new submissions, wait for active jobs, record results and delete completed records.
+2. Send SIGTERM to the supervised daemon and confirm its children and socket have gone away. SIGTERM stops remaining jobs and pulls. Jobs and API history do not survive a restart.
+3. Back up the stopped store with permissions and hard links preserved. Install the new binary under a versioned path, test in a separate store, then switch the supervisor to the tested version.
+4. Run the preflight, read-only job and API probes again. On failure, stop the new version and select the previous executable and its matching store backup. Never restore onto a live store.
+
+After an unclean shutdown, first confirm that the old process and workers are gone. Inspect any stale socket, staging directories and [cgroup leaves](limits.md) before cleanup. Preserve logs and a copy of the store for diagnosis. Reimport damaged layers from verified archives.

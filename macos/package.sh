@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build an ad-hoc signed, local Apple Silicon application. Never copy the kernel.
+# Build a self-contained Apple Silicon app from pinned Alpine guest media.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/.." && pwd -P)
@@ -21,6 +21,18 @@ else
         https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/alpine-minirootfs-3.22.8-aarch64.tar.gz
 fi
 (cd "$work" && echo '36091efacd083c1cf5a8c837272530bff4fc72db1fbfdef559f52de0d890bca4  alpine.tgz' | shasum -a 256 -c -)
+iso=${BOLT_ALPINE_ISO:-"$work/alpine.iso"}
+if [[ -z ${BOLT_ALPINE_ISO:-} ]]; then
+    curl -q -fsSL --proto '=https' --max-time 300 --retry 2 -o "$iso" \
+        https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/alpine-virt-3.22.8-aarch64.iso
+fi
+digest=$(shasum -a 256 <"$iso" | cut -d' ' -f1)
+[[ $digest == dd3cec79d32a726d40bace8fc97c2d04f58d7da9dd9084e62a817ed6228181b7 ]] || {
+    echo 'Alpine virtual ISO failed SHA-256 verification.' >&2
+    exit 1
+}
+/usr/bin/tar -xf "$iso" -C "$work" boot/vmlinuz-virt boot/initramfs-virt
+python3 "$here/Offline/prepare-kernel.py" "$work/boot" "$res"
 if [[ -z ${BOLT_BIN:-} ]]; then
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --locked --release --target aarch64-unknown-linux-musl
     BOLT_BIN="$repo/target/aarch64-unknown-linux-musl/release/bolt"
@@ -40,11 +52,26 @@ clang -Wall -Wextra -Werror -mmacosx-version-min=13.0 -fobjc-arc -framework Foun
     -framework Virtualization "$here/Offline/Guest.m" -o "$bin/BoltGuest"
 mkdir "$work/Bolt.iconset"
 clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit "$here/Offline/Icon.m" -o "$work/icon"
-"$work/icon" "$work/Bolt.iconset"
+"$work/icon" "$repo/assets/bolt.svg" "$work/Bolt.iconset"
 iconutil --convert icns --output "$res/Bolt.icns" "$work/Bolt.iconset"
 cp "$here/Offline/Info.plist" "$app/Contents/"
-codesign --force --sign - --entitlements "$here/Offline/entitlements.plist" "$bin/BoltGuest"
-codesign --force --sign - "$app"
+version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
+[[ $version == "$(plutil -extract BoltEngineVersion raw -o - "$app/Contents/Info.plist")" ]] || {
+    echo 'BoltEngineVersion does not match Cargo.toml.' >&2
+    exit 1
+}
+cp LICENSE THIRD_PARTY.md "$res/"
+python3 scripts/licenses.py aarch64-unknown-linux-musl > "$res/Dependencies.txt"
+sign=(--force --sign -)
+if [[ -n ${BOLT_SIGN_IDENTITY:-} ]]; then
+    [[ $BOLT_SIGN_IDENTITY == "Developer ID Application: "* ]] || {
+        echo 'Set BOLT_SIGN_IDENTITY to a Developer ID Application identity.' >&2
+        exit 1
+    }
+    sign=(--force --timestamp --options runtime --sign "$BOLT_SIGN_IDENTITY")
+fi
+codesign "${sign[@]}" --entitlements "$here/Offline/entitlements.plist" "$bin/BoltGuest"
+codesign "${sign[@]}" "$app"
 codesign --verify --deep --strict "$app"
 mkdir -p "$(dirname "$dest")"
 mv "$app" "$dest"

@@ -2,17 +2,30 @@
 
 ## Run a bundled job on Apple Silicon
 
-Open **Bolt.app**, keep **Built-in** selected and click **Run job** or press Command-Return. The default script prints the Linux architecture and container identity. Select **Examples → Write a temporary file** to try a disposable write. Every run gets a new guest. A second run cannot see the previous file. The built-in mode is for short, trusted shell jobs on the bundled Alpine image.
+The packaged app runs trusted shell scripts on **Apple Silicon with macOS 13 or later**. The built-in runtime includes Alpine Linux, its kernel and the Bolt engine. It works offline without Docker Desktop, Lima, a separate VM or an account.
 
-This mode uses Apple Virtualization and the existing ARM64 kernel at `/Applications/Docker.app/Contents/Resources/linuxkit/kernel`. It does not start Docker Desktop, contact its daemon or read Docker images. The kernel is not included in the app. If your installation lacks a compatible kernel, use the Lima option below. The app is locally signed for development and has no Developer ID signature or notarization.
+1. Open **Bolt.app**, choose **Built-in** and click **Run job** or press Command-Return. The example prints the Linux architecture and container identity. Look for **Exit 0** above the output.
+2. Choose **Examples → Write a temporary file** and run again. This example allows disposable writes.
+3. Choose **Examples → Check for previous writes**. A successful result confirms that the new job cannot see the file.
+4. Open any entry in **Recent runs** to inspect its script, root access, duration, exit status and output. **Use script** replaces the draft without running it. **Run again** restores the original image and root setting and requires the same runtime and Lima instance.
 
-Each job boots a two-vCPU, 512 MiB Linux VM with a read-only system disk, a temporary job disk, no shared host directories and no network interface. The guest imports the checksum-verified Alpine 3.22.8 archive into RAM and runs Bolt as an unprivileged guest user. UID 0 in the output is local to the container. The helper returns the job’s exit code and up to 256 KiB of output. The guest limits execution to 60 seconds and the host stops waiting after 70 seconds. Cancelling closes the helper and ends the disposable VM. Scripts can appear in local process arguments, so keep secrets out of the editor.
+Use **Quick start** in the sidebar for in-app help. **Bolt → Settings** (Command-comma) adjusts the editor and output font size and toggles session history. Bolt remembers these preferences, the runtime and the Lima instance name. The last 20 runs stay in memory until you clear the list, disable history or quit. The trash button in **Output** clears only the displayed result. Copying output sends it to the system clipboard.
 
-The app timer includes VM startup, import and teardown. For sustained throughput, use the Linux CLI or API inside a running guest. The [engine benchmarks](../results/0.2-rc.1/) exclude VM startup.
+### Isolation and limits
+
+Each built-in job boots a fresh two-vCPU, 512 MiB VM with a read-only system disk, a temporary job disk, no shared host directories and no network interface. It imports a checksum-verified Alpine 3.22.8 archive into memory and runs Bolt as an unprivileged guest user. UID 0 in the output is local to the container. Leave **Read-only root** enabled unless the job needs temporary writes.
+
+The editor accepts up to 16 KiB of UTF-8 shell text. The app sends built-in scripts to the helper through standard input, keeping them out of its Mac command line. The shell has no interactive input. Keep secrets out of scripts and output. Use only trusted jobs and images.
+
+The app shows the first 256 KiB of combined output after the command finishes. The guest limits execution to 60 seconds. The helper stops waiting for the VM after 70 seconds. Click **Cancel job** or press Command-period to stop the local guest. The app timer includes VM startup, image import and teardown. For sustained throughput, use the Linux CLI or API in a running guest. The [engine benchmarks](../results/0.2-rc.1/) exclude VM startup.
+
+### Boot files and recovery
+
+The standard bundle contains `Contents/Resources/vmlinuz` and a matching `Contents/Resources/initramfs`. If the app reports incomplete boot files, reinstall the complete app. The built-in helper first honors an explicit `BOLT_KERNEL` absolute path, then uses the bundled kernel. Development builds without a kernel can fall back to `/Applications/Docker.app/Contents/Resources/linuxkit/kernel`. An override must support a direct boot from the guest’s ext4 root disk without an initial RAM disk. Unset an invalid override before launching Bolt again.
 
 ### Build the local app
 
-Use Apple Silicon, macOS 13 or later, Xcode command line tools, Rust with rustup and an ext4 image builder. Install e2fsprogs if `mke2fs` is unavailable. The build needs no Docker service, sudo or persistent VM. From the repository root, choose an unused output path.
+Use Apple Silicon, macOS 13 or later, Xcode command line tools with Swift 5.9 or later, Python 3, Rust with rustup and an ext4 image builder. Install e2fsprogs if `mke2fs` is unavailable. The build needs no Docker service, sudo or persistent VM. From the repository root, choose an unused output path.
 
 ```bash
 rustup target add aarch64-unknown-linux-musl
@@ -22,7 +35,7 @@ bash macos/package.sh "$PWD/target/Bolt.app"
 bash macos/test-offline.sh "$PWD/target/Bolt.app"
 ```
 
-Set `BOLT_FIXTURE` to a previously downloaded Alpine 3.22.8 aarch64 minirootfs tar.gz for offline packaging. The script verifies its digest, embeds the static ARM64 Linux executable, builds the SwiftUI application and signs the guest helper locally with the virtualization entitlement. The Linux kernel stays outside the bundle.
+For offline packaging, cache the Rust dependencies first. Set `BOLT_FIXTURE` to a local copy of `alpine-minirootfs-3.22.8-aarch64.tar.gz` and `BOLT_ALPINE_ISO` to `alpine-virt-3.22.8-aarch64.iso`. The packaging script verifies both SHA-256 digests and builds the boot files, Linux executable, SwiftUI application and virtualization helper. It signs the local build ad hoc by default. Such builds are intended for the build machine. Public binary distribution requires Developer ID signing and notarization.
 
 ## Use a running Lima instance
 
@@ -30,7 +43,7 @@ Select **Lima** to work with additional imported images. The SwiftUI companion c
 
 ## Prepare a Linux guest
 
-Use macOS 13 or later, Xcode command line tools with Swift 5.9 or later and a recent Lima installation. Install Lima if needed with `brew install lima`. Check running instances with `limactl list`. The example uses a guest named `bolt`. Substitute your instance name everywhere, including the window's **Lima VM** field.
+Use macOS 13 or later, Xcode command line tools with Swift 5.9 or later and a recent Lima installation. Install Lima if needed with `brew install lima`. Check running instances with `limactl list`. The example uses a guest named `bolt`. Substitute your instance name everywhere, including the **Lima instance** field.
 
 If you want a new guest on a Mac with Apple's Virtualization framework, [Lima's start command](https://lima-vm.io/docs/reference/limactl_start/) can create one. This optional step allocates a new Linux VM.
 

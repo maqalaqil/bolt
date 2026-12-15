@@ -19,14 +19,15 @@ pub(crate) fn validate_tag(tag: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn digest_for(base: &Path, tag: &str) -> Result<String> {
     validate_tag(tag)?;
     let digest = fs::read_to_string(base.join("tags").join(tag))
         .with_context(|| format!("cannot read local image {tag:?}, import it first"))?;
-    ensure!(
-        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
-        "invalid image digest for {tag:?}"
-    );
+    ensure!(valid_digest(&digest), "invalid image digest for {tag:?}");
     Ok(digest)
 }
 
@@ -115,6 +116,12 @@ fn unpack(mut reader: impl Read, root: &Path) -> Result<()> {
 /// Import a local tar or tar.gz. The returned SHA-256 identifies the exact
 /// archive bytes. The caller must keep the source unchanged during import.
 pub fn import(base: &Path, tag: &str, archive: &Path) -> Result<String> {
+    import_in(base, tag, archive, base)
+}
+
+// Pull helpers stage all unpublished content under a private directory
+// owned by the daemon, so even an interrupted extraction can be cleaned up.
+pub(crate) fn import_in(base: &Path, tag: &str, archive: &Path, scratch: &Path) -> Result<String> {
     validate_tag(tag)?;
     let mut input = BufReader::new(
         File::open(archive).with_context(|| format!("opening {}", archive.display()))?,
@@ -139,7 +146,7 @@ pub fn import(base: &Path, tag: &str, archive: &Path) -> Result<String> {
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
-    let stage = Stage::new(base)?;
+    let stage = Stage::new(scratch)?;
     let destination = images.join(&digest);
     let layer_ref = layers.join(&digest);
     let new_tree = !destination.try_exists()?;

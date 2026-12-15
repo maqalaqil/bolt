@@ -1,0 +1,31 @@
+# Contributing to Bolt
+
+Start with a [bug report or feature request](https://github.com/maqalaqil/bolt/issues/new/choose) for substantial changes. Report security concerns [privately](SECURITY.md). Keep pull requests focused on one behavior and target `master`. Include tests or explain how a reviewer can reproduce your result. Contributions are made under the [MIT license](LICENSE).
+
+## Linux
+
+Use Rust 1.85 or newer and an unprivileged Linux account. The first group of checks runs without a fixture.
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+python3 -B -m unittest discover -s bench -p 'test_*.py'
+```
+
+For the integration suite, use a disposable x86-64 or ARM64 Linux host that supports rootless user namespaces and OverlayFS. Install the matching Rust musl target, Bash, Python 3, curl, GNU coreutils, tar, gzip, binutils and util-linux. The script downloads SHA-256 pinned Alpine and crane fixtures into a temporary directory. It also smoke-tests the release binary.
+
+```sh
+rustup target add "$(uname -m)-unknown-linux-musl"
+bash scripts/check-linux.sh
+```
+
+To check actual memory, process and CPU limits, supply [a delegated cgroup parent](docs/limits.md) in `BOLT_TEST_CGROUP_PARENT`. Without delegation, the limit tests check that unsupported requests are refused.
+
+## macOS
+
+Run `swift test --package-path macos`. For UI or guest changes, follow the [app build guide](docs/macos.md) and exercise the packaged helper on Apple Silicon. Check cancellation, read-only roots and failed jobs. Include the macOS version and a screenshot without personal information for interface changes.
+
+## Review expectations
+
+Keep the namespace launcher single-threaded. Explain process ownership, timeouts, shutdown and cleanup for changes involving children, descriptors or temporary files. Document any new public options. Include the host configuration, image identity and raw samples with [performance claims](docs/benchmarking.md). Never commit private images, environment files, signing material or run logs with secrets.

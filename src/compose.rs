@@ -271,9 +271,8 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     ensure!(text.len() <= 1_048_576, "Compose file exceeds 1 MiB");
     // Deserialize through Value so YAML duplicate mapping keys are errors
     // before deserializing into BTreeMaps, which would silently replace them.
-    let yaml = serde_yaml_ng::from_str(&text).context("invalid Compose YAML")?;
-    let project: Project =
-        serde_yaml_ng::from_value(yaml).context("unsupported Compose structure")?;
+    let yaml = yaml_serde::from_str(&text).context("invalid Compose YAML")?;
+    let project: Project = yaml_serde::from_value(yaml).context("unsupported Compose structure")?;
     let steps = project.plan()?;
     if action == "config" {
         if list {
@@ -281,7 +280,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
                 println!("{}", step.name);
             }
         } else {
-            print!("{}", serde_yaml_ng::to_string(&project)?);
+            print!("{}", yaml_serde::to_string(&project)?);
         }
         return Ok(0);
     }
