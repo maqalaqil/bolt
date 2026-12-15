@@ -17,7 +17,7 @@ Each built-in job boots a fresh two-vCPU, 512 MiB VM with a read-only system dis
 
 The editor accepts up to 16 KiB of UTF-8 shell text. The app sends built-in scripts to the helper through standard input, keeping them out of its Mac command line. The shell has no interactive input. Keep secrets out of scripts and output. Use only trusted jobs and images.
 
-The app shows the first 256 KiB of combined output after the command finishes. The guest limits execution to 60 seconds. The helper stops waiting for the VM after 70 seconds. Click **Cancel job** or press Command-period to stop the local guest. The app timer includes VM startup, image import and teardown. For sustained throughput, use the Linux CLI or API in a running guest. The [engine benchmarks](../results/0.2-rc.1/) exclude VM startup.
+The app shows the first 256 KiB of combined output after the command finishes. The guest limits execution to 60 seconds. The helper stops waiting for the VM after 70 seconds. Click **Cancel job** or press Command-period to stop the local guest. The app timer includes VM startup, image import and teardown. For sustained throughput, use the Linux CLI or API in a running guest. The [engine benchmarks](../results/0.2-rc.2/) exclude VM startup.
 
 ### Boot files and recovery
 

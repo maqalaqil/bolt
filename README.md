@@ -7,7 +7,7 @@
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
 </p>
 <p align="center">
-  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.2-rc.2/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Bolt is a rootless container runner written in Rust for **short, trusted Linux jobs**. Run a single command without a daemon, prepare parallel workers for a batch, or capture a filesystem once and use it for many independent jobs. A private Unix socket supports a subset of the Docker lifecycle API.
@@ -56,9 +56,16 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
-In the 0.2.0-rc.1 [8,400-job ARM64 trial](results/0.2-rc.1/), Bolt completed the no-op API lifecycle in **1.282 ms** at the median, compared with **2.596 ms** for Kiri Lite and **54.821 ms** for Docker. Bolt led throughput at one, two, four and eight clients for both cached Alpine jobs. At eight clients it reached **1,550.6 no-op jobs/s** and **1,392.4 shell jobs/s**. Kiri Lite had a lower p99 in four of the eight concurrent tests. All engines shared a hardware-virtualized Linux guest with RAM-backed storage. The [benchmark guide](docs/benchmarking.md) describes how to repeat the trial.
+In the [0.2.0-rc.2 trial](results/0.2-rc.2/), all three engines ran 8,400 measured launches in total on one four-vCPU ARM64 guest. Each used the same cached Alpine image, isolated networking and RAM-backed storage. Bolt recorded the lowest median, p95 and p99 in each tested configuration and the highest throughput at each matched client count.
 
-In the earlier [0.2.0-dev trial](results/0.2-dev/), the median API lifecycle for a shell job was **66.27 ms for Bolt**, **153.00 ms for Kiri Lite** and **2,516.80 ms for Docker** across 20 samples each. The [0.1 results](results/README.md) remain available for comparison. The three engines ran in a software-emulated Linux VM. That can exaggerate client startup costs and change the ranking. Native Bolt-only data is separate. The tests measure short job lifecycles, with cached images and no external network. Real application readiness, build speed, sustained throughput and RAM usage require different tests.
+| Measured workload | Bolt | Kiri Lite 0.3.3 | Docker 29.10.2 |
+| --- | ---: | ---: | ---: |
+| Single-client API, no-op median | **1.770 ms** | 3.546 ms | 66.972 ms |
+| Single-client API, shell check median | **1.671 ms** | 3.067 ms | 62.383 ms |
+| Four clients, no-op jobs/s | **801.3** | 277.3 | 27.9 |
+| Eight clients, shell checks/s | **836.7** | 369.9 | 34.4 |
+
+These figures time container creation through removal inside a running Linux guest. They exclude image pulls, service readiness, VM startup and the Mac interface. The engines provide different features. Other workloads ran on the host and affected timing. The [previous candidate](results/0.2-rc.1/) reached higher absolute throughput on a different run. Use a paired trial to compare releases. See the [method](docs/benchmarking.md), [older emulated trial](results/0.2-dev/) and [original results](results/README.md).
 
 ## Run your own job
 
