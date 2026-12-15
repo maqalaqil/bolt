@@ -82,8 +82,12 @@ static VZVirtioBlockDeviceConfiguration *disk(NSURL *url, BOOL readOnly) {
     return [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:attachment];
 }
 
+extern int managedMain(int argc, char **argv);
+
 int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc >= 2 && strcmp(argv[1], "run-stdin") && strcmp(argv[1], "run"))
+            return managedMain(argc, argv);
         BOOL useInput = argc == 3 && !strcmp(argv[1], "run-stdin");
         if ((!useInput && (argc != 4 || strcmp(argv[1], "run"))) ||
             (strcmp(argv[2], "ro") && strcmp(argv[2], "rw"))) {

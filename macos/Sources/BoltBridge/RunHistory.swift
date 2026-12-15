@@ -3,20 +3,42 @@ import Foundation
 /// This session-only data is deliberately not Codable. A run is tied to the
 /// exact backend, Lima instance (if any), and image used for the original job.
 public struct Job: Sendable {
-    public let instance: String?
+    public enum Runtime: Sendable, Equatable {
+        case isolated, managed, lima(String)
+        public var label: String {
+            switch self {
+            case .isolated: return "Isolated Linux"
+            case .managed: return "Bolt Linux"
+            case let .lima(instance): return "Lima · " + instance
+            }
+        }
+    }
+    public let runtime: Runtime
+    public var instance: String? {
+        if case let .lima(name) = runtime { return name }
+        return nil
+    }
     public let image: String
     public let script: String
     public let readOnly: Bool
 
     public init(instance: String?, image: String, script: String, readOnly: Bool) {
-        self.instance = instance
+        self.init(runtime: instance.map(Runtime.lima) ?? .isolated, image: image, script: script, readOnly: readOnly)
+    }
+
+    public init(runtime: Runtime, image: String, script: String, readOnly: Bool) {
+        self.runtime = runtime
         self.image = image
         self.script = script
         self.readOnly = readOnly
     }
 
     public func canRepeat(on instance: String?, images: [String]) -> Bool {
-        self.instance == instance && images.contains(image)
+        canRepeat(on: instance.map(Runtime.lima) ?? .isolated, images: images)
+    }
+
+    public func canRepeat(on runtime: Runtime, images: [String]) -> Bool {
+        self.runtime == runtime && images.contains(image)
     }
 }
 

@@ -46,16 +46,53 @@ struct WorkspaceCommands: Commands {
 final class ApplicationState: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var draft = Draft(.environment)
     let changes = ServiceChanges()
+    let session: Session
+
+    override init() {
+        session = Session()
+        super.init()
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !session.terminating else { return .terminateLater }
         if changes.busy {
             let alert = NSAlert()
-            alert.messageText = "A container command is still running."
-            alert.informativeText = "Quitting can leave the container running in Lima. Check its status before trying again."
+            alert.messageText = "A container or image command is still running."
+            alert.informativeText = "Quitting may interrupt the command or leave a container running in Lima. Check its status before trying again."
             alert.addButton(withTitle: "Wait")
             alert.addButton(withTitle: "Quit Anyway")
             guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
         }
+        guard confirmDraft() == .terminateNow else { return .terminateCancel }
+        guard let managed = session.managed, managed.running else { return .terminateNow }
+        session.terminating = true
+        Task {
+            if managed.ready {
+                let containers = try? await changes.containers(on: .managed(managed.guest), timeout: 4)
+                if containers?.isEmpty != true || session.activeJob?.runtime == .managed {
+                    let alert = NSAlert()
+                    alert.messageText = "Quit Bolt and stop Bolt Linux?"
+                    let names = containers?.prefix(4).map(\.name).joined(separator: ", ")
+                    let note = names == nil ? "Bolt could not verify which containers are running." :
+                        (names?.isEmpty == true ? "A workspace job is running." : "Running containers include " + (names ?? "") + ".")
+                    alert.informativeText = note + " Quitting stops them and discards their logs and temporary files. Imported images remain on disk."
+                    alert.addButton(withTitle: "Keep Running")
+                    alert.addButton(withTitle: "Quit and Stop")
+                    guard alert.runModal() == .alertSecondButtonReturn else {
+                        session.terminating = false
+                        sender.reply(toApplicationShouldTerminate: false)
+                        return
+                    }
+                }
+            }
+            session.cancel()
+            await managed.shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    private func confirmDraft() -> NSApplication.TerminateReply {
         guard draft.edited else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "Save changes to \(draft.name) before quitting?"

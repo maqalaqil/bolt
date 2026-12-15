@@ -1,0 +1,85 @@
+# Bolt Desktop on Windows
+
+Use the x64 installer on an up-to-date Windows 11 PC or Windows 10 22H2 x64
+with current servicing updates. Hardware virtualization and WSL 2 support are
+required. An ARM64 Windows host needs a different Linux engine and is outside
+this package's support.
+
+## First launch
+
+1. Download `Bolt-windows-x86_64-Setup.exe` and its `.sha256` file from the
+   [same Bolt workflow run](https://github.com/maqalaqil/bolt/actions/workflows/ci.yml?query=branch%3Amaster). Compare
+   the digest using `Get-FileHash .\Bolt-windows-x86_64-Setup.exe -Algorithm SHA256`.
+   An unsigned build can trigger a Windows SmartScreen warning. Verify the
+   release origin and the checksum before deciding whether to run it.
+2. Run the installer as your normal Windows user and open **Bolt** from Start.
+   The app goes in `%LOCALAPPDATA%\Programs\Bolt`. The portable ZIP uses
+   the same runtime. Extract its entire `Bolt` folder before launching `Bolt.exe`.
+3. If Windows needs WSL, review Bolt's prompt. Confirming asks Windows to run
+   its own `wsl.exe --install --no-distribution` installer with administrator
+   approval. Windows may need internet access. You choose when to restart.
+   The packaged app registers a single sign-in launch after successful setup.
+   If sign-in launches are restricted, open Bolt again after restarting.
+4. Once WSL 2 is available, Bolt verifies the packaged Linux engine and Alpine
+   archive, creates its dedicated guest, and imports `alpine:demo` locally.
+   Pick the first example and run it to see `Hello from Bolt!`.
+
+The dedicated guest and starter image need no additional downloads. No
+terminal commands, Docker installation, Linux password or existing Linux
+distribution are required. Microsoft documents [WSL installation options](https://learn.microsoft.com/en-us/windows/wsl/basic-commands)
+and [importing a Linux filesystem](https://learn.microsoft.com/en-us/windows/wsl/use-custom-distro).
+
+## Data and upgrades
+
+- The WSL registration has a unique `Bolt-…` name. Every managed command
+  selects it explicitly and uses the ordinary `bolt` account (UID 1000).
+  Bolt never requests a change to the default distribution or default WSL
+  version. Windows can select the first registered guest as its first default.
+  Windows program execution and automatic Windows PATH injection are disabled
+  inside this guest. Local drive mappings remain available for file imports.
+- `%LOCALAPPDATA%\Bolt\Runtime\runtime.json` records the guest identity.
+  Its Linux filesystem lives under the sibling `distro` directory. The
+  distribution contains your image store and container data. Avoid moving or
+  editing the virtual disk. Keep a backup of the record with your guest backup.
+  Use Microsoft's [WSL export command](https://learn.microsoft.com/en-us/windows/wsl/basic-commands#export-a-distribution)
+  with the exact guest name if you need a portable backup.
+- Install updates over the existing app. Bolt checks the guest identity
+  before updating its own executable and starter archive, verifies each
+  replacement and preserves existing image tags. The app uninstaller leaves
+  the guest and data registered. Reinstalling the app reconnects to them.
+- The dedicated guest is local to your Windows account. It shares the WSL
+  kernel with other WSL 2 guests. Treat scripts and images as code from a
+  trusted source. This setup does not establish a boundary for hostile jobs.
+
+## If setup stops
+
+If administrator approval was declined, reconnect when ready. If Windows
+reports that virtualization is unavailable, check firmware virtualization
+and Virtual Machine Platform, then restart the PC. Corporate device policy can
+block WSL. Microsoft's [troubleshooting guide](https://learn.microsoft.com/en-us/windows/wsl/troubleshooting)
+covers those Windows requirements.
+
+For a checksum error, reinstall the complete verified package. For an
+interrupted import, reopen Bolt. It checks the existing registration before
+retrying. If the identity record is missing, the disk is unregistered, or
+the identity check fails, preserve the entire runtime folder. Use
+`wsl --list --verbose` to inspect registrations and restore the matching
+backup. Unregistering a distribution destroys its data.
+
+## Build and verify
+
+After building the Windows ZIP with [the desktop packager](../desktop/package.py),
+use PowerShell 7.2 or newer with Inno Setup 6.3 or newer installed.
+
+```powershell
+pwsh -File desktop/windows/build.ps1
+```
+
+The installer and checksum appear beside the ZIP under `target/desktop`.
+The [hosted acceptance check](../desktop/tests/live_wsl.ps1) silently installs
+that installer in a path containing spaces, invokes the installed app on an
+empty Bolt profile, and requires a real job in WSL 2. It then reconnects
+through Qt, runs the four examples, exercises container logs and guarded stop,
+and checks that uninstall preserves the guest. It runs only on a disposable
+GitHub-hosted Windows x64 machine. The Windows administrator prompt and
+post-restart sign-in flow require separate testing on a clean Windows host.

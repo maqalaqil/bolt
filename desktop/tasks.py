@@ -11,10 +11,12 @@ class Task(QThread):
         self.runner = engine.Runner()
         self.result = None
         self.error = ""
+        self.exception = None
 
     def run(self):
         try:
             self.result = self.operation(self.runner)
         except Exception as exc:
             # Surface I/O, transport and decoding failures on the GUI thread.
+            self.exception = exc
             self.error = str(exc) or type(exc).__name__

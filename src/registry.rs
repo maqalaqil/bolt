@@ -187,10 +187,22 @@ fn fetch(base: &Path, tag: &str, source: &str, scratch: &Path) -> Result<String>
     publish(base, tag, &rootfs, &temp.0, Some(&config))
 }
 
-/// A successful explicit import always supersedes a pending pull.
-pub fn import(base: &Path, tag: &str, archive: &Path) -> Result<String> {
+/// An explicit import supersedes a pending pull. First-run seeding instead
+/// returns None if another writer has already claimed either reference.
+pub fn import(base: &Path, tag: &str, archive: &Path, if_absent: bool) -> Result<Option<String>> {
     let _lock = lock(base, tag)?;
-    publish(base, tag, archive, base, None)
+    if if_absent {
+        // Hold the same lock through publication. Even a dangling symlink is
+        // an existing entry, and a lookup error must never authorize replacement.
+        for directory in ["tags", "pending"] {
+            match fs::symlink_metadata(base.join(directory).join(tag)) {
+                Ok(_) => return Ok(None),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    publish(base, tag, archive, base, None).map(Some)
 }
 
 pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {

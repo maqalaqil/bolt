@@ -14,7 +14,7 @@ struct BuiltInContainers: View {
     @State private var follow = true
     @State private var confirmDemo = false
 
-    private var records: [RunRecord] { session.history.records.filter { $0.job.instance == nil } }
+    private var records: [RunRecord] { session.history.records.filter { $0.job.runtime == .isolated } }
     private var record: RunRecord? {
         if let selectedID, let selected = records.first(where: { $0.id == selectedID }) { return selected }
         return session.activeJob == nil ? records.first : nil
@@ -24,7 +24,7 @@ struct BuiltInContainers: View {
         VStack(spacing: 12) {
             HStack(spacing: 13) {
                 Image(systemName: "desktopcomputer").foregroundColor(.jade)
-                Text("Built-in Linux").font(.headline)
+                Text("Isolated Linux").font(.headline)
                 if !records.isEmpty && !session.busy {
                     Button("Run live demo…") { confirmDemo = true }.disabled(!session.ready)
                 } else {
@@ -32,7 +32,7 @@ struct BuiltInContainers: View {
                 }
                 Spacer(minLength: 0)
                 Button("Workspace", action: workspace)
-                Button("Use Lima…", action: configure).disabled(session.busy)
+                Button("Change runtime…", action: configure).disabled(session.busy)
                     .help("Connect to a persistent VM to run background containers")
             }.padding(.horizontal, 15).frame(height: 48).panel()
             if session.activeJob == nil && records.isEmpty {
@@ -49,7 +49,7 @@ struct BuiltInContainers: View {
                     } else {
                         Button("Set up runtime", action: configure).buttonStyle(ActionStyle())
                     }
-                    Text(session.rememberRuns ? "For background containers, connect to a Lima VM." :
+                    Text(session.rememberRuns ? "For background containers, switch to Bolt Linux." :
                          "History is off. Open Workspace to see the last output.").foregroundColor(.muted).font(.callout)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).panel()
             } else {

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 import engine
+import windows_runtime
 from containers import ContainerPage
 from style import ART, STYLE, Selector, ShellColors, box, button, editor, icon, label, line, row
 from tasks import Task
@@ -137,9 +138,10 @@ class Window(QMainWindow):
                            ("Ctrl+N", self.new_file), ("Ctrl+S", self.save_file), ("F1", self.help)]:
             QShortcut(QKeySequence(keys), self, activated=slot)
         if not smoke:
-            if engine.WINDOWS:
+            if engine.WINDOWS and not getattr(sys, "frozen", False):
                 self.go(4)
             else:
+                self.status.setText("Starting Bolt…")
                 QTimer.singleShot(0, self.connect_engine)
 
     def workspace(self):
@@ -268,23 +270,32 @@ class Window(QMainWindow):
         page, layout = box("card", 26, 14)
         self.pages.addWidget(page)
         windows = engine.WINDOWS
-        layout.addWidget(label("Connect to WSL 2" if windows else "Linux engine", "strong"))
-        layout.addWidget(label(
-            "Connect starts the selected Linux distribution. Leave the field empty to use your WSL default."
-            if windows else "Bolt looks for an installed Linux CLI first, then the bundled engine. To override it, choose a trusted executable.",
-            "caption", True))
+        packaged = getattr(sys, "frozen", False)
+        layout.addWidget(label("Bolt Linux", "strong"))
+        if packaged:
+            detail = ("Bolt manages a private Linux environment using WSL 2. Leave the field empty to use it. "
+                      "Enter a distribution name only to switch to an existing installation."
+                      if windows else "The engine and Alpine image are included. Leave the field empty to use them, "
+                      "or choose a trusted Bolt executable to use another installation.")
+        else:
+            detail = ("Enter a WSL 2 distribution or connect to your default distribution."
+                      if windows else "Choose a trusted Bolt executable or use automatic detection.")
+        layout.addWidget(label(detail, "caption", True))
         bar = row(layout)
         self.target = QLineEdit()
         self.target.setAccessibleName("WSL distribution" if windows else "Linux Bolt path")
-        self.target.setPlaceholderText("Default distribution" if windows else "Automatic detection")
+        self.target.setPlaceholderText("Managed by Bolt" if packaged else
+                                       "Default distribution" if windows else "Automatic detection")
         self.target.returnPressed.connect(self.connect_engine)
         bar.addWidget(self.target, 1)
         if not windows:
             bar.addWidget(button("Browse…", self.browse_engine, "open"))
         self.connect_button = button("Connect", self.connect_engine, kind="primary")
         bar.addWidget(self.connect_button)
-        self.bundled = QCheckBox("Use bundled engine in WSL for this session")
+        self.bundled = QCheckBox("Use the included engine in this distribution")
         if windows and engine.BUNDLED.is_file():
+            self.bundled.setEnabled(False)
+            self.target.textChanged.connect(lambda _: self.controls())
             layout.addWidget(self.bundled)
         else:
             self.bundled.hide()
@@ -292,11 +303,11 @@ class Window(QMainWindow):
         self.connection_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self.connection_info)
         line(layout)
-        layout.addWidget(label("Set up your first image", "strong"))
+        layout.addWidget(label("Your first run", "strong"))
         layout.addWidget(label(
-            "1.  Connect as a regular Linux user with rootless containers enabled.\n\n"
-            "2.  Open Images and choose Get Alpine, or import a trusted Linux archive with /bin/sh.\n\n"
-            "3.  Choose the image, review the Environment starter script, then select Run script.",
+            "Open Workspace and choose Run script to try the included Alpine image. "
+            "Use Images to add your own trusted root filesystem archives." if packaged else
+            "Connect to a Linux engine, add Alpine in Images, then choose Run script in Workspace.",
             "caption", True))
         self.show_images = button("Open Images", lambda: self.go(2), "box", "surface")
         layout.addWidget(self.show_images, 0, Qt.AlignLeft)
@@ -329,7 +340,7 @@ class Window(QMainWindow):
         self.cancel_button.setVisible(busy)
         self.connect_button.setEnabled(not busy)
         self.target.setEnabled(not busy)
-        self.bundled.setEnabled(not busy)
+        self.bundled.setEnabled(not busy and bool(self.target.text().strip()))
         self.image.setEnabled(not busy and bool(self.images))
         self.access.setEnabled(not busy)
         self.script.setReadOnly(busy)
@@ -372,7 +383,7 @@ class Window(QMainWindow):
         self.task.finished.connect(self.finished)
         self.started = time.monotonic()
         self.progress = message
-        self.cancel_button.setEnabled(True)
+        self.cancel_button.setEnabled(message != "Setting up Windows")
         self.controls()
         self.elapsed()
         self.timer.start()
@@ -396,7 +407,13 @@ class Window(QMainWindow):
             return
         if task.error:
             self.subtitle.setText("Could not complete the request.")
-            if self.progress == "Connecting":
+            if isinstance(task.exception, windows_runtime.SetupRequired) and not task.runner.cancelled:
+                self.connection_error(task.error)
+                if dialog(self, "Enable Linux support in Windows?", task.error + "\n\n"
+                          "Windows will not restart automatically.", "Enable WSL 2"):
+                    self.begin(lambda _: windows_runtime.install_wsl(engine.APP_DIR),
+                               self.setup_done, "Setting up Windows")
+            elif self.progress in ("Connecting", "Starting Bolt Linux", "Setting up Windows"):
                 self.connection_error(task.error)
             else:
                 if self.progress == "Running script":
@@ -406,14 +423,22 @@ class Window(QMainWindow):
             task.callback(task.result)
         task.deleteLater()
 
+    def setup_done(self, message):
+        self.connection_error(message)
+        self.subtitle.setText("Windows setup completed")
+        dialog(self, "Linux support installed", message)
+
     def connect_engine(self):
         if self.task:
             return
         location = self.target.text().strip()
-        bundled = self.bundled.isChecked()
+        bundled = bool(location) and self.bundled.isChecked()
         self.containers.reset()
-        self.connection_info.setText("Checking the engine and local images…")
-        self.begin(lambda runner: engine.connect(runner, location, bundled), self.connected, "Connecting")
+        starting = not location and getattr(sys, "frozen", False)
+        self.connection_info.setText("Preparing the included engine and Alpine image…" if starting
+                                     else "Checking the engine and local images…")
+        self.begin(lambda runner: engine.connect(runner, location, bundled), self.connected,
+                   "Starting Bolt Linux" if starting else "Connecting")
 
     def connected(self, data):
         self.engine, self.version, items = data
@@ -696,8 +721,8 @@ class Window(QMainWindow):
                    "Starting container" if name else "Stopping container")
 
     def help(self):
-        dialog(self, "Your first run", "Connect to Linux or WSL 2 in Runtime. Open Images to import a trusted root filesystem "
-               "with /bin/sh, then choose it for your workspace.\n\nReview the Environment script and click Run script. "
+        dialog(self, "Your first run", "Open Workspace and try the included Alpine image. Use Images to import other "
+               "trusted root filesystems with /bin/sh.\n\nReview the Environment script and click Run script. "
                "Choose Temporary writes if the script needs to create files. Changes disappear on exit.\n\n"
                "Only use trusted scripts. Commands may appear in process arguments. Keep secrets out of scripts and output.")
 
@@ -706,6 +731,9 @@ class Window(QMainWindow):
             self.containers.shutdown()
             event.accept()
         elif not self.discard():
+            event.ignore()
+        elif self.task and self.progress == "Setting up Windows":
+            dialog(self, "Windows setup is running", "Wait for the Windows installer to finish before closing Bolt.")
             event.ignore()
         elif self.task:
             if dialog(self, "Cancel the active request?", "A detached container or WSL job may continue running.", "Cancel and close"):
@@ -720,6 +748,8 @@ class Window(QMainWindow):
 def application():
     app = QApplication([sys.argv[0]])
     app.setApplicationName("Bolt")
+    if sys.platform.startswith("linux"):
+        app.setDesktopFileName("io.github.maqalaqil.Bolt")
     app.setStyle("Fusion")
     palette = app.style().standardPalette()
     palette.setColor(QPalette.PlaceholderText, QColor("#72877d"))
@@ -728,7 +758,27 @@ def application():
     return app
 
 
+def check_install(path: Path) -> int:
+    """Unattended acceptance check. Never elevate, overwrite reports or run a custom image."""
+    with path.open("x", encoding="utf-8", newline="\n") as report:
+        try:
+            run = engine.Runner()
+            client, version, items = engine.connect(run)
+            if items.get("alpine:demo") != "sha256:" + engine.ALPINE[client.arch]:
+                raise RuntimeError("The pinned starter is unavailable or the tag is already in use.")
+            result = run.run(client.job("alpine:demo", "printf 'bolt-ready'", True), 65).checked()
+            if result != "bolt-ready":
+                raise RuntimeError("Unexpected starter output.")
+            report.write(f"{version}\nalpine:demo OK\n")
+            return 0
+        except Exception as exc:
+            report.write(f"{exc}\n")
+            return 1
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-install":
+        return check_install(Path(sys.argv[2]))
     smoke = sys.argv[1:] == ["--smoke-test"]
     if smoke:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"

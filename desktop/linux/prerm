@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+[ "$1" = remove ] || exit 0
+profile=/usr/share/bolt-desktop/bolt-desktop-engine
+link=/etc/apparmor.d/bolt-desktop-engine
+# Leave local policy alone and keep our profile active across upgrades.
+[ "$(readlink "$link" || :)" = "$profile" ] || exit 0
+profiles=/sys/kernel/security/apparmor/profiles
+if [ -r "$profiles" ] && grep -q '^bolt-desktop-engine ' "$profiles"; then
+    apparmor_parser -RK "$profile"
+fi
+rm -f "$link"

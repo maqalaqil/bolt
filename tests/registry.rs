@@ -1,9 +1,9 @@
 //! Tests for offline registration and real, optional archive materialization.
 use std::{
     fs,
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{symlink, DirBuilderExt},
     path::PathBuf,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 struct Store(PathBuf);
@@ -17,6 +17,32 @@ impl Store {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_bolt"));
         cmd.env("BOLT_HOME", &self.0);
         cmd
+    }
+    fn archive(&self, name: &str) -> PathBuf {
+        let input = self.0.join("input");
+        for directory in ["bin", "tmp", "dev", "proc"] {
+            fs::create_dir_all(input.join(directory)).unwrap();
+        }
+        fs::write(input.join("marker"), name).unwrap();
+        let archive = self.0.join(format!("{name}.tar"));
+        let mut builder = tar::Builder::new(fs::File::create(&archive).unwrap());
+        builder.append_dir_all(".", &input).unwrap();
+        builder.finish().unwrap();
+        archive
+    }
+
+    fn check_skipped(&self) {
+        let result = self
+            .cli()
+            .args(["import", "--if-absent", "test"])
+            .arg(self.0.join("missing.tar"))
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.stdout, b"test already exists, skipping import\n",
+            "{result:?}"
+        );
+        ok(result);
     }
 }
 impl Drop for Store {
@@ -35,6 +61,9 @@ fn pending_pull_is_offline_and_manual_import_wins() {
     ok(store.cli().env("PATH", "").args(deferred).output().unwrap());
     let pending = store.0.join("pending/test");
     assert!(pending.exists());
+    let source = fs::read(&pending).unwrap();
+    store.check_skipped();
+    assert_eq!(fs::read(&pending).unwrap(), source);
     assert!(!store.0.join("tags/test").exists());
     let out = store
         .cli()
@@ -44,14 +73,7 @@ fn pending_pull_is_offline_and_manual_import_wins() {
         .unwrap();
     assert!(!out.status.success());
     assert!(pending.exists());
-    let input = store.0.join("input");
-    for name in ["bin", "tmp", "dev", "proc"] {
-        fs::create_dir_all(input.join(name)).unwrap();
-    }
-    let archive = store.0.join("layer.tar");
-    let mut builder = tar::Builder::new(fs::File::create(&archive).unwrap());
-    builder.append_dir_all(".", &input).unwrap();
-    builder.finish().unwrap();
+    let archive = store.archive("layer");
     ok(store
         .cli()
         .args(["import", "test"])
@@ -67,6 +89,58 @@ fn pending_pull_is_offline_and_manual_import_wins() {
         .unwrap()
         .status
         .success());
+}
+
+#[test]
+fn concurrent_first_imports_publish_one_image_and_allow_explicit_replacement() {
+    let store = Store::new("first-boot");
+    let archives = [store.archive("first"), store.archive("second")];
+    let jobs = archives.each_ref().map(|archive| {
+        store
+            .cli()
+            .args(["import", "--if-absent", "test"])
+            .arg(archive)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+    let results = jobs.map(|job| {
+        let output = job.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    });
+    let tag = store.0.join("tags/test");
+    let digest = fs::read_to_string(&tag).unwrap();
+    let winner = results
+        .iter()
+        .position(|s| s == &format!("test sha256:{digest}\n"))
+        .unwrap();
+    let other = 1 - winner;
+    assert_eq!(results[other], "test already exists, skipping import\n");
+    assert_eq!(fs::read_dir(store.0.join("images")).unwrap().count(), 1);
+    store.check_skipped();
+    assert_eq!(fs::read_to_string(&tag).unwrap(), digest);
+    ok(store
+        .cli()
+        .args(["import", "test"])
+        .arg(&archives[other])
+        .output()
+        .unwrap());
+    assert_ne!(fs::read_to_string(tag).unwrap(), digest);
+}
+
+#[test]
+fn first_import_never_follows_or_replaces_a_dangling_reference() {
+    let store = Store::new("links");
+    for directory in ["tags", "pending"] {
+        let path = store.0.join(directory).join("test");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        symlink("missing", &path).unwrap();
+        store.check_skipped();
+        assert_eq!(fs::read_link(&path).unwrap(), PathBuf::from("missing"));
+        fs::remove_file(path).unwrap();
+    }
+    assert!(!store.0.join("images").exists());
 }
 
 #[test]

@@ -12,7 +12,7 @@
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
 
-**0.3.0-dev.14** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
+**0.3.0-dev.15** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
 
 Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
@@ -20,25 +20,25 @@ Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and p
 
 Open **Containers** with Command-4 on macOS or Ctrl+4 on Linux and Windows. Choose **Run live demo…** on an empty list to watch a 15-second job, search and copy its logs or stop it early. The demo leaves your workspace script untouched.
 
-The Mac’s built-in guest shows one active job and recent results. For detached containers, use Lima on macOS, local Linux or WSL 2 on Windows. Select a running Bolt container to follow logs or inspect its image, health and published ports. These views cover Bolt jobs in the connected runtime.
+The desktop packages include a matching engine and Alpine image. On a fresh install, Bolt prepares its runtime and opens a ready-to-run workspace. Select a running container to follow logs, inspect its image and health or stop it. Desktop jobs use isolated networking. An existing engine, Docker Desktop and Lima are all optional.
 
 ![Bolt Containers showing live output from the built-in Mac guest](assets/bolt-containers.png)
 
 | System | How jobs run | Get started |
 | --- | --- | --- |
-| macOS on Apple Silicon | Disposable offline Alpine VM, or an existing Lima VM | [Build and open Bolt.app](docs/macos.md) |
-| Linux x86-64 or ARM64 | Local rootless engine | [Open Bolt for Linux](docs/desktop.md#linux) |
-| Windows x86-64 | Linux containers inside a WSL 2 distribution | [Connect Bolt to WSL](docs/desktop.md#windows) |
+| macOS on Apple Silicon | A private Linux VM using Apple Virtualization | [Build and open Bolt.app](docs/macos.md) |
+| Linux x86-64 or ARM64 | Native rootless engine with Ubuntu packages | [Install Bolt on Linux](docs/linux.md) |
+| Windows x86-64 | A dedicated WSL 2 guest managed by Bolt | [Install Bolt on Windows](docs/windows.md) |
 
-The [CI workflow](https://github.com/maqalaqil/bolt/actions/workflows/ci.yml?query=branch%3Amaster) builds Linux and Windows development archives with SHA-256 checksums. Open a successful run and download the artifact for your platform. These builds are unsigned. For a local build, follow the [desktop build guide](docs/desktop.md#build-and-check-a-package).
+The [CI workflow](https://github.com/maqalaqil/bolt/actions/workflows/ci.yml?query=branch%3Amaster) builds Ubuntu installers, a Windows installer and portable development archives with SHA-256 checksums. Open a successful run and download the artifact for your platform. These builds are unsigned. For a local build, follow the [desktop build guide](docs/desktop.md#build-and-check-a-package).
 
 ### Mac workspace
 
-On Apple Silicon, [build Bolt.app](docs/macos.md#build-the-local-app) and press **Command-Return**. Every built-in job gets a fresh Alpine Linux VM without networking or shared host folders. The app includes its own kernel and works offline. Open a shell script, inspect the exit status, then search or repeat any of the last 20 runs. Session history stays in memory.
+On Apple Silicon, [build Bolt.app](docs/macos.md#build-the-local-app) and press **Command-Return**. Bolt Linux uses the bundled kernel and a private, persistent image disk. It works offline without shared host folders. Background containers live until they exit, you stop them or you quit Bolt. Open a shell script, inspect the exit status, then search or repeat any of the last 20 runs. Session history stays in memory.
 
 [![Bolt for macOS showing the environment script, syntax highlighting and real output from an Alpine guest](assets/workspace.png)](docs/macos.md)
 
-Connect to an [existing Lima VM](docs/macos.md#use-a-running-lima-instance) to select other local images and manage detached CLI services. These jobs can keep running after the app closes. The built-in guest remains disposable.
+Use **Images** to import your own ARM64 root filesystem. Under **Runtime**, you can also select **Isolated Linux** for disposable VMs or [an existing Lima instance](docs/macos.md#use-a-running-lima-instance) for an externally managed engine. Upgrades retain your previous choice.
 
 ## Linux quick start
 
@@ -146,7 +146,7 @@ bolt compose -f examples/compose.yaml up
 | [Background services](docs/services.md) | Publish TCP ports on the Linux host’s IPv4 loopback address. |
 | [Networking](docs/networking.md) | Private per-service addresses and DNS on one Linux bridge. Optional outbound IPv4 through slirp4netns. |
 | [Resource limits](docs/limits.md) | Optional delegated cgroup v2 CPU, memory and task limits. |
-| [Mac companion](docs/macos.md) | SwiftUI front end with an offline Apple Silicon guest or a connection to an existing Lima VM. |
+| [Mac companion](docs/macos.md) | SwiftUI front end with managed and disposable Linux guests on Apple Silicon and optional Lima integration. |
 
 ## Reading performance results
 

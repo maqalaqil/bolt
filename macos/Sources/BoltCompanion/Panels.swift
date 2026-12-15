@@ -73,13 +73,13 @@ struct Console: View {
                     if let emptyMessage {
                         Text(emptyMessage).foregroundColor(.muted)
                     } else if started != nil {
-                        Text(configure == nil ? "Running script…" : "Connecting to Lima…").font(.headline)
+                        Text(configure == nil ? "Running script…" : "Connecting to Linux…").font(.headline)
                         Text("Waiting for the first line of output.").foregroundColor(.muted)
                     } else if outcome != nil {
                         Text(outcome == .exited(124) ? "Exit 124. Check the job timeout." : "The job produced no output.")
                             .foregroundColor(.muted)
                     } else if let configure {
-                        Text(hint ?? "Connect to a Lima instance and choose an image.")
+                        Text(hint ?? "Choose a runtime and a Linux image.")
                             .foregroundColor(.muted).fixedSize(horizontal: false, vertical: true)
                         Button("Open runtime settings", action: configure).buttonStyle(ActionStyle())
                     } else {
@@ -145,7 +145,7 @@ struct History: View {
                                     VStack(alignment: .leading, spacing: 5) {
                                         Text(verbatim: record.label).lineLimit(1)
                                             .font(.system(size: 13, weight: .medium, design: .monospaced))
-                                        Text("\(record.job.image)  ·  \(record.job.instance ?? "Built-in")")
+                                        Text("\(record.job.image)  ·  \(record.job.runtime.label)")
                                             .lineLimit(1).font(.callout).foregroundColor(.muted)
                                     }
                                     Spacer()
@@ -170,49 +170,6 @@ struct History: View {
     }
 }
 
-struct Images: View {
-    @ObservedObject var session: Session
-    let configure: () -> Void
-    let select: (String) -> Void
-    @State private var query = ""
-    private var matches: [String] { session.tags.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) } }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: "magnifyingglass").foregroundColor(.muted)
-                TextField("Search images", text: $query).textFieldStyle(.plain)
-                if !query.isEmpty { Tool("xmark.circle", "Clear search") { query = "" } }
-                Button("Runtime settings", action: configure).disabled(session.busy)
-            }.padding(.horizontal, 17).frame(height: 54)
-            Rule()
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(matches, id: \.self) { tag in
-                        HStack(spacing: 14) {
-                            Image(systemName: "shippingbox").font(.system(size: 22)).foregroundColor(.jade)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(tag).font(.system(size: 14, weight: .semibold, design: .monospaced)).textSelection(.enabled)
-                                Text(session.backend == .offline ? "Alpine Linux 3.22.8  ·  arm64  ·  Bundled" : "Lima  ·  Local image")
-                                    .foregroundColor(.muted).font(.callout)
-                            }
-                            Spacer()
-                            Button(tag == session.selection ? "Open workspace" : "Use in workspace") { select(tag) }
-                                .buttonStyle(ActionStyle()).disabled(session.busy)
-                        }.padding(22)
-                        Rule()
-                    }
-                    Text(session.tags.isEmpty ? session.notice ?? "Connect to a runtime to load images." :
-                            matches.isEmpty ? "No matching images." : session.backend == .offline ?
-                            "The built-in VM starts from this image for every job. Connect to Lima to use other images." :
-                            "Import images in your Lima VM, then refresh them in Runtime settings.")
-                        .foregroundColor(.muted).padding(22).frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }.panel()
-    }
-}
-
 struct RunDetail: View {
     @Environment(\.dismiss) private var dismiss
     let record: RunRecord
@@ -228,7 +185,7 @@ struct RunDetail: View {
                 Text(record.date, style: .time).foregroundStyle(.secondary)
             }
             HStack(spacing: 13) {
-                Label(record.job.instance.map { "Lima · " + $0 } ?? "Built-in", systemImage: "desktopcomputer")
+                Label(record.job.runtime.label, systemImage: "desktopcomputer")
                 Label(record.job.image, systemImage: "shippingbox")
                 Label(record.job.readOnly ? "Read only" : "Temporary writes", systemImage: "internaldrive")
             }
@@ -286,9 +243,9 @@ struct QuickStart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 17) {
             Text("Run a Linux job").font(.title.bold())
-            step("desktopcomputer", "Choose a runtime", "Built-in Linux starts a clean Alpine VM on Apple silicon. To use other images or background containers, choose Lima in Runtime and connect to a running instance with Bolt installed.")
+            step("desktopcomputer", "Choose a runtime", "Bolt Linux starts automatically on Apple silicon. Open Images to import a trusted Linux filesystem. Choose Isolated Linux for a fresh VM per script or Lima for an existing VM.")
             step("chevron.left.forwardslash.chevron.right", "Write a shell script", "Choose a starter script or open a local copy. Keep Files set to Read only, or choose Temporary writes for changes that disappear on exit.")
-            step("play.fill", "Run with ⌘ Return", "Workspace jobs have no external network and a 60-second limit. Open Containers to watch your job. Review or repeat a job from Run history.")
+            step("play.fill", "Run with ⌘ Return", "Run script shows output in Workspace for up to 60 seconds. Start container runs a background job. Open Containers to read its logs or stop it.")
             Text("Use trusted scripts only. Keep secrets out of scripts and output, especially with Lima, which puts commands in process arguments.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {

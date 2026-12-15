@@ -1,23 +1,37 @@
-# Run explicitly after desktop/package.py on a GitHub-hosted windows-2025 runner.
-# Never enable Windows features, install WSL, or change the default distribution.
 #Requires -Version 7.2
+# This hosted VM is discarded as a whole. Never unregister a distribution.
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_ARCH -ne 'X64') {
     throw 'This check is restricted to GitHub-hosted Windows x64 runners.'
 }
-
 $env:QT_QPA_PLATFORM = 'offscreen'
-$PSNativeCommandUseErrorActionPreference = $false
-python -u "$PSScriptRoot/live_wsl.py"
-$code = $LASTEXITCODE
-if ($code -eq 77) {
-    # Python records the specific unavailable host feature before returning 77.
-    throw "WSL 2 could not start on the Windows runner. No live test ran."
+$out = (Resolve-Path "$PSScriptRoot/../../target/desktop").Path
+$name = 'Bolt-windows-x86_64-Setup.exe'
+$installer = Join-Path $out $name
+$digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash
+if ((Get-Content -Raw -LiteralPath "$installer.sha256").Trim() -ne "$digest  $name") {
+    throw 'Installer checksum mismatch.'
 }
-if ($code -ne 0) {
-    Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '**Windows WSL 2 acceptance failed.** See the step log.'
-    throw "Windows desktop acceptance failed with exit code $code."
+$folder = Join-Path $env:RUNNER_TEMP ('Bolt live ' + [guid]::NewGuid().ToString('N'))
+$arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/DIR="{0}"' -f $folder))
+$setup = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+if ($setup.ExitCode -ne 0) { throw "Bolt Setup failed with exit code $($setup.ExitCode)." }
+$registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
+$previousDefault = (Get-ItemProperty -LiteralPath $registry -ErrorAction SilentlyContinue).DefaultDistribution
+
+python -u "$PSScriptRoot/live_wsl.py" "$folder"
+if ($LASTEXITCODE -ne 0) {
+    Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '**Windows setup or WSL 2 acceptance failed.** See the step log.'
+    throw "Windows desktop acceptance failed with exit code $LASTEXITCODE."
 }
-Write-Output "Verified all four Windows desktop starters with the bundled engine in WSL 2."
-Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '**Windows WSL 2 acceptance passed.** The Qt workspace ran all four starter scripts with the packaged engine as a regular Linux user.'
+if ($previousDefault -and (Get-ItemProperty -LiteralPath $registry).DefaultDistribution -ne $previousDefault) {
+    throw 'The existing default distribution changed.'
+}
+$runtime = Join-Path $env:LOCALAPPDATA 'Bolt\Runtime'
+$uninstall = Start-Process -FilePath "$folder\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
+if ($uninstall.ExitCode -ne 0 -or (Test-Path -LiteralPath "$folder\Bolt.exe") -or
+    -not (Test-Path -LiteralPath "$runtime\runtime.json") -or -not (Test-Path -LiteralPath "$runtime\distro\ext4.vhdx")) {
+    throw 'The uninstaller failed or removed managed runtime data.'
+}
+Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '**Windows WSL 2 acceptance passed.** The per-user installer, packaged first launch, offline starter, Qt reconnect, four scripts, service controls and data-preserving uninstall all ran.'

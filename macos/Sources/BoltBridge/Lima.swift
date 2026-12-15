@@ -20,7 +20,7 @@ public enum BridgeError: LocalizedError {
         case .missingRamdisk: return "The built-in Linux boot files are incomplete. Reinstall the complete Bolt app."
         case .invalidKernel: return "BOLT_KERNEL must be an absolute path to a readable ARM64 Linux kernel file."
         case .unsupportedMac: return "The built-in guest requires an Apple Silicon Mac. Use Lima on Intel Macs."
-        case .invalidOfflineImage: return "The built-in guest runs alpine:demo. Use Lima to select another image."
+        case .invalidOfflineImage: return "The isolated guest runs alpine:demo. Choose Bolt Linux for other images."
         }
     }
 }
@@ -84,7 +84,7 @@ public enum OfflineGuest {
 }
 
 public enum Action: Sendable {
-    case version, images, services, logs(String), stop(String)
+    case version, images, inspectImage(String), services, logs(String), stop(String)
     case containers, containerLogs(name: String, id: String), stopContainer(name: String, id: String)
     case start(name: String, image: String, script: String, readOnly: Bool)
     case run(image: String, script: String, readOnly: Bool)
@@ -115,32 +115,39 @@ public struct Lima: Sendable {
         // Lima preserves command arguments after INSTANCE. Never run the payload
         // through a shell on the Mac. The shell script is a single guest argv item.
         let base = ["shell", "--workdir=/", instance, "/usr/bin/timeout", "-k", "2s", "60s", "/bin/sh", "-c", #"exec "$HOME/.local/bin/bolt" "$@""#, "bolt"]
+        return try base + Self.command(action)
+    }
+
+    static func command(_ action: Action) throws -> [String] {
         switch action {
-        case .version: return base + ["--version"]
-        case .images: return base + ["images"]
-        case .services: return base + ["ps"]
-        case .containers: return base + ["ps", "--json"]
+        case .version: return ["--version"]
+        case .images: return ["images"]
+        case .inspectImage(let image):
+            guard valid(image, extras: "_.:-", max: 128) else { throw BridgeError.invalidImage }
+            return ["image", "inspect", image]
+        case .services: return ["ps"]
+        case .containers: return ["ps", "--json"]
         case let .containerLogs(name, id), let .stopContainer(name, id):
             guard Self.valid(name, extras: "._-", max: 128), ContainerInfo.validID(id)
             else { throw BridgeError.invalidService }
             let verb: String
             if case .stopContainer = action { verb = "stop" } else { verb = "logs" }
-            return base + [verb, "--id", id, name]
+            return [verb, "--id", id, name]
         case let .stop(name):
             guard Self.valid(name, extras: "._-", max: 128) else { throw BridgeError.invalidService }
-            return base + ["stop", name]
+            return ["stop", name]
         case let .logs(name):
             guard Self.valid(name, extras: "._-", max: 128) else { throw BridgeError.invalidService }
-            return base + ["logs", name]
+            return ["logs", name]
         case let .start(name, image, script, readOnly):
             guard Self.valid(name, extras: "._-", max: 128) else { throw BridgeError.invalidService }
-            return try shell(base + ["run", "-d", "--name", name], image, script, readOnly)
+            return try shell(["run", "-d", "--name", name], image, script, readOnly)
         case let .run(image, script, readOnly):
-            return try shell(base + ["run", "--rm"], image, script, readOnly)
+            return try shell(["run", "--rm"], image, script, readOnly)
         }
     }
 
-    private func shell(_ prefix: [String], _ image: String, _ script: String, _ readOnly: Bool) throws -> [String] {
+    private static func shell(_ prefix: [String], _ image: String, _ script: String, _ readOnly: Bool) throws -> [String] {
         guard Self.valid(image, extras: "_.:-", max: 128) else { throw BridgeError.invalidImage }
         try validateScript(script)
         var args = prefix + ["--network", "none"]
@@ -174,12 +181,14 @@ public final class Client: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelling = false
 
-    public init(executable: URL, arguments: [String], input: Data? = nil) throws {
+    public init(executable: URL, arguments: [String], input: Data? = nil, archive: FileHandle? = nil,
+                managedRequest: Bool = false) throws {
         process.executableURL = executable
         process.arguments = arguments
-        let stdin = try input.map(Self.inputHandle)
+        guard archive == nil || input == nil else { throw BridgeError.invalidCommand }
+        let stdin = try input.map { try Self.inputHandle($0, maxBytes: managedRequest ? 131_072 : 16_384) }
         defer { try? stdin?.close() }
-        process.standardInput = stdin ?? FileHandle.nullDevice
+        process.standardInput = stdin ?? archive ?? FileHandle.nullDevice
         process.standardOutput = pipe
         process.standardError = pipe
         try process.run()
@@ -188,8 +197,8 @@ public final class Client: @unchecked Sendable {
 
     // Stage the complete small script in a socket buffer before spawning the
     // helper. A partial write fails closed, without executing a partial script.
-    private static func inputHandle(_ data: Data) throws -> FileHandle {
-        guard !data.isEmpty, data.count <= 16_384 else { throw BridgeError.invalidCommand }
+    private static func inputHandle(_ data: Data, maxBytes: Int) throws -> FileHandle {
+        guard !data.isEmpty, data.count <= maxBytes else { throw BridgeError.invalidCommand }
         var pair = [Int32](repeating: -1, count: 2)
         #if canImport(Darwin)
         let stream = SOCK_STREAM
@@ -199,7 +208,7 @@ public final class Client: @unchecked Sendable {
         guard socketpair(AF_UNIX, stream, 0, &pair) == 0 else { throw POSIXError(.EIO) }
         let reader = FileHandle(fileDescriptor: pair[0], closeOnDealloc: true)
         defer { close(pair[1]) }
-        var capacity: Int32 = 65_536
+        var capacity = Int32(max(65_536, data.count + 8192))
         guard setsockopt(pair[1], SOL_SOCKET, SO_SNDBUF, &capacity, socklen_t(MemoryLayout<Int32>.size)) == 0
         else { throw POSIXError(.ENOBUFS) }
         let written = data.withUnsafeBytes { send(pair[1], $0.baseAddress, $0.count, Int32(MSG_DONTWAIT)) }
@@ -207,12 +216,12 @@ public final class Client: @unchecked Sendable {
         return reader
     }
 
-    @discardableResult public func cancel() -> Bool {
+    @discardableResult public func cancel(graceSeconds: Int = 2) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard !cancelling, process.isRunning, kill(process.processIdentifier, SIGTERM) == 0 else { return false }
         cancelling = true
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [weak self] in
+        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(graceSeconds)) { [weak self] in
             guard let self, self.process.isRunning else { return }
             kill(self.process.processIdentifier, SIGKILL)
         }

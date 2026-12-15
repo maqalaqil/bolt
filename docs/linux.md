@@ -1,0 +1,46 @@
+# Install Bolt Desktop on Ubuntu
+
+Use the Debian package for a desktop installation with an offline Alpine image and a launcher in the applications menu. The package uses the same Qt app and Linux engine as the [portable archive](https://github.com/maqalaqil/bolt/blob/master/docs/desktop.md). Bolt runs as your regular user. It does not install a daemon, start a web server or replace an existing `bolt` command.
+
+| Ubuntu host | Download with its matching `.sha256` file |
+| --- | --- |
+| x86-64, 22.04 or 24.04 LTS | `Bolt-linux-x86_64.deb` |
+| ARM64, 24.04 LTS | `Bolt-linux-aarch64.deb` |
+
+These are the target releases. ARM64 requires glibc 2.39. Your kernel must support rootless user, mount, network and PID namespaces. Installation requires administrator access and may download missing system libraries from Ubuntu. The Alpine starter and local script execution need no network.
+
+## Install or update
+
+Download the package and its checksum from a trusted [Bolt workflow run](https://github.com/maqalaqil/bolt/actions/workflows/ci.yml?query=branch%3Amaster). In their directory, run the following commands. A checksum detects corruption. Verify the release source before granting package installation privileges.
+
+```sh
+file="Bolt-linux-$(uname -m).deb"
+sha256sum -c "$file.sha256" && sudo apt install "./$file"
+```
+
+Open **Bolt** from the applications menu or run `bolt-desktop` without sudo. On first launch in a fresh account, Bolt imports the included Alpine image as `alpine:demo`. Choose **Run script** in **Workspace**. The Environment starter should print the guest details and finish with exit code 0.
+
+Close the app and stop any background containers before upgrading. Install the newer package with the same command. The image store stays in `~/.local/share/bolt` unless you set `BOLT_HOME`. Removing the package leaves the store and user preferences intact.
+
+```sh
+sudo apt remove bolt-desktop
+```
+
+## What the installer changes
+
+The launcher is `/usr/bin/bolt-desktop`. The frozen Qt app, private engine and starter image live under `/usr/lib/bolt-desktop`. The package also installs a desktop entry, scalable icon, notices and this guide. APT resolves the [Qt display libraries](https://doc.qt.io/qt-6/linux-requirements.html) for X11 and Wayland.
+
+When Ubuntu enforces its [AppArmor user-namespace restriction](https://documentation.ubuntu.com/release-notes/24.04/), the installer loads a profile attached to the single root-owned executable `/usr/lib/bolt-desktop/engine/bolt`. Its only additional permission is `userns,`. The installer checks ownership and write permissions on the executable and its parent directories. The profile does not apply to a user-writable archive, a separate CLI selected in Runtime or the graphical launcher. No system-wide namespace settings are changed.
+
+The profile is linked from `/etc/apparmor.d/bolt-desktop-engine`. The installer respects an administrator's existing policy or disable marker. On removal it unloads and unlinks its own policy. If a job reports `Operation not permitted`, check the path on the **Runtime** page and ask your administrator about the host's namespace policy. Do not run the app as root.
+
+## Build and verify
+
+On each target architecture, build the [portable desktop package](https://github.com/maqalaqil/bolt/blob/master/docs/desktop.md) with its native static musl engine, included image and license files. Use Python 3.12, binutils and dpkg. From the checkout root, run the following without sudo.
+
+```sh
+python desktop/linux/package.py
+dpkg-deb --info "target/desktop/Bolt-linux-$(uname -m).deb"
+```
+
+The [hosted installation check](https://github.com/maqalaqil/bolt/blob/master/desktop/tests/check_linux_install.sh) requires a disposable GitHub-hosted Ubuntu runner. It installs the actual package, launches the Qt X11 plugin under Xvfb in a fresh home, checks the imported image and an isolated job, then reinstalls and purges the package. It verifies that the original system namespace setting survives. A virtual X server does not test physical displays or native Wayland sessions.

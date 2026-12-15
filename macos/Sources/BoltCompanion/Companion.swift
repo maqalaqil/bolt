@@ -69,7 +69,7 @@ struct Dashboard: View {
     @AppStorage("bolt.lima.instance") private var instance = "bolt"
     @AppStorage("bolt.editorSize") private var editorSize = 14
     @AppStorage("bolt.keepHistory") private var keepHistory = true
-    @StateObject private var session = Session()
+    @ObservedObject private var session: Session
     @State private var page = Page.editor
     @ObservedObject var application: ApplicationState
     private var draft: Draft {
@@ -89,16 +89,22 @@ struct Dashboard: View {
     @State private var pending: Replacement?
     @State private var editorID = UUID()
 
+    init(application: ApplicationState, changes: ServiceChanges) {
+        self.application = application
+        self.changes = changes
+        self.session = application.session
+    }
+
     private struct Replacement: Identifiable {
         let id = UUID()
         let draft: Draft
         let repeatJob: Job?
     }
 
-    private var currentInstance: String? { session.backend == .offline ? nil : instance }
+    private var currentRuntime: Job.Runtime { session.runtime(instance) }
     private var fontSize: CGFloat { CGFloat(max(11, min(editorSize, 22))) }
     private var canRun: Bool {
-        session.ready && !session.busy && (try? validateScript(draft.script)) != nil
+        session.ready && !session.busy && !changes.busy && (try? validateScript(draft.script)) != nil
     }
 
     var body: some View {
@@ -115,7 +121,7 @@ struct Dashboard: View {
                 case .history:
                     History(session: session, showing: $showingHistory)
                 case .images:
-                    Images(session: session, configure: { showingRuntime = true }) { tag in
+                    Images(session: session, changes: changes, instance: instance, configure: { showingRuntime = true }) { tag in
                         if session.selection != tag { session.clearOutput() }
                         session.selection = tag
                         page = .editor
@@ -124,12 +130,17 @@ struct Dashboard: View {
                     if session.backend == .offline {
                         BuiltInContainers(session: session, fontSize: fontSize, workspace: { page = .editor },
                             configure: { showingRuntime = true }, details: { showingHistory = $0 })
-                    } else {
-                        Containers(instance: instance, connected: !session.version.isEmpty,
-                                   hasImages: !session.tags.isEmpty, fontSize: fontSize, changes: changes,
+                    } else if let target = session.target(instance) {
+                        Containers(target: target, connected: !session.version.isEmpty,
+                                   starting: session.connecting, image: session.selection, fontSize: fontSize, changes: changes,
                                    configure: { showingRuntime = true },
+                                   openImages: { page = .images },
                                    example: { replace(Draft(name: "clock.sh", script: "while true; do date; sleep 5; done")) })
-                            .id(instance)
+                            .id(target)
+                    } else {
+                        Text(session.notice ?? "Open Runtime to choose a Linux environment.")
+                        Button("Open Runtime") { showingRuntime = true }
+                        Spacer()
                     }
                 }
                 statusBar
@@ -138,6 +149,7 @@ struct Dashboard: View {
             .padding(.top, showingSidebar ? 0 : 22)
         }
         .ignoresSafeArea(.container, edges: .top)
+        .disabled(session.terminating)
         .foregroundColor(.title).background(Color.base.ignoresSafeArea())
         .tint(.jade)
         .focusedSceneValue(\.workspace, WorkspaceActions(
@@ -152,27 +164,27 @@ struct Dashboard: View {
             session.rememberRuns = active
             if !active { showingHistory = nil; session.clearHistory() }
         }
-        .onDisappear { session.cancel() }
+        .onDisappear { if session.backend != .managed { session.cancel() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             session.cancel()
         }
         .sheet(isPresented: $showingStart) {
-            if session.backend == .lima, let image = session.selection {
-                StartContainer(instance: instance, image: image, draft: draft, fontSize: fontSize) { name in
+            if let target = session.target(instance), let image = session.selection {
+                StartContainer(target: target, image: image, draft: draft, fontSize: fontSize) { name in
                     guard canRun, !changes.busy else { return }
                     changes.perform(.start(name: name, image: image, script: draft.script, readOnly: draft.readOnly),
-                                    on: instance)
+                                    on: target)
                     page = .services
                 }
             }
         }
         .sheet(isPresented: $showingHelp) { QuickStart() }
         .sheet(isPresented: $showingRuntime) {
-            RuntimeSettings(session: session, instance: $instance)
+            RuntimeSettings(session: session, changes: changes, instance: $instance)
         }
         .sheet(item: $showingHistory) { record in
             RunDetail(record: record, fontSize: fontSize, canRun: !session.busy && session.ready &&
-                      record.job.canRepeat(on: currentInstance, images: session.tags)) { run in
+                      record.job.canRepeat(on: currentRuntime, images: session.tags)) { run in
                 let job = record.job
                 let name = Example.allCases.first { $0.script == job.script }?.filename ?? "history.sh"
                 replace(Draft(name: name, script: job.script, readOnly: job.readOnly), repeatJob: run ? job : nil)
@@ -196,11 +208,14 @@ struct Dashboard: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(page.headline).font(.system(size: 26, weight: .bold)).kerning(-0.65)
                 Text(page == .services && session.backend == .offline ?
-                     "Watch the current job and review recent built-in runs." : page.detail)
+                     "Watch the current job and review recent isolated runs." : page.detail)
                     .font(.system(size: 13)).foregroundColor(.muted).lineLimit(2)
             }
             Spacer(minLength: 0)
-            if session.busy {
+            if session.connecting {
+                ProgressView().controlSize(.small)
+                Text(session.starting ? "Starting Linux…" : "Connecting…").foregroundColor(.muted)
+            } else if session.busy {
                 Button { session.cancel() } label: {
                     Label(session.stopping != nil ? "Stopping…" : (session.backend == .offline ? "Stop job" : "Cancel client"), systemImage: "stop.fill")
                 }.buttonStyle(ActionStyle(destructive: true)).keyboardShortcut(".", modifiers: .command)
@@ -209,13 +224,13 @@ struct Dashboard: View {
                 Button { showingRuntime = true } label: {
                     Label("Set up runtime", systemImage: "slider.horizontal.3")
                 }.buttonStyle(ActionStyle())
-            } else if page == .services && session.backend == .lima && session.ready {
+            } else if page == .services && session.backend != .offline && session.ready {
                 Button { showingStart = true } label: {
                     Label("Start container…", systemImage: "plus")
                 }.buttonStyle(ActionStyle()).disabled(changes.busy || !canRun)
                     .help("Start the current workspace script in the background")
             } else if page == .editor {
-                if session.backend == .lima {
+                if session.backend != .offline {
                     Button("Start container…") { showingStart = true }
                         .controlSize(.large).disabled(!canRun || changes.busy)
                         .help("Review the script and run it in the background")
@@ -336,6 +351,7 @@ struct Dashboard: View {
                         expanded: expanded, toggle: { expanded.toggle() },
                         configure: session.ready ? nil : { showingRuntime = true },
                         validScript: (try? validateScript(draft.script)) != nil,
+                        emptyMessage: session.starting ? "Starting Bolt Linux with the bundled Alpine image…" : nil,
                         title: session.showingDemo ? "Live demo output" : "Output")
             }.frame(width: proxy.size.width, height: proxy.size.height)
         }
@@ -347,8 +363,8 @@ struct Dashboard: View {
             case .editor:
                 Label("Network off", systemImage: "network.slash")
                 Label("60 s limit", systemImage: "timer")
-                if session.backend == .offline {
-                    Label("512 MiB", systemImage: "memorychip")
+                if session.backend != .lima {
+                    Label(session.backend == .managed ? "1 GiB" : "512 MiB", systemImage: "memorychip")
                     Label("2 vCPU", systemImage: "cpu")
                 }
             case .history:
@@ -356,15 +372,17 @@ struct Dashboard: View {
             case .images:
                 Label(session.tags.count == 1 ? "1 local image" : "\(session.tags.count) local images", systemImage: "shippingbox")
             case .services:
-                Label(session.backend == .offline ? "Built-in jobs end when the script finishes." : "Background containers can outlive this window.", systemImage: "info.circle")
+                Label(session.backend == .offline ? "Isolated jobs end when the script finishes." :
+                      session.backend == .managed ? "Closing this window leaves containers running. Quitting Bolt stops them." :
+                      "Background containers can outlive this window.", systemImage: "info.circle")
             }
             Spacer(minLength: 0)
-            if showingSidebar, session.backend == .offline {
+            if showingSidebar, session.backend != .lima {
                 Text("Linux / arm64").font(.system(size: 11, design: .monospaced))
             } else {
                 Button { showingRuntime = true } label: {
                     HStack(spacing: 7) {
-                        Text(session.backend == .offline ? "Built-in VM" : "Lima · \(instance)").lineLimit(1)
+                        Text(currentRuntime.label).lineLimit(1)
                         Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .medium))
                     }
                 }.buttonStyle(.plain).disabled(session.busy).help("Runtime settings")
@@ -391,7 +409,7 @@ struct Dashboard: View {
         draft = action.draft
         editorID = action.id
         session.clearOutput()
-        if let job = action.repeatJob, job.canRepeat(on: currentInstance, images: session.tags) {
+        if let job = action.repeatJob, job.canRepeat(on: currentRuntime, images: session.tags) {
             session.selection = job.image
             run()
         }

@@ -79,12 +79,12 @@ struct Sidebar: View {
                     Image(systemName: "server.rack").font(.system(size: 17))
                         .frame(width: 30, height: 30).foregroundColor(.bodyText)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(session.backend == .offline ? "Built-in Linux" : "Lima · \(instance)")
+                        Text(session.runtime(instance).label)
                             .font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                         HStack(spacing: 5) {
                             Circle().fill(session.busy ? Color.amber : session.ready ? .jade : .muted)
                                 .frame(width: 6, height: 6)
-                            Text(session.busy ? "Busy" : session.ready ? "Ready" : "Set up runtime")
+                            Text(session.starting ? "Starting…" : session.busy ? "Busy" : session.ready ? "Ready" : "Set up runtime")
                                 .font(.system(size: 11.5, weight: .medium)).foregroundColor(.muted)
                         }
                     }
@@ -116,6 +116,7 @@ struct Sidebar: View {
 
 struct RuntimeSettings: View {
     @ObservedObject var session: Session
+    @ObservedObject var changes: ServiceChanges
     @Binding var instance: String
     @Environment(\.dismiss) private var dismiss
 
@@ -125,15 +126,29 @@ struct RuntimeSettings: View {
             Text("Your runtime determines which images and containers are available.")
                 .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             Picker("Runtime", selection: $session.backend) {
-                Text("Built-in Linux").tag(Backend.offline)
+                Text("Bolt Linux").tag(Backend.managed)
+                Text("Isolated Linux").tag(Backend.offline)
                 Text("Lima").tag(Backend.lima)
-            }.pickerStyle(.segmented).labelsHidden().disabled(session.busy)
-            if session.backend == .offline {
+            }.pickerStyle(.segmented).labelsHidden().disabled(session.busy || changes.busy)
+            if session.backend == .managed {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Bolt Linux", systemImage: "server.rack").font(.headline)
+                    Text("Run scripts and background containers without downloads or setup. This VM has 2 CPUs, 1 GiB of memory, no network and no shared Mac folders.")
+                    Text("Closing the window or switching runtimes keeps containers running. Quitting Bolt stops them. Imported images stay on a private disk that grows up to 4 GiB.")
+                        .foregroundColor(.secondary)
+                    if !session.version.isEmpty {
+                        Button("Refresh images") { session.refreshImages(instance: instance) }
+                            .disabled(session.busy || changes.busy)
+                    } else if !session.busy && session.managed != nil {
+                        Button("Try again") { session.reset() }.disabled(changes.busy)
+                    }
+                }.fixedSize(horizontal: false, vertical: true)
+            } else if session.backend == .offline {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("Offline Alpine Linux", systemImage: "shippingbox").font(.headline)
                     Text("Each script gets a fresh virtual machine with 2 CPUs and 512 MiB of memory. It has no network or shared Mac folders. The VM disappears when the job finishes.")
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("Choose Lima to use your own images or run background containers.").foregroundColor(.secondary)
+                    Text("Choose Bolt Linux to import images or run background containers.").foregroundColor(.secondary)
                 }
             } else if session.available {
                 Text("Enter the name of a running Lima VM with Bolt installed. Scripts can appear in the Lima command’s arguments.")
@@ -144,17 +159,17 @@ struct RuntimeSettings: View {
                         .onSubmit { session.connect(instance: instance) }
                     Button(session.version.isEmpty ? "Connect" : "Refresh images") { session.connect(instance: instance) }
                         .disabled(instance.isEmpty)
-                }.disabled(session.busy)
+                }.disabled(session.busy || changes.busy)
             }
             if let notice = session.notice {
                 Text(notice).foregroundColor(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                if !session.available { Button("Check again") { session.reset() } }
+                if !session.available && session.backend != .managed { Button("Check again") { session.reset() } }
             }
             if session.busy {
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text("Connecting…")
-                    Button("Cancel") { session.cancel() }
+                    Text(session.starting ? "Starting Bolt Linux…" : "Connecting…")
+                    if !session.starting { Button("Cancel") { session.cancel() } }
                 }
             } else if session.ready {
                 Label("Ready · \(session.version)", systemImage: "checkmark.circle.fill")

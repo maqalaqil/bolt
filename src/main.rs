@@ -25,7 +25,7 @@ use std::{
 };
 
 const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
-  bolt import <tag> <rootfs.tar|rootfs.tar.gz>
+  bolt import [--if-absent] <tag> <rootfs.tar|rootfs.tar.gz>
   bolt images
   bolt image inspect TAG
   bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--no-cache] CONTEXT
@@ -48,6 +48,9 @@ const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
     [--allow-bind DIR | --allow-bind-ro DIR]...  Share selected host directories
     [--no-standby]          Disable advance preparation of offline jobs
   bolt --version
+
+Import options
+  --if-absent           Keep existing tags and pending pulls, skipping the archive
 
 Stop and down options
   -t, --timeout SECONDS  Time after SIGTERM before forcing exit (0–600, default 1)
@@ -345,6 +348,8 @@ fn execute() -> Result<i32> {
             return runtime::run(&root, job);
         }
         Some("import") => {
+            let mut args = args.peekable();
+            let if_absent = args.next_if(|arg| arg == "--if-absent").is_some();
             let tag = args
                 .next()
                 .and_then(|s| s.into_string().ok())
@@ -352,8 +357,10 @@ fn execute() -> Result<i32> {
             let path = args.next().context("missing archive path")?;
             ensure!(args.next().is_none(), "too many arguments");
             let base = store()?;
-            let digest = registry::import(&base, &tag, Path::new(&path))?;
-            println!("{tag} sha256:{digest}");
+            match registry::import(&base, &tag, Path::new(&path), if_absent)? {
+                Some(digest) => println!("{tag} sha256:{digest}"),
+                None => println!("{tag} already exists, skipping import"),
+            }
         }
         Some("image") => {
             ensure!(

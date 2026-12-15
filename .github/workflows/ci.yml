@@ -100,9 +100,11 @@ jobs:
         working-directory: macos
         run: |
           for script in *.sh; do bash -n "$script"; done
-          for script in Offline/bolt-boot Offline/init Offline/run-job; do sh -n "$script"; done
+          for script in Offline/bolt-boot Offline/init Offline/run-job Offline/managed-init; do sh -n "$script"; done
           plutil -lint Offline/Info.plist Offline/entitlements.plist
           swift test
+          rustc --edition 2021 --test Offline/agent.rs -o "$RUNNER_TEMP/agent-tests"
+          "$RUNNER_TEMP/agent-tests"
       # Apple Silicon hosted runners cannot launch a nested VM. Exercise the
       # complete local packaging path and verify its signature without booting.
       - name: Build and verify the Apple Silicon app
@@ -118,7 +120,7 @@ jobs:
           test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/Bolt"
           test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/BoltGuest"
           resources="$RUNNER_TEMP/Bolt.app/Contents/Resources"
-          for asset in Bolt.icns guest.img vmlinuz initramfs; do test -s "$resources/$asset"; done
+          for asset in Bolt.icns guest.img vmlinuz initramfs store.seed; do test -s "$resources/$asset"; done
 
   archives:
     if: github.event_name != 'schedule'
@@ -171,15 +173,18 @@ jobs:
             arch: x86_64
             runner: ubuntu-22.04
             extension: tar.gz
+            installer: .deb
           # The ARM64 Qt wheel requires glibc 2.39.
           - platform: linux
             arch: aarch64
             runner: ubuntu-24.04-arm
             extension: tar.gz
+            installer: .deb
           - platform: windows
             arch: x86_64
             runner: windows-2025
             extension: zip
+            installer: -Setup.exe
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -248,18 +253,29 @@ jobs:
           BOLT_BIN: ${{ github.workspace }}/target/desktop-engine/bolt
           QT_QPA_PLATFORM: offscreen
         run: python desktop/package.py
-      - name: Exercise the Windows desktop with a temporary WSL 2 distribution
+      - name: Install and exercise the Linux package in a clean desktop session
+        if: runner.os == 'Linux'
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          python desktop/linux/package.py
+          bash desktop/tests/check_linux_install.sh
+      - name: Build the per-user installer and exercise a clean Windows installation
         if: runner.os == 'Windows'
-        timeout-minutes: 6
+        timeout-minutes: 12
         shell: pwsh
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: ./desktop/tests/live_wsl.ps1
+        run: |
+          ./desktop/windows/build.ps1 -InstallCompiler
+          ./desktop/tests/live_wsl.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Bolt-${{ matrix.platform }}-${{ matrix.arch }}
           path: |
             target/desktop/Bolt-${{ matrix.platform }}-${{ matrix.arch }}.${{ matrix.extension }}
             target/desktop/Bolt-${{ matrix.platform }}-${{ matrix.arch }}.${{ matrix.extension }}.sha256
+            target/desktop/Bolt-${{ matrix.platform }}-${{ matrix.arch }}${{ matrix.installer }}
+            target/desktop/Bolt-${{ matrix.platform }}-${{ matrix.arch }}${{ matrix.installer }}.sha256
           if-no-files-found: error
           retention-days: 7

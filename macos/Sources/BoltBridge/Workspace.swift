@@ -113,7 +113,7 @@ public extension RunRecord {
 
     func matches(_ search: String) -> Bool {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty || [label, job.image, job.instance ?? "Built-in", job.script, output, outcome.title]
+        return query.isEmpty || [label, job.image, job.runtime.label, job.script, output, outcome.title]
             .contains { $0.localizedCaseInsensitiveContains(query) }
     }
 }

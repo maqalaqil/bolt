@@ -14,9 +14,9 @@ private extension Service {
         info?.id ?? "legacy:\(name):\(pid ?? 0)"
     }
 
-    func description(in instance: String) -> String {
+    func description(in target: RuntimeTarget) -> String {
         var lines = [
-            "Container    \(name)", "Runtime      Lima · \(instance)", "Status       \(displayStatus)",
+            "Container    \(name)", "Runtime      \(target.title)", "Status       \(displayStatus)",
             "Linux PID    \(pid.map(String.init) ?? "—")"
         ]
         if let info {
@@ -35,12 +35,14 @@ private extension Service {
 }
 
 struct Containers: View {
-    let instance: String
+    let target: RuntimeTarget
     let connected: Bool
-    let hasImages: Bool
+    let starting: Bool
+    let image: String?
     let fontSize: CGFloat
     @ObservedObject var changes: ServiceChanges
     let configure: () -> Void
+    let openImages: () -> Void
     let example: () -> Void
     @State private var items = [Service]()
     @State private var selection: String?
@@ -52,6 +54,7 @@ struct Containers: View {
     @State private var stopTarget: Service?
     @State private var inspecting = false
     @State private var follow = true
+    @State private var demo = false
 
     private struct Request: Equatable {
         let connected: Bool
@@ -100,7 +103,7 @@ struct Containers: View {
             }
             if let selected {
                 table
-                ContainerOutput(item: selected, instance: instance, fontSize: fontSize, changes: changes,
+                ContainerOutput(item: selected, target: target, fontSize: fontSize, changes: changes,
                                 refresh: refresh, inspecting: $inspecting, follow: $follow,
                                 stop: { stopTarget = selected })
                     .id(selected.identity)
@@ -109,14 +112,24 @@ struct Containers: View {
             }
         }
         .alert("Stop this container?", isPresented: .init(get: { stopTarget != nil },
-               set: { if !$0 { stopTarget = nil } }), presenting: stopTarget) { target in
+               set: { if !$0 { stopTarget = nil } }), presenting: stopTarget) { item in
             Button("Stop container", role: .destructive) {
-                guard let info = target.info, connected else { return }
-                changes.perform(.stopContainer(name: target.name, id: info.id), on: instance)
+                guard let info = item.info, connected else { return }
+                changes.perform(.stopContainer(name: item.name, id: info.id), on: target)
             }
             Button("Cancel", role: .cancel) {}
-        } message: { target in
-            Text("Stop \(target.name) in \(instance) (\(String(target.id.prefix(12)))). Its logs and temporary files will be discarded.")
+        } message: { item in
+            Text("Stop \(item.name) in \(target.title) (\(String(item.id.prefix(12)))). Its logs and temporary files will be discarded.")
+        }
+        .alert("Run the live logs demo?", isPresented: $demo) {
+            Button("Run demo") {
+                guard let image, connected else { return }
+                let name = "clock-" + String(UUID().uuidString.prefix(8)).lowercased()
+                changes.perform(.start(name: name, image: image, script: LiveDemo.script, readOnly: true), on: target)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("A read-only \(image ?? "") container in \(target.title) will print the time for 15 seconds without network access. Its logs disappear on exit. Your workspace script stays untouched.")
         }
         .task(id: Request(connected: connected, refresh: refresh, revision: changes.revision)) {
             guard connected else {
@@ -178,8 +191,10 @@ struct Containers: View {
     private var empty: some View {
         VStack(spacing: 12) {
             Image(systemName: "server.rack").font(.system(size: 32)).foregroundColor(.jade)
-            if !connected {
-                Text("Connect to a running Lima VM").font(.title3.bold())
+            if starting {
+                ProgressView("Connecting to \(target.title)…")
+            } else if !connected {
+                Text(target.managed ? "Start Bolt Linux" : "Connect to a running Lima VM").font(.title3.bold())
                 Button("Open Runtime", action: configure).buttonStyle(ActionStyle())
             } else if !error.isEmpty {
                 Text("Could not refresh containers").font(.headline)
@@ -192,10 +207,14 @@ struct Containers: View {
                 Button("Clear search") { query = "" }
             } else {
                 Text("No active containers").font(.title3.bold())
-                if hasImages {
-                    Text("Review the clock script in Workspace, then choose Start container.")
+                if image != nil {
+                    Text("Watch a clock print a line every second for 15 seconds, or start the script in Workspace.")
                         .foregroundColor(.muted)
-                    Button("Open clock example", action: example).buttonStyle(ActionStyle())
+                    Button("Run live demo…") { demo = true }.buttonStyle(ActionStyle()).disabled(changes.busy)
+                    Button("Open clock example in Workspace", action: example).disabled(changes.busy)
+                } else if target.managed {
+                    Text("Import a trusted Linux image to run your first container.").foregroundColor(.muted)
+                    Button("Open Images", action: openImages).buttonStyle(ActionStyle())
                 } else {
                     Text("Import an image in your Lima VM and refresh the list in Runtime.").foregroundColor(.muted)
                     Button("Open Runtime", action: configure).buttonStyle(ActionStyle())
@@ -207,12 +226,12 @@ struct Containers: View {
 
     @MainActor private func update() async {
         do {
-            let result = try await changes.containers(on: instance)
+            let result = try await changes.containers(on: target)
             try Task.checkCancellation()
             items = result
             lastUpdate = Date()
             error = ""
-            if let launch = changes.lastStart, launch.instance == instance {
+            if let launch = changes.lastStart, launch.target == target {
                 changes.lastStart = nil
                 query = ""
                 inspecting = false
@@ -232,7 +251,7 @@ struct Containers: View {
 
 private struct ContainerOutput: View {
     let item: Service
-    let instance: String
+    let target: RuntimeTarget
     let fontSize: CGFloat
     @ObservedObject var changes: ServiceChanges
     let refresh: Int
@@ -252,7 +271,7 @@ private struct ContainerOutput: View {
     }
 
     private var visible: String {
-        inspecting ? item.description(in: instance) : Service.matchingLines(logs, query: query)
+        inspecting ? item.description(in: target) : Service.matchingLines(logs, query: query)
     }
 
     private var hint: String {
@@ -318,7 +337,7 @@ private struct ContainerOutput: View {
             repeat {
                 do {
                     let action = Action.containerLogs(name: item.name, id: info.id)
-                    let result = try await changes.query(action, on: instance)
+                    let result = try await changes.query(action, on: target)
                     try Task.checkCancellation()
                     logs = result
                     error = ""

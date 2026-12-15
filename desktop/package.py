@@ -14,6 +14,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+import engine
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 OUT = ROOT / "target/desktop"
@@ -51,9 +53,28 @@ def stage_engine(binary: Path, package: Path) -> None:
     shutil.copytree(licenses, package / "licenses/engine")
 
 
+def stage_starter(package: Path, arch: str):
+    """Put the pinned starter beside the engine. Only the build needs the CDN."""
+    folder = package / "engine"
+    image = folder / "alpine.tar.gz"
+    if fixture := os.environ.get("BOLT_FIXTURE"):
+        shutil.copyfile(fixture, image)
+    else:
+        subprocess.run(["curl.exe" if WINDOWS else "curl", "-q", "-fsSL",
+                        "--proto", "=https", "--proto-redir", "=https",
+                        "--max-time", "120", "--retry", "2", "-o", str(image),
+                        engine.alpine_url(arch)], check=True)
+    with image.open("rb") as src:
+        if hashlib.file_digest(src, "sha256").hexdigest() != engine.ALPINE[arch]:
+            raise ValueError(f"Alpine {arch} archive checksum mismatch.")
+    (folder / "SHA256SUMS").write_bytes(engine.bundle_checksums(folder, arch))
+
+
 def notices(package: Path):
     for source in [ROOT / "LICENSE", ROOT / "THIRD_PARTY.md", HERE / "NOTICES.md", ROOT / "docs/desktop.md"]:
         shutil.copy2(source, package / source.name)
+    guide = "windows.md" if WINDOWS else "linux.md"
+    shutil.copy2(ROOT / "docs" / guide, package / guide)
     dest = package / "licenses"
     shutil.copytree(HERE / "licenses", dest)
     python = next(path for path in [
@@ -89,8 +110,12 @@ def main():
         subprocess.run([*command, str(HERE / "app.py")], check=True, cwd=work)
         package = work / "Bolt"
         notices(package)
-        if path := os.environ.get("BOLT_BIN"):
-            stage_engine(Path(path), package)
+        if WINDOWS:
+            shutil.copyfile(icon, package / "bolt.ico")
+        if not (path := os.environ.get("BOLT_BIN")):
+            raise SystemExit("Set BOLT_BIN to a packaged Linux engine with its license notices.")
+        stage_engine(Path(path), package)
+        stage_starter(package, arch)
         binary = package / ("Bolt.exe" if WINDOWS else "Bolt")
         subprocess.run([str(binary), "--smoke-test"], cwd=work, timeout=45, check=True)
         name = "Bolt-windows-x86_64.zip" if WINDOWS else f"Bolt-linux-{arch}.tar.gz"

@@ -1,0 +1,42 @@
+#!/bin/sh
+# Only AppArmor 4 desktops enforcing the user-namespace restriction need this.
+set -eu
+[ "$1" = configure ] || exit 0
+restriction=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+[ -r "$restriction" ] && [ "$(cat "$restriction")" = 1 ] || exit 0
+profile=/usr/share/bolt-desktop/bolt-desktop-engine
+link=/etc/apparmor.d/bolt-desktop-engine
+disabled=/etc/apparmor.d/disable/bolt-desktop-engine
+if [ -e "$disabled" ] || [ -L "$disabled" ]; then
+    echo "Bolt's AppArmor profile is disabled by the system administrator." >&2
+    exit 0
+fi
+if [ -e "$link" ] || [ -L "$link" ]; then
+    if [ "$(readlink "$link" || :)" != "$profile" ]; then
+        echo "Preserving administrator-managed $link." >&2
+        exit 0
+    fi
+fi
+# Reject redirected paths, non-root owners and any group/other write access.
+# A group-writable ancestor would also permit replacement of the executable.
+for item in / /usr /usr/lib /usr/lib/bolt-desktop /usr/lib/bolt-desktop/engine \
+    /usr/lib/bolt-desktop/engine/bolt /usr/share /usr/share/bolt-desktop "$profile" \
+    /etc /etc/apparmor.d; do
+    case "$(stat -c '%u:%a' "$item")" in
+        0:[0-7][0145][0145]) [ ! -L "$item" ] && continue ;;
+    esac
+    echo "Refusing to load Bolt's AppArmor permission through unsafe path $item." >&2
+    exit 1
+done
+# Parse before making the policy persistent. Never relax the global sysctl.
+apparmor_parser -QK "$profile"
+if [ -L "$link" ]; then
+    apparmor_parser -rK "$profile"
+else
+    # A same-named policy loaded from a different location is never ours to replace.
+    ln -sT "$profile" "$link"
+    if ! apparmor_parser -aK "$profile"; then
+        rm -f "$link"
+        exit 1
+    fi
+fi

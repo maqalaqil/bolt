@@ -1,9 +1,10 @@
 #!/bin/sh
-# PID 1 of an ephemeral, offline Linux VM. No client command runs as guest root.
+# PID 1 of a local Linux VM. No client command runs as guest root.
 [ "$$" -eq 1 ] || exit 1
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root
 mount -t proc proc /proc
 mount -t tmpfs -o mode=755,size=240m tmpfs /tmp
+if grep -qw bolt.managed /proc/cmdline; then exec /managed-init; fi
 # Keep every output byte beyond the original script, even if a guest stops
 # mid-write. The host only consumes prefixes published after the copy synced.
 publish() {

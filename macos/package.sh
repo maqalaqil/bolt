@@ -31,7 +31,7 @@ digest=$(shasum -a 256 <"$iso" | cut -d' ' -f1)
     echo 'Alpine virtual ISO failed SHA-256 verification.' >&2
     exit 1
 }
-/usr/bin/tar -xf "$iso" -C "$work" boot/vmlinuz-virt boot/initramfs-virt
+/usr/bin/tar -xf "$iso" -C "$work" boot/vmlinuz-virt boot/initramfs-virt boot/modloop-virt
 python3 "$here/Offline/prepare-kernel.py" "$work/boot" "$res"
 if [[ -z ${BOLT_BIN:-} ]]; then
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --locked --release --target aarch64-unknown-linux-musl
@@ -45,11 +45,25 @@ fi
 tar -xzf "$work/alpine.tgz" -C "$work/root"
 cp "$work/alpine.tgz" "$work/root/"
 install -m 755 "$BOLT_BIN" "$work/root/bin/bolt"
-install -m 755 "$here/Offline/init" "$here/Offline/run-job" "$work/root/"
+install -m 755 "$here/Offline/init" "$here/Offline/run-job" "$here/Offline/managed-init" "$work/root/"
+mkdir "$work/root/store"
+rustc --edition 2021 --target aarch64-unknown-linux-musl -C linker=rust-lld -C opt-level=s \
+    -C strip=symbols --remap-path-prefix "$HOME=/build/home" "$here/Offline/agent.rs" -o "$work/root/agent"
+# Extract only matching socket drivers from the verified kernel ISO. This
+# build-only Python wheel is never copied into the app or the guest.
+if [[ -n ${BOLT_SQUASHFS_WHEEL:-} ]]; then
+    cp "$BOLT_SQUASHFS_WHEEL" "$work/squashfs.whl"
+else
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 120 --retry 2 -o "$work/squashfs.whl" \
+        https://files.pythonhosted.org/packages/py2.py3/P/PySquashfsImage/PySquashfsImage-0.9.0-py2.py3-none-any.whl
+fi
+(cd "$work" && echo 'a8ea154bf946f985c65fab7d8c08dc73da7ad47a0aebf0d13ae50ae56e369f90  squashfs.whl' | shasum -a 256 -c -)
+mke2fs -q -F -t ext4 -E lazy_itable_init=1,lazy_journal_init=1 "$work/store.img" 4G
+python3 "$here/Offline/prepare-store.py" "$work" "$res"
 mke2fs -q -t ext4 -O ^has_journal -F -d "$work/root" "$res/guest.img" 32M
 install -m 755 "$BOLT_COMPANION" "$bin/Bolt"
 clang -Wall -Wextra -Werror -mmacosx-version-min=13.0 -fobjc-arc -framework Foundation \
-    -framework Virtualization "$here/Offline/Guest.m" -o "$bin/BoltGuest"
+    -framework Virtualization "$here/Offline/Guest.m" "$here/Offline/Managed.m" -o "$bin/BoltGuest"
 mkdir "$work/Bolt.iconset"
 clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit "$here/Offline/Icon.m" -o "$work/icon"
 "$work/icon" "$repo/assets/bolt.svg" "$work/Bolt.iconset"

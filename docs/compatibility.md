@@ -33,7 +33,7 @@ Choose the interface before migrating a script.
 | Limit a job | Optional CPU, memory and task limits use [delegated cgroup v2 controllers](limits.md). Unsupported requests fail before payload execution. | No quotas by default. Exec shares the existing budget and requires `clone3` with `CLONE_INTO_CGROUP` for limited jobs. | [Delegation](../tests/limits.rs), [limited exec](../tests/exec.rs) |
 | Save a prepared workspace | [`bolt snapshot` and `bolt clone`](snapshots.md) save files after a successful command and branch the immutable image. | Capture writes a complete flattened archive. It cannot include mounts, live process memory or open connections. | [Capture and branching](../tests/snapshot.rs) |
 
-Use a dedicated unprivileged Linux account with trusted images and callers. Socket access allows control of every API job and all granted directories. Bolt has no independent isolation audit. Review the [security policy](../SECURITY.md) and [host checklist](operations.md) before deployment. On Apple Silicon the [Mac app](macos.md) runs jobs in a disposable offline Linux guest or connects to an existing Lima instance. It does not expose a general Docker Desktop endpoint.
+Use a dedicated unprivileged Linux account with trusted images and callers. Socket access allows control of every API job and all granted directories. Bolt has no independent isolation audit. Review the [security policy](../SECURITY.md) and [host checklist](operations.md) before deployment. On Apple Silicon the [Mac app](macos.md) manages a private offline Linux VM, runs disposable guests or connects to an existing Lima instance. It does not expose a general Docker Desktop endpoint.
 
 ## Verify Docker Compose discovery offline
 

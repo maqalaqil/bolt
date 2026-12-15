@@ -270,7 +270,7 @@ def local_cli(override: str = "", bundled: Path = BUNDLED) -> Path:
     path = shutil.which("bolt")
     if path:
         candidates.append(Path(path))
-    for candidate in [*candidates, bundled]:
+    for candidate in [bundled, *candidates]:
         if executable(candidate):
             return candidate
     raise RuntimeError("Install the Linux Bolt CLI or choose its location in Runtime.")
@@ -346,8 +346,7 @@ class Engine:
         """Explicit opt-in only. Verify a fixed upstream artifact before import."""
         if self.arch not in ALPINE:
             raise ValueError("The Alpine starter supports x86_64 and aarch64.")
-        url = (f"https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/{self.arch}/"
-               f"alpine-minirootfs-3.22.8-{self.arch}.tar.gz")
+        url = alpine_url(self.arch)
         with tempfile.TemporaryDirectory(prefix="bolt-image-") as work:
             path = Path(work) / "alpine.tar.gz"
             digest = hashlib.sha256()
@@ -377,8 +376,37 @@ for engine in "$HOME/.local/bin/bolt" /usr/local/bin/bolt /usr/bin/bolt; do
 done'''
 
 
-def connect(run: Runner, target: str = "", use_bundled: bool = False):
+def alpine_url(arch: str) -> str:
+    return (f"https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/{arch}/"
+            f"alpine-minirootfs-3.22.8-{arch}.tar.gz")
+
+
+def bundle_checksums(folder: Path, arch: str) -> bytes:
+    with (folder / "bolt").open("rb") as binary:
+        digest = hashlib.file_digest(binary, "sha256").hexdigest()
+    return f"{digest}  bolt\n{ALPINE[arch]}  alpine.tar.gz\n".encode("ascii")
+
+
+def verified_starter(binary: Path, arch: str) -> Path:
+    folder = binary.parent
+    image = folder / "alpine.tar.gz"
+    if arch not in ALPINE or not executable(binary) or not (folder / "SHA256SUMS").is_file() or not image.is_file():
+        raise RuntimeError("The bundled Linux runtime is incomplete. Reinstall the full Bolt package.")
+    with image.open("rb") as stream:
+        if ((folder / "SHA256SUMS").read_bytes() != bundle_checksums(folder, arch)
+                or hashlib.file_digest(stream, "sha256").hexdigest() != ALPINE[arch]):
+            raise RuntimeError("The bundled Linux engine or starter failed verification. Reinstall Bolt.")
+    return image
+
+
+def connect(run: Runner, target: str = "", use_bundled: bool = False, *, managed: bool | None = None):
+    if managed is None:
+        managed = getattr(sys, "frozen", False) and not target.strip() and not use_bundled
+    starter = None
     if WINDOWS:
+        if managed:
+            import windows_runtime
+            return windows_runtime.connect(run, APP_DIR)
         prefix = tuple(wsl_prefix(target.strip()))
         if not Path(prefix[0]).is_file():
             raise RuntimeError("Install WSL 2 and a Linux distribution, then connect again.")
@@ -401,12 +429,18 @@ def connect(run: Runner, target: str = "", use_bundled: bool = False):
             raise RuntimeError("Run Bolt as a regular Linux user.")
         if not executable(Path("/usr/bin/timeout")):
             raise RuntimeError("Install GNU coreutils for /usr/bin/timeout.")
-        cli = local_cli(target)
-        engine = Engine(str(cli), label="Bundled Linux" if cli == BUNDLED else "Local Linux",
+        cli = BUNDLED if managed else local_cli(target, BUNDLED)
+        if managed:
+            starter = verified_starter(cli, platform.machine())
+        engine = Engine(str(cli), label="Bolt Linux" if cli == BUNDLED else "Local Linux",
                         arch=platform.machine())
     else:
         raise RuntimeError("Use the native Bolt app on macOS, or run this client on Linux or Windows.")
     version = run.run(engine.arguments("--version")).checked().strip()
     if not re.fullmatch(r"bolt [0-9][0-9A-Za-z._+-]*", version):
         raise RuntimeError("This executable did not report a Bolt version.")
-    return engine, version, engine.load_images(run)
+    items = engine.load_images(run)
+    if starter is not None and "alpine:demo" not in items:
+        run.run(engine.arguments("import", "--if-absent", "alpine:demo", str(starter), timeout=180), 185).checked()
+        items = engine.load_images(run)
+    return engine, version, items
