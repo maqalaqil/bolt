@@ -14,8 +14,8 @@ fn defaults() -> &'static Value {
 pub(super) fn strip_defaults(body: &mut Value) {
     if !body["AttachStdout"].is_boolean()
         || !body["AttachStderr"].is_boolean()
-        || body["AttachStdin"] != false
-        || body["Tty"] != false
+        || !body["AttachStdin"].is_boolean()
+        || !body["Tty"].is_boolean()
         || body["NetworkingConfig"] != defaults()["NetworkingConfig"]
         || body["HostConfig"]["LogConfig"] != defaults()["HostConfig"]["LogConfig"]
     {

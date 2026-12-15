@@ -30,21 +30,10 @@ pub(super) fn dimensions() -> [u16; 2] {
 }
 
 fn resize(master: &File) -> io::Result<()> {
-    let [ws_row, ws_col] = dimensions();
-    let size = libc::winsize {
-        ws_row,
-        ws_col,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    // SAFETY: the private master and initialized size live through ioctl.
-    if unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ as _, &size) } < 0 {
-        let e = io::Error::last_os_error();
-        if e.raw_os_error() != Some(libc::EIO) {
-            return Err(e);
-        }
+    match super::resize_terminal(master, dimensions()) {
+        Err(e) if e.raw_os_error() == Some(libc::EIO) => Ok(()),
+        result => result,
     }
-    Ok(())
 }
 
 // A shell can launch this client in the background or resume it there.

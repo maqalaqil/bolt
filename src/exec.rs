@@ -234,9 +234,9 @@ fn receive_stdio(client: &UnixStream) -> Result<[OwnedFd; 3]> {
     Ok(fds)
 }
 
-// The supervisor is the only source of terminal descriptors. Never accept
+// The supervisor and API daemon allocate their own terminals. Never accept
 // a caller-provided controlling terminal or pass a host file through as one.
-fn open_terminal(client: &UnixStream, [rows, cols]: [u16; 2]) -> Result<[OwnedFd; 3]> {
+pub(crate) fn terminal_pair([rows, cols]: [u16; 2]) -> Result<(File, [OwnedFd; 3])> {
     let mut master = -1;
     let mut slave = -1;
     let size = libc::winsize {
@@ -267,9 +267,21 @@ fn open_terminal(client: &UnixStream, [rows, cols]: [u16; 2]) -> Result<[OwnedFd
             return Err(io::Error::last_os_error()).context("setting terminal flags");
         }
     }
-    let stdio = [slave.try_clone()?, slave.try_clone()?, slave];
-    send_fds(client, [master])?;
-    Ok(stdio)
+    Ok((master, [slave.try_clone()?, slave.try_clone()?, slave]))
+}
+
+pub(crate) fn resize_terminal(master: &File, [ws_row, ws_col]: [u16; 2]) -> io::Result<()> {
+    let size = libc::winsize {
+        ws_row,
+        ws_col,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: the private master and initialized size live through ioctl.
+    if unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ as _, &size) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub fn receive(client: &mut UnixStream, tty: bool) -> Result<(Options, [OwnedFd; 3])> {
@@ -311,7 +323,11 @@ pub fn receive(client: &mut UnixStream, tty: bool) -> Result<(Options, [OwnedFd;
             }
             stdio
         }
-        (None, Some(size)) => open_terminal(client, size)?,
+        (None, Some(size)) => {
+            let (master, stdio) = terminal_pair(size)?;
+            send_fds(client, [master])?;
+            stdio
+        }
         _ => bail!("exec terminal request does not match transport"),
     };
     Ok((options, stdio))

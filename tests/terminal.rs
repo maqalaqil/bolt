@@ -1,42 +1,15 @@
 //! Live CLI pseudoterminals, with a second real PTY standing in for the user.
+#[path = "common/tty.rs"]
+mod tty;
 use std::{
     env,
     fs::{self, File},
-    io::{self, Read, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::{fs::DirBuilderExt, process::CommandExt},
-    },
+    io::Write,
+    os::unix::fs::DirBuilderExt,
     path::PathBuf,
-    process::{Child, Command, ExitStatus, Stdio},
-    thread,
-    time::{Duration, Instant},
+    process::{Command, Stdio},
 };
-
-const TIMEOUT: Duration = Duration::from_secs(10);
-
-struct Client(Child);
-impl Client {
-    fn wait(&mut self) -> Option<ExitStatus> {
-        let deadline = Instant::now() + TIMEOUT;
-        while Instant::now() < deadline {
-            if let Some(status) = self.0.try_wait().unwrap() {
-                return Some(status);
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        None
-    }
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(None)) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-}
+use tty::{attributes, pty, read_until, resize, Client};
 
 struct Store(PathBuf);
 
@@ -140,72 +113,6 @@ fn output_only_tty_merges_full_streams_and_preserves_exit_code() {
     assert!(s.call(&["logs", "app"], 0).0.is_empty());
 }
 
-fn size(rows: u16, cols: u16) -> libc::winsize {
-    libc::winsize {
-        ws_row: rows,
-        ws_col: cols,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    }
-}
-
-fn pty() -> (File, File) {
-    let (mut master, mut slave) = (-1, -1);
-    // SAFETY: openpty initializes two owned descriptors on success. Both
-    // original descriptors must be closed at exec, leaving only stdio.
-    unsafe {
-        assert_eq!(
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                &size(37, 101)
-            ),
-            0,
-            "{}",
-            io::Error::last_os_error()
-        );
-        let pair = (File::from_raw_fd(master), File::from_raw_fd(slave));
-        for fd in [master, slave] {
-            assert_eq!(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC), 0);
-        }
-        assert_eq!(libc::fcntl(master, libc::F_SETFL, libc::O_NONBLOCK), 0);
-        pair
-    }
-}
-
-fn attributes(slave: &File) -> libc::termios {
-    // SAFETY: tcgetattr initializes the terminal settings for this open PTY.
-    unsafe {
-        let mut settings = std::mem::zeroed();
-        assert_eq!(libc::tcgetattr(slave.as_raw_fd(), &mut settings), 0);
-        settings
-    }
-}
-
-fn read_until(master: &mut File, marker: &str) -> String {
-    let deadline = Instant::now() + TIMEOUT;
-    let mut output = String::new();
-    let mut buf = [0; 1024];
-    while !output.contains(marker) {
-        assert!(
-            Instant::now() < deadline && output.len() < 16384,
-            "waiting for {marker:?}: {output:?}"
-        );
-        match master.read(&mut buf) {
-            Ok(0) => panic!("terminal closed: {output:?}"),
-            Ok(n) => output.push_str(&String::from_utf8_lossy(&buf[..n])),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(10))
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
-            Err(e) => panic!("{e}: {output:?}"),
-        }
-    }
-    output
-}
-
 #[test]
 #[ignore = "requires Linux devpts, rootless namespaces and BOLT_TEST_ROOTFS"]
 fn compose_interactive_tty_forwards_input_and_resizes_then_restores_the_caller() {
@@ -230,28 +137,11 @@ fn compose_interactive_tty_forwards_input_and_resizes_then_restores_the_caller()
         exit 72
     "#;
     let mut cmd = s.cli();
-    cmd.args(["compose", "exec", "-it", "app", "sh", "-ec", script])
-        .stdin(slave.try_clone().unwrap())
-        .stdout(slave.try_clone().unwrap())
-        .stderr(slave.try_clone().unwrap());
-    // SAFETY: only async-signal-safe syscalls in the fresh child. Make the
-    // outer PTY its controlling terminal so the kernel delivers SIGWINCH.
-    unsafe {
-        cmd.pre_exec(|| {
-            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut client = Client(cmd.spawn().unwrap());
+    cmd.args(["compose", "exec", "-it", "app", "sh", "-ec", script]);
+    let mut client = Client::interactive(&mut cmd, &slave);
     read_until(&mut master, "ready 37 101");
     assert_eq!(attributes(&slave).c_lflag & (libc::ICANON | libc::ECHO), 0);
-    // SAFETY: TIOCSWINSZ reads this live winsize on the test PTY.
-    assert_eq!(
-        unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ as _, &size(42, 113)) },
-        0
-    );
+    resize(&master, 42, 113);
     master.write_all(b"two words\r").unwrap();
     let output = read_until(&mut master, "resized");
     assert!(output.contains("received <two words>"), "{output:?}");

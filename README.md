@@ -12,7 +12,7 @@
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
 
-**0.3.0-dev.8** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
+**0.3.0-dev.9** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
 
 Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
@@ -78,14 +78,17 @@ The client resolves `web` by name and prints `hello bridge`. Neither service has
 
 ### Docker compatibility
 
-On Linux, point the Docker CLI at a private Bolt socket. The [Docker CLI guide](docs/api.md#use-the-docker-cli) covers foreground and detached runs, `--rm`, `logs -f`, `attach --no-stdin`, piped exec, inspect, wait, rename and filtered lists. With a running server and an imported local tag, try a short job.
+On Linux, point the Docker CLI at a private Bolt socket. The [Docker CLI guide](docs/api.md#use-the-docker-cli) covers foreground and detached runs, `--rm`, `logs -f`, interactive shells, piping input, detaching and reattaching, resizing terminals, sending signals and graceful shutdown. With a running server and an imported local tag, try a short job.
 
 ```sh
 socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
-docker -H "unix://$socket" run --rm --network none --pull never local:demo /bin/echo ready
+printf 'hello from Bolt\n' | docker -H "unix://$socket" run --rm -i --network none --pull never local:demo cat
+docker -H "unix://$socket" run --rm -it --network none --pull never local:demo /bin/sh
 ```
 
-Keep Docker for workflows that need primary-process stdin, Docker TTY sessions, signal forwarding, multiple networks per service, non-root image users or the full Compose and Engine APIs. Use Bolt's own CLI or Compose for mounts, port publishing and private networking. The current Docker adapter requires a native local tag and `--network none`.
+Exit the shell with `exit` or Ctrl-D. To reconnect later, give the job a name with `--name lab` before the image tag, detach with Ctrl-P followed by Ctrl-Q, then use `docker -H "unix://$socket" attach lab`.
+
+Keep Docker for workflows that need multiple networks per service, non-root image users or the full Compose and Engine APIs. Use Bolt's own CLI or Compose for mounts, port publishing and private networking. The current Docker adapter requires a native local tag and `--network none`.
 
 ### Run an image with its defaults
 
@@ -195,19 +198,21 @@ The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking e
 | GET /containers/json | List running records, include stopped jobs with `?all=1` or [filter by name, ID and status](docs/api.md#names-and-list-filters) |
 | GET /containers/{id}/json | Inspect the command, state, limits and exit code |
 | GET /containers/{id}/logs | Read retained stdout and stderr, or stream new output with `follow=1` |
-| POST /containers/{id}/attach | Upgrade the connection to receive live stdout and stderr without stdin or TTY |
+| POST /containers/{id}/attach | Stream live output and optionally send input. Interactive terminals merge stdout and stderr |
 | GET /images/{tag}/json | Return the local image ID, execution settings and flattened layer digest |
-| POST /containers/create | Set an optional `?name=NAME`. Require Image and HostConfig.NetworkMode set to none. Accept Cmd, Entrypoint, Env, Hostname, WorkingDir, ReadonlyRootfs, AutoRemove and [cgroup limits](docs/api.md#create-options) |
+| POST /containers/create | Set an optional `?name=NAME`. Require Image and HostConfig.NetworkMode set to none. Set the command, environment, terminal, stdin, stop defaults, root filesystem mode, automatic removal and [cgroup limits](docs/api.md#create-options) |
 | POST /containers/{id}/rename | Change the name with `?name=NEW` while keeping the original ID |
 | POST /containers/{id}/start | Launch the job. Setup and command errors appear in the wait status |
 | POST /containers/{id}/exec | Create an [exec command](docs/api.md#execute-a-command-in-a-running-container) for a running container |
-| POST /exec/{id}/start | Stream command output, optionally with piped input, or run detached |
+| POST /exec/{id}/start | Stream command output with optional stdin, open a terminal or run a non-TTY command detached |
+| POST /containers/{id}/resize or /exec/{id}/resize | Resize a live terminal with `?h=ROWS&w=COLS` |
 | GET /exec/{id}/json | Check the command’s state and exit code |
 | POST /containers/{id}/wait | Return StatusCode on exit or subscribe before start with `condition=next-exit` or `condition=removed` |
-| POST /containers/{id}/stop or /kill | Immediately send SIGKILL if still running |
+| POST /containers/{id}/stop | Allow a graceful exit, then force termination. Defaults to SIGTERM and one second |
+| POST /containers/{id}/kill | Send a signal by name or number using `?signal=INT`. Defaults to SIGKILL |
 | DELETE /containers/{id} | Remove the record. Use ?force=1 to terminate a running child |
 
-For container routes, use the full ID or exact current name. Exec session routes require the full exec ID. Create requests must have Content-Length. Bolt checks request syntax before fetching a deferred image and verifies the resulting command and user after resolving the tag. An unknown local tag returns 404. A failed deferred pull returns 500. The daemon retains up to 256 KiB of output per job in memory. Inspect and logs expose potentially sensitive information to anyone with socket access. Use a private directory and redirect daemon stdin from /dev/null. The benchmark client's [source](bench/api_control.py) shows the complete request sequence.
+For container routes, use the full ID or exact current name. Exec session routes require the full exec ID. Create requests must have Content-Length. Bolt checks request syntax before fetching a deferred image and verifies the resulting command and user after resolving the tag. An unknown local tag returns 404. A failed deferred pull returns 500. The daemon retains up to 256 KiB of output per job in memory. Inspect and logs expose potentially sensitive information to anyone with socket access. Keep the socket in a private directory. The daemon redirects its own stdin to `/dev/null`. The benchmark client's [source](bench/api_control.py) shows the complete request sequence.
 
 ## Build and test
 

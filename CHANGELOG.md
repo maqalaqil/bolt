@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0-dev.9 · Unreleased
+
+- Use `docker run -i` for binary input and `docker run -it` for a shell. Resize the terminal, detach with Ctrl-P then Ctrl-Q, and resume with `docker attach`. `docker exec -it` opens a separate terminal in a running job.
+- Forward signals to PID 1 with `docker kill -s` or the foreground Docker client. Set `--stop-signal` and `--stop-timeout` at creation, or override the deadline with `docker stop -t`. Bolt drains the last output while other jobs remain responsive.
+- Mac build 3010 bundles the updated engine. The Swift service bridge was tested with a real Lima 2.3.1 instance running Debian 13.8 on Apple Silicon.
+
 ## 0.3.0-dev.8 · Unreleased
 
 - Mac build 3009 introduces a light and dark workspace with shell highlighting, script files, resizable output, image selection and searchable session history. Inspect, start and stop detached Linux CLI jobs on an existing Lima VM.

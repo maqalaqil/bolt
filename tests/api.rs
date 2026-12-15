@@ -1,6 +1,14 @@
 //! The socket tests run without user namespaces. Lifecycle tests additionally
 //! need BOLT_TEST_ROOTFS and support for launching rootless containers.
 mod common;
+#[path = "api/primary.rs"]
+mod primary;
+#[path = "api/signals.rs"]
+mod signals;
+#[path = "api/terminal.rs"]
+mod terminal;
+#[path = "common/tty.rs"]
+mod tty;
 
 use serde_json::{json, Value};
 use std::{
@@ -15,6 +23,19 @@ use std::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+fn docker_command(server: &Server, args: &[&str]) -> Option<Command> {
+    // Force the test socket and an empty home, ignoring any user context,
+    // credentials, plugins or daemon settings on this host.
+    let mut cli = Command::new(env::var_os("BOLT_TEST_DOCKER_CLI")?);
+    cli.env_clear()
+        .env("HOME", &server.base)
+        .env("PATH", "/usr/bin:/bin")
+        .arg("-H")
+        .arg(format!("unix://{}", server.base.join("api.sock").display()))
+        .args(args);
+    Some(cli)
+}
 
 struct Server {
     base: PathBuf,
@@ -210,9 +231,9 @@ fn concurrent_wait_stop_and_remove() {
 
     for force in [false, true] {
         let long = server.launch(&["/bin/sleep", "30"]);
-        // A requested alternate signal or timeout must never turn into SIGKILL.
-        server.call("POST", &format!("{long}/kill?signal=HUP"), 400);
-        server.call("POST", &format!("{long}/stop?t=9"), 400);
+        // A malformed signal or timeout must never turn into SIGKILL.
+        server.call("POST", &format!("{long}/kill?signal=not-a-signal"), 400);
+        server.call("POST", &format!("{long}/stop?t=oops"), 400);
         server.call("DELETE", &format!("{long}?unknown=1"), 400);
         read_reply(server.request("POST", &format!("{long}/stop"), "{}"), 400);
         let wait = format!("{long}/wait?condition=not-running");
@@ -1212,18 +1233,7 @@ fn docker_client_monitoring() {
         server.call("POST", &format!("{job}/wait"), 200)["StatusCode"],
         9
     );
-    let command = |args: &[&str]| {
-        // Force the test socket and an empty home, ignoring any user context,
-        // credentials, plugins or daemon settings on this host.
-        let mut cli = Command::new(&executable);
-        cli.env_clear()
-            .env("HOME", &server.base)
-            .env("PATH", "/usr/bin:/bin")
-            .arg("-H")
-            .arg(format!("unix://{}", server.base.join("api.sock").display()))
-            .args(args);
-        cli
-    };
+    let command = |args: &[&str]| docker_command(&server, args).unwrap();
     let docker = |args: &[&str]| {
         let output = command(args).output().unwrap();
         assert!(

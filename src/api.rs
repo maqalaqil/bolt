@@ -1,11 +1,13 @@
 //! Small Unix-only Docker lifecycle API for trusted, local batch clients.
 //! One nonblocking HTTP/1.1 loop owns all child processes. No managed networking,
-//! arbitrary mounts, primary process stdin or persistent container state.
+//! arbitrary mounts or persistent container state.
 mod docker;
 mod exec;
 mod filters;
 pub(crate) mod logs;
 mod monitor;
+mod signals;
+mod stdio;
 use crate::{image::Resolved, job_from, registry, runtime};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -33,6 +35,8 @@ use std::{
 #[derive(Debug, Default)]
 struct CreateOptions {
     attach: [bool; 2],
+    stdio: stdio::Config,
+    stop: signals::Config,
     auto_remove: bool,
 }
 
@@ -55,6 +59,7 @@ struct Container {
     startup: Option<crate::supervisor::Startup>,
     ready: bool,
     watch: ChildWatch,
+    stopping: Option<signals::Stop>,
 }
 
 // Built afresh before poll and consumed before dispatching any new requests.
@@ -118,7 +123,10 @@ impl Container {
 
     fn can_exec(&mut self) -> Result<bool> {
         self.refresh_startup();
-        Ok(self.ready && self.exit.get().is_none() && self.reap(false)?.is_none())
+        Ok(self.ready
+            && self.stopping.is_none()
+            && self.exit.get().is_none()
+            && self.reap(false)?.is_none())
     }
 
     fn reap(&mut self, stop: bool) -> Result<Option<i32>> {
@@ -134,6 +142,9 @@ impl Container {
             self.finished = Some(SystemTime::now());
             self.pidfd = None;
             self.exit.set(code);
+            if let Some(stop) = self.stopping.take() {
+                stop.done.set(Some(true));
+            }
         }
         Ok(code)
     }
@@ -146,6 +157,7 @@ type PullStatus = Rc<Cell<Option<bool>>>;
 enum Pending {
     Job(Exit),
     NextExit(Exit),
+    Stopped(Rc<Cell<Option<bool>>>),
     Pull(PullStatus),
     Logs(logs::Follower),
 }
@@ -154,7 +166,7 @@ impl Pending {
     fn ready(&self) -> bool {
         match self {
             Self::Job(exit) | Self::NextExit(exit) => exit.get().is_some(),
-            Self::Pull(status) => status.get().is_some(),
+            Self::Pull(status) | Self::Stopped(status) => status.get().is_some(),
             Self::Logs(stream) => stream.ready(),
         }
     }
@@ -165,7 +177,7 @@ enum Reply {
     Http(u16, Value),
     Wait(Pending),
     Ping { head: bool },
-    Logs(Vec<u8>, bool),
+    Logs(Vec<u8>, bool, bool),
     Exec(exec::Attached),
 }
 use Reply::Http;
@@ -247,14 +259,13 @@ fn command_array(value: &Value, field: &str) -> Result<Option<Vec<OsString>>> {
 // Parsing must have no registry side effects, even for a deferred tag.
 fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     let mut v: Value = serde_json::from_slice(body)?;
-    ensure!(v["Tty"] != true, "TTY is unsupported. Omit -t");
-    ensure!(
-        v["AttachStdin"] != true,
-        "container stdin is unsupported. Omit -i"
-    );
     docker::strip_defaults(&mut v);
     let obj = v.as_object().context("expected JSON object")?;
-    let mut options = CreateOptions::default();
+    let mut options = CreateOptions {
+        stdio: stdio::Config::parse(&v)?,
+        stop: signals::Config::parse(&v)?,
+        ..CreateOptions::default()
+    };
     for (i, field) in ["AttachStdout", "AttachStderr"].iter().enumerate() {
         if let Some(value) = obj.get(*field) {
             options.attach[i] = value
@@ -272,8 +283,14 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "WorkingDir"
                 | "Env"
                 | "Hostname"
+                | "StopSignal"
+                | "StopTimeout"
                 | "AttachStdout"
                 | "AttachStderr"
+                | "AttachStdin"
+                | "OpenStdin"
+                | "StdinOnce"
+                | "Tty"
         )
     }) {
         anyhow::bail!("unsupported create option {field:?}");
@@ -286,7 +303,13 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     if let Some(field) = host.keys().find(|k| {
         !matches!(
             k.as_str(),
-            "NetworkMode" | "ReadonlyRootfs" | "Memory" | "NanoCpus" | "PidsLimit" | "AutoRemove"
+            "NetworkMode"
+                | "ReadonlyRootfs"
+                | "Memory"
+                | "NanoCpus"
+                | "PidsLimit"
+                | "AutoRemove"
+                | "ConsoleSize"
         )
     }) {
         anyhow::bail!("unsupported HostConfig option {field:?}");
@@ -562,8 +585,7 @@ impl State {
             .or_else(|| path.strip_prefix('/'))
             .unwrap_or(path);
         if let Some(tail) = path.strip_prefix("exec/") {
-            ensure!(query.is_empty(), "unsupported exec query");
-            return self.exec_request(method, tail, body, upgrade);
+            return self.exec_request(method, tail, query, body, upgrade);
         }
         if let ("POST", Some(id)) = (
             method,
@@ -635,18 +657,21 @@ impl State {
                     Err(reply) => return Ok(reply),
                 };
                 image.apply(&mut job, false)?;
+                if options.stdio.terminal.is_some() && !job.env.iter().any(|(k, _)| k == "TERM") {
+                    job.env.push(("TERM".into(), "xterm".into()));
+                }
                 let created = SystemTime::now();
                 let id = self.new_id(created);
                 let c = Container {
                     sequence: self.next,
                     custom_name,
+                    logs: logs::Logs::new(options.stdio),
                     options,
                     removed: None,
                     tag,
                     created,
                     started: None,
                     finished: None,
-                    logs: logs::Logs::default(),
                     image_id: format!("sha256:{}", image.id()),
                     image: image.root,
                     job,
@@ -656,6 +681,7 @@ impl State {
                     startup: None,
                     ready: false,
                     watch: ChildWatch::default(),
+                    stopping: None,
                 };
                 if c.options.auto_remove {
                     self.auto_remove.push((id.clone(), c.exit.clone()));
@@ -669,7 +695,10 @@ impl State {
             return Ok(error(404, "unknown endpoint"));
         };
         let (requested, action) = tail.split_once('/').unwrap_or((tail, ""));
-        let id = self.expand_id(requested, method == "GET" || action == "attach");
+        let id = self.expand_id(
+            requested,
+            method == "GET" || matches!(action, "attach" | "resize"),
+        );
         let id = id.as_ref();
         let Some(c) = self.jobs.get_mut(id) else {
             return Ok(error(404, "unknown or ambiguous container"));
@@ -679,6 +708,16 @@ impl State {
             ("GET", "logs") => {
                 let running = c.child.is_some() && c.exit.get().is_none();
                 return c.logs.reply(query, running.then_some(&c.exit));
+            }
+            ("POST", "resize") => {
+                let size = exec::resize_size(query)?;
+                ensure!(c.options.stdio.terminal.is_some(), "job has no terminal");
+                if c.child.is_none() || c.exit.get().is_some() {
+                    return Ok(error(409, "container is not running"));
+                }
+                c.logs.resize(size)?;
+                c.options.stdio.terminal = Some(size);
+                return Ok(Http(200, Value::Null));
             }
             ("POST", "attach") => {
                 ensure!(upgrade, "attach requires HTTP upgrade");
@@ -713,7 +752,7 @@ impl State {
                     Err(e) => {
                         // Release pre-start subscribers but allow a later retry.
                         std::mem::take(&mut c.exit).set(Some(125));
-                        c.logs = logs::Logs::default();
+                        c.logs = logs::Logs::new(c.options.stdio);
                         eprintln!("bolt: starting container {id}: {e:#}");
                         return Ok(error(500, "could not launch job, check daemon logs"));
                     }
@@ -750,11 +789,7 @@ impl State {
                     None => Reply::Wait(Pending::Job(c.exit.clone())),
                 });
             }
-            ("POST", "stop" | "kill") => {
-                ensure!(query.is_empty(), "unsupported stop or kill query");
-                exec::stop_for(&mut self.execs, id)?;
-                c.reap(true)?;
-            }
+            ("POST", "stop" | "kill") => return c.control(action == "stop", query),
             ("DELETE", "") => {
                 ensure!(
                     query.is_empty() || query == "force=1",
@@ -791,6 +826,9 @@ const MAX_CLIENTS: usize = 128;
 // Pending waits, deferred pulls, live logs and attached exec streams share a cap.
 // Leave connections available for stop, kill and removal.
 const MAX_WAITERS: usize = 96;
+// Permit graceful stops when every ordinary wait slot is occupied. Leave
+// at least 16 sockets for short requests, including forced removal.
+const MAX_WITH_STOPS: usize = 112;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 struct Request<'a> {
@@ -924,6 +962,19 @@ impl Client {
                 events |= libc::POLLIN;
             }
             events
+        } else if let Some(Pending::Logs(stream)) = &self.waiting {
+            let mut events = if self.output.is_empty() {
+                0
+            } else {
+                libc::POLLOUT
+            };
+            if self.input.is_empty() && stream.wants_input() {
+                events |= libc::POLLIN;
+            }
+            if self.output.is_empty() && stream.ready() {
+                *timeout = 0;
+            }
+            events
         } else if !self.output.is_empty() {
             libc::POLLOUT
         } else if let Some(pending) = &self.waiting {
@@ -948,8 +999,9 @@ impl Client {
                 let body = if head { "" } else { "OK" };
                 return write!(self.output, "HTTP/1.1 200 OK\r\nAPI-Version: 1.44\r\nOSType: linux\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: {mode}\r\n\r\n{body}");
             }
-            Reply::Logs(bytes, truncated) => {
-                write!(self.output, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nX-Bolt-Logs-Truncated: {truncated}\r\nContent-Length: {}\r\nConnection: {mode}\r\n\r\n", bytes.len())?;
+            Reply::Logs(bytes, truncated, tty) => {
+                let kind = if tty { "raw" } else { "multiplexed" };
+                write!(self.output, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.{kind}-stream\r\nX-Bolt-Logs-Truncated: {truncated}\r\nContent-Length: {}\r\nConnection: {mode}\r\n\r\n", bytes.len())?;
                 self.output.extend_from_slice(&bytes);
                 return Ok(());
             }
@@ -959,7 +1011,8 @@ impl Client {
                 } else {
                     "200 OK\r\nConnection: close"
                 };
-                write!(self.output, "HTTP/1.1 {status}\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n\r\n")?;
+                let kind = if attached.tty { "raw" } else { "multiplexed" };
+                write!(self.output, "HTTP/1.1 {status}\r\nContent-Type: application/vnd.docker.{kind}-stream\r\n\r\n")?;
                 self.attached = Some(attached);
                 self.close = true;
                 return Ok(());
@@ -993,6 +1046,12 @@ impl Client {
             200 => "OK",
             201 => "Created",
             204 => "No Content",
+            304 => {
+                return write!(
+                    self.output,
+                    "HTTP/1.1 304 Not Modified\r\nConnection: {mode}\r\n\r\n"
+                )
+            }
             404 => "Not Found",
             409 => "Conflict",
             500 => "Internal Server Error",
@@ -1014,8 +1073,9 @@ impl Client {
         base: &Path,
         state: &mut State,
         events: i16,
-        allow_stream: bool,
+        waiters: usize,
     ) -> io::Result<bool> {
+        let allow_stream = waiters < MAX_WAITERS;
         if events & (libc::POLLERR | libc::POLLNVAL | libc::POLLHUP) != 0 {
             return Ok(false);
         }
@@ -1033,6 +1093,11 @@ impl Client {
             // Neither create nor inspect has taken effect at this point.
             self.buffered = true;
             self.deadline = Instant::now() + IO_TIMEOUT;
+        }
+        if let Some(Pending::Logs(follower)) = &mut self.waiting {
+            if !follower.forward_input(&mut self.stream, &mut self.input, events)? {
+                return Ok(false);
+            }
         }
         if let Some(exec) = &mut self.attached {
             exec.forward_input(&mut self.stream, &mut self.input, events)?;
@@ -1080,6 +1145,16 @@ impl Client {
             } else if events & libc::POLLOUT == 0 {
                 return Ok(true);
             }
+        } else if let Some(Pending::Stopped(status)) = &self.waiting {
+            let Some(done) = status.get() else {
+                return Ok(true);
+            };
+            self.waiting = None;
+            self.respond(if done {
+                Http(204, Value::Null)
+            } else {
+                error(500, "could not terminate container")
+            })?;
         } else if let Some(Pending::Job(exit)) = &self.waiting {
             let Some(code) = exit.get() else {
                 return Ok(true);
@@ -1107,10 +1182,19 @@ impl Client {
                     // Reject overload before starting any exec process or
                     // switching protocols. Existing controls still work.
                     let path = r.path.strip_prefix("/v1.44").unwrap_or(r.path);
+                    let route = path.split('?').next().unwrap_or(path);
+                    if waiters >= MAX_WITH_STOPS
+                        && r.method == "POST"
+                        && (route.ends_with("/stop") || route.ends_with("/kill"))
+                    {
+                        self.close = true;
+                        self.respond(error(503, "too many pending stops"))?;
+                        return Ok(true);
+                    }
                     let reply = if !allow_stream
                         && r.method == "POST"
-                        && path.starts_with("/exec/")
-                        && path.ends_with("/start")
+                        && route.starts_with("/exec/")
+                        && route.ends_with("/start")
                     {
                         self.close = true;
                         self.respond(error(503, "too many pending waits"))?;
@@ -1201,6 +1285,11 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
         }
         let first_child = fds.len();
         for client in &clients {
+            if !client.input.is_empty() {
+                if let Some(Pending::Logs(stream)) = &client.waiting {
+                    stream.watch_input(&mut fds);
+                }
+            }
             if let Some(exec) = &client.attached {
                 exec.watch(
                     &mut fds,
@@ -1215,6 +1304,9 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
         }
         for c in state.jobs.values_mut() {
             if c.child.is_some() && c.exit.get().is_none() {
+                if c.stopping.is_some() {
+                    c.check_stop(&mut timeout);
+                }
                 c.watch = ChildWatch::register(
                     &mut fds,
                     c.startup.as_ref(),
@@ -1261,7 +1353,7 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
             let event = events.next().unwrap();
             let was_waiting = c.pending();
             let keep = c
-                .advance(base, &mut state, event.revents, waiters < MAX_WAITERS)
+                .advance(base, &mut state, event.revents, waiters)
                 .unwrap_or(false);
             if !keep {
                 if let Some(record) = c.attached.as_ref().and_then(|a| state.execs.get_mut(&a.id)) {
@@ -1272,7 +1364,7 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
             if was_waiting {
                 waiters -= usize::from(!keep || !c.pending());
             } else if keep && c.pending() {
-                if waiters >= MAX_WAITERS {
+                if waiters >= MAX_WAITERS && !matches!(c.waiting, Some(Pending::Stopped(_))) {
                     c.waiting = None;
                     // Wait and live log headers are staged, never written, on the
                     // dispatch turn. Replace it with the overload response.
@@ -1308,6 +1400,12 @@ pub fn serve(base: &Path, socket: &Path) -> Result<()> {
     // The handler only sets an atomic flag. exec resets both dispositions.
     unsafe {
         libc::umask(0o077);
+        // Noninteractive jobs must never inherit a caller's terminal or
+        // consume data from a pipe used to launch the daemon.
+        let null = fs::File::open("/dev/null")?;
+        if libc::dup2(null.as_raw_fd(), 0) < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
         for sig in [libc::SIGTERM, libc::SIGINT] {
             if libc::signal(sig, shutdown as *const () as libc::sighandler_t) == libc::SIG_ERR {
                 return Err(io::Error::last_os_error().into());
@@ -1443,15 +1541,15 @@ mod tests {
         let mut state = State::default();
         let path = Path::new("/");
         client.deadline = Instant::now();
-        assert!(!client.advance(path, &mut state, 0, true)?);
+        assert!(!client.advance(path, &mut state, 0, 0)?);
         let exit = Exit::default();
         client.respond(Reply::Wait(Pending::Job(exit.clone())))?;
-        assert!(client.advance(path, &mut state, 0, true)?);
+        assert!(client.advance(path, &mut state, 0, 0)?);
         exit.set(Some(42));
         let mut timeout = 100;
         client.interest(&mut timeout);
         assert_eq!(timeout, 0);
-        assert!(client.advance(path, &mut state, 0, true)?);
+        assert!(client.advance(path, &mut state, 0, 0)?);
         assert!(client.waiting.is_none());
         Ok(())
     }
@@ -1514,13 +1612,23 @@ mod tests {
 
     #[test]
     fn overload_rejects_exec_before_switching_protocols() -> Result<()> {
-        let (local, mut peer) = UnixStream::pair()?;
-        let mut client = Client::new(local)?;
-        let mut state = State::default();
-        peer.write_all(b"POST /v1.44/exec/id/start HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 2\r\n\r\n{}")?;
-        assert!(client.advance(Path::new("/"), &mut state, libc::POLLIN, false)?);
-        assert!(client.output.starts_with(b"HTTP/1.1 503 "));
-        assert!(!client.pending());
+        for suffix in ["/start", "/start?"] {
+            let (local, mut peer) = UnixStream::pair()?;
+            let mut client = Client::new(local)?;
+            let mut state = State::default();
+            let upgrade = if suffix.ends_with('?') {
+                ""
+            } else {
+                "Connection: Upgrade\r\nUpgrade: tcp\r\n"
+            };
+            write!(
+                peer,
+                "POST /v1.44/exec/id{suffix} HTTP/1.1\r\n{upgrade}Content-Length: 2\r\n\r\n{{}}"
+            )?;
+            assert!(client.advance(Path::new("/"), &mut state, libc::POLLIN, MAX_WAITERS)?);
+            assert!(client.output.starts_with(b"HTTP/1.1 503 "));
+            assert!(!client.pending());
+        }
         Ok(())
     }
 

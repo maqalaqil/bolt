@@ -66,7 +66,7 @@ fn mount(
     .with_context(|| format!("mount {kind:?} at {dst:?}"))
 }
 
-fn setup_root(image: &Path, job: &Job) -> Result<()> {
+fn setup_root(image: &Path, job: &Job, private_session: bool) -> Result<()> {
     // All subsequent mount points live inside this mount namespace. Paths in
     // overlay options are relative to the store so commas in HOME are harmless.
     mount(c"none", c"/", c"", libc::MS_REC | libc::MS_PRIVATE, None)?;
@@ -132,7 +132,12 @@ fn setup_root(image: &Path, job: &Job) -> Result<()> {
         SAFE | libc::MS_NOEXEC,
         Some(c"size=4m,mode=755"),
     )?;
-    for name in ["null", "zero", "random", "urandom", "full"] {
+    // /dev/tty resolves to the calling process's controlling terminal. Only
+    // expose it in sessions that cannot inherit the launcher's terminal. An
+    // exec can allocate its own PTY even when PID 1 only has pipes.
+    let devices = ["null", "zero", "random", "urandom", "full"];
+    let tty = (private_session && Path::new("/dev/tty").exists()).then_some("tty");
+    for name in devices.into_iter().chain(tty) {
         let target = format!("dev/{name}");
         fs::File::create(&target)?;
         mount(
@@ -234,11 +239,20 @@ fn child(
     job: &Job,
     image: &Path,
     identity: (u32, u32, Option<crate::network::Link>),
-    archive: Option<fs::File>,
+    io: JobIo,
     start: std::time::Instant,
     mut gate: Option<crate::pool::Gate>,
     group: Option<&crate::limits::Group>,
 ) -> Result<i32> {
+    let private_session = matches!(io, JobIo::Captured(_));
+    let archive = match io {
+        JobIo::Inherited => None,
+        JobIo::Snapshot(file) => Some(file),
+        JobIo::Captured(capture) => {
+            capture.install()?;
+            None
+        }
+    };
     let (uid, gid, link) = identity;
     // SAFETY: in our own new user/UTS namespaces. The hostname is passed by length.
     unsafe {
@@ -260,7 +274,7 @@ fn child(
     if job.trace {
         eprintln!("bolt: namespace and id setup {:?}", start.elapsed());
     }
-    setup_root(image, job)?;
+    setup_root(image, job, private_session)?;
     if let Some(out) = archive {
         // Snapshot jobs use PID 1 to supervise the payload and archive the
         // merged filesystem only after *all* processes have exited. No host
@@ -366,7 +380,7 @@ pub fn run(image: &crate::image::Resolved, mut job: Job) -> Result<i32> {
 }
 
 pub fn spawn(image: &Path, job: &Job) -> Result<Child> {
-    launch(image, job, None, None, None, false)
+    launch(image, job, None, JobIo::Inherited, false)
 }
 
 pub fn spawn_gated(
@@ -375,23 +389,59 @@ pub fn spawn_gated(
     gate: Option<crate::pool::Gate>,
     monitored: bool,
 ) -> Result<Child> {
-    launch(image, job, gate, None, None, monitored)
+    launch(image, job, gate, JobIo::Inherited, monitored)
 }
 pub fn spawn_snapshot(image: &Path, job: &Job, out: fs::File) -> Result<Child> {
-    launch(image, job, None, Some(out), None, false)
+    launch(image, job, None, JobIo::Snapshot(out), false)
 }
+
+enum JobIo {
+    Inherited,
+    Snapshot(fs::File),
+    Captured(Capture),
+}
+
+/// Only daemon-created pipes or the slave of a fresh private terminal.
+pub(crate) struct Capture {
+    pub(crate) stdin: Option<OwnedFd>,
+    pub(crate) stdout: OwnedFd,
+    pub(crate) stderr: OwnedFd,
+    pub(crate) tty: bool,
+}
+
+impl Capture {
+    fn install(self) -> Result<()> {
+        // SAFETY: the cloned child owns its descriptor table. Always leave
+        // the parent session before /dev/tty becomes visible in the job.
+        unsafe {
+            check(libc::setsid()).context("creating job session")?;
+            if let Some(stdin) = self.stdin {
+                check(libc::dup2(stdin.as_raw_fd(), 0))?;
+            }
+            check(libc::dup2(self.stdout.as_raw_fd(), 1))?;
+            check(libc::dup2(self.stderr.as_raw_fd(), 2))?;
+            if self.tty {
+                check(libc::ioctl(0, libc::TIOCSCTTY as _, 0)).context("attaching job terminal")?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub fn spawn_captured(
     image: &Path,
     job: &Job,
-    stdout: OwnedFd,
-    stderr: OwnedFd,
+    capture: Capture,
     gate: Option<crate::pool::Gate>,
 ) -> Result<Child> {
     anyhow::ensure!(
-        stdout.as_raw_fd() >= 3 && stderr.as_raw_fd() >= 3,
-        "invalid output descriptors"
+        (!capture.tty || capture.stdin.is_some())
+            && capture.stdin.as_ref().is_none_or(|fd| fd.as_raw_fd() >= 3)
+            && capture.stdout.as_raw_fd() >= 3
+            && capture.stderr.as_raw_fd() >= 3,
+        "invalid capture descriptors"
     );
-    launch(image, job, gate, None, Some((stdout, stderr)), true)
+    launch(image, job, gate, JobIo::Captured(capture), true)
 }
 
 /// Atomically obtain the process handle for poll-based schedulers. Serial
@@ -444,8 +494,7 @@ fn launch(
     image: &Path,
     job: &Job,
     gate: Option<crate::pool::Gate>,
-    archive: Option<fs::File>,
-    capture: Option<(OwnedFd, OwnedFd)>,
+    io: JobIo,
     monitored: bool,
 ) -> Result<Child> {
     anyhow::ensure!(
@@ -455,7 +504,10 @@ fn launch(
     let volumes = if job.mounts.is_empty() {
         Vec::new()
     } else {
-        anyhow::ensure!(archive.is_none(), "mounts cannot be included in snapshots");
+        anyhow::ensure!(
+            !matches!(io, JobIo::Snapshot(_)),
+            "mounts cannot be included in snapshots"
+        );
         let store = image
             .parent()
             .and_then(Path::parent)
@@ -478,19 +530,11 @@ fn launch(
             .context("clone Linux namespaces (enable unprivileged user namespaces)");
     }
     if pid == 0 {
-        if let Some((stdout, stderr)) = capture {
-            // SAFETY: these fds are owned in the child's private descriptor table.
-            unsafe {
-                if libc::dup2(stdout.as_raw_fd(), 1) < 0 || libc::dup2(stderr.as_raw_fd(), 2) < 0 {
-                    libc::_exit(125);
-                }
-            }
-        }
         let code = child(
             job,
             image,
             (uid, gid, link),
-            archive,
+            io,
             start,
             gate,
             group.as_ref(),
@@ -590,13 +634,17 @@ impl Child {
     /// Ask the namespace's PID 1 to flush state. Its supervisor owns the
     /// deadline and keeps draining both output streams while waiting.
     pub(crate) fn terminate(&self) -> Result<()> {
+        self.signal(libc::SIGTERM)
+    }
+
+    pub(crate) fn signal(&self, signal: i32) -> Result<()> {
         anyhow::ensure!(
             !self.exec_group && self.code.is_none() && self.pid > 1,
             "expected an unreaped service"
         );
         // SAFETY: the single-threaded launcher owns this unreaped child,
         // so its PID cannot be reused between the check and the signal.
-        if let Err(e) = check(unsafe { libc::kill(self.pid, libc::SIGTERM) }) {
+        if let Err(e) = check(unsafe { libc::kill(self.pid, signal) }) {
             if e.raw_os_error() != Some(libc::ESRCH) {
                 return Err(e).context("signalling service");
             }

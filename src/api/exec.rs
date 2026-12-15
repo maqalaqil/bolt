@@ -15,6 +15,41 @@ use std::{
 const MAX_RECORDS: usize = 128;
 const MAX_RUNNING: usize = 32;
 
+/// Docker can report an unknown console size when output is redirected.
+pub(super) fn console_size(size: Option<[u16; 2]>) -> Result<[u16; 2]> {
+    match size {
+        None | Some([0, 0]) => Ok([24, 80]),
+        Some([0, _] | [_, 0]) => anyhow::bail!("invalid terminal dimensions"),
+        Some(size) => Ok(size),
+    }
+}
+
+pub(super) fn resize_size(query: &str) -> Result<[u16; 2]> {
+    let args = super::query_args(query)?;
+    ensure!(args.len() == 2, "expected h and w");
+    let dimension = |key| -> Result<u16> {
+        let value = args.get(key).context("expected h and w")?;
+        ensure!(
+            value.bytes().all(|c| c.is_ascii_digit()),
+            "invalid dimension"
+        );
+        let n = value.parse::<u16>().context("invalid dimension")?;
+        ensure!(n > 0, "invalid dimension");
+        Ok(n)
+    };
+    Ok([dimension("h")?, dimension("w")?])
+}
+
+pub(super) fn terminal(size: [u16; 2]) -> Result<(File, [OwnedFd; 3])> {
+    let (master, stdio) = crate::exec::terminal_pair(size)?;
+    // SAFETY: the fresh master has a separate file description from the
+    // slave. Keep the child blocking and the single API event loop nonblocking.
+    if unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error()).context("setting terminal flags");
+    }
+    Ok((master, stdio))
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "PascalCase")]
 struct Create {
@@ -25,6 +60,7 @@ struct Create {
     attach_stderr: bool,
     attach_stdin: bool,
     tty: bool,
+    console_size: Option<[u16; 2]>,
     privileged: bool,
     user: String,
     detach_keys: String,
@@ -36,7 +72,10 @@ struct Create {
 
 impl Create {
     fn options(self) -> Result<Options> {
-        ensure!(!self.tty, "exec does not support a TTY");
+        ensure!(
+            self.tty || self.console_size.is_none(),
+            "ConsoleSize requires a TTY"
+        );
         ensure!(
             !self.privileged && self.user.is_empty(),
             "exec cannot change user or privileges"
@@ -45,12 +84,19 @@ impl Create {
             self.detach_keys.is_empty(),
             "exec detach keys are unsupported"
         );
+        ensure!(
+            !self.tty || self.attach_stdout,
+            "a terminal requires AttachStdout for its merged output"
+        );
         let options = Options {
             argv: self.cmd,
             env: self.env.unwrap_or_default(),
             cwd: (!self.working_dir.is_empty()).then_some(self.working_dir),
             interactive: self.attach_stdin,
-            tty: None,
+            tty: self
+                .tty
+                .then(|| console_size(self.console_size))
+                .transpose()?,
         };
         options.validate()?;
         Ok(options)
@@ -62,6 +108,7 @@ impl Create {
 struct Start {
     detach: bool,
     tty: bool,
+    console_size: Option<[u16; 2]>,
 }
 
 pub(super) struct Record {
@@ -70,6 +117,7 @@ pub(super) struct Record {
     options: Options,
     output: [bool; 2],
     process: Option<runtime::Child>,
+    terminal: Option<File>,
     pidfd: Option<OwnedFd>,
     watch: ChildWatch,
     exit: Exit,
@@ -109,6 +157,7 @@ impl Record {
             if let Some(code) = status {
                 self.exit.set(Some(code));
                 self.pidfd = None;
+                self.terminal = None;
                 self.process = None;
             }
         }
@@ -127,7 +176,7 @@ impl Record {
                 "OpenStdin": self.options.interactive, "OpenStdout": self.output[0], "OpenStderr": self.output[1],
                 "ProcessConfig": {
                     "entrypoint": self.options.argv[0], "arguments": &self.options.argv[1..],
-                    "privileged": false, "tty": false, "user": ""
+                    "privileged": false, "tty": self.options.tty.is_some(), "user": ""
                 }
             }),
         )
@@ -141,32 +190,46 @@ impl Record {
         upgrade: bool,
     ) -> Result<Reply> {
         let mut pipes = [None, None];
-        let (input, stdin) = if self.options.interactive {
-            let (writer, reader) = logs::input_pipe()?;
-            (Some(writer), reader)
+        let (input, stdio, master) = if let Some(size) = self.options.tty {
+            let (master, stdio) = terminal(size)?;
+            let input = self
+                .options
+                .interactive
+                .then(|| master.try_clone())
+                .transpose()?;
+            pipes[0] = Some(master.try_clone()?);
+            (input, stdio, Some(master))
         } else {
-            (None, File::open("/dev/null")?.into())
-        };
-        let mut writer = |index: usize| -> io::Result<OwnedFd> {
-            if !detach && self.output[index] {
-                let (reader, writer) = logs::output_pipe()?;
-                pipes[index] = Some(reader);
-                Ok(writer)
+            let (input, stdin) = if self.options.interactive {
+                let (writer, reader) = logs::input_pipe()?;
+                (Some(writer), reader)
             } else {
-                Ok(File::options().write(true).open("/dev/null")?.into())
-            }
+                (None, File::open("/dev/null")?.into())
+            };
+            let mut writer = |index: usize| -> io::Result<OwnedFd> {
+                if !detach && self.output[index] {
+                    let (reader, writer) = logs::output_pipe()?;
+                    pipes[index] = Some(reader);
+                    Ok(writer)
+                } else {
+                    Ok(File::options().write(true).open("/dev/null")?.into())
+                }
+            };
+            let stdio = [stdin, writer(0)?, writer(1)?];
+            (input, stdio, None)
         };
-        let stdio = [stdin, writer(0)?, writer(1)?];
         let child = owner.child.as_ref().context("container is not running")?;
         let mut process = child.spawn_exec(&owner.job, &self.options, stdio)?;
         self.pidfd = process.pidfd().ok();
         self.process = Some(process);
+        self.terminal = master;
         if detach {
             return Ok(Http(200, json!({})));
         }
         Ok(Reply::Exec(Attached {
             id: id.to_owned(),
             upgrade,
+            tty: self.options.tty.is_some(),
             exit: self.exit.clone(),
             input,
             pipes,
@@ -217,6 +280,7 @@ impl State {
                 options,
                 output,
                 process: None,
+                terminal: None,
                 pidfd: None,
                 watch: ChildWatch::default(),
                 exit: Exit::default(),
@@ -229,10 +293,25 @@ impl State {
         &mut self,
         method: &str,
         tail: &str,
+        query: &str,
         body: &[u8],
         upgrade: bool,
     ) -> Result<Reply> {
         let (id, action) = tail.split_once('/').context("expected exec operation")?;
+        if method == "POST" && action == "resize" {
+            ensure!(body.is_empty(), "unexpected exec resize body");
+            let size = resize_size(query)?;
+            let Some(record) = self.execs.get_mut(id) else {
+                return Ok(error(404, "unknown exec"));
+            };
+            record.reap(false)?;
+            let Some(master) = &record.terminal else {
+                return Ok(error(409, "no running exec terminal"));
+            };
+            crate::exec::resize_terminal(master, size)?;
+            return Ok(Http(200, json!({})));
+        }
+        ensure!(query.is_empty(), "unsupported exec query");
         if method == "GET" && action == "json" {
             ensure!(body.is_empty(), "unexpected exec inspect body");
             return Ok(self
@@ -248,7 +327,14 @@ impl State {
             "expected an exec start object"
         );
         let start: Start = serde_json::from_slice(body)?;
-        ensure!(!start.tty, "exec does not support a TTY");
+        ensure!(
+            !start.detach || !start.tty,
+            "detached exec cannot use a TTY"
+        );
+        ensure!(
+            start.tty || start.console_size.is_none(),
+            "ConsoleSize requires a TTY"
+        );
         ensure!(!start.detach || !upgrade, "cannot upgrade a detached exec");
         let running = self.execs.values().filter(|r| r.process.is_some()).count();
         let Some(record) = self.execs.get_mut(id) else {
@@ -257,6 +343,10 @@ impl State {
         ensure!(
             !record.options.interactive || upgrade,
             "exec stdin requires a non-detached HTTP Upgrade"
+        );
+        ensure!(
+            start.tty == record.options.tty.is_some(),
+            "exec Tty must match create"
         );
         if record.process.is_some() || record.exit.get().is_some() {
             return Ok(error(409, "exec already started"));
@@ -269,6 +359,9 @@ impl State {
         }
         if running >= MAX_RUNNING {
             return Ok(error(503, "too many running exec commands"));
+        }
+        if let Some(size) = start.console_size {
+            record.options.tty = Some(console_size(Some(size))?);
         }
         Ok(record
             .launch(owner, id, start.detach, upgrade)
@@ -291,12 +384,13 @@ pub(super) fn stop_for(
     Ok(())
 }
 
-// The client owns only its pipe ends. Backpressure on one client stops
-// reads from its own exec pipes without stalling other jobs or log streams.
+// Backpressure stops reads from this client's pipes or PTY without
+// stalling other jobs or log streams.
 #[derive(Debug)]
 pub(super) struct Attached {
     pub(super) id: String,
     pub(super) upgrade: bool,
+    pub(super) tty: bool,
     exit: Exit,
     input: Option<File>,
     pipes: [Option<File>; 2],
@@ -348,8 +442,8 @@ impl Attached {
             let mut buf = [0; 16 * 1024];
             match stream.read(&mut buf) {
                 Ok(0) => {
-                    // A write-half close means EOF only on the command's
-                    // private stdin. Keep sending stdout and stderr.
+                    // Closing a pipe sends EOF. PTYs share both directions
+                    // and handle EOF through the terminal line discipline.
                     self.input = None;
                     return Ok(());
                 }
@@ -365,31 +459,43 @@ impl Attached {
                     pending.drain(..n);
                 }
                 Err(e) if super::retry(&e) => {}
-                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => self.input = None,
+                Err(e)
+                    if e.kind() == io::ErrorKind::BrokenPipe
+                        || (self.tty && e.raw_os_error() == Some(libc::EIO)) =>
+                {
+                    self.input = None
+                }
                 Err(e) => return Err(e),
             }
         }
         Ok(())
     }
 
-    /// Queue one Docker frame per event-loop turn. After the command exits,
-    /// drain only the bytes already in each pipe. A background grandchild
-    /// keeping stdout open must not postpone the exec client's exit status.
+    /// Queue one Docker frame or raw terminal chunk per event-loop turn.
+    /// Limit the drain after exit so a background grandchild holding stdout
+    /// open cannot indefinitely postpone the exec client's exit status.
     pub(super) fn frame(&mut self, output: &mut Vec<u8>) -> io::Result<bool> {
         if self.remaining.is_none() && self.exit.get().is_some() {
-            let mut remaining = [0; 2];
-            for (i, pipe) in self.pipes.iter().enumerate() {
-                if let Some(pipe) = pipe {
-                    let mut bytes = 0i32;
-                    // SAFETY: pipe is open and bytes is writable for one int.
-                    if unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD as _, &mut bytes) } < 0
-                    {
-                        return Err(io::Error::last_os_error());
+            if self.tty {
+                // FIONREAD on a PTY can omit queued line-discipline data.
+                // Drain until EAGAIN or hangup, but bound a busy descendant.
+                self.remaining = Some([1024 * 1024, 0]);
+            } else {
+                let mut remaining = [0; 2];
+                for (i, pipe) in self.pipes.iter().enumerate() {
+                    if let Some(pipe) = pipe {
+                        let mut bytes = 0i32;
+                        // SAFETY: pipe is open and bytes is writable for one int.
+                        if unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD as _, &mut bytes) }
+                            < 0
+                        {
+                            return Err(io::Error::last_os_error());
+                        }
+                        remaining[i] = bytes.max(0) as usize;
                     }
-                    remaining[i] = bytes.max(0) as usize;
                 }
+                self.remaining = Some(remaining);
             }
-            self.remaining = Some(remaining);
         }
         let mut buf = [0; 16 * 1024];
         for offset in 0..2 {
@@ -405,10 +511,22 @@ impl Attached {
                         remaining[i] -= n;
                     }
                     self.next = 1 - i;
-                    output.extend_from_slice(&[i as u8 + 1, 0, 0, 0]);
-                    output.extend_from_slice(&(n as u32).to_be_bytes());
+                    if !self.tty {
+                        output.extend_from_slice(&[i as u8 + 1, 0, 0, 0]);
+                        output.extend_from_slice(&(n as u32).to_be_bytes());
+                    }
                     output.extend_from_slice(&buf[..n]);
                     return Ok(true);
+                }
+                // A Linux PTY master returns EIO after the last slave closes.
+                Err(e)
+                    if self.tty
+                        && (e.raw_os_error() == Some(libc::EIO)
+                            || (self.remaining.is_some()
+                                && e.kind() == io::ErrorKind::WouldBlock)) =>
+                {
+                    self.pipes[i] = None;
+                    self.input = None;
                 }
                 Err(e) if super::retry(&e) => {}
                 Err(e) => return Err(e),
@@ -432,7 +550,9 @@ mod tests {
             ("Cmd", json!(["echo", "a\0b"])),
             ("Env", json!(["HOST_ENV"])),
             ("WorkingDir", json!("relative")),
-            ("Tty", json!(true)),
+            ("Tty", json!(1)),
+            ("Tty", json!(true)), // no terminal output selected
+            ("ConsoleSize", json!([24, 80])),
             ("User", json!("nobody")),
             ("Privileged", json!(true)),
             ("AttachStdin", json!(1)),
@@ -451,6 +571,27 @@ mod tests {
         }
         assert!(state.create_exec("unknown", br#"[["/bin/true"]]"#).is_err());
         assert!(state.execs.is_empty());
+    }
+
+    #[test]
+    fn terminal_dimensions_are_bounded_and_unambiguous() {
+        assert_eq!(console_size(None).unwrap(), [24, 80]);
+        assert_eq!(console_size(Some([0, 0])).unwrap(), [24, 80]);
+        assert!(console_size(Some([0, 80])).is_err());
+        assert_eq!(resize_size("w=120&h=40").unwrap(), [40, 120]);
+        for query in [
+            "",
+            "h=1",
+            "x=42&w=80",
+            "h=1&w=2&h=3",
+            "h=1&w=2&x=3",
+            "h=0&w=80",
+            "h=24&w=-1",
+            "h=24&w=+2",
+            "h=24&w=65536",
+        ] {
+            assert!(resize_size(query).is_err(), "{query}");
+        }
     }
 
     #[test]

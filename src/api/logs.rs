@@ -1,8 +1,8 @@
 //! Retain a bounded tail in the daemon, independent of API reader speed.
 //! Only the daemon's pipe ends are nonblocking. Applications keep normal
 //! blocking stdio and never have to wait for a client to request their logs.
-use super::{pollfd, runtime, Exit, Pending, Reply};
-use anyhow::{ensure, Result};
+use super::{exec, pollfd, runtime, stdio, Exit, Pending, Reply};
+use anyhow::{ensure, Context, Result};
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -25,6 +25,7 @@ type Batch = RefCell<Option<Vec<u8>>>;
 struct Subscriber {
     enabled: [bool; 2],
     batch: Weak<Batch>,
+    tty: bool,
 }
 
 impl Subscriber {
@@ -41,7 +42,11 @@ impl Subscriber {
                 *pending = None;
                 return false;
             }
-            frame(bytes, stream, data);
+            if self.tty {
+                bytes.extend_from_slice(data);
+            } else {
+                frame(bytes, stream, data);
+            }
         }
         true
     }
@@ -53,20 +58,48 @@ pub(super) struct Follower {
     batch: Rc<Batch>,
     history: Vec<u8>,
     upgrade: bool,
+    tty: bool,
+    writer: Option<stdio::Writer>,
     truncated: bool,
 }
 
 impl Follower {
+    pub(super) fn wants_input(&self) -> bool {
+        self.writer.as_ref().is_some_and(stdio::Writer::wants_input)
+    }
+
+    pub(super) fn watch_input(&self, fds: &mut Vec<libc::pollfd>) {
+        if let Some(writer) = &self.writer {
+            writer.watch(fds);
+        }
+    }
+
+    pub(super) fn forward_input(
+        &mut self,
+        socket: &mut std::os::unix::net::UnixStream,
+        pending: &mut Vec<u8>,
+        events: i16,
+    ) -> io::Result<bool> {
+        if let Some(writer) = &mut self.writer {
+            match writer.forward(socket, pending, events)? {
+                stdio::Progress::Active => {}
+                stdio::Progress::EndInput => self.writer = None,
+                stdio::Progress::Detach => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn ready(&self) -> bool {
         self.exit.get().is_some() || self.batch.borrow().as_ref().is_none_or(|b| !b.is_empty())
     }
 
     pub(super) fn start(&mut self, output: &mut Vec<u8>) -> io::Result<()> {
+        let kind = if self.tty { "raw" } else { "multiplexed" };
         if self.upgrade {
-            output.extend_from_slice(b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n\r\n");
-            return Ok(());
+            return write!(output, "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/vnd.docker.{kind}-stream\r\n\r\n");
         }
-        write!(output, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nX-Bolt-Logs-Truncated: {}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n", self.truncated)?;
+        write!(output, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.{kind}-stream\r\nX-Bolt-Logs-Truncated: {}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n", self.truncated)?;
         chunk(output, &std::mem::take(&mut self.history))
     }
 
@@ -78,7 +111,11 @@ impl Follower {
             // Upgraded attach streams carry Docker frames directly. The
             // reserved system-error stream (3) reports an overrun.
             let Some(bytes) = pending.as_mut() else {
-                frame(output, 2, b"bolt: attached log reader fell behind");
+                if self.tty {
+                    output.extend_from_slice(b"\r\nbolt: terminal reader fell behind\r\n");
+                } else {
+                    frame(output, 2, b"bolt: attached log reader fell behind");
+                }
                 return Ok(false);
             };
             output.append(bytes);
@@ -155,6 +192,8 @@ fn pipe(daemon: usize) -> io::Result<(File, OwnedFd)> {
 #[derive(Default)]
 pub(crate) struct Logs {
     readers: [Option<Reader>; 2],
+    terminal: Option<[u16; 2]>,
+    input: Option<stdio::Input>,
     subscribers: Vec<Subscriber>,
     // Each span describes a contiguous run of stdout (0) or stderr (1).
     spans: VecDeque<(usize, usize)>,
@@ -163,6 +202,21 @@ pub(crate) struct Logs {
 }
 
 impl Logs {
+    pub(super) fn new(config: stdio::Config) -> Self {
+        Self {
+            terminal: config.terminal,
+            input: config.open.then(|| stdio::Input::new(config)),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn resize(&mut self, size: [u16; 2]) -> Result<()> {
+        let reader = self.readers[0].as_ref().context("terminal is closed")?;
+        crate::exec::resize_terminal(&reader.file, size)?;
+        self.terminal = Some(size);
+        Ok(())
+    }
+
     pub(crate) fn raw(&self) -> impl Iterator<Item = u8> + '_ {
         self.bytes.iter().copied()
     }
@@ -173,15 +227,54 @@ impl Logs {
         job: &runtime::Job,
         gate: Option<crate::pool::Gate>,
     ) -> Result<runtime::Child> {
-        let (out, stdout) = output_pipe()?;
-        let (err, stderr) = output_pipe()?;
-        let child = runtime::spawn_captured(image, job, stdout, stderr, gate)?;
-        self.readers = [out, err].map(|file| {
+        let reader = |file| {
             Some(Reader {
                 file,
                 slot: usize::MAX,
             })
-        });
+        };
+        let (capture, writer, readers) = if let Some(size) = self.terminal {
+            let (master, [stdin, stdout, stderr]) = exec::terminal(size)?;
+            let writer = self
+                .input
+                .as_ref()
+                .map(|_| master.try_clone())
+                .transpose()?;
+            (
+                runtime::Capture {
+                    stdin: Some(stdin),
+                    stdout,
+                    stderr,
+                    tty: true,
+                },
+                writer,
+                [reader(master), None],
+            )
+        } else {
+            let (out, stdout) = output_pipe()?;
+            let (err, stderr) = output_pipe()?;
+            let (writer, stdin) = if self.input.is_some() {
+                let (writer, stdin) = input_pipe()?;
+                (Some(writer), Some(stdin))
+            } else {
+                (None, None)
+            };
+            (
+                runtime::Capture {
+                    stdin,
+                    stdout,
+                    stderr,
+                    tty: false,
+                },
+                writer,
+                [reader(out), reader(err)],
+            )
+        };
+        let child = runtime::spawn_captured(image, job, capture, gate)?;
+        self.readers = readers;
+        if let (Some(input), Some(writer)) = (&self.input, writer) {
+            input.start(writer);
+        }
         Ok(child)
     }
 
@@ -193,6 +286,11 @@ impl Logs {
     }
 
     pub(crate) fn drain(&mut self, events: Option<&[libc::pollfd]>) {
+        if events.is_none() {
+            if let Some(input) = &self.input {
+                input.finish();
+            }
+        }
         // Most daemon turns concern another container or a client socket.
         // Skip the 16 KiB buffer and leave both pipes untouched in that case.
         if !self
@@ -229,6 +327,11 @@ impl Logs {
                     }
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    // A PTY master reports EIO when the last slave closes.
+                    Err(e) if self.terminal.is_some() && e.raw_os_error() == Some(libc::EIO) => {
+                        keep = false;
+                        break;
+                    }
                     Err(_) => {
                         self.truncated = true;
                         keep = false;
@@ -271,16 +374,27 @@ impl Logs {
             super::boolean(args.remove("stdout"))?,
             super::boolean(args.remove("stderr"))?,
         ];
-        ensure!(enabled.contains(&true), "select stdout or stderr");
+        let stdin = super::boolean(args.remove("stdin"))?;
+        ensure!(
+            stdin || enabled.contains(&true),
+            "select at least one stream"
+        );
         ensure!(
             super::boolean(args.remove("stream"))?,
             "attach requires stream=1"
         );
-        ensure!(
-            !super::boolean(args.remove("stdin"))? && args.is_empty(),
-            "unsupported attach option"
-        );
-        Ok(self.subscribe(exit, enabled, Vec::new(), true))
+        ensure!(args.is_empty(), "unsupported attach option");
+        let writer = if stdin {
+            Some(
+                self.input
+                    .as_ref()
+                    .context("stdin was not enabled at create")?
+                    .reserve()?,
+            )
+        } else {
+            None
+        };
+        Ok(self.subscribe(exit, enabled, Vec::new(), true, writer))
     }
 
     pub(super) fn reply(&mut self, query: &str, running: Option<&Exit>) -> Result<Reply> {
@@ -326,15 +440,19 @@ impl Logs {
             let start = offset.max(skip);
             offset += len;
             if enabled[stream] && offset > start {
-                frame(&mut body, stream, &data[start..offset]);
+                if self.terminal.is_some() {
+                    body.extend_from_slice(&data[start..offset]);
+                } else {
+                    frame(&mut body, stream, &data[start..offset]);
+                }
             }
         }
         if let Some(exit) = running.filter(|_| follow) {
             // Snapshot and registration run in one turn of the same event
             // loop. Even a partial final line crosses this boundary once.
-            return Ok(self.subscribe(exit, enabled, body, false));
+            return Ok(self.subscribe(exit, enabled, body, false, None));
         }
-        Ok(Reply::Logs(body, self.truncated))
+        Ok(Reply::Logs(body, self.truncated, self.terminal.is_some()))
     }
 
     fn subscribe(
@@ -343,18 +461,22 @@ impl Logs {
         enabled: [bool; 2],
         history: Vec<u8>,
         upgrade: bool,
+        writer: Option<stdio::Writer>,
     ) -> Reply {
         let batch = Rc::new(RefCell::new(Some(Vec::new())));
         self.subscribers.retain(|s| s.batch.strong_count() > 0);
         self.subscribers.push(Subscriber {
             enabled,
             batch: Rc::downgrade(&batch),
+            tty: self.terminal.is_some(),
         });
         Reply::Wait(Pending::Logs(Follower {
             exit: exit.clone(),
             batch,
             history,
             upgrade,
+            writer,
+            tty: self.terminal.is_some(),
             truncated: self.truncated,
         }))
     }
@@ -397,7 +519,7 @@ mod tests {
         logs.append(0, b"first\npa");
         logs.append(1, b"err\n");
         logs.append(0, b"rtial\n\xff");
-        let Reply::Logs(data, false) = logs.reply("stdout=1&tail=2", None)? else {
+        let Reply::Logs(data, false, false) = logs.reply("stdout=1&tail=2", None)? else {
             panic!("expected a complete log response")
         };
         assert_eq!(
@@ -405,10 +527,10 @@ mod tests {
             b"\x01\0\0\0\0\0\0\x02pa\x01\0\0\0\0\0\0\x07rtial\n\xff"
         );
         assert!(
-            matches!(logs.reply("stderr=true&tail=1", None)?, Reply::Logs(b, false) if b == b"\x02\0\0\0\0\0\0\x04err\n")
+            matches!(logs.reply("stderr=true&tail=1", None)?, Reply::Logs(b, false, false) if b == b"\x02\0\0\0\0\0\0\x04err\n")
         );
         assert!(
-            matches!(logs.reply("stderr=true&tail=0", None)?, Reply::Logs(b, false) if b.is_empty())
+            matches!(logs.reply("stderr=true&tail=0", None)?, Reply::Logs(b, false, false) if b.is_empty())
         );
         for bad in [
             "",
