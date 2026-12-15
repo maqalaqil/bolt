@@ -7,6 +7,7 @@
 - A foreground `bolt run` started from a terminal has its [own terminal](docs/security-options.md), so shells inside have working job control and resizing.
 - Set [desktop preferences and container defaults](docs/desktop.md#desktop-settings) on macOS, Linux and Windows. Adjust the managed Mac VM's CPU and memory at its next start.
 - Configure background jobs before launch and inspect their settings afterward. Change a running native service's [restart policy](docs/services.md#change-a-running-services-restart-policy) from Desktop or with `bolt update --id ID --restart POLICY NAME`.
+- Measure container starts on your own machine with [`bolt bench`](docs/benchmarking.md#measure-your-own-machine), alone or next to another engine.
 
 ## 0.3.0-dev.18 · Prerelease
 

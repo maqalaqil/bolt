@@ -40,6 +40,7 @@ These features are available in [source builds](#linux-quick-start) and [current
 - **[Desktop settings](docs/desktop.md#desktop-settings)** let you choose the opening screen, log preferences and defaults for new containers. [Change a running service’s restart policy](docs/services.md#change-a-running-services-restart-policy) without interrupting it.
 - **[`bolt doctor`](docs/operations.md#check-the-host-with-bolt-doctor)** checks the Linux host before your first run. `bolt diag report` writes a local diagnostic file that omits logs, command lines and environment values.
 - **[Container isolation](docs/security-options.md)** now includes a default seccomp filter and a private terminal for foreground runs launched from a terminal.
+- **[`bolt bench`](docs/benchmarking.md#measure-your-own-machine)** measures container starts on your own machine, alone or next to another engine.
 
 [View the changelog](CHANGELOG.md) · [Follow open pull requests](https://github.com/maqalaqil/bolt/pulls)
 

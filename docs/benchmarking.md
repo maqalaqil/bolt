@@ -2,6 +2,28 @@
 
 The native benchmark compares complete container lifecycles on a single Linux host. It records throughput, median, p95 and p99 latency for both a no-op and a shell job that checks that the target file is absent, writes a unique token, reads it back and verifies the value.
 
+## Measure your own machine
+
+`bolt bench` times container starts on the machine it runs on. It needs no image, network access or running server and works from a temporary store that it deletes afterwards.
+
+```bash
+bolt bench
+bolt bench --runs 300 --network bridge
+bolt bench --compare /run/docker.sock
+```
+
+| Row | What one run covers |
+| --- | --- |
+| `bolt run` | The whole command, from starting the `bolt` program until it has exited. |
+| `Bolt … API` | Create, start, wait and remove over one Unix socket, against a server that `bolt bench` starts and stops. Only measured with `--network none`. |
+| Another engine's API | The same four requests to the engine at `--compare SOCKET`. Repeat the option for several engines. |
+
+Runs are sequential. The first five runs are untimed warmups (`--warmups N`), then every sample counts (100 unless you set `--runs N`). The engines take turns going first. The median averages the two middle samples and p95 and p99 use nearest rank, as in the reports below. If one job fails, the command exits with status 125 and prints no result. `--json` prints one line with every sample and the load average before the test.
+
+Every engine runs the same image layer, a static program of under 200 bytes that exits at once. Times with a real image are higher for every engine. Comparing `bolt run` with an API row would be unfair because only the first includes program startup. `--compare` loads that image into the other engine under a unique `bolt-bench:` name and removes it at the end. If the test is interrupted, remove the image yourself.
+
+Use this for a quick look. Published claims need the full comparison below, with concurrent clients, a second workload and repeated trials.
+
 ## Measuring sustained traffic
 
 From dev.12, a stream of eligible offline jobs can trigger [single-use standby workers](api.md#standby-workers-for-sustained-offline-jobs). Record the daemon options, kernel setting, limits, clients, warmups, block order and pauses. Include the setup and cleanup that overlap each timed block. Report the job rate alongside the latency percentiles because pacing may reduce throughput. A fast response to removal can precede final kernel cleanup.
