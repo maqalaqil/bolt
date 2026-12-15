@@ -4,8 +4,10 @@ import argparse
 from pathlib import Path
 
 if __package__:
+    from .host_info import tunnel_policy
     from .native_report import LABELS, TITLES, combine, load
 else:
+    from host_info import tunnel_policy
     from native_report import LABELS, TITLES, combine, load
 
 
@@ -46,6 +48,8 @@ def main(argv=None):
         if not ahead:
             misses += 1
             print(f"{'Tie' if a == b else 'Behind'}  {label}  Bolt {a}  {name} {b}")
+    if policy := tunnel_policy(matrix["host"]):
+        print(policy)
     print(f"Bolt led {len(rows) - misses}/{len(rows)} comparisons against {name} "
           f"on {matrix['host']['kernel']}.")
     return int(misses != 0)

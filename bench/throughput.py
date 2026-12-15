@@ -9,7 +9,6 @@ import argparse
 import json
 import math
 import os
-import platform
 import queue
 import re
 import statistics
@@ -20,9 +19,11 @@ from contextlib import closing
 from pathlib import Path
 
 if __package__:
+    from .host_info import host_info
     from .api_control import API, IMAGE, WORKLOADS, Engine
     from .throughput_report import render
 else:
+    from host_info import host_info
     from api_control import API, IMAGE, WORKLOADS, Engine
     from throughput_report import render
 
@@ -186,8 +187,7 @@ def main(argv=None):
     args = options(argv)
     report = {
         "complete": False, "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "host": {"kernel": platform.release(), "arch": platform.machine(),
-                 "cpus": os.cpu_count(), "python": platform.python_version()},
+        "host": host_info(),
         "api": API, "image": IMAGE, "network": "none", "workloads": WORKLOADS,
         "nonce": os.urandom(6).hex(), "levels": args.levels, "runs": args.runs,
         "warmups_per_worker": args.warmups, "repeats": args.repeats,

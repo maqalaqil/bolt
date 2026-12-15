@@ -106,6 +106,9 @@ int main(int argc, char **argv) {
         } else {
             loader.commandLine = @"console=hvc0 panic=1 quiet root=/dev/vda ro rootfstype=ext4 init=/init";
         }
+        // No job in this disposable VM uses a fallback tunnel. Keep those
+        // interfaces in the VM's initial namespace, outside each offline job.
+        loader.commandLine = [loader.commandLine stringByAppendingString:@" fb_tunnels=initns"];
         config.bootLoader = loader;
         config.CPUCount = 2;
         config.memorySize = 512UL * 1024 * 1024;

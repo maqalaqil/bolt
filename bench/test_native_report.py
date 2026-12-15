@@ -140,6 +140,28 @@ class TestNativeReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "binary"):
             report.render(self.path, "test", [other])
 
+    def test_same_kernel_different_tunnel_settings_stay_separate(self):
+        def trial(n):
+            for name in ("api.json", "api-shell.json", "cli.json", "throughput.json"):
+                path = self.path / name
+                data = json.loads(path.read_text())
+                data["nonce"] = str(n)
+                data["host"]["fb_tunnels_only_for_init_net"] = n
+                path.write_text(json.dumps(data))
+            return report.load(self.path)
+
+        stock = trial(0)
+        offline = trial(1)
+        self.assertIn("initial network namespace only (1)", report.render(self.path, "guest"))
+        with self.assertRaisesRegex(ValueError, "different host"):
+            report.combine([stock, offline])
+        path = self.path / "api.json"
+        changed = json.loads(path.read_text())
+        changed["host"]["fb_tunnels_only_for_init_net"] = 0
+        path.write_text(json.dumps(changed))
+        with self.assertRaisesRegex(ValueError, "host mismatch"):
+            report.load(self.path)
+
     def test_rejects_mismatches_and_incomplete_samples(self):
         for filename, corrupt in [
                 ("api.json", lambda log: log.update(complete=False)),

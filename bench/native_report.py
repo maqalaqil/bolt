@@ -9,10 +9,12 @@ from html import escape
 from pathlib import Path
 
 if __package__:
+    from .host_info import tunnel_policy
     from .api_control import API, IMAGE, WORKLOADS
     from .throughput import summary
     from .throughput_report import LABELS
 else:
+    from host_info import tunnel_policy
     from api_control import API, IMAGE, WORKLOADS
     from throughput import summary
     from throughput_report import LABELS
@@ -61,7 +63,9 @@ def load(directory):
     count, repeats = matrix["runs"], matrix["repeats"]
     check("bolt" in names and set(names) == set(engines) == set(cli["engines"])
           and set(names) <= LABELS.keys() and len(set(names)) == len(names), "engine mismatch")
-    check(all(d["host"] == matrix["host"] for d in [cli, *api.values()]), "host mismatch")
+    for data in (matrix, cli, *api.values()):
+        tunnel_policy(data["host"])  # Reject invalid values, including JSON booleans.
+        check(data["host"] == matrix["host"], "host mismatch")
     check(count > 0 and repeats > 0 and levels and len(set(levels)) == len(levels)
           and all(type(n) is int and 1 <= n <= count for n in levels), "invalid run settings")
     check(matrix["network"] == "none" and matrix["image"] == IMAGE and matrix["api"] == API
@@ -305,11 +309,12 @@ def render(directory, environment, additional=()):
     matrix = "".join(table(w, rates[w], True) for w in WORKLOADS)
     css = Path(__file__).with_suffix(".css").read_text(encoding="utf-8")
     n, warmups, repeats = data["runs"], data["warmups_per_worker"], data["repeats"]
-    note = ""
+    policy = tunnel_policy(host)
+    note = f'<p>{escape(policy)}</p>' if policy else ""
     if additional:
-        note = (f'<p>Combined {len(trials)} trials. Each trial used {n} jobs per serial row and '
-                f'{repeats} blocks per API row, with its own warmups. Percentiles use all samples. '
-                'Rates use total jobs divided by total measured time.</p>')
+        note += (f'<p>Combined {len(trials)} trials. Each trial used {n} jobs per serial row and '
+                 f'{repeats} blocks per API row, with its own warmups. Percentiles use all samples. '
+                 'Rates use total jobs divided by total measured time.</p>')
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Bolt | Container launch to removal</title><style>{css}</style></head><body><main>

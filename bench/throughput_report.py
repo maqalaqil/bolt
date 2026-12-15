@@ -1,6 +1,11 @@
 """Offline summary of a single run of throughput.py."""
 from html import escape
 
+if __package__:
+    from .host_info import tunnel_policy
+else:
+    from host_info import tunnel_policy
+
 LABELS = {"bolt": "Bolt", "docker": "Docker", "kiri": "Kiri Lite"}
 WORKLOADS = {"true": "No-op", "shell": "Shell write, read and verify"}
 
@@ -41,6 +46,9 @@ footer,code{{font-size:14px;overflow-wrap:anywhere}}.error{{color:#95211c}}
 </style></head><body><main>
 <small>{escape(data['utc'])} · {escape(host['arch'])} · Kernel {escape(host['kernel'])} · {host['cpus']} logical CPUs</small>
 <h1>Container API throughput</h1>"""
+    policy = tunnel_policy(host)
+    if policy:
+        heading += f"<p>{escape(policy)}</p>"
     if not data["complete"]:
         return heading + (f'<h2 class="error">Incomplete trial</h2>'
                           f'<p>{escape(data.get("error", "Interrupted"))}</p>'

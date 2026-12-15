@@ -40,7 +40,7 @@ for arch in aarch64 x86_64; do
     cp examples/stack/{Dockerfile,compose.yaml,counter.py,check.py,README.md} "$folder/examples/stack/"
     cp src/api/detached-defaults.json "$folder/src/api/"
     cp docs/*.md "$folder/docs/"
-    cp bench/alpine.sh bench/compare.py "$folder/bench/"
+    cp bench/alpine.sh bench/compare.py bench/host_info.py "$folder/bench/"
     cp "$notices" licenses/musl-1.2.5.txt "$folder/licenses/"
     cp "$sysroot/share/doc/rust/licenses/"{MIT,Apache-2.0}.txt "$folder/licenses/"
     python3 scripts/licenses.py "$target" > "$folder/licenses/Cargo.txt"

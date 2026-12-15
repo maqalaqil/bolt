@@ -72,7 +72,7 @@ echo '{"features":{"containerd-snapshotter":false}}' >ram/etc/docker/daemon.json
 cp "$binary" ram/usr/bin/bolt
 cp "$here/init" "$here/bootinit" ram/
 chmod +x ram/init ram/bootinit ram/usr/bin/bolt
-cp "$repo/bench/compare.py" "$repo/bench/api_control.py" "$here/guest.sh" share/
+cp "$repo/bench/host_info.py" "$repo/bench/compare.py" "$repo/bench/api_control.py" "$here/guest.sh" share/
 printf '%s %s\n' "$runs" "$warmups" >share/settings
 (cd ram && find . -print0 | ../emu/usr/bin/cpio --null -o -H newc --owner 0:0) >initrd
 export LD_LIBRARY_PATH="$work/emu/usr/lib/x86_64-linux-gnu"

@@ -5,10 +5,16 @@ app=${1:?Usage: bash macos/test-offline.sh /path/to/Bolt.app}
 codesign --verify --deep --strict "$app"
 guest="$app/Contents/MacOS/BoltGuest"
 test -x "$guest"
-# The guest shell expands the process ID and route command.
+# The isolated job must see PID 1, no route and only its own loopback device.
 # shellcheck disable=SC2016
-out=$("$guest" run ro 'test "$$" -eq 1; test -z "$(ip route show)"; uname -m')
-[[ $out == aarch64 ]]
+out=$("$guest" run ro '
+    test "$$" -eq 1
+    routes=$(ip route show)
+    test -z "$routes"
+    uname -m
+    tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d " "
+')
+[[ $out == $'aarch64\nlo' ]]
 out=$("$guest" run rw 'echo "only this job" >/tmp/bolt-marker; cat /tmp/bolt-marker')
 [[ $out == "only this job" ]]
 "$guest" run ro 'test ! -e /tmp/bolt-marker; if touch /tmp/forbidden 2>/dev/null; then exit 1; fi'

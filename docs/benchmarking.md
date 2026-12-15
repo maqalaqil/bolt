@@ -31,6 +31,23 @@ To regenerate the combined report from a completed run, use the following comman
 python3 bench/native_report.py /path/to/results --environment 'Apple Virtualization guest'
 ```
 
+## Offline LinuxKit guests
+
+In a dedicated VM for offline jobs, a kernel with built-in tunnel drivers can create extra interfaces such as `gre0` and `tunl0` for each network namespace. Creating and retiring those interfaces adds work even when a command never sends a packet. The [Linux kernel option](https://github.com/torvalds/linux/blob/v6.12/Documentation/admin-guide/kernel-parameters.txt#L1427-L1430) `fb_tunnels=initns` restricts automatic fallback tunnels to the initial namespace. This setting applies to every engine in the VM. Each Bolt job still gets its own network namespace.
+
+For a LinuxKit image you control, append `fb_tunnels=initns` to the existing [`kernel.cmdline`](https://github.com/linuxkit/linuxkit/blob/master/docs/yaml.md#kernel) and boot the new guest. Keep the existing console, root disk and init arguments. Remove the option and boot a fresh guest to revert. Keep the default for workloads that rely on automatically created tunnels in child namespaces. No runtime privileges or changes to the Mac host are needed. The Bolt desktop helper passes the option automatically to its own disposable guest.
+
+In the running Linux guest, check the effective policy and the interfaces of a fresh namespace as the same unprivileged account that runs Bolt.
+
+```bash
+cat /proc/sys/net/core/fb_tunnels_only_for_init_net
+unshare -Urn cat /proc/net/dev
+```
+
+With the option enabled the value should be `1`. On the tested LinuxKit guest only `lo` appeared. The [kernel documentation](https://github.com/torvalds/linux/blob/v6.12/Documentation/admin-guide/sysctl/net.rst#L333-L349) explains values 0, 1 and 2. The value describes a policy. Which devices actually appear also depends on loaded drivers.
+
+The benchmark reads this setting before each test phase. Reports preserve unavailable values as `null` and display the setting when recorded. The combined report rejects trials with different recorded policies. Compare a default guest and a tuned guest separately, using identical images, engine binaries, resources and run counts. VM boot time is excluded.
+
 ## Check for a strict lead
 
 Run these checks against a completed report directory. They only read saved samples. Use the same directory for both commands.

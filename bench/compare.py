@@ -9,7 +9,6 @@ import argparse
 import json
 import math
 import os
-import platform
 import random
 import shlex
 import statistics
@@ -18,6 +17,11 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+if __package__:
+    from .host_info import host_info
+else:
+    from host_info import host_info
 
 DEFAULTS = {"bolt": "target/release/bolt", "docker": "docker", "kiri": "kiri"}
 SHELL = r'''p=/tmp/bolt-bench-data
@@ -133,8 +137,7 @@ def benchmark(args):
     base = ["run", "--rm", "--network", "none", args.image]
     report = {
         "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "host": {"kernel": platform.release(), "arch": platform.machine(),
-                 "cpus": os.cpu_count(), "python": platform.python_version()},
+        "host": host_info(),
         "options": vars(args), "argv_after_prefix": base, "commands": WORKLOADS,
         "nonce": os.urandom(6).hex(),
         "method": ("CLI spawn to return including captured output, --rm requested. This does not "

@@ -15,6 +15,8 @@ Use **Quick start** in the sidebar for in-app help. **Bolt → Settings** (Comma
 
 Each built-in job boots a fresh two-vCPU, 512 MiB VM with a read-only system disk, a temporary job disk, no shared host directories and no network interface. It imports a checksum-verified Alpine 3.22.8 archive into memory and runs Bolt as an unprivileged guest user. UID 0 in the output is local to the container. Leave **Read-only root** enabled unless the job needs temporary writes.
 
+The built-in helper passes `fb_tunnels=initns` to its disposable Linux VM. This confines automatically created fallback tunnel devices to the VM’s initial network namespace. The job keeps its own namespace and sees only the inactive loopback interface on the tested kernels. Bolt leaves the host, Docker Desktop and existing Lima instances alone. For a persistent guest dedicated to offline jobs, see [LinuxKit configuration](benchmarking.md#offline-linuxkit-guests).
+
 The editor accepts up to 16 KiB of UTF-8 shell text. The app sends built-in scripts to the helper through standard input, keeping them out of its Mac command line. The shell has no interactive input. Keep secrets out of scripts and output. Use only trusted jobs and images.
 
 The app shows the first 256 KiB of combined output after the command finishes. The guest limits execution to 60 seconds. The helper stops waiting for the VM after 70 seconds. Click **Cancel job** or press Command-period to stop the local guest. The app timer includes VM startup, image import and teardown. For sustained throughput, use the Linux CLI or API in a running guest. The [engine benchmarks](../results/0.2-rc.2/) exclude VM startup.

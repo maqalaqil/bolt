@@ -2,6 +2,7 @@
 
 ## 0.3.0-dev.6 · Unreleased
 
+- Mac build 3007 starts its disposable Linux guest with `fb_tunnels=initns`. The [LinuxKit instructions](docs/benchmarking.md#offline-linuxkit-guests) cover dedicated offline VMs. Benchmark reports record the tunnel policy and keep different settings separate.
 - The API checks each container and exec process for exit when its own process descriptor signals. It skips idle log pipes and waits for the startup pipe to close before checking for an exec failure. Kernels without process descriptors retain timed checks.
 - Every job still has a fresh filesystem and private namespaces. The daemon drains final output before publishing an exit code.
 

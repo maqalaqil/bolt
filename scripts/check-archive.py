@@ -29,6 +29,7 @@ def validate(root):
         if version.startswith("0.3.0-dev.") and int(version.split(".")[-1]) >= 4:
             required.update({"docs/networking.md", "examples/bridge.yaml", "docs/compose.md"})
         names = set()
+        files = set()
         with tarfile.open(path, mode="r:gz") as archive:
             for item in archive:
                 parts = Path(item.name).parts
@@ -40,17 +41,20 @@ def validate(root):
                 if not item.isfile():
                     continue
                 relative = "/".join(parts[1:])
-                required.discard(relative)
+                files.add(relative)
                 data = archive.extractfile(item).read()
                 if not data or any(s in data for s in [b"/Users/", b"/private/var/", b"/home/runner/"]):
                     raise ValueError(f"Empty file or local path in {item.name}")
+                # Historical standalone demos did not import a metadata helper.
+                if relative == "bench/compare.py" and b"from host_info import" in data:
+                    required.add("bench/host_info.py")
                 if relative == "bolt":
                     machine = int.from_bytes(data[18:20], "little")
                     if (data[:6] != b"\x7fELF\x02\x01" or item.mode != 0o755 or
                             machine != {"aarch64": 183, "x86_64": 62}[arch]):
                         raise ValueError(f"Unexpected Linux executable in {path.name}")
-        if required:
-            raise ValueError(f"Missing archive files {sorted(required)}")
+        if missing := required - files:
+            raise ValueError(f"Missing archive files {sorted(missing)}")
         seen.add((version, arch))
         print(f"Verified {path.name}")
     if len({v for v, _ in seen}) != 1 or len(seen) != 2:

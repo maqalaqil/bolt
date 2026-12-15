@@ -15,7 +15,6 @@ import http.client
 import json
 import math
 import os
-import platform
 import re
 import socket
 import statistics
@@ -25,8 +24,10 @@ from pathlib import Path
 
 if __package__:
     from .compare import WORKLOADS
+    from .host_info import host_info
 else:
     from compare import WORKLOADS
+    from host_info import host_info
 
 API = "/v1.44"
 IMAGE = "bolt-local:bench"
@@ -120,8 +121,7 @@ def main(argv=None):
     job = {"Image": IMAGE, "Cmd": WORKLOADS[args.workload], "HostConfig": {"NetworkMode": "none"}}
     report = {
         "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "host": {"kernel": platform.release(), "arch": platform.machine(),
-                 "cpus": os.cpu_count(), "python": platform.python_version()},
+        "host": host_info(),
         "method": "create/start/wait/remove, HTTP over AF_UNIX, no attach, nearest-rank p95",
         "job": job, "api": API, "runs": args.runs, "warmups": args.warmups,
         "workload": args.workload,

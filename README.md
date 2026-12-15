@@ -7,7 +7,7 @@
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
 </p>
 <p align="center">
-  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.6/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.6-linuxkit/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
@@ -120,16 +120,18 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
-On the Alpine kernel bundled with Bolt, **Bolt led Kiri Lite and Docker in all 44 comparisons** across [three combined trials](results/0.3-dev.6/). That includes all 12 p99 latency measurements. The individual trials scored 42/44, 44/44 and 44/44 against Kiri. In a [separate LinuxKit trial](results/0.3-dev.6/linuxkit/), Kiri had lower p99 in seven rows. Bolt led all 44 comparisons against Docker in every trial.
+On LinuxKit 6.12.76 with `fb_tunnels=initns`, **Bolt led all 44 comparisons against both Kiri Lite and Docker** across [three combined trials](results/0.3-dev.6-linuxkit/). The individual trials scored 43/44, 44/44 and 44/44 against Kiri. The setting applied to every engine in the guest. It kept nine unused tunnel interfaces out of each new network namespace.
 
-| Alpine kernel · 25,200 timed jobs | Bolt 0.3.0-dev.6 | Kiri Lite 0.3.3 | Docker 29.10.2 |
+With the same kernel’s defaults, Bolt scored [38/44](results/0.3-dev.6-linuxkit/stock/) against Kiri, following [37/44 in the earlier trial](results/0.3-dev.6/linuxkit/). Kiri led the remaining p99 measurements. Bolt led all 44 comparisons against Docker in each trial. On the [bundled Alpine kernel](results/0.3-dev.6/), the earlier three combined trials scored 44/44 against both peers.
+
+| Tuned LinuxKit · 25,200 timed jobs | Bolt 0.3.0-dev.6 | Kiri Lite 0.3.3 | Docker 29.10.2 |
 | --- | ---: | ---: | ---: |
-| Single-client API, no-op median | 1.020 ms | 2.279 ms | 42.521 ms |
-| Single-client API, shell check median | 1.203 ms | 2.597 ms | 45.718 ms |
-| Eight clients, no-op jobs/s | 2,389.3 | 793.3 | 77.0 |
-| Eight clients, shell checks/s | 2,057.3 | 711.6 | 78.7 |
+| Single-client API, no-op median | 0.994 ms | 2.104 ms | 52.465 ms |
+| Single-client API, shell check median | 1.083 ms | 2.234 ms | 52.913 ms |
+| Eight clients, no-op jobs/s | 2,329.9 | 777.9 | 87.7 |
+| Eight clients, shell checks/s | 2,227.4 | 775.4 | 89.3 |
 
-Each trial used fresh containers, the same cached Alpine layer, disabled networking and RAM-backed storage on a four-vCPU ARM64 Linux VM. API timing includes creation through removal. The [side-by-side comparison of Bolt versions](results/0.3-dev.6/#what-changed-with-the-engine-alone) shows how much the kernel matters. These timings exclude VM startup, the Mac interface, pulls, builds, service readiness and network traffic. The engines offer different features and isolation controls. See the [method](docs/benchmarking.md), [previous trial](results/0.3-dev.5/) and [release candidate results](results/0.2-rc.2/).
+Each trial used fresh containers, the same cached Alpine layer, disabled networking and RAM-backed storage on a four-vCPU ARM64 Linux VM. API timing includes creation through removal. These timings exclude VM startup, the Mac interface, pulls, builds, service readiness and network traffic. The engines offer different features and isolation controls. See the [method](docs/benchmarking.md), [guest configuration](docs/benchmarking.md#offline-linuxkit-guests) and [release candidate results](results/0.2-rc.2/).
 
 ## Run your own job
 
