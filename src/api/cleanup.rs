@@ -16,6 +16,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct Cleanup {
     worker: Option<Worker>,
+    retired: Option<Child>,
 }
 
 struct Worker {
@@ -30,11 +31,14 @@ pub(super) struct Pin {
 
 impl Cleanup {
     pub(super) fn pin(&mut self, pid: libc::pid_t) -> Option<Pin> {
+        if self.retired.is_some() {
+            return None;
+        }
         // procfs policy may deny this optimization even for our own child.
         let namespace = File::open(format!("/proc/{pid}/ns/mnt")).ok()?.into();
         if let Some(worker) = &mut self.worker {
             if worker.child.try_wait().ok()?.is_some() {
-                self.idle();
+                self.worker = None;
             }
         }
         if self.worker.is_none() {
@@ -47,7 +51,25 @@ impl Cleanup {
     }
 
     pub(super) fn idle(&mut self) {
-        self.worker = None;
+        if let Some(Worker { mut child, .. }) = self.worker.take() {
+            // Drop the sender now, invalidating all outstanding weak pins.
+            // SIGKILL also wakes a stopped helper. Reap it on a later turn.
+            let _ = child.kill();
+            self.retired = Some(child);
+        }
+    }
+
+    pub(super) fn reap(&mut self) -> bool {
+        if let Some(child) = &mut self.retired {
+            match child.try_wait() {
+                Ok(None) => return false,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return false,
+                // A terminal error such as ECHILD must not block a new batch.
+                Ok(Some(_)) | Err(_) => (),
+            }
+            self.retired = None;
+        }
+        true
     }
 }
 
@@ -103,12 +125,12 @@ impl Worker {
     }
 }
 
-impl Drop for Worker {
+impl Drop for Cleanup {
     fn drop(&mut self) {
-        // Even a stopped helper must not leave idle() waiting for a read.
-        // Exiting also releases any rights still queued in the socket.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.idle();
+        if let Some(mut child) = self.retired.take() {
+            let _ = child.wait();
+        }
     }
 }
 
@@ -150,6 +172,15 @@ mod tests {
     use super::*;
     use std::io::Read;
 
+    // A concurrent test may briefly hold a copy between fork and exec.
+    // Require actual EOF, with a deadline in case a descriptor leaked.
+    fn assert_closed(mut peer: UnixStream) {
+        peer.set_nonblocking(false).unwrap();
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+    }
+
     // A socket as the test pin lets its peer observe the last close.
     fn pin(sender: &Rc<UnixStream>) -> (Pin, UnixStream) {
         let (fd, peer) = UnixStream::pair().unwrap();
@@ -164,6 +195,29 @@ mod tests {
     }
 
     #[test]
+    fn idle_releases_pin_ownership_before_reaping_the_helper() -> Result<()> {
+        let (sender, receiver) = channel()?;
+        let (pin, _peer) = pin(&sender);
+        let child = Command::new("sleep").arg("60").spawn()?;
+        let mut cleanup = Cleanup {
+            worker: Some(Worker { sender, child }),
+            retired: None,
+        };
+        cleanup.idle();
+        assert!(pin.stale());
+        assert!(cleanup.worker.is_none());
+        assert!(cleanup.retired.is_some());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !cleanup.reap() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(cleanup.retired.is_none());
+        drop(receiver);
+        Ok(())
+    }
+
+    #[test]
     fn last_close_moves_to_receiver() {
         let (sender, receiver) = channel().unwrap();
         receiver.set_nonblocking(true).unwrap();
@@ -175,7 +229,7 @@ mod tests {
             io::ErrorKind::WouldBlock
         );
         drop(fd);
-        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert_closed(peer);
     }
 
     #[test]
@@ -197,7 +251,7 @@ mod tests {
         let (last, mut last_peer) = pin(&sender);
         drop(last);
         handoff.advance(&receiver).unwrap();
-        assert_eq!(first_peer.read(&mut [0]).unwrap(), 0);
+        assert_closed(first_peer);
         assert_eq!(
             last_peer.read(&mut [0]).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
@@ -205,21 +259,21 @@ mod tests {
         drop(sender);
         assert!(handoff.advance(&receiver).is_err());
         drop(handoff);
-        assert_eq!(last_peer.read(&mut [0]).unwrap(), 0);
+        assert_closed(last_peer);
     }
 
     #[test]
     fn expired_or_broken_channel_closes_locally() {
         let (sender, receiver) = channel().unwrap();
-        let (first, mut a) = pin(&sender);
-        let (second, mut b) = pin(&sender);
+        let (first, a) = pin(&sender);
+        let (second, b) = pin(&sender);
         drop(receiver);
         drop(first);
-        assert_eq!(a.read(&mut [0]).unwrap(), 0);
+        assert_closed(a);
         drop(sender);
         assert!(second.stale());
         drop(second);
-        assert_eq!(b.read(&mut [0]).unwrap(), 0);
+        assert_closed(b);
     }
 
     #[test]
@@ -232,9 +286,9 @@ mod tests {
                     err.downcast_ref::<io::Error>().unwrap().kind(),
                     io::ErrorKind::WouldBlock
                 );
-                let (pin, mut peer) = pin(&sender);
+                let (pin, peer) = pin(&sender);
                 drop(pin);
-                assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+                assert_closed(peer);
                 return;
             }
         }

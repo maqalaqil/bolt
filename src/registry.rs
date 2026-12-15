@@ -7,7 +7,10 @@ use std::{
     ffi::OsString,
     fs::{self, DirBuilder, File},
     io::{self, Read},
-    os::{fd::AsRawFd, unix::fs::DirBuilderExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{DirBuilderExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -56,8 +59,19 @@ fn source_name(raw: &str) -> Result<String> {
     Ok(raw.into())
 }
 
+// CLI writers may wait for another process. A local API request must never
+// hold up the daemon behind an importer or a deferred network pull.
+pub(crate) enum TagLock {
+    Wait,
+    Try,
+}
+
 // Serialize cold pulls of the same tag while letting independent tags progress.
 pub(crate) fn lock(base: &Path, tag: &str) -> Result<File> {
+    lock_with(base, tag, TagLock::Wait)
+}
+
+fn lock_with(base: &Path, tag: &str, mode: TagLock) -> Result<File> {
     image::validate_tag(tag)?;
     let locks = base.join("pull-locks");
     for dir in [&locks, &base.join("pending")] {
@@ -68,9 +82,14 @@ pub(crate) fn lock(base: &Path, tag: &str) -> Result<File> {
         .write(true)
         .create(true)
         .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(locks.join(tag))?;
+    let flags = match mode {
+        TagLock::Wait => libc::LOCK_EX,
+        TagLock::Try => libc::LOCK_EX | libc::LOCK_NB,
+    };
     // SAFETY: the returned file owns the descriptor for the duration of the operation.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+    if unsafe { libc::flock(file.as_raw_fd(), flags) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
     Ok(file)
@@ -187,9 +206,9 @@ fn fetch(base: &Path, tag: &str, source: &str, scratch: &Path) -> Result<String>
     publish(base, tag, &rootfs, &temp.0, Some(&config))
 }
 
-// Call under the destination tag lock. Even a dangling symlink counts as
+// Writers must hold the destination lock. Even a dangling symlink counts as
 // an existing entry, and errors must never authorize replacement.
-fn claimed(base: &Path, tag: &str) -> Result<bool> {
+pub(crate) fn claimed(base: &Path, tag: &str) -> Result<bool> {
     for directory in ["tags", "pending"] {
         match fs::symlink_metadata(base.join(directory).join(tag)) {
             Ok(_) => return Ok(true),
@@ -210,21 +229,28 @@ pub fn import(base: &Path, tag: &str, archive: &Path, if_absent: bool) -> Result
     publish(base, tag, archive, base, None).map(Some)
 }
 
-fn tag_local(base: &Path, source: &str, target: &str) -> Result<()> {
-    image::validate_tag(target)?;
-    // Pin a complete materialized record before taking the destination lock.
-    // A concurrent reimport cannot change the source we have already read.
-    // Unlike inspect, tagging must never start a deferred registry download.
-    let pinned = image::resolve(base, source)?;
-    let _lock = lock(base, target)?;
-    ensure!(!claimed(base, target)?, "tag {target} already exists");
+// Both interfaces pin a complete materialized reference before taking the
+// destination lock. A concurrent reimport cannot change that record.
+pub(crate) fn tag_local(
+    base: &Path,
+    pinned: &image::Resolved,
+    target: &str,
+    mode: TagLock,
+) -> Result<()> {
+    let _lock = lock_with(base, target, mode)?;
+    if claimed(base, target)? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("tag {target} already exists"),
+        )
+        .into());
+    }
     let temp = Temp::new(base)?;
     let reference = temp.0.join("reference");
     pinned.write_reference(&reference)?;
     // Publish a complete record without overwriting even a racing entry.
     fs::hard_link(reference, base.join("tags").join(target))
         .with_context(|| format!("creating tag {target}"))?;
-    println!("{target} sha256:{}", pinned.id());
     Ok(())
 }
 
@@ -243,7 +269,12 @@ pub fn image_command(base: &Path, args: Vec<OsString>) -> Result<i32> {
             let image = resolve(base, name)?;
             println!("{}", serde_json::to_string_pretty(&image.inspect(name)?)?);
         }
-        ["tag", source, target] => tag_local(base, source, target)?,
+        ["tag", source, target] => {
+            // The registry resolver would start a deferred download.
+            let pinned = image::resolve(base, source)?;
+            tag_local(base, &pinned, target, TagLock::Wait)?;
+            println!("{target} sha256:{}", pinned.id());
+        }
         _ => bail!("usage: bolt image ls | inspect TAG | tag SOURCE TARGET"),
     }
     Ok(0)

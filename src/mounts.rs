@@ -18,11 +18,16 @@ pub struct Mount {
     source: String,
     target: PathBuf,
     read_only: bool,
+    external: bool,
 }
 
 impl Mount {
     pub(crate) fn volume_name(&self) -> Option<&str> {
         (!self.source.starts_with('/')).then_some(self.source.as_str())
+    }
+
+    pub(crate) fn require_existing(&mut self) {
+        self.external = true;
     }
 
     pub(crate) fn source(&self) -> &str {
@@ -72,6 +77,7 @@ pub(crate) fn new(source: &str, target: &str, read_only: bool) -> Result<Mount> 
         source: source.to_owned(),
         target: target.into(),
         read_only,
+        external: false,
     })
 }
 
@@ -320,6 +326,25 @@ fn volume(
     Ok((file, created))
 }
 
+fn lease_external(store: &Path, name: &str) -> Result<File> {
+    let (lease, _) = volume(store, name, None, false)
+        .with_context(|| format!("opening existing external volume {name:?}"))?;
+    Ok(lease)
+}
+
+pub(crate) fn hold_external<'a>(
+    store: &Path,
+    mounts: impl Iterator<Item = &'a Mount>,
+) -> Result<Vec<File>> {
+    let mut seen = std::collections::BTreeSet::new();
+    mounts
+        .filter(|m| m.external)
+        .filter_map(Mount::volume_name)
+        .filter(|name| seen.insert(*name))
+        .map(|name| lease_external(store, name))
+        .collect()
+}
+
 pub fn hold_volumes(store: &Path, mounts: &[Mount]) -> Result<Vec<File>> {
     hold_volumes_with(store, mounts, |_| {})
 }
@@ -341,6 +366,12 @@ pub(crate) fn hold_volumes_with(
             .iter()
             .any(|m| m.volume_name() == Some(name))
         {
+            continue;
+        }
+        // Detached supervisors close inherited descriptors. Reopen without
+        // creation on every launch, including retries after an exit.
+        if entry.external {
+            held.push(lease_external(store, name)?);
             continue;
         }
         let (lease, created) = volume(store, name, Some(&VolumeLabels::new()), false)?;
@@ -655,6 +686,30 @@ pub fn install(store: &Path, mounts: &[Mount], read_only_root: bool) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_leases_never_create_missing_data_on_relaunch() -> Result<()> {
+        let store = std::env::temp_dir().join(format!("bolt-external-{}", std::process::id()));
+        fs::create_dir(&store)?;
+        let mut entries = [parse("input:/one")?, parse("input:/two:ro")?];
+        for mount in &mut entries {
+            mount.require_existing();
+        }
+        assert!(hold_external(&store, entries.iter()).is_err());
+        assert!(!store.join("volumes").exists());
+        volume(&store, "input", Some(&VolumeLabels::new()), false)?;
+        let startup = hold_external(&store, entries.iter())?;
+        assert_eq!(startup.len(), 1);
+        let job = hold_volumes(&store, &entries)?;
+        drop(startup);
+        assert!(remove_volume(&store, "input").is_err());
+        drop(job);
+        remove_volume(&store, "input")?;
+        assert!(hold_volumes(&store, &entries).is_err());
+        assert!(!store.join("volumes/input").exists());
+        fs::remove_dir_all(store)?;
+        Ok(())
+    }
 
     #[test]
     fn mount_syntax_and_modes() -> Result<()> {

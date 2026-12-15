@@ -422,6 +422,7 @@ fn execute() -> Result<i32> {
                     true,
                     None,
                     None,
+                    Vec::new(),
                 );
             }
             return runtime::run(&image, job);

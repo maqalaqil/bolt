@@ -7,6 +7,7 @@ mod events;
 mod exec;
 mod filters;
 mod images;
+mod info;
 pub(crate) mod labels;
 pub(crate) mod logs;
 mod monitor;
@@ -237,12 +238,16 @@ fn error(code: u16, msg: &str) -> Reply {
 // Keep option keys literal and reject duplicates. Decode values only for
 // fields that support escaping, after separating the query pairs.
 fn query_args(query: &str) -> Result<HashMap<&str, &str>> {
+    query_args_with_limit(query, 4)
+}
+
+fn query_args_with_limit(query: &str, limit: usize) -> Result<HashMap<&str, &str>> {
     let mut args = HashMap::new();
     if !query.is_empty() {
         for pair in query.split('&') {
             let (name, value) = pair.split_once('=').context("expected key=value")?;
             ensure!(args.insert(name, value).is_none(), "duplicate query option");
-            ensure!(args.len() <= 4, "too many query options");
+            ensure!(args.len() <= limit, "too many query options");
         }
     }
     Ok(args)
@@ -610,10 +615,14 @@ impl State {
         format!("{:x}", digest.finalize())
     }
 
-    fn lookup(&mut self, base: &Path, tag: &str) -> std::result::Result<Resolved, Reply> {
+    fn lookup(
+        &mut self,
+        base: &Path,
+        tag: &str,
+    ) -> std::result::Result<(Resolved, Vec<String>), Reply> {
         crate::image::validate_tag(tag).map_err(|_| error(400, "invalid local tag"))?;
         if let Ok(image) = crate::image::resolve(base, tag) {
-            return Ok(image);
+            return Ok((image, Vec::new()));
         }
         let absent = |dir: &str| matches!(base.join(dir).join(tag).try_exists(), Ok(false));
         if !absent("pending") {
@@ -631,15 +640,17 @@ impl State {
             self.pulls.insert(tag.into(), pull);
             return Err(Reply::Wait(Pending::Pull(status)));
         }
-        // Another importer can publish the image between the two lookups.
-        crate::image::resolve(base, tag).map_err(|e| {
-            if absent("tags") {
-                error(404, "unknown image")
-            } else {
+        // Retry exact lookup in case another process just published it,
+        // then consider a materialized :latest or a unique image ID.
+        match images::local_source(base, tag) {
+            Ok(images::Source::Found(image, names)) => Ok((image, names)),
+            Ok(images::Source::Missing) => Err(error(404, "unknown image")),
+            Ok(images::Source::Ambiguous) => Err(error(409, "ambiguous image ID")),
+            Err(e) => {
                 eprintln!("bolt: resolving image {tag}: {e:#}");
-                error(500, "failed to resolve local image")
+                Err(error(500, "failed to resolve local image"))
             }
-        })
+        }
     }
 
     #[cfg(test)]
@@ -688,7 +699,11 @@ impl State {
             ("GET", "containers/json") => return self.list(base, query),
             ("POST", "containers/prune") => return self.prune(query),
             ("GET", "images/json") => return self.image_list(base, query),
+            ("POST", p) if p.starts_with("images/") && p.ends_with("/tag") => {
+                return images::tag(base, p, query);
+            }
             ("GET", "events") => return self.events.subscribe(query),
+            ("GET", "info") => return self.info(base, query),
             ("GET", "version") => {
                 ensure!(query.is_empty(), "unsupported version query");
                 let ver = env!("CARGO_PKG_VERSION");
@@ -706,12 +721,17 @@ impl State {
                 else {
                     return Ok(error(404, "unknown image"));
                 };
-                let image = match self.lookup(base, name) {
+                let (image, names) = match self.lookup(base, name) {
                     Ok(p) => p,
                     Err(reply) => return Ok(reply),
                 };
                 return Ok(match image.inspect(name) {
-                    Ok(details) => Http(200, details),
+                    Ok(mut details) => {
+                        if !names.is_empty() {
+                            details["RepoTags"] = json!(names);
+                        }
+                        Http(200, details)
+                    }
                     Err(e) => {
                         eprintln!("bolt: inspecting image {name}: {e:#}");
                         error(500, "failed to inspect local image, reimport this image")
@@ -737,7 +757,7 @@ impl State {
                 if options.mounts.is_some() {
                     self.shares.authorize(base, &job.mounts)?;
                 }
-                let image = match self.lookup(base, &tag) {
+                let (image, _) = match self.lookup(base, &tag) {
                     Ok(p) => p,
                     Err(reply) => return Ok(reply),
                 };
@@ -1630,6 +1650,8 @@ fn run_loop(
                 }
             }
         }
+        // Dispatch and write replies before optional speculative clones.
+        state.standby.refill(state.jobs.values());
     }
     // Dropping the state kills and reaps every remaining child.
     Ok(())

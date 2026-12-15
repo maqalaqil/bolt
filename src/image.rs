@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{absolute, Path, PathBuf};
 
 pub(crate) fn validate_tag(tag: &str) -> Result<()> {
@@ -39,7 +39,12 @@ impl Reference {
         validate_tag(tag)?;
         const LIMIT: usize = crate::config::MAX_CONFIG + 256;
         let mut bytes = Vec::with_capacity(65);
-        File::open(base.join("tags").join(tag))
+        // The API event loop also reads these records. A malformed FIFO
+        // or symlink in the store must not block it or redirect a lookup.
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(base.join("tags").join(tag))
             .with_context(|| format!("cannot read local image {tag:?}, import it first"))?
             .take((LIMIT + 1) as u64)
             .read_to_end(&mut bytes)?;

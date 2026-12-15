@@ -1,0 +1,71 @@
+//! Read-only Docker discovery. Return only system-wide measurements and
+//! aggregate Bolt counts, never the hostname, store path or image settings.
+use super::{error, images, Http, Reply, State};
+use anyhow::{ensure, Result};
+use serde_json::json;
+use std::{ffi::CStr, mem::MaybeUninit, path::Path};
+
+fn kernel_release() -> Option<String> {
+    let mut uts = MaybeUninit::<libc::utsname>::uninit();
+    // SAFETY: uname initializes the supplied struct on success. Its release
+    // field is a NUL-terminated string valid until the local struct is dropped.
+    unsafe {
+        if libc::uname(uts.as_mut_ptr()) != 0 {
+            return None;
+        }
+        let uts = uts.assume_init();
+        CStr::from_ptr(uts.release.as_ptr())
+            .to_str()
+            .ok()
+            .map(str::to_owned)
+    }
+}
+
+fn measurement(key: libc::c_int) -> Option<u64> {
+    // SAFETY: sysconf takes an integer selector and has no pointer arguments.
+    let value = unsafe { libc::sysconf(key) };
+    (value > 0).then_some(value as u64)
+}
+
+impl State {
+    pub(super) fn info(&self, base: &Path, query: &str) -> Result<Reply> {
+        ensure!(query.is_empty(), "unsupported info query");
+        let Ok(images) = images::count(base) else {
+            return Ok(error(
+                500,
+                "could not count local images (limit 256 tags and 2 MiB of references)",
+            ));
+        };
+        let total = self.jobs.len();
+        let running = self
+            .jobs
+            .values()
+            .filter(|c| c.child.is_some() && c.exit.get().is_none())
+            .count();
+        let mut info = json!({
+            "ServerVersion": env!("CARGO_PKG_VERSION"),
+            "OSType": std::env::consts::OS,
+            "Architecture": std::env::consts::ARCH,
+            "Containers": total,
+            "ContainersRunning": running,
+            "ContainersPaused": 0,
+            "ContainersStopped": total - running,
+            "Images": images,
+            "Driver": "overlay",
+            "Swarm": {"LocalNodeState": "inactive"},
+            "Warnings": ["Bolt supports a subset of the Docker Engine API. CPU and memory totals describe the Linux host. Individual job limits may differ."]
+        });
+        if let Some(release) = kernel_release() {
+            info["KernelVersion"] = json!(release);
+        }
+        if let Some(cpus) = measurement(libc::_SC_NPROCESSORS_ONLN) {
+            info["NCPU"] = json!(cpus);
+        }
+        if let Some(bytes) = measurement(libc::_SC_PHYS_PAGES)
+            .and_then(|pages| pages.checked_mul(measurement(libc::_SC_PAGESIZE)?))
+        {
+            info["MemTotal"] = json!(bytes);
+        }
+        Ok(Http(200, info))
+    }
+}

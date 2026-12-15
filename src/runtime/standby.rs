@@ -88,6 +88,14 @@ impl Worker {
         let _ = self.child.signal(libc::SIGKILL);
     }
 
+    // Drop the control socket and pidfd immediately, including on EMFILE.
+    // Child still owns the unreaped PID until the API polls it or shuts down.
+    pub(crate) fn retire(mut self) -> Child {
+        self.cancel();
+        self.child.handle = None;
+        self.child
+    }
+
     pub(crate) fn pid(&self) -> libc::pid_t {
         self.child.pid()
     }

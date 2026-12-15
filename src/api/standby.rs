@@ -20,6 +20,7 @@ const IDLE: Duration = Duration::from_millis(40);
 const REFRESH: Duration = Duration::from_millis(250);
 const BACKOFF: Duration = Duration::from_secs(1);
 const PREPARING: usize = 8;
+const REAP_INTERVAL: Duration = Duration::from_millis(1);
 
 struct Template {
     image: PathBuf,
@@ -37,6 +38,7 @@ struct Batch {
     last: Instant,
     refresh: Instant,
     capacity: usize,
+    pending: usize,
     ready: VecDeque<Worker>,
     preparing: VecDeque<Worker>,
 }
@@ -62,6 +64,7 @@ impl Batch {
             last: now,
             refresh: now + REFRESH,
             capacity,
+            pending: 0,
             ready: VecDeque::new(),
             preparing: VecDeque::new(),
         }
@@ -80,17 +83,33 @@ impl Batch {
         Ok(self.ready.pop_front())
     }
 
-    fn fill(&mut self, image: &Path, job: &Job) -> anyhow::Result<()> {
-        // Grow by at most one extra worker per launch. Never loop waiting
-        // for preparation on the thread handling wait, stop and log readers.
-        for _ in 0..2 {
-            if self.preparing.len() >= PREPARING
-                || self.ready.len() + self.preparing.len() >= self.capacity
-            {
-                break;
-            }
-            self.preparing.push_back(Worker::prepare(image, job)?);
+    // Budget at most two new workers per matching launch. Build only
+    // one per poll turn, after all runnable clients have been served.
+    fn schedule(&mut self) {
+        self.pending = (self.pending + 2)
+            .min(PREPARING.saturating_sub(self.preparing.len()))
+            .min(
+                self.capacity
+                    .saturating_sub(self.ready.len() + self.preparing.len()),
+            );
+    }
+
+    fn refill<'a>(
+        &mut self,
+        mut records: impl Iterator<Item = &'a Container>,
+    ) -> anyhow::Result<()> {
+        if self.pending == 0 {
+            return Ok(());
         }
+        // Never retain a client command or mount lease for future refills.
+        let Some(c) = records.find(|c| {
+            c.started.is_some() && eligible(&c.job) && self.template.matches(&c.image, &c.job)
+        }) else {
+            self.pending = 0;
+            return Ok(());
+        };
+        self.pending -= 1;
+        self.preparing.push_back(Worker::prepare(&c.image, &c.job)?);
         Ok(())
     }
 }
@@ -99,6 +118,8 @@ impl Batch {
 pub(super) struct Reserve {
     pub(super) disabled: bool,
     batch: Option<Batch>,
+    retired: Vec<Child>,
+    next_reap: Option<Instant>,
     retry: Option<Instant>,
     cleanup: cleanup::Cleanup,
     clock: Clock,
@@ -158,6 +179,31 @@ impl Reserve {
                 *timeout = (*timeout).min((due - now).as_nanos().div_ceil(1_000_000) as i32);
             }
         }
+        if self.batch.as_ref().is_some_and(|b| b.pending != 0) {
+            *timeout = 0;
+        }
+        if let Some(due) = self.next_reap {
+            if due <= now {
+                // WNOHANG and exact PIDs only. No blocking Drop while a
+                // cancelled namespace is still running its kernel teardown.
+                // runtime::Child retries EINTR. An ECHILD result means
+                // there is no child left for this daemon to collect.
+                self.retired
+                    .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+                self.next_reap = if self.cleanup.reap() && self.retired.is_empty() {
+                    None
+                } else {
+                    Some(now + REAP_INTERVAL)
+                };
+            }
+            if let Some(next) = self.next_reap {
+                *timeout = (*timeout).min(
+                    next.saturating_duration_since(now)
+                        .as_nanos()
+                        .div_ceil(1_000_000) as i32,
+                );
+            }
+        }
         self.clock.tick(now, tickets.map(|t| t.seq).min(), timeout);
     }
 
@@ -176,9 +222,21 @@ impl Reserve {
     }
 
     fn clear(&mut self) {
-        self.batch = None;
-        self.cleanup.idle();
+        if let Some(mut batch) = self.batch.take() {
+            let workers = batch.ready.drain(..).chain(batch.preparing.drain(..));
+            self.retired.extend(workers.map(Worker::retire));
+            self.cleanup.idle();
+            self.next_reap = Some(Instant::now());
+        }
         self.clock.due = None;
+    }
+
+    pub(super) fn refill<'a>(&mut self, records: impl Iterator<Item = &'a Container>) {
+        if let Some(batch) = &mut self.batch {
+            if batch.refill(records).is_err() {
+                self.pause();
+            }
+        }
     }
 
     pub(super) fn pause(&mut self) {
@@ -238,7 +296,8 @@ impl Reserve {
             }
             return None;
         }
-        if self.retry.is_some_and(|t| t > now) {
+        // Never accumulate cancelled batches or count their slots twice.
+        if self.next_reap.is_some() || self.retry.is_some_and(|t| t > now) {
             return None;
         }
         if self.batch.is_none() {
@@ -270,9 +329,8 @@ impl Reserve {
                 return None;
             }
         };
-        // Let a ready PID 1 begin executing while we create its replacement.
-        // After the descriptor handoff, even a failed refill must return the
-        // committed child: falling back to another launch would run it twice.
+        // Commit the handoff before scheduling replenishment. A later
+        // preparation failure must never retry an assigned command.
         let launched = if let Some(spare) = spare {
             let pin = self.cleanup.pin(spare.pid());
             match spare.dispatch(image, job, capture, gate) {
@@ -286,9 +344,7 @@ impl Reserve {
         } else {
             None
         };
-        if batch.fill(image, job).is_err() {
-            self.pause();
-        }
+        batch.schedule();
         launched
     }
 }
@@ -338,6 +394,40 @@ mod tests {
     }
 
     #[test]
+    fn refills_are_bounded_cancelled_and_never_wait_for_a_request() -> anyhow::Result<()> {
+        use crate::runtime::standby::tests::fixture;
+        let (worker, _peer, job) = fixture()?;
+        let now = Instant::now();
+        let mut batch = Batch::new(Path::new("image"), &job, 32, now);
+        batch.preparing.push_back(worker);
+        batch.schedule();
+        assert_eq!(batch.pending, 2);
+        for _ in 0..32 {
+            batch.schedule();
+        }
+        assert_eq!(batch.pending, PREPARING - 1);
+        batch.capacity = 2;
+        batch.schedule();
+        assert_eq!(batch.pending, 1);
+        let mut reserve = Reserve {
+            batch: Some(batch),
+            ..Reserve::default()
+        };
+        let mut timeout = 500;
+        reserve.tick(now, std::iter::empty(), &mut timeout);
+        assert_eq!(timeout, 0);
+        // Auto-removal may remove the last compatible record before refill.
+        reserve.refill(std::iter::empty());
+        assert_eq!(reserve.batch.as_ref().unwrap().pending, 0);
+        let mut timeout = 500;
+        reserve.tick(now, std::iter::empty(), &mut timeout);
+        assert_eq!(timeout, IDLE.as_millis() as i32);
+        reserve.tick(now + IDLE, std::iter::empty(), &mut timeout);
+        assert!(!reserve.active());
+        Ok(())
+    }
+
+    #[test]
     fn a_ready_worker_can_pass_a_slow_predecessor() -> anyhow::Result<()> {
         use crate::runtime::standby::tests::fixture;
         use std::io::Write;
@@ -372,7 +462,16 @@ mod tests {
         ready.write_all(b"R")?;
         let selected = batch.take()?.unwrap();
         assert_eq!((batch.ready.len(), batch.preparing.len()), (1, 1));
-        drop(batch);
+        let mut reserve = Reserve {
+            batch: Some(batch),
+            ..Reserve::default()
+        };
+        reserve.clear();
+        assert!(!reserve.active());
+        assert_eq!(reserve.retired.len(), 2);
+        let due = reserve.next_reap.expect("scheduled reap");
+        reserve.tick(due, std::iter::empty(), &mut 500);
+        assert!(reserve.retired.is_empty() && reserve.next_reap.is_none());
         for peer in [&mut ready, &mut pending] {
             peer.set_nonblocking(true)?;
             assert_eq!(peer.read(&mut [0])?, 0);

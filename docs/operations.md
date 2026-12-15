@@ -44,7 +44,7 @@ Allow for one cleanup helper and an extra mount namespace descriptor for each ru
 
 Bolt checks capacity before starting a reserve and about every 250 ms during matching traffic. It needs room for at least eight workers. The estimate considers open descriptors, file and process limits, namespace quotas, available memory and visible cgroup v2 memory and task limits. It leaves a margin of 64 descriptors and 256 MiB, then budgets 24 MiB per worker. These estimates cannot guarantee capacity when other processes share the same limits.
 
-After 40 ms without a matching launch, the daemon schedules unused workers and the cleanup helper for shutdown. Running jobs continue. On preparation failures or resource pressure, Bolt can discard the reserve and pause preparation for one second. An ordinary launch can still fail if the host is out of resources. Kernel cleanup can outlast the idle interval.
+After 40 ms without a matching launch, the daemon schedules unused workers and the cleanup helper for shutdown. Running jobs continue. The daemon checks for cancelled workers to exit without blocking the request loop. Ordinary launches remain available while the next reserve waits for that cleanup. On preparation failures or resource pressure, Bolt can discard the reserve and pause preparation for one second. An ordinary launch can still fail if the host is out of resources. Kernel cleanup can outlast the idle interval.
 
 For a tight service budget or a throughput comparison, drain active jobs and restart the daemon with the following option. Keep any existing bind grants in the launch command.
 

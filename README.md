@@ -12,7 +12,7 @@
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
 
-**0.3.0-dev.16** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
+**0.3.0-dev.17** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
 
 Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
@@ -334,6 +334,7 @@ The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking e
 | --- | --- |
 | GET or HEAD /_ping | Negotiate the Docker API version |
 | GET /version | Report Bolt and API versions |
+| GET /info | [Inspect the server](docs/engine-info.md), container states and local image count |
 | GET /events | Stream lifecycle events and replay up to 256 recent entries with time and object filters |
 | GET /volumes or /volumes/{name} | List or inspect local named volumes and [filter by label](docs/volumes.md) |
 | POST /volumes/create | Create a local volume with optional labels or reuse an existing volume |
@@ -341,11 +342,12 @@ The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking e
 | GET /containers/json | List running records, include stopped jobs with `?all=1` or [filter by image, network, TCP port, volume, label and more](docs/api.md#names-and-list-filters) |
 | POST /containers/prune | [Remove completed records](docs/api.md#remove-completed-containers) filtered by label or creation time |
 | GET /containers/{id}/json | Inspect the command, state, limits and exit code |
-| GET /containers/{id}/logs | Read retained stdout and stderr, or stream new output with `follow=1` |
+| GET /containers/{id}/logs | Read or follow output with optional [timestamps](docs/log-timestamps.md) |
 | POST /containers/{id}/attach | Stream live output and optionally send input. Interactive terminals merge stdout and stderr |
 | GET /images/json | [List local images](docs/image-list.md) with tags and container counts |
-| GET /images/{tag}/json | Return the local image ID, execution settings and flattened layer digest |
-| POST /containers/create | Set an optional `?name=NAME`. Set `Image` and `HostConfig.NetworkMode` to a local tag and either `none` or `bolt-loopback`. Configure [mounts, ports, command, stdin, terminal, stop settings and limits](docs/api.md#create-options) |
+| POST /images/{name}/tag | [Tag a local image](docs/image-list.md#tag-a-local-image) by name or ID |
+| GET /images/{name}/json | Inspect a local image by tag or unique ID and read its execution settings and flattened layer digest |
+| POST /containers/create | Set an optional `?name=NAME`. Set `Image` and `HostConfig.NetworkMode` to a local tag or image ID and either `none` or `bolt-loopback`. Configure [mounts, ports, command, stdin, terminal, stop settings and limits](docs/api.md#create-options) |
 | POST /containers/{id}/rename | Change the name with `?name=NEW` while keeping the original ID |
 | POST /containers/{id}/start | Launch the job. Setup and command errors appear in the wait status |
 | POST /containers/{id}/exec | Create an [exec command](docs/api.md#execute-a-command-in-a-running-container) for a running container |

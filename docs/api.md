@@ -325,8 +325,10 @@ The daemon permits 32 simultaneous exec commands and retains up to 128 exec reco
 | Request | Result |
 | --- | --- |
 | `HEAD /_ping` or `GET /_ping` | API version and OS headers. GET also returns `OK`. |
+| `GET /info` | [Inspect this server](engine-info.md) with Docker. Includes container counts by state, unique local images and Linux system measurements. |
 | `GET /images/json` | [List materialized local images](image-list.md) by ID with matching tags and container counts. Supports `reference` and `dangling` filters. |
-| `GET /images/{tag}/json` | Image ID, flattened root filesystem layer digest and saved execution defaults in `Config`. |
+| `POST /images/{name}/tag?repo=app&tag=dev` | [Tag a local image](image-list.md#tag-a-local-image) by name or unique ID. The destination tag defaults to `latest`. Conflicting destinations return 409. |
+| `GET /images/{name}/json` | Look up a local name or [unique image ID](image-list.md#tag-a-local-image). Returns the resolved ID, flattened root filesystem layer digest and saved execution defaults in `Config`. |
 | `POST /containers/prune` | [Remove completed records](#remove-completed-containers) with optional label and age filters. |
 | `GET /containers/json` | Running jobs, newest first. Set `all=1` for all records and `limit=N` for the newest N. |
 | `GET /containers/{id}/json` | Effective entrypoint, command, environment, labels, working directory, image ID, limits, state, timestamps, running PID, exit code and log truncation flag. |
@@ -334,7 +336,7 @@ The daemon permits 32 simultaneous exec commands and retains up to 128 exec reco
 | `POST /containers/{id}/attach?stream=1&stdout=1&stderr=1` | Subscribe before start or while running. Select at least one of `stdin`, `stdout` and `stderr`. Use `stdin=1` only if created with `OpenStdin`. |
 | `POST /containers/{id}/resize?h=42&w=113` | Resize the main terminal and update `HostConfig.ConsoleSize` in inspect. Returns 200 on success, 400 without a TTY or 409 if the terminal job is inactive. |
 
-All container operations accept the full ID or the exact current name, including generated names. Inspect, logs, attach, resize and exec creation also accept a unique ID prefix of at least 12 characters. Disk size reporting and timestamps on log output are unsupported. Use [events](#watch-lifecycle-events) for lifecycle timestamps.
+All container operations accept the full ID or the exact current name, including generated names. Inspect, logs, attach, resize and exec creation also accept a unique ID prefix of at least 12 characters. Disk size reporting is unsupported. Request [log timestamps](log-timestamps.md) with `timestamps=1` or Docker `logs --timestamps`. Use [events](#watch-lifecycle-events) for lifecycle timestamps.
 
 When the host provides `/dev/tty`, terminal programs inside API jobs can open it directly. A process without a controlling terminal cannot use it to reach the daemon’s terminal.
 
@@ -386,7 +388,9 @@ The daemon prepares workers for one resolved image, read-only setting and scratc
 
 Each worker creates its own namespaces and root filesystem before accepting a command. It runs at most one job as PID 1. Bolt supplies that job’s arguments, environment, working directory, hostname and output pipes at dispatch. If no worker is ready or the encoded command exceeds the internal 32 KiB limit, Bolt can launch the job directly. The API body limit remains 64 KiB. Once Bolt hands off the pipes, it never retries the command. Check the exit status and logs for setup failures.
 
-Bolt dispatches a ready job before preparing a replacement. A failed refill pauses preparation and leaves the dispatched job running. When the reserve expires, Bolt signals all unused workers before it waits for them to exit. Workers already assigned to jobs are outside that reserve.
+In `0.3.0-dev.17`, Bolt processes ready clients before preparing at most one replacement worker per event loop iteration. A matching start can schedule up to two workers within the reserve limits. If preparation fails, Bolt pauses refills and leaves the dispatched job running.
+
+When the reserve expires, Bolt signals unused workers and the cleanup helper, closes their control sockets and checks for their exit on later iterations. The daemon serves ordinary launches while it waits to start a new reserve. Workers already assigned to jobs keep running.
 
 While a reserve is active, matching start requests can queue in arrival order. The daemon targets one admission every 760 microseconds and allows up to two close together after a gap. A queued start stays tied to the original container ID through a rename. If another client removes the container before dispatch, the queued start returns HTTP 404. Pacing can add queue time and reduce peak throughput. Use [`--no-standby`](operations.md#budget-for-standby-workers) to disable preparation and pacing. The separate [offline network cleanup](#offline-network-cleanup) policy still applies.
 

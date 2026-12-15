@@ -292,6 +292,14 @@ impl Filters {
                 selected.insert(format!("sha256:{}", image.id()));
                 continue;
             }
+            if crate::registry::claimed(base, value)? {
+                // A pending or broken exact tag must not match an unrelated ID.
+                continue;
+            }
+            if let Some(image) = super::images::latest_candidate(base, value)? {
+                selected.insert(format!("sha256:{}", image.id()));
+                continue;
+            }
             let prefix = if let Some(id) = value.strip_prefix("sha256:") {
                 ensure!(image_prefix(id), "invalid image ID");
                 id

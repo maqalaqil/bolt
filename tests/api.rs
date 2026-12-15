@@ -9,8 +9,12 @@ mod events;
 mod filters;
 #[path = "api/image_list.rs"]
 mod image_list;
+#[path = "api/info.rs"]
+mod info;
 #[path = "api/labels.rs"]
 mod labels;
+#[path = "api/log_timestamps.rs"]
+mod log_timestamps;
 #[path = "api/mounts.rs"]
 mod mounts;
 #[path = "api/offline.rs"]
@@ -1067,7 +1071,11 @@ fn monitor_created_running_and_exited_jobs() {
         [b"one\ntwo\n".to_vec(), Vec::new()]
     );
     server.call("GET", &format!("{second}/logs?follow=bad&stdout=1"), 400);
-    server.call("GET", &format!("{second}/logs?stderr=1&timestamps=1"), 400);
+    server.call(
+        "GET",
+        &format!("{second}/logs?stderr=1&timestamps=bad"),
+        400,
+    );
     server.call("GET", &format!("{second}/json?size=1"), 400);
     server.call("DELETE", &second, 204);
     server.call("GET", &format!("{second}/logs?stdout=1"), 404);

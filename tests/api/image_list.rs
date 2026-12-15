@@ -168,3 +168,206 @@ fn docker_image_ls_formats_and_filters_local_tags() {
     assert_eq!(ids.trim(), format!("sha256:{digest}"));
     server.shutdown();
 }
+
+#[test]
+fn tag_pins_execution_defaults_and_accepts_docker_repository_names() {
+    let mut server = Server::start("image-tag");
+    let digest = seed(&server, "app:v1");
+    let tags = server.base.join("tags");
+    let original = tags.join("app:v1");
+    fs::write(
+        &original,
+        json!({
+            "version":1, "rootfs":digest, "config":{
+                "Entrypoint":["/bin/sh"],"Cmd":["-c","echo ok"],"Env":["MODE=original"],
+                "WorkingDir":"/tmp","User":"0"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let inspect = |tag: &str| server.call("GET", &format!("/images/{tag}/json"), 200);
+    let old = inspect("app:v1");
+    server.call(
+        "POST",
+        "/v1.44/images/app%3Av1/tag?repo=docker.io%2Flibrary%2Fworker&tag=V1",
+        201,
+    );
+    server.call(
+        "POST",
+        "/images/docker.io/library/worker:V1/tag?repo=release",
+        201,
+    );
+    server.call("POST", "/images/release/tag?repo=copy&tag=_candidate", 201);
+    fs::write(&original, &digest).unwrap();
+    assert_ne!(inspect("app:v1")["Id"], old["Id"]);
+    let id = old["Id"].as_str().unwrap();
+    for (source, tag) in [(id, "full"), (&id[7..19], "short")] {
+        server.call(
+            "POST",
+            &format!("/images/{source}/tag?repo=copy&tag={tag}"),
+            201,
+        );
+    }
+    for name in [
+        "worker:V1",
+        "release:latest",
+        "copy:_candidate",
+        "copy:full",
+        "copy:short",
+    ] {
+        let alias = inspect(name);
+        assert_eq!(alias["Id"], old["Id"]);
+        assert_eq!(alias["Config"], old["Config"]);
+        assert_eq!(alias["RootFS"], old["RootFS"]);
+    }
+    assert_eq!(inspect("release")["RepoTags"], json!(["release:latest"]));
+    for key in [id, &id[7..19]] {
+        assert_eq!(inspect(key)["Id"], old["Id"]);
+        assert_eq!(
+            inspect(key)["RepoTags"],
+            json!([
+                "copy:_candidate",
+                "copy:full",
+                "copy:short",
+                "release:latest",
+                "worker:V1"
+            ])
+        );
+    }
+    // A real repository name can look exactly like a different image's ID.
+    // Bare lookup must agree with inspect even when only :latest exists.
+    let hex_repo = &id[7..19];
+    fs::write(tags.join(format!("{hex_repo}:latest")), &digest).unwrap();
+    server.call("POST", &format!("/images/{hex_repo}/tag?repo=byname"), 201);
+    assert_eq!(inspect("byname")["Id"], inspect("app:v1")["Id"]);
+    assert_eq!(inspect("release")["Id"], old["Id"]);
+    assert_eq!(fs::read_dir(server.base.join("images")).unwrap().count(), 1);
+    server.call("POST", "/images/app:v1/tag?repo=worker&tag=V1", 409);
+    assert_eq!(inspect("worker:V1")["Id"], old["Id"]);
+    server.shutdown();
+}
+
+#[test]
+fn tag_rejects_unsafe_inputs_and_never_waits_for_an_import() {
+    let mut server = Server::start("image-tag-errors");
+    let digest = seed(&server, "demo");
+    let tags = server.base.join("tags");
+    for query in [
+        "",
+        "repo=",
+        "repo=app:wrong",
+        "repo=Mixed",
+        "repo=app..test",
+        "repo=a%2Fb",
+        "repo=docker.io%2Fteam%2Fdemo",
+        "repo=..",
+        "repo=app&tag=.",
+        "repo=app&tag=",
+        "repo=app&tag=-v1",
+        "repo=app&tag=x:y",
+        "repo=app&tag=x%2Fy",
+        "repo=app&repo=other",
+        "repo=app&tag=v&tag=w",
+        "repo=app&force=1",
+        "repo=%zz",
+    ] {
+        server.call("POST", &format!("/images/demo/tag?{query}"), 400);
+    }
+    for source in [
+        "../demo",
+        "%2e%2e%2fdemo",
+        "private%2Fdemo",
+        "foo@sha256:bad",
+    ] {
+        server.call("POST", &format!("/images/{source}/tag?repo=invalid"), 400);
+    }
+    super::read_reply(
+        server.request("POST", "/images/demo/tag?repo=invalid", "{}"),
+        400,
+    );
+    assert_eq!(fs::read_dir(&tags).unwrap().count(), 1);
+    let lock = block_pull(&server, "busy:latest");
+    server.call("POST", "/images/demo/tag?repo=busy", 503);
+    assert_eq!(
+        server.call("GET", "/version", 200)["Platform"]["Name"],
+        "Bolt"
+    );
+    drop(lock);
+    server.call("POST", "/images/demo/tag?repo=busy", 409);
+    assert!(!tags.join("busy:latest").exists());
+    let _held = block_pull(&server, "pending");
+    seed(&server, "pending:latest");
+    server.call("POST", "/images/pending/tag?repo=invalid", 404);
+    assert_eq!(pending_pulls(&server), 0);
+    server.call("POST", "/images/missing/tag?repo=invalid", 404);
+    symlink("demo", tags.join("bad")).unwrap();
+    server.call("POST", "/images/bad/tag?repo=invalid", 500);
+    fs::remove_file(tags.join("bad")).unwrap();
+    symlink("missing", tags.join("broken:latest")).unwrap();
+    server.call("POST", "/images/demo/tag?repo=broken", 409);
+    fs::remove_file(tags.join("broken:latest")).unwrap();
+
+    let other = format!("{}b", &digest[..63]);
+    fs::create_dir(server.base.join("images").join(&other)).unwrap();
+    fs::write(tags.join("second"), &other).unwrap();
+    server.call(
+        "POST",
+        &format!("/images/{}/tag?repo=invalid", &digest[..12]),
+        409,
+    );
+    server.call("GET", &format!("/images/{}/json", &digest[..12]), 409);
+    assert!(!tags.join("invalid:latest").exists());
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires Docker CLI and Linux user namespaces with BOLT_TEST_ROOTFS"]
+fn docker_tag_shares_native_images_and_runs_implicit_latest() {
+    let mut server = Server::with_demo("image-tag-cli");
+    if docker_command(&server, &[]).is_none() {
+        return;
+    }
+    docker(&server, &["tag", "demo", "worker"]);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_bolt"))
+        .env("BOLT_HOME", &server.base)
+        .args(["image", "inspect", "worker:latest"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let native: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        native["Id"],
+        server.call("GET", "/images/demo/json", 200)["Id"]
+    );
+    assert_eq!(
+        docker(
+            &server,
+            &[
+                "run",
+                "--rm",
+                "--network=none",
+                "--pull=never",
+                "worker",
+                "echo",
+                "tagged"
+            ]
+        )
+        .trim(),
+        "tagged"
+    );
+    docker(&server, &["image", "tag", "worker:latest", "worker:v2"]);
+    let id = native["Id"].as_str().unwrap();
+    docker(&server, &["tag", &id[7..19], "worker:by-id"]);
+    for key in [id, &id[7..19]] {
+        assert_eq!(
+            docker(&server, &["image", "inspect", "--format", "{{.Id}}", key]).trim(),
+            id
+        );
+    }
+    assert_eq!(
+        server.call("GET", "/images/worker:by-id/json", 200)["Id"],
+        id
+    );
+    server.shutdown();
+}

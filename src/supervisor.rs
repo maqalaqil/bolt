@@ -513,6 +513,7 @@ fn run<'a>(
     mut notify: Option<&mut UnixStream>,
     exit_from: Option<&str>,
     wait: Option<Duration>,
+    external_leases: Vec<File>,
 ) -> Result<i32> {
     for sig in [libc::SIGTERM, libc::SIGINT] {
         // SAFETY: signal handler only toggles an atomic flag. Exec resets it.
@@ -664,6 +665,7 @@ fn run<'a>(
     }
     drop(jobs);
     drop(session);
+    drop(external_leases);
     drop(control);
     if let Some(stop) = shutdown {
         stop.acknowledge();
@@ -678,9 +680,10 @@ pub fn start(
     detached: bool,
     exit_from: Option<&str>,
     wait: Option<Duration>,
+    external_leases: Vec<File>,
 ) -> Result<i32> {
     if !detached {
-        return run(base, key, tasks, None, exit_from, None);
+        return run(base, key, tasks, None, exit_from, None, external_leases);
     }
     let (mut parent, mut child) = UnixStream::pair()?;
     // SAFETY: same single-threaded contract as runtime::launch. The child
@@ -691,6 +694,9 @@ pub fn start(
     }
     if pid == 0 {
         drop(parent);
+        // The parent keeps preflight leases until startup completes.
+        // Each detached service opens its own leases on every launch.
+        drop(external_leases);
         let result = (|| -> Result<i32> {
             let null = File::options().read(true).write(true).open("/dev/null")?;
             unsafe {
@@ -719,7 +725,7 @@ pub fn start(
                     "closing inherited descriptors"
                 );
             }
-            run(base, key, tasks, Some(&mut child), None, wait)
+            run(base, key, tasks, Some(&mut child), None, wait, Vec::new())
         })();
         let code = match result {
             Ok(code) => code,

@@ -169,6 +169,170 @@ services:
 }
 
 #[test]
+fn external_volumes_validate_offline_and_fail_before_build_or_launch() {
+    let store = Store::new();
+    let yaml = r#"
+volumes:
+  files: {external: true, name: shared-files}
+  other: {external: false}
+services:
+  first: {image: demo, build: ., command: [echo, started]}
+  later:
+    image: demo
+    depends_on: [first]
+    volumes: ["files:/data:ro", "other:/out"]
+    command: [cat, /data/message]
+"#;
+    let normalized = String::from_utf8(store.compose(yaml, &["config"], 0).stdout).unwrap();
+    assert!(normalized.contains("external: true"));
+    assert_eq!(
+        store
+            .compose(&normalized, &["config", "--volumes"], 0)
+            .stdout,
+        b"files\nother\n"
+    );
+    for invalid in [
+        "{external: [true]}",
+        "{external: 'true'}",
+        "{external: {name: cache}}",
+        "{external: true, driver: local}",
+        "{external: true, labels: {project: test}}",
+        "{external: true, name: '../outside'}",
+        "{external: true, name: ''}",
+        "{external: true, name: /outside}",
+        "[shared-files, true]",
+    ] {
+        let bad = yaml.replace("{external: true, name: shared-files}", invalid);
+        store.compose(&bad, &["config", "--quiet"], 125);
+    }
+    let mixed = yaml.replace("{external: false}", "{name: shared-files}");
+    store.compose(&mixed, &["config"], 125);
+    assert!(!store.0.join("store").exists());
+    for args in [&["up"][..], &["up", "--build"], &["up", "-d"]] {
+        let result = store.compose(&normalized, args, 125);
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("external volume \"shared-files\""),
+            "{result:?}"
+        );
+        assert!(result.stdout.is_empty());
+        assert!(!store.0.join("store/volumes").exists());
+    }
+
+    let volumes = store.0.join("store/volumes");
+    fs::create_dir_all(&volumes).unwrap();
+    std::os::unix::fs::symlink(&store.0, volumes.join("shared-files")).unwrap();
+    let result = store.compose(yaml, &["up"], 125);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("external volume"));
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
+fn external_volumes_use_existing_data_and_keep_labels_across_projects() {
+    let store = setup();
+    let yaml = r#"
+volumes:
+  data: {external: true}
+  alias: {name: data, external: true}
+  unused: {external: true}
+services:
+  prepare:
+    image: demo
+    volumes: ["./seed:/seed"]
+    command: [touch, /seed/started]
+  read:
+    image: demo
+    depends_on: [prepare]
+    volumes: ["data:/input:ro", "alias:/copy:ro"]
+    command: [cat, /input/value, /copy/value]
+"#;
+    store.compose(yaml, &["pull"], 0);
+    for args in [&["up"][..], &["up", "-d"]] {
+        store.compose(yaml, args, 125);
+        assert!(!store.0.join("seed/started").exists());
+    }
+    let create = store
+        .bolt()
+        .args(["volume", "create", "--label", "team=ci", "data"])
+        .output()
+        .unwrap();
+    assert!(create.status.success(), "{create:?}");
+    let volumes = store.0.join("store/volumes");
+    fs::write(volumes.join("data/value"), b"stored\n").unwrap();
+    assert_eq!(store.compose(yaml, &["up"], 0).stdout, b"stored\nstored\n");
+    fs::write(store.0.join("second.yaml"), yaml).unwrap();
+    let supervised = store.compose(
+        yaml,
+        &["-f", "second.yaml", "up", "--exit-code-from", "read"],
+        0,
+    );
+    assert_eq!(supervised.stdout, b"stored\nstored\n");
+    assert!(store.0.join("seed/started").exists());
+    assert_eq!(fs::read_dir(&volumes).unwrap().count(), 1);
+    assert_eq!(fs::read(volumes.join("data/value")).unwrap(), b"stored\n");
+    let inspect = store
+        .bolt()
+        .args(["volume", "inspect", "data"])
+        .output()
+        .unwrap();
+    assert!(inspect.status.success(), "{inspect:?}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&inspect.stdout).unwrap()[0]["Labels"]["team"],
+        "ci"
+    );
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
+fn foreground_down_releases_external_volumes_before_acknowledging() {
+    let store = setup();
+    let yaml = r#"
+volumes:
+  input: {external: true}
+services:
+  reader:
+    image: demo
+    volumes: ["input:/data:ro", "./seed:/seed"]
+    command: [sh, -ec, 'touch /seed/ready; exec sleep 10']
+"#;
+    fs::write(store.0.join("compose.yaml"), yaml).unwrap();
+    let volume = |action| {
+        store
+            .bolt()
+            .args(["volume", action, "input"])
+            .output()
+            .unwrap()
+    };
+    let create = volume("create");
+    assert!(create.status.success(), "{create:?}");
+    let mut up = store
+        .bolt()
+        .args(["compose", "up", "--exit-code-from", "reader"])
+        .spawn()
+        .unwrap();
+    let ready = (0..100).any(|_| {
+        if store.0.join("seed/ready").exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        false
+    });
+    let busy = volume("rm");
+    let down = store
+        .bolt()
+        .args(["compose", "down", "-t", "0"])
+        .output()
+        .unwrap();
+    // Removal must succeed before waiting for the foreground CLI to exit.
+    let removed = volume("rm");
+    let status = up.wait().unwrap();
+    assert!(ready, "reader never started");
+    assert_eq!(busy.status.code(), Some(125), "{busy:?}");
+    assert!(down.status.success(), "{down:?}");
+    assert!(removed.status.success(), "{removed:?}");
+    assert!(status.success(), "{status:?}");
+}
+
+#[test]
 fn reject_invalid_or_unsupported_jobs_before_launch() {
     let store = Store::new();
     for option in [

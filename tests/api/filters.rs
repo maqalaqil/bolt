@@ -152,6 +152,7 @@ fn discovery_filters_resolve_local_aliases_and_reassigned_tags_before_limit() {
     fs::create_dir_all(&tags).unwrap();
     fs::write(tags.join("demo"), &old).unwrap();
     fs::write(tags.join("alias:v1"), &old).unwrap();
+    fs::write(tags.join("stable:latest"), &old).unwrap();
     fs::write(tags.join("sha256:dev"), &old).unwrap();
     fs::write(tags.join("sha256:bbbbbbbbbbbb"), &old).unwrap();
     let first = server.create_body(&json!({
@@ -178,6 +179,7 @@ fn discovery_filters_resolve_local_aliases_and_reassigned_tags_before_limit() {
         json!({"ancestor":{"alias:v1":true},"network":["none"],"expose":["8079-8080/tcp"]}),
         json!({"ancestor":["missing",&old[..12]]}),
         json!({"ancestor":["sha256:dev"]}),
+        json!({"ancestor":["stable"]}),
         json!({"ancestor":["sha256:bbbbbbbbbbbb"]}),
         json!({"ancestor":[format!("sha256:{old}")]}),
         json!({"ancestor":[old]}),
@@ -188,7 +190,10 @@ fn discovery_filters_resolve_local_aliases_and_reassigned_tags_before_limit() {
         list(json!({"ancestor":["demo"],"network":["bolt-loopback"],"expose":["9090"]})).as_ref(),
         Some(&second)
     );
+    fs::create_dir_all(server.base.join("pending")).unwrap();
+    fs::write(server.base.join("pending").join(&old[..12]), "reserved").unwrap();
     for filters in [
+        json!({"ancestor":[&old[..12]]}),
         json!({"ancestor":["missing"]}),
         json!({"ancestor":["alias:v1"],"network":["bolt-loopback"]}),
         json!({"network":["loopback"]}),

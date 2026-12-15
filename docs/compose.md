@@ -144,6 +144,26 @@ A document can contain `services`, optional `volumes` and one optional project n
 - Service `volumes` use short syntax, such as `["./src:/workspace:ro", "data:/data"]`. Bind sources may be absolute or start with `./`. A single `.` selects the project directory. See [mount restrictions](mounts.md).
 - Declare named volumes at the top level. With `volumes: {data: {}}`, the stored name is `compose-<hash>_data`. The hash is the first 20 hexadecimal digits of SHA-256 over the absolute Compose file path with its parent directory resolved. Moving or renaming the file changes the project key. Use `volumes: {data: {name: shared-data}}` to deliberately share a stable volume across projects or CLI jobs.
 
+### External volumes
+
+Use [`external: true`](https://docs.docker.com/reference/compose-file/volumes/#external) when a project requires existing data. With the same `BOLT_HOME` used to run the project, check the volume with `bolt volume inspect shared-data`. For a new empty volume, create it explicitly with `bolt volume create shared-data`.
+
+```yaml
+services:
+  reader:
+    image: alpine:demo
+    command: [ls, /data]
+    volumes: ["data:/data:ro"]
+volumes:
+  data:
+    external: true
+    name: shared-data
+```
+
+This example looks up `shared-data` in Bolt’s local volume store. If you omit `name`, Bolt looks up `data` with no project prefix. `config --volumes` still prints the declaration key, `data`. Only `name` can accompany `external: true`. Aliases for the same stored volume must agree on whether it is external.
+
+`up` checks every referenced external volume before building images or starting any job. A missing volume fails startup. A service retry also requires the volume to exist. `config`, `build` and `pull` leave the volume store alone. `down` preserves data and [volume labels](volumes.md). Use `:ro` to prevent writes from a service. External ownership alone allows writes.
+
 ### Environment files
 
 Use `env_file: ./defaults.env` for one file. List multiple files in the order Bolt should read them. Later assignments replace earlier ones. File values override image defaults, and the service’s `environment` wins over every file, even when it sets a variable to an empty string.

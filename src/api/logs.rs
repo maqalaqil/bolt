@@ -11,11 +11,124 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::Path,
     rc::{Rc, Weak},
+    time::SystemTime,
 };
 
 const MAX_BYTES: usize = 256 * 1024;
 // Alternating one-byte writes must also have a bounded metadata cost.
 const MAX_SPANS: usize = 1024;
+const MAX_BATCH: usize = MAX_BYTES + 8 * MAX_SPANS;
+const PREFIX: usize = b"2000-01-01T00:00:00.000000000Z ".len();
+
+// Keep one observation per pipe read, not per byte or newline. These
+// records describe a suffix of the raw history, independently of the
+// coalesced stream spans used for plain logs.
+struct Observation {
+    stream: usize,
+    len: usize,
+    at: SystemTime,
+}
+
+#[derive(Default)]
+struct Lines {
+    // A partial stdout line and a partial stderr line may coexist. A
+    // subscriber owns this state across the snapshot/live handoff.
+    partial: [bool; 2],
+}
+
+#[derive(Default)]
+struct Snapshot {
+    data: Vec<u8>,
+    truncated: bool,
+    lines: Option<Lines>,
+}
+
+impl Lines {
+    fn snapshot(
+        &mut self,
+        data: &[u8],
+        reads: &VecDeque<Observation>,
+        enabled: [bool; 2],
+        tty: bool,
+    ) -> Result<(Vec<u8>, usize)> {
+        // Count prefixes backwards, once for the last byte of each stream
+        // and once for every preceding newline. A partial line split across
+        // multiple reads still needs just one prefix.
+        let mut seen = [false; 2];
+        let mut selected = Vec::new();
+        let mut end = data.len();
+        let mut budget = MAX_BATCH;
+        for read in reads.iter().rev() {
+            if end == 0 {
+                break;
+            }
+            let start = end.saturating_sub(read.len);
+            if enabled[read.stream] {
+                let mut cost = if tty { 0 } else { 8 };
+                let mut left = end;
+                while left > start {
+                    cost += 1;
+                    if !seen[read.stream] || data[left - 1] == b'\n' {
+                        cost += PREFIX;
+                    }
+                    if cost > budget {
+                        break;
+                    }
+                    seen[read.stream] = true;
+                    left -= 1;
+                }
+                if left < end {
+                    selected.push((read, &data[left..end]));
+                }
+                if left > start {
+                    end = left;
+                    break;
+                }
+                budget -= cost;
+            }
+            end = start;
+        }
+        let mut body = Vec::new();
+        for (read, part) in selected.into_iter().rev() {
+            ensure!(
+                self.write(&mut body, tty, read, part),
+                "log timestamp overflow"
+            );
+        }
+        Ok((body, end))
+    }
+
+    fn write(&mut self, out: &mut Vec<u8>, tty: bool, read: &Observation, data: &[u8]) -> bool {
+        let header = out.len();
+        if !tty {
+            if header + 8 > MAX_BATCH {
+                return false;
+            }
+            frame(out, read.stream, &[]);
+        }
+        let mut stamp = None;
+        for line in data.split_inclusive(|&b| b == b'\n') {
+            if !self.partial[read.stream] {
+                let text = stamp.get_or_insert_with(|| super::monitor::timestamp(Some(read.at)));
+                if out.len() + text.len() + 1 > MAX_BATCH {
+                    return false;
+                }
+                out.extend_from_slice(text.as_bytes());
+                out.push(b' ');
+            }
+            if out.len() + line.len() > MAX_BATCH {
+                return false;
+            }
+            out.extend_from_slice(line);
+            self.partial[read.stream] = !line.ends_with(b"\n");
+        }
+        if !tty {
+            let size = (out.len() - header - 8) as u32;
+            out[header + 4..header + 8].copy_from_slice(&size.to_be_bytes());
+        }
+        true
+    }
+}
 
 // The history snapshot and each subsequent batch are separately bounded.
 // A slow socket may hold one batch in Client::output and one in this queue.
@@ -25,11 +138,13 @@ type Batch = RefCell<Option<Vec<u8>>>;
 struct Subscriber {
     enabled: [bool; 2],
     batch: Weak<Batch>,
+    lines: Option<Lines>,
     tty: bool,
 }
 
 impl Subscriber {
-    fn push(&self, stream: usize, data: &[u8]) -> bool {
+    fn push(&mut self, read: &Observation, data: &[u8]) -> bool {
+        let stream = read.stream;
         let Some(batch) = self.batch.upgrade() else {
             return false; // the reader disconnected
         };
@@ -38,7 +153,14 @@ impl Subscriber {
             let Some(bytes) = pending.as_mut() else {
                 return false;
             };
-            if bytes.len() + 8 + data.len() > MAX_BYTES + 8 * MAX_SPANS {
+            if let Some(lines) = &mut self.lines {
+                if lines.write(bytes, self.tty, read, data) {
+                    return true;
+                }
+                *pending = None;
+                return false;
+            }
+            if bytes.len() + 8 + data.len() > MAX_BATCH {
                 *pending = None;
                 return false;
             }
@@ -197,6 +319,7 @@ pub(crate) struct Logs {
     subscribers: Vec<Subscriber>,
     // Each span describes a contiguous run of stdout (0) or stderr (1).
     spans: VecDeque<(usize, usize)>,
+    observations: VecDeque<Observation>,
     bytes: VecDeque<u8>,
     pub(crate) truncated: bool,
 }
@@ -353,7 +476,16 @@ impl Logs {
     }
 
     fn append(&mut self, stream: usize, data: &[u8]) {
-        self.subscribers.retain(|s| s.push(stream, data));
+        let read = Observation {
+            stream,
+            len: data.len(),
+            at: SystemTime::now(),
+        };
+        self.subscribers.retain_mut(|s| s.push(&read, data));
+        if self.observations.len() == MAX_SPANS {
+            self.observations.pop_front();
+        }
+        self.observations.push_back(read);
         if let Some((_, len)) = self.spans.back_mut().filter(|(s, _)| *s == stream) {
             *len += data.len();
         } else {
@@ -401,17 +533,18 @@ impl Logs {
         } else {
             None
         };
-        Ok(self.subscribe(exit, enabled, Vec::new(), true, writer))
+        Ok(self.subscribe(exit, enabled, None, writer))
     }
 
     pub(super) fn reply(&mut self, query: &str, running: Option<&Exit>) -> Result<Reply> {
-        let mut args = super::query_args(query)?;
+        let mut args = super::query_args_with_limit(query, 5)?;
         let enabled = [
             super::boolean(args.remove("stdout"))?,
             super::boolean(args.remove("stderr"))?,
         ];
         ensure!(enabled.contains(&true), "select stdout or stderr");
         let follow = super::boolean(args.remove("follow"))?;
+        let mut lines = super::boolean(args.remove("timestamps"))?.then(Lines::default);
         let tail = match args.remove("tail") {
             None | Some("all") => None,
             Some(n) => Some(n.parse::<usize>()?),
@@ -441,40 +574,64 @@ impl Logs {
                 }
             }
         }
-        let mut body = Vec::new();
+        let tty = self.terminal.is_some();
         let mut offset = 0;
-        for &(stream, len) in &self.spans {
+        let mut spans = self.spans.iter().filter_map(|&(stream, len)| {
             let start = offset.max(skip);
             offset += len;
-            if enabled[stream] && offset > start {
-                if self.terminal.is_some() {
-                    body.extend_from_slice(&data[start..offset]);
+            (enabled[stream] && offset > start).then_some((stream, start..offset))
+        });
+        let (body, limited) = if let Some(lines) = &mut lines {
+            let (body, omitted) =
+                lines.snapshot(&data[skip..], &self.observations, enabled, tty)?;
+            // Older observations may belong entirely to an unselected stream.
+            let limited =
+                omitted > 0 && spans.next().is_some_and(|(_, r)| r.start < skip + omitted);
+            (body, limited)
+        } else {
+            let mut body = Vec::new();
+            for (stream, range) in spans {
+                if tty {
+                    body.extend_from_slice(&data[range]);
                 } else {
-                    frame(&mut body, stream, &data[start..offset]);
+                    frame(&mut body, stream, &data[range]);
                 }
             }
-        }
+            (body, false)
+        };
+        let truncated = limited || self.truncated;
         if let Some(exit) = running.filter(|_| follow) {
             // Snapshot and registration run in one turn of the same event
             // loop. Even a partial final line crosses this boundary once.
-            return Ok(self.subscribe(exit, enabled, body, false, None));
+            let snapshot = Snapshot {
+                data: body,
+                truncated,
+                lines,
+            };
+            return Ok(self.subscribe(exit, enabled, Some(snapshot), None));
         }
-        Ok(Reply::Logs(body, self.truncated, self.terminal.is_some()))
+        Ok(Reply::Logs(body, truncated, tty))
     }
 
     fn subscribe(
         &mut self,
         exit: &Exit,
         enabled: [bool; 2],
-        history: Vec<u8>,
-        upgrade: bool,
+        snapshot: Option<Snapshot>,
         writer: Option<stdio::Writer>,
     ) -> Reply {
+        let upgrade = snapshot.is_none();
+        let Snapshot {
+            data: history,
+            truncated,
+            lines,
+        } = snapshot.unwrap_or_default();
         let batch = Rc::new(RefCell::new(Some(Vec::new())));
         self.subscribers.retain(|s| s.batch.strong_count() > 0);
         self.subscribers.push(Subscriber {
             enabled,
             batch: Rc::downgrade(&batch),
+            lines,
             tty: self.terminal.is_some(),
         });
         Reply::Wait(Pending::Logs(Follower {
@@ -484,7 +641,7 @@ impl Logs {
             upgrade,
             writer,
             tty: self.terminal.is_some(),
-            truncated: self.truncated,
+            truncated,
         }))
     }
 }
@@ -584,6 +741,106 @@ mod tests {
         let mut bytes = Vec::new();
         assert!(!fresh.advance(&mut bytes)?);
         assert_eq!(bytes, b"a\r\n\x02\0\0\0\0\0\0\x02ok\r\n0\r\n\r\n");
+        Ok(())
+    }
+
+    #[test]
+    fn timestamps_use_the_first_read_of_each_line_and_keep_plain_logs_intact() -> Result<()> {
+        let mut logs = Logs::new(stdio::Config {
+            terminal: Some([24, 80]),
+            ..Default::default()
+        });
+        logs.append(0, b"partial");
+        logs.observations.back_mut().unwrap().at = SystemTime::UNIX_EPOCH;
+        logs.append(0, b" line\r\n\nnext\0\xff");
+        logs.observations.back_mut().unwrap().at =
+            SystemTime::UNIX_EPOCH + std::time::Duration::new(1, 23);
+        let first = "1970-01-01T00:00:00.000000000Z ";
+        let second = "1970-01-01T00:00:01.000000023Z ";
+        let mut expected = format!("{first}partial line\r\n{second}\n{second}next").into_bytes();
+        expected.extend_from_slice(b"\0\xff");
+        let Reply::Logs(stamped, false, true) = logs.reply("stdout=1&timestamps=1", None)? else {
+            panic!("expected raw terminal response")
+        };
+        assert_eq!(stamped, expected);
+        assert_eq!(
+            logs.raw().collect::<Vec<_>>(),
+            b"partial line\r\n\nnext\0\xff"
+        );
+        assert!(matches!(logs.reply("stdout=1&timestamps=1&tail=0", None)?,
+            Reply::Logs(b, false, true) if b.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn timestamp_limits_only_charge_selected_output_and_actual_prefixes() -> Result<()> {
+        let mut logs = Logs::default();
+        logs.append(1, b"older stderr\n");
+        for _ in 0..MAX_SPANS {
+            logs.append(0, b"x");
+        }
+        assert!(matches!(
+            logs.reply("stdout=1&timestamps=1", None)?,
+            Reply::Logs(b, false, false) if b.len() == MAX_SPANS * 9 + PREFIX
+        ));
+        assert!(matches!(
+            logs.reply("stderr=1&timestamps=1", None)?,
+            Reply::Logs(b, true, false) if b.is_empty()
+        ));
+
+        let mut logs = Logs::default();
+        for _ in 0..512 {
+            logs.append(0, &[b'x'; MAX_BYTES / 512]);
+        }
+        assert!(matches!(
+            logs.reply("stdout=1&timestamps=1", None)?,
+            Reply::Logs(b, false, false) if b.len() == MAX_BYTES + 512 * 8 + PREFIX
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn timestamp_history_and_live_overruns_are_independently_bounded() -> Result<()> {
+        let mut logs = Logs::default();
+        logs.append(0, &vec![b'\n'; MAX_BYTES]);
+        let exit = Exit::default();
+        let Reply::Wait(Pending::Logs(mut follower)) =
+            logs.reply("stdout=1&timestamps=1&follow=1", Some(&exit))?
+        else {
+            panic!("expected a follower")
+        };
+        assert!(follower.truncated);
+        assert!(follower.history.len() <= MAX_BATCH);
+        assert!(follower.history.ends_with(b"Z \n"));
+        let size = u32::from_be_bytes(follower.history[4..8].try_into()?) as usize;
+        assert_eq!(size + 8, follower.history.len());
+        follower.start(&mut Vec::new())?;
+        assert!(matches!(
+            logs.reply("stdout=1&timestamps=1&tail=2", None)?,
+            Reply::Logs(b, false, false) if b.len() == 8 + 2 * (PREFIX + 1)
+        ));
+        assert!(matches!(
+            logs.reply("stdout=1", None)?,
+            Reply::Logs(b, false, false) if b.len() == 8 + MAX_BYTES
+        ));
+        logs.append(0, &vec![b'\n'; 16 * 1024]);
+        assert!(logs.subscribers.is_empty());
+        assert!(follower.advance(&mut Vec::new()).is_err());
+
+        let mut logs = Logs::default();
+        for _ in 0..=MAX_SPANS {
+            logs.append(0, b"x\n");
+        }
+        assert_eq!(logs.observations.len(), MAX_SPANS);
+        assert!(!logs.truncated);
+        assert!(matches!(
+            logs.reply("stdout=1&timestamps=true", None)?,
+            Reply::Logs(_, true, false)
+        ));
+        assert!(matches!(
+            logs.reply("stdout=1&timestamps=true&tail=1", None)?,
+            Reply::Logs(_, false, false)
+        ));
         Ok(())
     }
 

@@ -59,11 +59,13 @@ enum PublishedPort {
     Mapping(String),
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Volume {
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    external: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -242,7 +244,7 @@ impl Service {
         project: &Project,
         name: &str,
         dir: &Path,
-        prefix: &str,
+        volume_names: &BTreeMap<&str, String>,
         shared: bool,
         env_budget: &mut usize,
     ) -> Result<runtime::Job> {
@@ -297,14 +299,10 @@ impl Service {
                 ensure!(!raw.contains(':'), "colon in bind path");
                 raw.to_owned()
             } else {
-                let named = project
-                    .volumes
+                volume_names
                     .get(src)
-                    .context("undeclared named volume")?;
-                named
-                    .as_ref()
-                    .and_then(|v| v.name.clone())
-                    .unwrap_or_else(|| format!("{prefix}_{src}"))
+                    .context("undeclared named volume")?
+                    .clone()
             };
             args.extend(["-v".into(), format!("{source}:{dest}").into()]);
         }
@@ -400,11 +398,29 @@ impl Project {
                 "only the bridge driver is supported"
             );
         }
-        for (name, definition) in &self.volumes {
-            mounts::validate_name(name)?;
-            if let Some(actual) = definition.as_ref().and_then(|v| v.name.as_ref()) {
-                mounts::validate_name(actual)?;
-            }
+        let mut volume_names = BTreeMap::new();
+        let mut external = BTreeMap::new();
+        let default = Volume::default();
+        for (key, definition) in &self.volumes {
+            mounts::validate_name(key)?;
+            let definition = definition.as_ref().unwrap_or(&default);
+            let actual = match &definition.name {
+                Some(name) => {
+                    mounts::validate_name(name)?;
+                    name.clone()
+                }
+                None if definition.external => key.clone(),
+                None => format!("{prefix}_{key}"),
+            };
+            // A second alias must not be allowed to create an external
+            // volume before the service that requires its existing data.
+            ensure!(
+                external
+                    .insert(actual.clone(), definition.external)
+                    .is_none_or(|policy| policy == definition.external),
+                "volume {actual:?} cannot be both external and project-managed"
+            );
+            volume_names.insert(key.as_str(), actual);
         }
         let peers: BTreeSet<_> = self.services.values().filter_map(Service::peer).collect();
         for peer in &peers {
@@ -501,16 +517,23 @@ impl Project {
             if restart.restarts_success() {
                 continuous.insert(name);
             }
-            let job = svc
+            let mut job = svc
                 .job(
                     self,
                     name,
                     dir,
-                    prefix,
+                    &volume_names,
                     peers.contains(name),
                     &mut env_budget,
                 )
                 .with_context(|| format!("service {name}"))?;
+            for mount in &mut job.mounts {
+                if let Some(name) = mount.volume_name() {
+                    if *external.get(name).context("undeclared named volume")? {
+                        mount.require_existing();
+                    }
+                }
+            }
             steps.push(Step {
                 name,
                 image: &svc.image,
@@ -645,7 +668,15 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     ensure!(text.len() <= 1_048_576, "Compose file exceeds 1 MiB");
     // Deserialize through Value so YAML duplicate mapping keys are errors
     // before deserializing into BTreeMaps, which would silently replace them.
-    let yaml = yaml_serde::from_str(&text).context("invalid Compose YAML")?;
+    let yaml: yaml_serde::Value = yaml_serde::from_str(&text).context("invalid Compose YAML")?;
+    // Serde also accepts positional sequences for structs. A volume
+    // declaration must never infer an ownership policy from such a list.
+    if let Some(volumes) = yaml.get("volumes").and_then(yaml_serde::Value::as_mapping) {
+        ensure!(
+            volumes.values().all(|v| v.is_null() || v.is_mapping()),
+            "expected a volume definition map or an empty declaration"
+        );
+    }
     let project: Project = yaml_serde::from_value(yaml).context("unsupported Compose structure")?;
     let mut steps = project.plan(dir, &key)?;
     if let Some(name) = &exit_from {
@@ -676,6 +707,15 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         }
         return Ok(0);
     }
+
+    // Fail before any build or launch, even if only the final service
+    // references a missing external volume. The foreground process keeps
+    // these leases through batch completion or detached startup.
+    let external_leases = if action == "up" {
+        mounts::hold_external(base, steps.iter().flat_map(|s| &s.job.mounts))?
+    } else {
+        Vec::new()
+    };
 
     if action == "build" || action == "up" {
         for step in &steps {
@@ -754,7 +794,15 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
                     restart: s.restart,
                 });
             }
-            return supervisor::start(base, &key, tasks, detached, exit_from.as_deref(), wait);
+            return supervisor::start(
+                base,
+                &key,
+                tasks,
+                detached,
+                exit_from.as_deref(),
+                wait,
+                external_leases,
+            );
         }
         for step in steps {
             eprintln!("bolt: starting {}", step.name);

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0-dev.17 · Unreleased
+
+- Serve ready API clients before preparing the next single-use worker. Reap unused workers and the cleanup helper between requests when a reserve expires.
+- Inspect the server with [`docker info`](docs/engine-info.md), [inspect and tag local images](docs/image-list.md#tag-a-local-image) by name or ID and [show timestamps](docs/log-timestamps.md) on retained and live container logs.
+- Use [existing external volumes](docs/compose.md#external-volumes) in Bolt Compose. A missing external volume stops startup before any service launches.
+
 ## 0.3.0-dev.16 · Unreleased
 
 - [Compare the packaged engine with Kiri and Docker](results/0.3-dev.16/) across 140,400 timed jobs. The two-client no-op maximum favored Bolt in all three guests. Kiri led two other comparisons in the pooled results.
