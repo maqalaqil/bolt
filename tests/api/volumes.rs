@@ -467,7 +467,7 @@ fn concurrent_volume_changes_do_not_replace_labels() {
     server.call("DELETE", "/volumes/cache", 409);
     // A suspended writer should not block reads or reuse of published names.
     assert_eq!(create(&server, json!({"Name":"cache"}), 201), info);
-    drop(guard);
+    super::release_lock(guard);
     let lease = fs::File::open(root.join("cache")).unwrap();
     // SAFETY: this holds the same kind of shared lease as a container.
     assert_eq!(
@@ -476,9 +476,12 @@ fn concurrent_volume_changes_do_not_replace_labels() {
     );
     server.call("DELETE", "/volumes/cache?force=true", 409);
     assert_eq!(server.call("GET", "/volumes/cache", 200), info);
-    drop(lease);
+    // Model a sibling test between fork and exec deterministically.
+    let inherited = lease.try_clone().unwrap();
+    super::release_lock(lease);
     server.call("DELETE", "/volumes/cache", 204);
     assert!(!server.base.join("volume-labels/cache").exists());
+    drop(inherited);
     server.shutdown();
 }
 

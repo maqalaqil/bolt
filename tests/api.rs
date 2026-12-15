@@ -362,6 +362,15 @@ fn block_pull(server: &Server, tag: &str) -> fs::File {
     lock
 }
 
+// A concurrent test can fork while a lock is held and inherit its open
+// file description until exec. Closing our copy alone would then race
+// the next request. Unlock explicitly before checking immediate reuse.
+fn release_lock(file: fs::File) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: file owns the descriptor throughout flock.
+    assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) }, 0);
+}
+
 fn pending_pulls(server: &Server) -> usize {
     fs::read_dir(&server.base)
         .unwrap()
@@ -421,7 +430,7 @@ fn deferred_pulls_are_bounded_shared_and_cancellable() {
     );
     fs::write(server.base.join("tags/demo"), &digest).unwrap();
     fs::remove_file(server.base.join("pending/demo")).unwrap();
-    drop(demo);
+    release_lock(demo);
     read_reply(waiting, 409);
     assert_eq!(
         server.call("GET", "/containers/deferred/json", 200)["Id"],
@@ -436,7 +445,7 @@ fn deferred_pulls_are_bounded_shared_and_cancellable() {
 
     fs::write(server.base.join("layers").join(&digest), "bad").unwrap();
     server.call("GET", "/images/demo/json", 500);
-    drop(broken);
+    release_lock(broken);
     read_reply(failure, 500);
     assert!(server.base.join("pending/broken").exists());
     server.call("GET", "/images/broken/json", 500);

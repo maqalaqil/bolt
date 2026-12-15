@@ -293,7 +293,7 @@ fn tag_rejects_unsafe_inputs_and_never_waits_for_an_import() {
         server.call("GET", "/version", 200)["Platform"]["Name"],
         "Bolt"
     );
-    drop(lock);
+    super::release_lock(lock);
     server.call("POST", "/images/demo/tag?repo=busy", 409);
     assert!(!tags.join("busy:latest").exists());
     let _held = block_pull(&server, "pending");
