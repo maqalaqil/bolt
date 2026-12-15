@@ -16,7 +16,7 @@ private final class LineNumbers: NSRulerView {
         let origin = editor.textContainerOrigin
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular),
-            .foregroundColor: NSColor.ink(0x707988, 0x818a99)
+            .foregroundColor: NSColor.ink(0x93afa5, 0x70847c)
         ]
         func draw(_ number: Int, at position: NSPoint) {
             let label = String(number) as NSString
@@ -42,8 +42,13 @@ private final class LineNumbers: NSRulerView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.ink(0x191c20, 0xffffff).setFill()
-        dirtyRect.fill()
+        // AppKit can invalidate the whole enclosing panel, including the
+        // editor and toolbar. Only paint inside this ruler's narrow gutter.
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(rect: bounds).addClip()
+        NSColor.ink(0x192825, 0xffffff).setFill()
+        bounds.intersection(dirtyRect).fill()
         drawHashMarksAndLabels(in: dirtyRect)
     }
 
@@ -53,8 +58,8 @@ private final class LineNumbers: NSRulerView {
 private extension ShellToken {
     var color: NSColor {
         switch self {
-        case .comment: return .ink(0x8995a7, 0x697789)
-        case .string: return .ink(0xb9e994, 0x44771f)
+        case .comment: return .ink(0xa4bdba, 0x59716b)
+        case .string: return .ink(0x9ce7be, 0x126847)
         case .substitution: return .ink(0xffc186, 0x9e5011)
         case .command: return .ink(0x8dc7ff, 0x005db0)
         case .number: return .ink(0xffad89, 0xa13914)
@@ -109,8 +114,8 @@ struct ShellEditor: NSViewRepresentable {
         editor.isGrammarCheckingEnabled = false
         editor.usesFindBar = true
         editor.textContainerInset = NSSize(width: 5, height: 15)
-        editor.insertionPointColor = .ink(0x76ecc2, 0x057954)
-        editor.textColor = .ink(0xe0e6ef, 0x1e2734)
+        editor.insertionPointColor = .ink(0x76ecc2, 0x006b4e)
+        editor.textColor = .ink(0xe0f2eb, 0x1b3731)
         editor.delegate = context.coordinator
         editor.setAccessibilityLabel("Shell script")
         let ruler = LineNumbers(scrollView: scroll, orientation: .verticalRuler)
@@ -142,7 +147,7 @@ struct ShellEditor: NSViewRepresentable {
             let all = NSRange(location: 0, length: (editor.string as NSString).length)
             editor.textStorage?.addAttribute(.paragraphStyle, value: paragraph, range: all)
             editor.typingAttributes = [.font: font, .paragraphStyle: paragraph,
-                                       .foregroundColor: NSColor.ink(0xe0e6ef, 0x1e2734)]
+                                       .foregroundColor: NSColor.ink(0xe0f2eb, 0x1b3731)]
             context.coordinator.highlight(editor)
             context.coordinator.lastScheme = scheme
         }

@@ -40,6 +40,21 @@ final class ServiceChanges: ObservableObject {
     }
 }
 
+struct ServiceSetup: View {
+    let configure: () -> Void
+
+    var body: some View {
+        VStack(spacing: 15) {
+            GuestStack()
+            Text("Keep a script running in Lima").font(.title2.bold())
+            Text("The built-in VM closes after each job. Connect to a running Lima VM to start a service, view its logs and stop it when you’re done.")
+                .foregroundColor(.muted).multilineTextAlignment(.center)
+                .lineSpacing(3).frame(maxWidth: 375).fixedSize(horizontal: false, vertical: true)
+            Button("Choose runtime…", action: configure).buttonStyle(ActionStyle())
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).panel()
+    }
+}
+
 /// Read requests are cancellable. Mutations require an explicit user action.
 struct Services: View {
     let instance: String
@@ -84,7 +99,7 @@ struct Services: View {
                                 }
                             }
                     }
-                    Tool("arrow.clockwise", "Refresh services and logs") { refresh += 1 }
+                    Tool("arrow.clockwise", "Refresh services and logs", caption: "Refresh") { refresh += 1 }
                         .disabled(!connected || reading || changing)
                 }.padding(.horizontal, 15).frame(height: 46)
                 Rule()
@@ -93,8 +108,14 @@ struct Services: View {
                 } else if !message.isEmpty {
                     Text(message).foregroundColor(.danger).textSelection(.enabled).padding(16).frame(maxHeight: .infinity)
                 } else if services.isEmpty {
-                    Text(reading ? "Reading services…" : "No detached CLI jobs in this VM.")
-                        .foregroundColor(.muted).frame(maxHeight: .infinity)
+                    VStack(spacing: 8) {
+                        Text(reading ? "Reading services…" : "No services running").font(.headline)
+                        if !reading {
+                            Text(image == nil ? "Add a Linux image to this VM, then refresh in Runtime." :
+                                "Write a script in Workspace and choose Start service here.")
+                                .foregroundColor(.muted).multilineTextAlignment(.center)
+                        }
+                    }.frame(maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 1) {
@@ -124,7 +145,7 @@ struct Services: View {
                         Button("Stop…") { stopTarget = service }
                             .disabled(changing || reading)
                     }
-                    CopyTool(text: logs)
+                    CopyTool(text: logs, labeled: true)
                 }.padding(.horizontal, 15).frame(height: 45)
                 Rule()
                 ScrollView {
@@ -134,6 +155,7 @@ struct Services: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(16)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity).panel(.console)
+                .foregroundColor(.title).environment(\.colorScheme, .dark)
         }
         .alert("Stop this service?", isPresented: .init(get: { stopTarget != nil }, set: { if !$0 { stopTarget = nil } }),
                presenting: stopTarget) { target in

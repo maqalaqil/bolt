@@ -13,10 +13,11 @@ python -u "$PSScriptRoot/live_wsl.py"
 $code = $LASTEXITCODE
 if ($code -eq 77) {
     # Python records the specific unavailable host feature before returning 77.
-    exit 0
+    throw "WSL 2 could not start on the Windows runner. No live test ran."
 }
 if ($code -ne 0) {
     Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '**Windows WSL 2 acceptance failed.** See the step log.'
     throw "Windows desktop acceptance failed with exit code $code."
 }
+Write-Output "Verified all four Windows desktop starters with the bundled engine in WSL 2."
 Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '**Windows WSL 2 acceptance passed.** The Qt workspace ran all four starter scripts with the packaged engine as a regular Linux user.'

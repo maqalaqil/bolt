@@ -136,7 +136,7 @@ if __name__ == "__main__":
     try:
         main()
     except Unavailable as error:
-        print(f"::warning::Windows WSL 2 acceptance skipped. {error}")
+        print(f"::error::Windows WSL 2 acceptance could not start. {error}")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-            print(f"**Windows WSL 2 acceptance skipped.** {error}. No Linux jobs ran.", file=summary)
+            print(f"**Windows WSL 2 acceptance could not start.** {error}. No Linux jobs ran.", file=summary)
         sys.exit(77)

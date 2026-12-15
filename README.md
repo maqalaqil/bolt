@@ -90,7 +90,7 @@ The client resolves `web` by name and prints `hello bridge`. Neither service has
 
 ### Docker compatibility
 
-On Linux, point the Docker CLI at a private Bolt socket. The [Docker CLI guide](docs/api.md#use-the-docker-cli) covers foreground and detached runs, `--rm`, `logs -f`, interactive shells, piping input, detaching and reattaching, resizing terminals, sending signals and graceful shutdown. With a running server and an imported local tag, try a short job.
+On Linux, point the Docker CLI at a private Bolt socket. [Check your workflow](docs/compatibility.md) before switching. Docker Compose can discover projects and services with `ls` and `ps` when containers carry the expected labels. Use `bolt compose` for the supported project lifecycle. The [Docker CLI guide](docs/api.md#use-the-docker-cli) covers foreground and detached runs, `--rm`, `logs -f`, interactive shells, piping input, detaching and reattaching, resizing terminals, sending signals and graceful shutdown. With a running server and an imported local tag, try a short job.
 
 ```sh
 socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"

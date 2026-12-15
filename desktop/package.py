@@ -93,7 +93,7 @@ def main():
         with archive.open("rb") as src:
             digest = hashlib.file_digest(src, "sha256").hexdigest()
         archive.replace(OUT / name)
-        (OUT / (name + ".sha256")).write_text(f"{digest}  {name}\n", encoding="ascii")
+        (OUT / (name + ".sha256")).write_bytes(f"{digest}  {name}\n".encode("ascii"))
         print(f"Smoke test passed. {name} {digest}", flush=True)
 
 

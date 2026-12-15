@@ -35,7 +35,7 @@ private struct RailButton: View {
                         .background(Color.muted.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
                 }
             }
-            .padding(.horizontal, 12).frame(height: 37)
+            .padding(.horizontal, 12).frame(height: 39)
             .background(selected ? Color.jade.opacity(0.12) : Color.muted.opacity(hovering ? 0.1 : 0),
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
@@ -44,6 +44,7 @@ private struct RailButton: View {
 }
 
 struct Sidebar: View {
+    @AppStorage("bolt.lima.instance") private var instance = "bolt"
     @ObservedObject var session: Session
     @Binding var page: Page
     @Binding var showRuntime: Bool
@@ -52,17 +53,17 @@ struct Sidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Brand().padding(.leading, 5).padding(.top, 36).padding(.bottom, 23)
+            Brand().padding(.leading, 5).padding(.top, 33).padding(.bottom, 20)
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(Page.allCases, id: \.self) { item in
-                        if item != .services || session.backend == .lima {
-                            RailButton(text: item.rawValue, icon: item.icon, selected: page == item,
-                                       count: item == .history ? session.history.records.count : nil) { page = item }
-                        }
+                        RailButton(text: item.rawValue, icon: item.icon, selected: page == item,
+                                   count: item == .history ? session.history.records.count : nil) { page = item }
                     }
-                    Rule().padding(.horizontal, 11).padding(.vertical, 16)
-                    Text("EXAMPLES").font(.system(size: 10.5, weight: .semibold)).tracking(1.1)
+                    RailButton(text: "Runtime", icon: "slider.horizontal.3") { showRuntime = true }
+                        .disabled(session.busy)
+                    Rule().padding(.horizontal, 11).padding(.vertical, 12)
+                    Text("STARTER SCRIPTS").font(.system(size: 10.5, weight: .semibold)).tracking(1.1)
                         .foregroundColor(.muted).padding(.leading, 13).padding(.bottom, 7)
                     ForEach(Example.allCases) { sample in
                         RailButton(text: sample.rawValue, icon: sample.symbol.0, tint: sample.symbol.1) {
@@ -71,13 +72,15 @@ struct Sidebar: View {
                     }
                 }
             }
+            RailButton(text: "Quick start", icon: "book", action: help)
+                .padding(.vertical, 5)
             Button { showRuntime = true } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "server.rack").font(.system(size: 17))
                         .frame(width: 30, height: 30).foregroundColor(.bodyText)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(session.backend == .offline ? "Built-in" : "Lima")
-                            .font(.system(size: 13, weight: .semibold))
+                        Text(session.backend == .offline ? "Built-in Linux" : "Lima · \(instance)")
+                            .font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                         HStack(spacing: 5) {
                             Circle().fill(session.busy ? Color.amber : session.ready ? .jade : .muted)
                                 .frame(width: 6, height: 6)
@@ -88,26 +91,26 @@ struct Sidebar: View {
                     Spacer()
                     Image(systemName: "chevron.up.chevron.down").font(.system(size: 10)).foregroundColor(.muted)
                 }
-                .padding(.horizontal, 11).frame(height: 59).panel(.base.opacity(0.65))
+                .padding(.horizontal, 11).frame(height: 59).panel()
                 .contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(session.busy).help("Choose or configure a runtime")
             HStack(spacing: 2) {
                 if #available(macOS 14, *) {
                     SettingsLink {
-                        Image(systemName: "gearshape").font(.system(size: 15)).frame(width: 29, height: 29)
+                        Label("Settings", systemImage: "gearshape")
+                            .font(.system(size: 12.5, weight: .medium)).frame(minHeight: 29)
                     }.buttonStyle(.plain).accessibilityLabel("Settings").help("Settings (⌘,)")
                 } else {
-                    Tool("gearshape", "Settings (⌘,)") {
+                    Tool("gearshape", "Settings (⌘,)", caption: "Settings") {
                         NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
                     }
                 }
-                Tool("questionmark.circle", "Quick start", action: help)
                 Spacer()
                 Text(OfflineGuest.version.replacingOccurrences(of: "Bolt ", with: "v"))
                     .font(.system(size: 10.5, design: .monospaced)).lineLimit(1)
-            }.foregroundColor(.muted).padding(.horizontal, 4).frame(height: 53)
+            }.foregroundColor(.muted).padding(.horizontal, 11).frame(height: 49)
         }
-        .padding(.horizontal, 13).frame(width: 219).background(Color.rail)
+        .padding(.horizontal, 13).frame(width: 224).background(Color.rail)
     }
 }
 
@@ -118,15 +121,23 @@ struct RuntimeSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Label("Runtime", systemImage: "server.rack").font(.title2.bold())
+            Text("Choose a runtime").font(.title2.bold())
+            Text("Your runtime determines which images and services are available.")
+                .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             Picker("Runtime", selection: $session.backend) {
-                Text("Built-in").tag(Backend.offline)
+                Text("Built-in Linux").tag(Backend.offline)
                 Text("Lima").tag(Backend.lima)
             }.pickerStyle(.segmented).labelsHidden().disabled(session.busy)
             if session.backend == .offline {
-                Text("Every job starts in a new Alpine Linux VM. It has two virtual CPUs, 512 MiB of memory, no network and no shared Mac folders.")
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Offline Alpine Linux", systemImage: "shippingbox").font(.headline)
+                    Text("Each script gets a fresh virtual machine with 2 CPUs and 512 MiB of memory. It has no network or shared Mac folders. The VM disappears when the job finishes.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Choose Lima to use your own images or run services.").foregroundColor(.secondary)
+                }
             } else if session.available {
-                Text("Connect to a running Lima VM with Bolt installed. The script will appear in the Lima command’s arguments.")
+                Text("Enter the name of a running Lima VM with Bolt installed. Scripts can appear in the Lima command’s arguments.")
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     TextField("Lima instance", text: $instance)
                         .textFieldStyle(.roundedBorder).onChange(of: instance) { _ in session.reset() }
@@ -136,19 +147,27 @@ struct RuntimeSettings: View {
                 }.disabled(session.busy)
             }
             if let notice = session.notice {
-                Text(notice).foregroundColor(.secondary).textSelection(.enabled)
+                Text(notice).foregroundColor(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 if !session.available { Button("Check again") { session.reset() } }
             }
             if session.busy {
-                HStack { ProgressView().controlSize(.small); Text("Connecting…"); Button("Cancel") { session.cancel() } }
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Connecting…")
+                    Button("Cancel") { session.cancel() }
+                }
             } else if session.ready {
-                Label(session.version, systemImage: "checkmark.circle.fill").foregroundColor(.jade)
+                Label("Ready · \(session.version)", systemImage: "checkmark.circle.fill")
+                    .foregroundColor(.jade).lineLimit(1)
+            } else if !session.output.isEmpty {
+                Text(verbatim: String(session.output.prefix(300))).textSelection(.enabled)
+                    .font(.callout).foregroundColor(.danger).lineLimit(5)
             }
             HStack {
                 Link("Installation guide", destination: guideURL)
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-        }.fixedSize(horizontal: false, vertical: true).padding(26).frame(width: 445)
+        }.fixedSize(horizontal: false, vertical: true).padding(26).frame(width: 475)
     }
 }

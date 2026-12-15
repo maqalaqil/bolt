@@ -33,8 +33,9 @@ struct WorkspaceCommands: Commands {
             Button("Script Editor") { actions?.show(.editor) }.keyboardShortcut("1").disabled(actions == nil)
             Button("Run History") { actions?.show(.history) }.keyboardShortcut("2").disabled(actions == nil)
             Button("Images") { actions?.show(.images) }.keyboardShortcut("3").disabled(actions == nil)
+            Button("Services") { actions?.show(.services) }.keyboardShortcut("4").disabled(actions == nil)
             Divider()
-            Button("Choose Runtime…") { actions?.runtime() }.disabled(actions?.busy != false)
+            Button("Choose Runtime…") { actions?.runtime() }.keyboardShortcut("5").disabled(actions?.busy != false)
         }
     }
 }

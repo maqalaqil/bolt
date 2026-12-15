@@ -18,7 +18,7 @@ struct Console: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "terminal").foregroundColor(.muted).font(.system(size: 14, weight: .medium))
+                Image(systemName: "terminal").foregroundColor(.jade).font(.system(size: 14, weight: .medium))
                 Text("Output").font(.system(size: 13, weight: .semibold))
                 if let outcome {
                     Label(outcome.title, systemImage: outcome.icon).font(.system(size: 11.5, weight: .semibold))
@@ -35,9 +35,9 @@ struct Console: View {
                 }
                 Spacer(minLength: 4)
                 HStack(spacing: 3) {
-                    CopyTool(text: output)
+                    CopyTool(text: output, labeled: true)
                     if let onClear {
-                        Tool("trash", "Clear output", action: onClear).disabled(outcome == nil || started != nil)
+                        Tool("trash", "Clear output", caption: "Clear", action: onClear).disabled(outcome == nil || started != nil)
                     }
                     if let toggle {
                         Tool(expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
@@ -46,8 +46,7 @@ struct Console: View {
                 }
             }
             .font(.callout).padding(.leading, 18).padding(.trailing, 11).frame(height: 45)
-            .background(Color.surface)
-            Rule()
+            Rule().padding(.horizontal, 17)
             if !output.isEmpty {
                 ScrollView {
                     Text(verbatim: output).textSelection(.enabled).font(.system(size: fontSize, design: .monospaced))
@@ -55,7 +54,7 @@ struct Console: View {
                         .frame(maxWidth: .infinity, alignment: .topLeading).padding(18)
                 }.id(started)
             } else {
-                VStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     if started != nil {
                         Text(configure == nil ? "Running script…" : "Connecting to Lima…").font(.headline)
                         Text("Output appears when the command finishes.").foregroundColor(.muted)
@@ -64,21 +63,22 @@ struct Console: View {
                             .foregroundColor(.muted)
                     } else if let configure {
                         Text(hint ?? "Connect to a Lima instance and choose an image.")
-                            .multilineTextAlignment(.center).foregroundColor(.muted).padding(.horizontal, 20)
-                        Button("Choose runtime", action: configure).buttonStyle(ActionStyle())
+                            .foregroundColor(.muted).fixedSize(horizontal: false, vertical: true)
+                        Button("Open runtime settings", action: configure).buttonStyle(ActionStyle())
                     } else {
-                        ViewThatFits(in: .vertical) {
-                            GuestStack()
-                            EmptyView()
+                        HStack(spacing: 10) {
+                            Text("❯").font(.system(size: 15, weight: .bold, design: .monospaced))
+                                .foregroundColor(.jade).accessibilityHidden(true)
+                            Text(validScript ? "Press ⌘ Return to run your script." : "Enter up to 16 KiB of shell commands.")
+                                .font(.system(size: 13.5, design: .monospaced)).foregroundColor(.muted)
                         }
-                        Text(validScript ? "Ready to run" : "Waiting for a script").font(.system(size: 15, weight: .semibold))
-                        Text(validScript ? "Press ⌘ Return to run your script." : "Enter up to 16 KiB of shell commands.").font(.system(size: 12.5)).foregroundColor(.muted)
                     }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }.padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 145, maxHeight: .infinity)
         .panel(.console)
+        .foregroundColor(.title).environment(\.colorScheme, .dark)
     }
 }
 
@@ -106,7 +106,7 @@ struct History: View {
                     Text("Passed").tag(1)
                     Text("Other").tag(2)
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 180)
-                Tool("trash", "Clear run history") { confirmingClear = true }.disabled(session.history.records.isEmpty)
+                Tool("trash", "Clear run history", caption: "Clear history") { confirmingClear = true }.disabled(session.history.records.isEmpty)
             }.padding(.horizontal, 17).frame(height: 54)
             Rule()
             if matches.isEmpty {
@@ -213,7 +213,7 @@ struct RunDetail: View {
             HStack(spacing: 13) {
                 Label(record.job.instance.map { "Lima · " + $0 } ?? "Built-in", systemImage: "desktopcomputer")
                 Label(record.job.image, systemImage: "shippingbox")
-                Label(record.job.readOnly ? "Read-only" : "Disposable writes", systemImage: "internaldrive")
+                Label(record.job.readOnly ? "Read only" : "Temporary writes", systemImage: "internaldrive")
             }
             .lineLimit(1).truncationMode(.middle).font(.callout).foregroundStyle(.secondary)
             ScrollView {
@@ -269,9 +269,9 @@ struct QuickStart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 17) {
             Text("Run a Linux job").font(.title.bold())
-            step("desktopcomputer", "Choose a runtime", "Built-in starts a clean Alpine VM on Apple Silicon. For your own images, connect to a running Lima instance with Bolt installed.")
-            step("chevron.left.forwardslash.chevron.right", "Write a shell script", "Use the starter script or choose an example in the sidebar. Read-only root blocks file changes. Disable it for temporary writes that disappear on exit.")
-            step("play.fill", "Run with ⌘ Return", "Jobs have no external network and a 60-second limit. Output appears when the command finishes. Review or repeat a job from Run history.")
+            step("desktopcomputer", "Choose a runtime", "Built-in Linux starts a clean Alpine VM on Apple silicon. To use other images or services, choose Lima in Runtime and connect to a running instance with Bolt installed.")
+            step("chevron.left.forwardslash.chevron.right", "Write a shell script", "Choose a starter script or open a local copy. Keep Files set to Read only, or choose Temporary writes for changes that disappear on exit.")
+            step("play.fill", "Run with ⌘ Return", "Workspace jobs have no external network and a 60-second limit. Output appears when the command finishes. Review or repeat a job from Run history.")
             Text("Use trusted scripts only. Keep secrets out of scripts and output, especially with Lima, which puts commands in process arguments.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {

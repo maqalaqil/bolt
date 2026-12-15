@@ -1,33 +1,38 @@
 # Bolt for macOS
 
-## Run a bundled job on Apple Silicon
+## Run a bundled job on Apple silicon
 
-The packaged app runs trusted shell scripts on **Apple Silicon with macOS 13 or later**. The built-in runtime includes Alpine Linux, its kernel and the Bolt engine. It works offline without Docker Desktop, Lima, a separate VM or an account.
+For Linux and Windows, see the [desktop guide](desktop.md).
 
-1. Open **Bolt.app** and choose **Built-in** in the sidebar. In **Workspace**, press Command-Return or click **Run**. The environment example prints the Linux architecture, user and Alpine release. Look for **Exit 0** above the output.
+The packaged app runs trusted shell scripts on **Apple silicon with macOS 13 or later**. The built-in runtime includes Alpine Linux, its kernel and the Bolt engine. It works offline without Docker Desktop, Lima, a separate VM or an account.
+
+1. Open **Bolt.app**. Check that the sidebar shows **Built-in Linux** and **Ready**. To switch, open **Runtime**, choose **Built-in Linux** and click **Done**. In **Workspace**, review the Environment script and click **Run script** or press Command-Return. The environment example prints the Linux architecture, user and Alpine release. Look for **Exit 0** above the output.
 2. Choose **Temporary file** in the sidebar and run again. This example enables temporary writes. Run **Clean filesystem** next to confirm that the second guest cannot see the file.
 3. Choose **Exit codes** and run it. Check that **Exit 37** appears with the example error.
-4. Open **Run history** and search for a command, image, result or exit status. Select a job to inspect its script, root access, duration and output. **Use script** loads a copy without running it. **Run again** uses the original image and root setting. It requires the same runtime and Lima instance.
+4. Open **Run history** and search for a command, image, result or exit status. Select a job to inspect its script, file access, duration and output. **Use script** loads a copy without running it. **Run again** uses the original image and file access setting. It requires the same runtime and Lima instance.
 
 ### Editing and controls
 
 | Action | Shortcut |
 | --- | --- |
 | Create a script, open a UTF-8 file, or save a copy | Command-N, Command-O, Command-S |
-| Switch to the editor, history or images | Command-1, Command-2, Command-3 |
+| Open Workspace, Run history or Images | Command-1, Command-2, Command-3 |
+| Open Services or Runtime | Command-4, Command-5 |
 | Run the current script or stop the client | Command-Return, Command-period |
 | Toggle the sidebar | Control-Command-S |
 | Open settings | Command-comma |
 
 Opening a file loads an in-memory copy. It never starts a job. Check the script before running it. The amber dot marks unsaved edits. Bolt asks before replacing edited text with another script. The draft stays in memory when you close the window. Quitting with unsaved edits offers Save a Copy, Cancel or Discard Changes. The original file stays untouched unless you explicitly choose it in the save dialog.
 
-Drag between the editor and output to resize the panes. Double-click the divider to reset it, or use the arrows in Output to expand the result. The trash button there clears only the displayed result. Copying output sends it to the system clipboard. The question mark in the sidebar opens Quick start.
+Use the **Image** menu above the editor to switch images. **Files** controls whether the script can make temporary changes. Both options apply to the next run.
+
+Drag between the editor and output to resize the panes. Double-click the divider to reset it, or use the arrows in Output to expand the result. **Clear** removes only the displayed result. **Copy** sends it to the system clipboard. Open **Quick start** in the sidebar for a short walkthrough.
 
 **Bolt → Settings** adjusts the appearance and font size and toggles session history. Bolt remembers these preferences, the pane split, the chosen runtime and the Lima instance name. The last 20 runs stay in memory until you clear the list, disable history or quit. If Lima was previously selected and is no longer installed, a complete Apple Silicon build starts with the built-in guest.
 
 ### Isolation and limits
 
-Each built-in job boots a fresh two-vCPU, 512 MiB VM with a read-only system disk, a temporary job disk, no shared host directories and no network interface. It imports a checksum-verified Alpine 3.22.8 archive into memory and runs Bolt as an unprivileged guest user. UID 0 in the output is local to the container. Leave **Read-only root** enabled unless the job needs temporary writes.
+Each built-in job boots a fresh two-vCPU, 512 MiB VM with a read-only system disk, a temporary job disk, no shared host directories and no network interface. It imports a checksum-verified Alpine 3.22.8 archive into memory and runs Bolt as an unprivileged guest user. UID 0 in the output is local to the container. Leave **Files** set to **Read only** unless the job needs temporary writes.
 
 The built-in helper passes `fb_tunnels=initns` to its disposable Linux VM. This confines automatically created fallback tunnel devices to the VM’s initial network namespace. The job keeps its own namespace and sees only the inactive loopback interface on the tested kernels. Bolt leaves the host, Docker Desktop and existing Lima instances alone. For a persistent guest dedicated to offline jobs, see [LinuxKit configuration](benchmarking.md#offline-linuxkit-guests).
 
@@ -55,7 +60,7 @@ For offline packaging, cache the Rust dependencies first. Set `BOLT_FIXTURE` to 
 
 ## Use a running Lima instance
 
-Click the runtime at the bottom of the sidebar and select **Lima** to work with additional imported images. The SwiftUI companion connects to a running Linux VM through [Lima](https://lima-vm.io/docs/reference/limactl_shell/). It checks the Bolt version, lists local images, launches a short shell job with isolated networking, and displays its output and exit status. It uses no TCP endpoint and never starts, stops or replaces the VM.
+Open **Runtime** in the sidebar and select **Lima** to work with additional imported images. The SwiftUI companion connects to a running Linux VM through [Lima](https://lima-vm.io/docs/reference/limactl_shell/). It checks the Bolt version, lists local images, launches a short shell job with isolated networking, and displays its output and exit status. It uses no TCP endpoint and never starts, stops or replaces the VM.
 
 ## Prepare a Linux guest
 
@@ -93,20 +98,20 @@ swift run -c release BoltCompanion
 
 The companion searches for limactl at /opt/homebrew/bin/limactl and /usr/local/bin/limactl. For a custom path, export `BOLT_LIMACTL="$(command -v limactl)"` first.
 
-1. Enter the running instance name and click **Connect**.
-2. Click **Done**, open **Images** and choose **alpine:demo**. Keep **Read-only root** checked for the example.
-3. Click **Run** or press Command-Return. Look for the guest architecture and exit 0.
-4. Uncheck **Read-only root** to try a disposable write such as `echo ready > /tmp/result && cat /tmp/result`. A subsequent job receives a clean root filesystem.
+1. Choose **Runtime** and select **Lima**. Enter the running instance name and click **Connect**.
+2. Click **Done**, open **Workspace** and choose **alpine:demo** from the **Image** menu. Leave **Files** set to **Read only**.
+3. Click **Run script** or press Command-Return. Look for the guest architecture and exit 0.
+4. Choose **Temporary writes** to try a disposable write such as `echo ready > /tmp/result && cat /tmp/result`. A subsequent job receives a clean root filesystem.
 
 The app explicitly overrides the image entrypoint with `/bin/sh` and passes `-ec` and the script as separate arguments. Choose an image with a compatible shell. It provides no interactive stdin. A guest timeout requests termination after 60 seconds and forces it two seconds later. **Cancel client** ends the local Lima command. A remote job may continue until the guest timeout. The app displays the first 256 KiB of combined output after each command ends. Commands and payloads may appear in process arguments, so keep secrets out of the editor.
 
 ### Manage services in Lima
 
-Use **Services** with a running Lima instance and the current Linux CLI to list detached jobs owned by the VM user. Select a row to see its captured logs. Refresh to read a new snapshot. Compose projects and Docker API jobs have separate controls.
+With the built-in runtime, **Services** explains how to switch to a persistent VM. Use **Services** with a running Lima instance and the current Linux CLI to list detached jobs owned by the VM user. Select a row to see its captured logs. Refresh to read a new snapshot. Compose projects and Docker API jobs have separate controls.
 
-To try a service, put `echo ready && exec sleep 120` in the workspace. Select a local image with a shell. In **Services**, click **Start service…**, review the image, command and root mode, then choose a unique name. Starting a service runs the workspace script in a detached container with networking disabled. The service survives closing the app. The 60-second client timeout only bounds the launch command. Check the list after any interrupted request before trying again.
+To try a service, put `echo ready && exec sleep 120` in the workspace. Select a local image with a shell. In **Services**, click **Start service…**, review the image, command and file access, then choose a unique name. Starting a service runs the workspace script in a detached container with networking disabled. The service survives closing the app. The 60-second client timeout only bounds the launch command. Check the list after any interrupted request before trying again.
 
-Select the job, copy any output you need and choose **Stop…** to confirm shutdown by name. Temporary files and logs disappear when the job exits. The [Linux service guide](services.md) describes shutdown timing and persistence. Keep secrets out of scripts, command arguments and logs. For disposable jobs with a fresh VM, switch back to **Built-in**.
+Select the job, copy any output you need and choose **Stop…** to confirm shutdown by name. Temporary files and logs disappear when the job exits. The [Linux service guide](services.md) describes shutdown timing and persistence. Keep secrets out of scripts, command arguments and logs. For disposable jobs with a fresh VM, switch back to **Built-in Linux**.
 
 ## Verification scope for Lima
 

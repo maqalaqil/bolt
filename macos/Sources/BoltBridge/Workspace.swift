@@ -14,11 +14,11 @@ public enum Example: String, CaseIterable, Identifiable {
             return """
             # Inspect the Linux container
             echo "Hello from Bolt!"
-            echo "System: $(uname -sm)"
-            echo "User:   $(whoami)"
-
-            # Check the Alpine release
-            cat /etc/alpine-release
+            uname -sm
+            id
+            if test -r /etc/alpine-release; then
+                echo "Alpine $(cat /etc/alpine-release)"
+            fi
             """
         case .temporary:
             return """

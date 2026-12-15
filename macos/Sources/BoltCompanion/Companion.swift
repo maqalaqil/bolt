@@ -23,7 +23,7 @@ struct BoltCompanion: App {
     var body: some Scene {
         Window("Bolt", id: "bolt") {
             Dashboard(application: application, changes: application.changes)
-                .frame(minWidth: 840, minHeight: 595)
+                .frame(minWidth: 900, minHeight: 640)
                 .preferredColorScheme(appearance.scheme)
                 .onAppear {
                     NSApp.setActivationPolicy(.regular)
@@ -31,7 +31,7 @@ struct BoltCompanion: App {
                 }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1080, height: 740)
+        .defaultSize(width: 1100, height: 760)
         .commands {
             WorkspaceCommands()
             CommandGroup(replacing: .help) {
@@ -44,6 +44,16 @@ struct BoltCompanion: App {
 
 enum Page: String, CaseIterable {
     case editor = "Workspace", history = "Run history", images = "Images", services = "Services"
+    var headline: String { self == .editor ? "Run a script" : rawValue }
+    var detail: String {
+        switch self {
+        case .editor: return "Try a starter script or write your own shell commands."
+        case .history: return "Review your recent scripts, results and exit codes."
+        case .images: return "Choose the filesystem your next job will start from."
+        case .services: return "Start and manage background jobs in a persistent Linux VM."
+        }
+    }
+
     var icon: String {
         switch self {
         case .editor: return "terminal"
@@ -110,13 +120,18 @@ struct Dashboard: View {
                         page = .editor
                     }
                 case .services:
-                    Services(instance: instance, connected: !session.version.isEmpty,
-                             configure: { showingRuntime = true }, fontSize: fontSize,
-                             image: session.selection, draft: draft, changes: changes).id(instance)
+                    if session.backend == .offline {
+                        ServiceSetup { showingRuntime = true }
+                            .disabled(session.busy)
+                    } else {
+                        Services(instance: instance, connected: !session.version.isEmpty,
+                                 configure: { showingRuntime = true }, fontSize: fontSize,
+                                 image: session.selection, draft: draft, changes: changes).id(instance)
+                    }
                 }
                 statusBar
             }
-            .padding(.horizontal, 22)
+            .padding(.horizontal, 25)
             .padding(.top, showingSidebar ? 0 : 22)
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -130,9 +145,6 @@ struct Dashboard: View {
             Button("OK") { changes.failure = nil }
         } message: { Text(changes.failure ?? "") }
         .onAppear { session.rememberRuns = keepHistory }
-        .onChange(of: session.backend) { backend in
-            if backend == .offline && page == .services { page = .editor }
-        }
         .onChange(of: keepHistory) { active in
             session.rememberRuns = active
             if !active { showingHistory = nil; session.clearHistory() }
@@ -168,34 +180,25 @@ struct Dashboard: View {
         HStack(spacing: 12) {
             Tool("sidebar.left", showingSidebar ? "Hide sidebar" : "Show sidebar") { showingSidebar.toggle() }
                 .keyboardShortcut("s", modifiers: [.command, .control])
-            Text(page.rawValue).font(.system(size: 21, weight: .semibold)).kerning(-0.45)
-            Spacer(minLength: 0)
-            if page == .editor {
-                Button {
-                    if session.ready { page = .images } else { showingRuntime = true }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "shippingbox").foregroundColor(.muted)
-                        Text(session.selection ?? "Choose runtime").lineLimit(1).truncationMode(.middle)
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundColor(.muted)
-                    }
-                    .padding(.horizontal, 12).frame(height: 34)
-                    .background(Color.surface, in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.line))
-                }
-                .buttonStyle(.plain).disabled(session.busy).help("Choose the image for this job")
+            VStack(alignment: .leading, spacing: 4) {
+                Text(page.headline).font(.system(size: 26, weight: .bold)).kerning(-0.65)
+                Text(page.detail).font(.system(size: 13)).foregroundColor(.muted).lineLimit(2)
             }
+            Spacer(minLength: 0)
             if session.busy {
                 Button { session.cancel() } label: {
                     Label(session.stopping != nil ? "Stopping…" : (session.backend == .offline ? "Stop job" : "Cancel client"), systemImage: "stop.fill")
                 }.buttonStyle(ActionStyle(destructive: true)).keyboardShortcut(".", modifiers: .command)
                     .disabled(session.stopping != nil)
+            } else if page == .editor && !session.ready {
+                Button { showingRuntime = true } label: {
+                    Label("Set up runtime", systemImage: "slider.horizontal.3")
+                }.buttonStyle(ActionStyle())
             } else if page == .editor {
                 Button { run() } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "play.fill").font(.system(size: 11))
-                        Text("Run").font(.system(size: 14, weight: .semibold))
+                        Text("Run script").font(.system(size: 14, weight: .semibold))
                         Text("⌘↩").font(.system(size: 12, weight: .medium)).opacity(0.7).accessibilityHidden(true)
                     }
                 }
@@ -203,10 +206,50 @@ struct Dashboard: View {
                 .disabled(!canRun).help("Run script (⌘ Return)").accessibilityLabel("Run script")
             }
         }
-        .frame(height: 72).padding(.leading, -5)
+        .frame(height: 93).padding(.leading, -5)
+    }
+
+    private var launchOptions: some View {
+        HStack(spacing: 11) {
+            Text("Image")
+            Menu {
+                ForEach(session.tags, id: \.self) { tag in
+                    Button {
+                        if tag != session.selection { session.clearOutput() }
+                        session.selection = tag
+                    } label: {
+                        if tag == session.selection { Label(tag, systemImage: "checkmark") } else { Text(tag) }
+                    }
+                }
+                Divider()
+                Button("Browse images") { page = .images }
+                Button("Runtime settings…") { showingRuntime = true }
+            } label: {
+                Label(session.selection ?? "Choose a runtime", systemImage: "shippingbox")
+                    .lineLimit(1).truncationMode(.middle)
+            }.menuStyle(.borderlessButton).menuIndicator(.visible)
+                .padding(.horizontal, 10).frame(height: 33)
+                .background(Color.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.line).allowsHitTesting(false))
+                .help("Choose an image for the next job")
+            Spacer(minLength: 0)
+            Text("Files").padding(.leading, 9)
+            Picker("Files", selection: $application.draft.readOnly) {
+                Text("Read only").tag(true)
+                Text("Temporary writes").tag(false)
+            }.labelsHidden().pickerStyle(.segmented).controlSize(.large).fixedSize()
+                .help("Temporary changes disappear when this job exits")
+        }.font(.system(size: 13, weight: .semibold)).disabled(session.busy)
     }
 
     private var workspace: some View {
+        VStack(spacing: 13) {
+            if !expanded { launchOptions }
+            workPanes
+        }
+    }
+
+    private var workPanes: some View {
         GeometryReader { proxy in
             let available = proxy.size.height - 16
             let preferred = min(available - 173, max(201, available * split))
@@ -222,9 +265,9 @@ struct Dashboard: View {
                             if draft.edited { Circle().fill(Color.amber).frame(width: 6, height: 6).accessibilityLabel("Edited") }
                             Spacer(minLength: 4)
                             HStack(spacing: 3) {
-                                Tool("plus", "New script (⌘N)") { replace(Draft()) }
-                                Tool("folder", "Open script (⌘O)") { open() }
-                                Tool("square.and.arrow.down", "Save a copy (⌘S)") { _ = save() }
+                                Tool("plus", "New script (⌘N)", caption: "New") { replace(Draft()) }
+                                Tool("folder", "Open script (⌘O)", caption: "Open") { open() }
+                                Tool("square.and.arrow.down", "Save a copy (⌘S)", caption: "Save copy") { _ = save() }
                             }.disabled(session.busy)
                         }
                         .padding(.leading, 18).padding(.trailing, 11).frame(height: 46)
@@ -232,8 +275,8 @@ struct Dashboard: View {
                         ShellEditor(script: $application.draft.script, editable: !session.busy, pointSize: fontSize).id(editorID)
                         Rule()
                         HStack(spacing: 9) {
-                            Toggle("Read-only root", isOn: $application.draft.readOnly).toggleStyle(.switch).controlSize(.mini)
-                                .disabled(session.busy).help("Disable to allow temporary writes that disappear on exit")
+                            Label(draft.readOnly ? "Read-only filesystem" : "Changes disappear on exit",
+                                  systemImage: draft.readOnly ? "lock" : "clock.arrow.circlepath").lineLimit(1)
                             Spacer(minLength: 0)
                             if draft.script.utf8.count > 16_384 {
                                 Text("Script exceeds 16 KiB").foregroundColor(.danger)
@@ -249,7 +292,8 @@ struct Dashboard: View {
                         .padding(.horizontal, 18).frame(height: 38)
                     }
                     .frame(height: height).panel()
-                    Rectangle().fill(Color.clear).frame(height: 16).contentShape(Rectangle())
+                    Capsule().fill(Color.muted.opacity(0.38)).frame(width: 37, height: 3)
+                        .frame(maxWidth: .infinity).frame(height: 16).contentShape(Rectangle())
                         .onHover { inside in
                             if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
                         }
@@ -286,7 +330,7 @@ struct Dashboard: View {
             case .images:
                 Label(session.tags.count == 1 ? "1 local image" : "\(session.tags.count) local images", systemImage: "shippingbox")
             case .services:
-                Label("Detached CLI jobs continue after you quit Bolt.", systemImage: "info.circle")
+                Label("Services continue after you quit Bolt.", systemImage: "info.circle")
             }
             Spacer(minLength: 0)
             if showingSidebar, session.backend == .offline {

@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPixmap, QSyntaxHighlighter
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtWidgets import QComboBox, QLabel, QPushButton
 
 ART = Path(__file__).resolve().with_name("bolt.svg")
 if not ART.is_file():
@@ -28,6 +28,7 @@ ICONS = {
     "settings": "M3 7h4 M11 7h10 M7 4h4v6H7z M3 17h10 M17 17h4 M13 14h4v6h-4z",
     "trash": "M3 6h18 M6 6l1 15h10l1-15 M9 6V3h6v3 M10 10v7 M14 10v7",
     "shield": "M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M8 12l3 3 5-6",
+    "chevron": "M6 9l6 6 6-6",
     "chip": "M5 5h14v14H5z M9 9h6v6H9z M9 2v3 M15 2v3 M9 19v3 M15 19v3 M2 9h3 M2 15h3 M19 9h3 M19 15h3",
     "layers": "M2 8l10-5 10 5-10 5z M2 12l10 5 10-5 M2 16l10 5 10-5",
     "alert": "M12 3L2 20h20z M12 9v5 M12 17h.1",
@@ -45,6 +46,21 @@ def icon(name, color="#526560"):
     QSvgRenderer(svg.encode()).render(painter)
     painter.end()
     return QIcon(pixels)
+
+
+class Selector(QComboBox):
+    """Keep the dropdown affordance visible across Qt platform styles."""
+
+    def __init__(self):
+        super().__init__()
+        self.arrow = icon("chevron")
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        x = 8 if self.isRightToLeft() else self.width() - 24
+        self.arrow.paint(painter, x, (self.height() - 16) // 2, 16, 16)
+        painter.end()
 
 
 def label(text, name="", wrap=False):
@@ -134,11 +150,12 @@ QPushButton#small { padding:5px 8px; font-size:13px; }
 QComboBox, QLineEdit { background:white; border:1px solid #cddbd3; border-radius:7px; padding:8px 11px; }
 QComboBox:focus, QLineEdit:focus { border:1px solid #18825f; }
 QComboBox::drop-down { width:25px; border:none; }
+QComboBox::down-arrow { image:none; width:0; height:0; }
 QComboBox QAbstractItemView, QListWidget { background:white; color:#243b34; border:none; selection-background-color:#dcefe5; selection-color:#075d44; }
 QListWidget::item { border-bottom:1px solid #edf1ee; padding:14px 10px; }
 QListWidget::item:hover:!selected { background:#f0f6f2; }
 QPlainTextEdit { border:none; background:white; font-size:15px; padding:6px 8px; selection-background-color:#acdaca; selection-color:#122e24; }
-QPlainTextEdit#screen { background:#152725; color:#e3f5ed; padding:5px 0; selection-background-color:#427965; selection-color:white; }
+QPlainTextEdit#screen { background:#152725; color:#e3f5ed; placeholder-text-color:#b2cbc0; padding:5px 0; selection-background-color:#427965; selection-color:white; }
 QPlainTextEdit#screen:disabled { color:#c0d8cc; }
 QSplitter::handle { background:transparent; }
 QSplitter::handle:hover { background:#dce8e2; border-radius:4px; }

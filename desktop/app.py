@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 import engine
-from style import ART, STYLE, ShellColors, button, code_font, icon, label
+from style import ART, STYLE, Selector, ShellColors, button, code_font, icon, label
 
 EXAMPLES = [
     ("Environment", "chip", True, '# Inspect the Linux container\necho "Hello from Bolt!"\nuname -sm\nid\n'),
@@ -54,9 +54,6 @@ def editor(name, *, output=False):
     view.setReadOnly(output)
     if output:
         view.setObjectName("screen")
-        palette = view.palette()
-        palette.setColor(QPalette.PlaceholderText, QColor("#b0cac0"))
-        view.setPalette(palette)
     view.setMinimumHeight(80)
     return view
 
@@ -188,7 +185,7 @@ class Window(QMainWindow):
         self.pages.addWidget(page)
         bar = row(layout)
         bar.addWidget(label("Image", "strong"))
-        self.image = QComboBox()
+        self.image = Selector()
         self.image.setAccessibleName("Container image")
         self.image.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.image.setMinimumContentsLength(10)
@@ -197,7 +194,7 @@ class Window(QMainWindow):
         bar.addWidget(self.image, 1)
         bar.addSpacing(10)
         bar.addWidget(label("Files", "strong"))
-        self.access = QComboBox()
+        self.access = Selector()
         self.access.setAccessibleName("Filesystem access")
         self.access.addItems(["Read only", "Temporary writes"])
         self.access.setToolTip("Temporary changes disappear when this job exits.")
