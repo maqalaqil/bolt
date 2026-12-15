@@ -9,6 +9,7 @@ use std::{
     io::{self, Read, Write},
     os::{fd::AsRawFd, unix::net::UnixStream},
     path::{Path, PathBuf},
+    rc::Rc,
     time::Instant,
 };
 
@@ -53,7 +54,9 @@ impl Worker {
     pub(crate) fn prepare(image: &Path, job: &Job) -> Result<Self> {
         validate(job)?;
         let account = super::prepare_identity(image, job)?;
-        let scratch = super::writable_layer(image, job)?;
+        // The template belongs to another container. Its own layer must never
+        // be replaced by, or shared with, the one prepared here.
+        let scratch = super::scratch::Directory::prepare(super::store(image)?, job)?.map(Rc::new);
         let disk = scratch.as_ref().and_then(|directory| directory.relative());
         let (channel, peer) = UnixStream::pair()?;
         ensure!(
