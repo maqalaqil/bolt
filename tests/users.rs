@@ -241,6 +241,44 @@ fn ownership_survives_snapshots_and_volumes() {
 }
 
 #[test]
+#[ignore = "requires BOLT_TEST_ROOTFS, bridge tools and delegated subordinate IDs"]
+fn every_user_can_listen_on_ports_below_1024() {
+    let Some(store) = Store::new("low-ports") else {
+        return;
+    };
+    let serve = r#"
+        echo served | nc -l -p 80 &
+        for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if reply=$(nc 127.0.0.1 80 </dev/null 2>/dev/null); then break; fi
+            sleep 0.1
+        done
+        echo "$(id -u) $reply"
+    "#;
+    for (mode, options, program, expected) in [
+        ("loopback", &["-u", "1234"][..], &[][..], "1234 served\n"),
+        ("bridge", &["-u", "service"], &[], "70 served\n"),
+        ("loopback", &[], &[], "0 served\n"),
+        ("loopback", &[], &["/entrypoint"], "70 served\n"),
+    ] {
+        let args = [
+            &["run", "--network", mode],
+            options,
+            &["service"],
+            program,
+            &["sh", "-c", serve],
+        ]
+        .concat();
+        assert_eq!(store.ok(&args), expected, "{mode} {options:?} {program:?}");
+    }
+    // Nothing can connect to an offline job, but its server must still start.
+    let listen = "nc -l -p 80 & sleep 0.1; kill -0 $! && echo listening; kill $!";
+    assert_eq!(
+        store.ok(&["run", "-u", "1234", "service", "sh", "-c", listen]),
+        "listening\n"
+    );
+}
+
+#[test]
 #[ignore = "requires BOLT_TEST_ROOTFS and delegated subordinate IDs"]
 fn a_host_without_subordinate_ids_runs_root_and_explains_the_rest() {
     let Some(store) = Store::new("undelegated") else {

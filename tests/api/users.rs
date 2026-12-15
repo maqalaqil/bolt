@@ -125,3 +125,42 @@ fn docker_selects_named_users_and_extra_groups() {
     docker(&server, &["rm", "-f", id]);
     server.shutdown();
 }
+
+#[test]
+#[ignore = "requires Docker CLI, native rootfs and delegated subordinate IDs"]
+fn docker_publishes_a_low_port_of_a_non_root_server() {
+    use std::{io::Read, net::TcpStream};
+
+    if env::var("BOLT_TEST_USERMAP").as_deref() != Ok("1") {
+        return;
+    }
+    let mut server = Server::with_demo("low-port");
+    if docker_command(&server, &[]).is_none() {
+        return;
+    }
+    let run = ["run", "-d", "--network", "bolt-loopback", "-u", "1234"];
+    let options = ["-p", "127.0.0.1::80", "--pull", "never", "demo"];
+    let serve = "while true; do echo served | nc -l -p 80 >/dev/null; done";
+    let id = docker(
+        &server,
+        &[&run[..], &options, &["sh", "-c", serve]].concat(),
+    );
+    let address = docker(&server, &["port", id.trim(), "80"]);
+    let deadline = Instant::now() + TIMEOUT;
+    let reply = loop {
+        let mut reply = String::new();
+        if let Ok(mut stream) = TcpStream::connect(address.trim()) {
+            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+            let _ = stream.read_to_string(&mut reply);
+        }
+        if !reply.is_empty() {
+            break reply;
+        }
+        assert!(Instant::now() < deadline, "no reply from {address}");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(reply, "served\n");
+    docker(&server, &["rm", "-f", id.trim()]);
+    server.shutdown();
+}

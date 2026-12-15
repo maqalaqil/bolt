@@ -300,6 +300,11 @@ fn child(
     if let Some(link) = link {
         link.configure()?;
     }
+    // A shared loopback already has this. Offline root jobs need no extra
+    // work, because root may use low ports and can drop to another user.
+    if job.network.owns_namespace() || !job.user.is_root() {
+        crate::network::allow_low_ports()?;
+    }
     if let Some(group) = group {
         group.enter()?;
     }

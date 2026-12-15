@@ -95,6 +95,11 @@ impl Mode {
         self.kind() != Kind::None
     }
 
+    /// A connected job with a network namespace of its own.
+    pub(crate) fn owns_namespace(&self) -> bool {
+        !matches!(self.kind(), Kind::None | Kind::Loopback)
+    }
+
     pub(crate) fn mode_name(&self) -> &'static str {
         match self.kind() {
             Kind::None => "none",
@@ -291,7 +296,15 @@ fn private_loopback() -> Result<()> {
         fs::write("/proc/self/setgroups", "deny\n")?;
         fs::write("/proc/self/gid_map", format!("0 {gid} 1\n"))?;
     }
+    allow_low_ports()?;
     bring_up_loopback()
+}
+
+/// Let every container user listen on ports below 1024, as Docker does. The
+/// setting belongs to the private network namespace of the calling process.
+pub(crate) fn allow_low_ports() -> Result<()> {
+    fs::write("/proc/sys/net/ipv4/ip_unprivileged_port_start", "0")
+        .context("allowing low ports in the private network")
 }
 
 fn bring_up_loopback() -> Result<()> {
