@@ -187,22 +187,66 @@ fn fetch(base: &Path, tag: &str, source: &str, scratch: &Path) -> Result<String>
     publish(base, tag, &rootfs, &temp.0, Some(&config))
 }
 
+// Call under the destination tag lock. Even a dangling symlink counts as
+// an existing entry, and errors must never authorize replacement.
+fn claimed(base: &Path, tag: &str) -> Result<bool> {
+    for directory in ["tags", "pending"] {
+        match fs::symlink_metadata(base.join(directory).join(tag)) {
+            Ok(_) => return Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(false)
+}
+
 /// An explicit import supersedes a pending pull. First-run seeding instead
 /// returns None if another writer has already claimed either reference.
 pub fn import(base: &Path, tag: &str, archive: &Path, if_absent: bool) -> Result<Option<String>> {
     let _lock = lock(base, tag)?;
-    if if_absent {
-        // Hold the same lock through publication. Even a dangling symlink is
-        // an existing entry, and a lookup error must never authorize replacement.
-        for directory in ["tags", "pending"] {
-            match fs::symlink_metadata(base.join(directory).join(tag)) {
-                Ok(_) => return Ok(None),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
+    if if_absent && claimed(base, tag)? {
+        return Ok(None);
     }
     publish(base, tag, archive, base, None).map(Some)
+}
+
+fn tag_local(base: &Path, source: &str, target: &str) -> Result<()> {
+    image::validate_tag(target)?;
+    // Pin a complete materialized record before taking the destination lock.
+    // A concurrent reimport cannot change the source we have already read.
+    // Unlike inspect, tagging must never start a deferred registry download.
+    let pinned = image::resolve(base, source)?;
+    let _lock = lock(base, target)?;
+    ensure!(!claimed(base, target)?, "tag {target} already exists");
+    let temp = Temp::new(base)?;
+    let reference = temp.0.join("reference");
+    pinned.write_reference(&reference)?;
+    // Publish a complete record without overwriting even a racing entry.
+    fs::hard_link(reference, base.join("tags").join(target))
+        .with_context(|| format!("creating tag {target}"))?;
+    println!("{target} sha256:{}", pinned.id());
+    Ok(())
+}
+
+pub fn image_command(base: &Path, args: Vec<OsString>) -> Result<i32> {
+    let args = args
+        .iter()
+        .map(|s| s.to_str().context("expected a UTF-8 image argument"))
+        .collect::<Result<Vec<_>>>()?;
+    match args.as_slice() {
+        ["ls"] => {
+            for (name, digest) in image::list(base)? {
+                println!("{name} sha256:{digest}");
+            }
+        }
+        ["inspect", name] => {
+            let image = resolve(base, name)?;
+            println!("{}", serde_json::to_string_pretty(&image.inspect(name)?)?);
+        }
+        ["tag", source, target] => tag_local(base, source, target)?,
+        _ => bail!("usage: bolt image ls | inspect TAG | tag SOURCE TARGET"),
+    }
+    Ok(0)
 }
 
 pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {

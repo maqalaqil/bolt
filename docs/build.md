@@ -51,8 +51,11 @@ The three runs print `hello from Bolt`, the Alpine release and `/app`, respectiv
 | `-f FILE`, `--file FILE` | Defaults to `Dockerfile` in the context. Explicit paths are relative to the caller's working directory. Supply a regular file. Bolt also forwards a sibling `FILE.dockerignore` when present. |
 | `--build-arg NAME=VALUE` | Repeat for each argument. Use a shell-style variable name and supply the value explicitly. |
 | `--target STAGE` | Build a selected stage of a multi-stage Dockerfile. |
+| `--pull` | Ask BuildKit to check the registry for updated base images. A digest pin still selects that exact image. |
 | `--no-cache` | Ask BuildKit to skip its build cache for this invocation. |
 | `CONTEXT` | One local directory. Keep the store and the context separate. Neither can contain the other. |
+
+Use `bolt build --pull --no-cache -t app:dev .` to [refresh base images and rebuild the stages](https://docs.docker.com/build/building/best-practices/#rebuild-your-images-often). Each switch defaults to off and accepts an explicit value such as `--pull=false`. The last setting for each switch wins. Without `--pull`, BuildKit uses its default image resolution policy and may still contact a registry.
 
 Bolt stages a single Docker archive in its private store, uses crane to validate and flatten it, and checks the target platform before publishing the local image. Allow disk space for the archive, uncompressed tar and extracted files. BuildKit manages its own cache separately. This command has no push or multi-platform export mode.
 

@@ -1,4 +1,4 @@
-//! Docker job history is ordered by creation, independent of launch or exit.
+//! Docker container discovery and creation-ordered job history.
 use super::{docker, docker_command, Server};
 use serde_json::{json, Value};
 
@@ -12,6 +12,11 @@ fn bad_history_selectors_never_widen_a_query() {
         (json!({"exited":["0","bad"]}), 400),
         (json!({"exited":[0]}), 400),
         (json!({"since":null}), 400),
+        (json!({"ancestor":["demo@sha256:bad"]}), 400),
+        (json!({"ancestor":["sha256:bad"]}), 400),
+        (json!({"network":["^none"]}), 400),
+        (json!({"publish":["80/udp"]}), 400),
+        (json!({"expose":["9000-8000"]}), 400),
     ] {
         server.call(
             "GET",
@@ -131,5 +136,110 @@ fn exit_and_creation_filters_combine_before_the_limit() {
     for id in [first, good, failed, other, unstarted] {
         server.call("DELETE", &format!("/containers/{id}"), 204);
     }
+    server.shutdown();
+}
+
+#[test]
+fn discovery_filters_resolve_local_aliases_and_reassigned_tags_before_limit() {
+    use std::fs;
+    let mut server = Server::start("discovery");
+    let old = "a".repeat(64);
+    let new = "b".repeat(64);
+    for digest in [&old, &new] {
+        fs::create_dir_all(server.base.join("images").join(digest)).unwrap();
+    }
+    let tags = server.base.join("tags");
+    fs::create_dir_all(&tags).unwrap();
+    fs::write(tags.join("demo"), &old).unwrap();
+    fs::write(tags.join("alias:v1"), &old).unwrap();
+    fs::write(tags.join("sha256:dev"), &old).unwrap();
+    fs::write(tags.join("sha256:bbbbbbbbbbbb"), &old).unwrap();
+    let first = server.create_body(&json!({
+        "Image":"demo", "Cmd":["true"], "ExposedPorts":{"8080/tcp":{}},
+        "HostConfig":{"NetworkMode":"none"}
+    }));
+    fs::write(tags.join("demo"), &new).unwrap();
+    let second = server.create(
+        &["true"],
+        json!({
+            "NetworkMode":"bolt-loopback",
+            "PortBindings":{"9090/tcp":[{"HostIp":"127.0.0.1","HostPort":"9999"}]}
+        }),
+    );
+    let list = |filters: Value| {
+        let url = format!("/containers/json?all=1&limit=1&filters={filters}");
+        let rows = server.call("GET", &url, 200);
+        rows.as_array()
+            .unwrap()
+            .first()
+            .map(|row| format!("/containers/{}", row["Id"].as_str().unwrap()))
+    };
+    for filters in [
+        json!({"ancestor":{"alias:v1":true},"network":["none"],"expose":["8079-8080/tcp"]}),
+        json!({"ancestor":["missing",&old[..12]]}),
+        json!({"ancestor":["sha256:dev"]}),
+        json!({"ancestor":["sha256:bbbbbbbbbbbb"]}),
+        json!({"ancestor":[format!("sha256:{old}")]}),
+        json!({"ancestor":[old]}),
+    ] {
+        assert_eq!(list(filters).as_ref(), Some(&first));
+    }
+    assert_eq!(
+        list(json!({"ancestor":["demo"],"network":["bolt-loopback"],"expose":["9090"]})).as_ref(),
+        Some(&second)
+    );
+    for filters in [
+        json!({"ancestor":["missing"]}),
+        json!({"ancestor":["alias:v1"],"network":["bolt-loopback"]}),
+        json!({"network":["loopback"]}),
+        json!({"publish":["9999"]}),
+    ] {
+        assert_eq!(list(filters), None);
+    }
+    if docker_command(&server, &[]).is_some() {
+        let output = docker(
+            &server,
+            &[
+                "ps",
+                "-aq",
+                "--no-trunc",
+                "--filter",
+                "ancestor=alias:v1",
+                "--filter",
+                "network=none",
+                "--filter",
+                "expose=8080/tcp",
+            ],
+        );
+        assert_eq!(format!("/containers/{}", output.trim()), first);
+    }
+    for path in [first, second] {
+        server.call("DELETE", &path, 204);
+    }
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux rootless networking"]
+fn publish_filter_tracks_the_assigned_host_port() {
+    let mut server = Server::with_demo("publish-filter");
+    let path = server.create(
+        &["sleep", "30"],
+        json!({
+            "NetworkMode":"bolt-loopback",
+            "PortBindings":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"0"}]}
+        }),
+    );
+    server.call("POST", &format!("{path}/start"), 204);
+    let inspect = server.call("GET", &format!("{path}/json"), 200);
+    let host = &inspect["NetworkSettings"]["Ports"]["8080/tcp"][0]["HostPort"];
+    assert_ne!(host, "0");
+    let filters = json!({"publish":[host]});
+    let url = format!("/containers/json?all=1&filters={filters}");
+    assert_eq!(server.call("GET", &url, 200)[0]["Id"], inspect["Id"]);
+    server.call("POST", &format!("{path}/kill"), 204);
+    server.call("POST", &format!("{path}/wait"), 200);
+    assert_eq!(server.call("GET", &url, 200), json!([]));
+    server.call("DELETE", &path, 204);
     server.shutdown();
 }

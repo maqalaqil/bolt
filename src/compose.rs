@@ -1,5 +1,7 @@
 //! Validate the entire Compose document before building or resolving images.
 //! Batch jobs keep their sequential behavior. Service stacks use the supervisor.
+mod env_file;
+
 use crate::{build, health, image, job_from, mounts, network, registry, runtime, supervisor};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -12,7 +14,14 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "bolt compose [-f FILE] config [--services] | build | pull | up [-d] [--build] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] | ps | logs [SERVICE] | port SERVICE CONTAINER_PORT[/tcp] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down [-t|--timeout SECONDS]";
+const USAGE: &str = "bolt compose [-f FILE] config [--services | --images | --volumes | --quiet | -q] | build | pull | up [-d] [--build] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] | ps | logs [SERVICE] | port SERVICE CONTAINER_PORT[/tcp] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down [-t|--timeout SECONDS]";
+
+enum ConfigOutput {
+    Services,
+    Images,
+    Volumes,
+    Quiet,
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -96,6 +105,12 @@ struct Service {
     healthcheck: Option<health::Config>,
     #[serde(skip_serializing_if = "Option::is_none")]
     restart: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "env_file::entries",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    env_file: Vec<env_file::Entry>,
     #[serde(default)]
     environment: ListOrMap<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -229,6 +244,7 @@ impl Service {
         dir: &Path,
         prefix: &str,
         shared: bool,
+        env_budget: &mut usize,
     ) -> Result<runtime::Job> {
         image::validate_tag(&self.image)?;
         if let Some(context) = &self.build {
@@ -300,6 +316,7 @@ impl Service {
                 args.extend([flag.into(), literal(value)?.into()]);
             }
         }
+        let mut from_files = env_file::load(dir, &self.env_file, env_budget)?;
         let mut names = BTreeSet::new();
         let mut add_env = |key: &str, value: &str| -> Result<()> {
             ensure!(
@@ -307,6 +324,7 @@ impl Service {
                 "invalid environment name"
             );
             ensure!(names.insert(key.to_owned()), "duplicate variable {key}");
+            from_files.remove(key);
             args.extend(["-e".into(), format!("{key}={}", literal(value)?).into()]);
             Ok(())
         };
@@ -324,6 +342,9 @@ impl Service {
                     add_env(key, value)?;
                 }
             }
+        }
+        for (key, value) in from_files {
+            args.extend(["-e".into(), format!("{key}={value}").into()]);
         }
         args.push(self.image.clone().into());
         args.extend(arguments("command", command)?);
@@ -431,6 +452,7 @@ impl Project {
         }
         // Kahn's algorithm, with lexical tie-breaking and bounded graph size.
         let mut steps = Vec::new();
+        let mut env_budget = env_file::PROJECT_BYTES;
         let mut monitored = BTreeSet::new();
         let mut continuous = BTreeSet::new();
         while !pending.is_empty() {
@@ -480,7 +502,14 @@ impl Project {
                 continuous.insert(name);
             }
             let job = svc
-                .job(self, name, dir, prefix, peers.contains(name))
+                .job(
+                    self,
+                    name,
+                    dir,
+                    prefix,
+                    peers.contains(name),
+                    &mut env_budget,
+                )
                 .with_context(|| format!("service {name}"))?;
             steps.push(Step {
                 name,
@@ -547,7 +576,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         ensure!(args.next().is_none(), USAGE);
         return supervisor::stop(base, &key, grace);
     }
-    let mut list = false;
+    let mut config_output = None;
     let mut detached = false;
     let mut wait = false;
     let mut timeout = None;
@@ -556,7 +585,15 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     let mut log_service = None;
     while let Some(arg) = args.next() {
         match (action.as_str(), arg.to_str()) {
-            ("config", Some("--services")) if !list => list = true,
+            ("config", Some(flag)) if config_output.is_none() => {
+                config_output = Some(match flag {
+                    "--services" => ConfigOutput::Services,
+                    "--images" => ConfigOutput::Images,
+                    "--volumes" => ConfigOutput::Volumes,
+                    "--quiet" | "-q" => ConfigOutput::Quiet,
+                    _ => anyhow::bail!(USAGE),
+                });
+            }
             ("up", Some("-d" | "--detach")) if !detached => detached = true,
             ("up", Some("--build")) if !rebuild => rebuild = true,
             ("up", Some("--wait")) if !wait => wait = true,
@@ -618,12 +655,24 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         );
     }
     if action == "config" {
-        if list {
-            for step in steps {
-                println!("{}", step.name);
+        match config_output {
+            None => print!("{}", yaml_serde::to_string(&project)?),
+            Some(ConfigOutput::Quiet) => (),
+            Some(ConfigOutput::Services) => {
+                for step in steps {
+                    println!("{}", step.name);
+                }
             }
-        } else {
-            print!("{}", yaml_serde::to_string(&project)?);
+            Some(ConfigOutput::Images) => {
+                for step in steps {
+                    println!("{}", step.image);
+                }
+            }
+            Some(ConfigOutput::Volumes) => {
+                for name in project.volumes.keys() {
+                    println!("{name}");
+                }
+            }
         }
         return Ok(0);
     }

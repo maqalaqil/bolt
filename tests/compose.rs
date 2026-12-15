@@ -78,6 +78,67 @@ fn config_checks_dependencies_offline_and_roundtrips() {
 }
 
 #[test]
+fn config_selectors_validate_offline_without_printing_the_environment() {
+    let store = Store::new();
+    let yaml = r#"
+services:
+  api:
+    image: server:local
+    environment: {PASSWORD: inline-secret}
+    depends_on: [prepare]
+    volumes: ["data:/data"]
+  prepare:
+    image: seed:local
+    build: .
+  worker:
+    image: server:local
+    env_file: worker.env
+volumes:
+  data: {name: external-store}
+  cache: {}
+"#;
+    fs::write(store.0.join("worker.env"), "TOKEN=file-secret\n").unwrap();
+    for (flag, expected) in [
+        ("--services", "prepare\napi\nworker\n"),
+        ("--images", "seed:local\nserver:local\nserver:local\n"),
+        ("--volumes", "cache\ndata\n"),
+        ("--quiet", ""),
+        ("-q", ""),
+    ] {
+        let result = store.compose(yaml, &["config", flag], 0);
+        assert_eq!(result.stdout, expected.as_bytes(), "{flag}");
+        assert!(result.stderr.is_empty());
+        // An invalid file on the last service must prevent all output.
+        fs::write(store.0.join("worker.env"), "TOKEN='file-secret\n").unwrap();
+        let failed = store.compose(yaml, &["config", flag], 125);
+        assert!(failed.stdout.is_empty());
+        let error = String::from_utf8(failed.stderr).unwrap();
+        assert!(error.contains("worker.env") && !error.contains("secret"));
+        fs::write(store.0.join("worker.env"), "TOKEN=file-secret\n").unwrap();
+    }
+    assert!(store
+        .compose(EXAMPLE, &["config", "--volumes"], 0)
+        .stdout
+        .is_empty());
+    assert!(!store.0.join("store").exists());
+}
+
+#[test]
+fn config_selectors_are_exclusive_and_scoped_to_config() {
+    let store = Store::new();
+    let flags = ["--services", "--images", "--volumes", "--quiet", "-q"];
+    for flag in flags {
+        for other in flags {
+            let result = store.compose(EXAMPLE, &["config", flag, other], 125);
+            assert!(result.stdout.is_empty());
+        }
+        let result = store.compose(EXAMPLE, &["up", flag], 125);
+        assert!(result.stdout.is_empty());
+    }
+    assert!(!store.0.join("store").exists());
+}
+
+#[test]
 fn config_distinguishes_inherited_and_cleared_image_defaults() {
     let store = Store::new();
     let yaml = r#"
@@ -178,6 +239,30 @@ fn actual_isolated_jobs_and_error_propagation() {
     assert_eq!(pull.stdout, b"alpine:demo ready\n");
     let out = store.compose(EXAMPLE, &["-f", "compose.yaml", "up"], 0);
     assert_eq!(out.stdout, b"prepared\nverified\n");
+
+    fs::write(
+        store.0.join("base.env"),
+        "APP=old\nMODE=dev\nRESET=nonempty\n",
+    )
+    .unwrap();
+    fs::write(store.0.join("new.env"), "APP=mid\nMODE=prod\n").unwrap();
+    fs::write(store.0.join("raw.env"), "RAW=\"$HOME\"\n").unwrap();
+    let from_files = r#"
+services:
+  check:
+    image: alpine:demo
+    env_file:
+      - ./base.env
+      - {path: .local.env, required: false}
+      - new.env
+      - {path: raw.env, format: raw}
+    environment: {APP: explicit, RESET: ''}
+    command: [/bin/sh, -ec, 'echo "$$APP|$$MODE|$$RESET|$$RAW"']
+"#;
+    assert_eq!(
+        store.compose(from_files, &["up"], 0).stdout,
+        b"explicit|prod||\"$HOME\"\n"
+    );
 
     let fail = EXAMPLE.replace("cat marker", "exit 41");
     assert!(store.compose(&fail, &["up"], 41).stdout.is_empty());
@@ -679,4 +764,95 @@ fn named_bridge_requires_explicit_policy_and_valid_membership() {
         store.compose(&invalid, &["config"], 125);
     }
     assert!(!store.0.join("store").exists());
+}
+
+#[test]
+fn env_file_paths_are_project_relative_and_config_keeps_values_private() {
+    let store = Store::new();
+    let subdir = store.0.join("nested");
+    fs::create_dir(&subdir).unwrap();
+    fs::write(
+        subdir.join("settings.env"),
+        "# settings\r\n\r\nNAME=private-file-value\r\nFOO='literal $DOLLAR'\n",
+    )
+    .unwrap();
+    for files in [
+        "./settings.env",
+        "[settings.env, {path: optional.env, required: false}]",
+        "[{path: settings.env, format: raw}]",
+    ] {
+        fs::write(
+            subdir.join("compose.yaml"),
+            format!("services: {{app: {{image: demo, env_file: {files}}}}}"),
+        )
+        .unwrap();
+        let output = store
+            .bolt()
+            .args(["compose", "-f", "nested/compose.yaml", "config"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let normalized = String::from_utf8(output.stdout).unwrap();
+        assert!(!normalized.contains("private-file-value"));
+        assert!(normalized.contains("settings.env"));
+        fs::write(subdir.join("compose.yaml"), normalized).unwrap();
+        let output = store
+            .bolt()
+            .args([
+                "compose",
+                "-f",
+                "nested/compose.yaml",
+                "config",
+                "--services",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"app\n");
+    }
+}
+
+#[test]
+fn invalid_env_files_fail_the_whole_project_without_disclosing_contents() {
+    let store = Store::new();
+    fs::create_dir(store.0.join("folder")).unwrap();
+    fs::write(store.0.join("folder/good"), "NAME=ok").unwrap();
+    std::os::unix::fs::symlink("folder/good", store.0.join("link")).unwrap();
+    std::os::unix::fs::symlink("folder", store.0.join("linkdir")).unwrap();
+    fs::write(store.0.join("too-large"), "X".repeat(131073)).unwrap();
+    for source in [
+        "missing",
+        "[{path: missing}]",
+        "link",
+        "linkdir/good",
+        "folder",
+        "too-large",
+        "folder/../folder/good",
+        "/etc/passwd",
+        "'$HOME/.env'",
+        "[{path: link, required: false}]",
+        "[{path: folder, required: false}]",
+        "[{path: missing, required: 'false'}]",
+        "[{path: folder/good, unsupported: 1}]",
+        "[{path: folder/good, format: sh}]",
+        "[[folder/good, true, raw]]",
+        "{path: folder/good}",
+        "false",
+        "['']",
+    ] {
+        let yaml = format!("services: {{app: {{image: demo, env_file: {source}}}}}");
+        store.compose(&yaml, &["config"], 125);
+    }
+    fs::write(store.0.join("broken"), "A=ok\nTOKEN=secret-sentinel$BAD\n").unwrap();
+    let output = store.compose(
+        "services: {app: {image: demo, env_file: [{path: broken, required: false}]}}",
+        &["up"],
+        125,
+    );
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("line 2") && !message.contains("secret-sentinel"),
+        "{message}"
+    );
+    assert!(output.stdout.is_empty());
 }

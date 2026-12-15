@@ -101,10 +101,19 @@ fn volume_validation_fails_closed_before_mutation() {
         json!({"Name":"bad/name"}),
         json!({"Name":"bad","Driver":"external"}),
         json!({"Name":"bad","DriverOpts":{"device":"/etc"}}),
-        json!({"Name":"bad","Labels":{"project":"lab"}}),
+        json!({"Name":"bad","Labels":{"project":true}}),
+        json!({"Name":"bad","Labels":{"k=v":"lab"}}),
+        json!({"Name":"bad","Labels":{"k":"x".repeat(8192)}}),
+        json!({"Name":"bad","Labels":{"k":"\0"}}),
         json!({"Name":"bad","Other":false}),
     ] {
         create(&server, options, 400);
+    }
+    for body in [
+        r#"{"Name":"bad","Labels":null,"Labels":{}}"#,
+        r#"{"Name":"bad","Labels":{"a":"first","a":"second"}}"#,
+    ] {
+        read_reply(server.request("POST", "/volumes/create", body), 400);
     }
     for path in [
         "/volumes/..",
@@ -115,7 +124,9 @@ fn volume_validation_fails_closed_before_mutation() {
         "/volumes?filters=[]",
         r#"/volumes?filters={"dangling":["invalid"]}"#,
         r#"/volumes?filters={"name":{"bad":false}}"#,
-        r#"/volumes?filters={"label":["env"]}"#,
+        r#"/volumes?filters={"label":["=bad"]}"#,
+        r#"/volumes?filters={"label":[]}"#,
+        r#"/volumes?filters={"label":{"env":false}}"#,
     ] {
         server.call("GET", path, 400);
     }
@@ -184,7 +195,16 @@ fn docker_volume_lifecycle_and_filters() {
         docker(&server, &cmd).trim().to_owned()
     };
     assert_eq!(
-        call(&["create", "--driver", "local", "dev.cache"]),
+        call(&[
+            "create",
+            "--driver",
+            "local",
+            "--label",
+            "project=example",
+            "--label",
+            "flag=",
+            "dev.cache"
+        ]),
         "dev.cache"
     );
     assert_eq!(call(&["create", "dev.cache"]), "dev.cache");
@@ -200,7 +220,23 @@ fn docker_volume_lifecycle_and_filters() {
         "dev.cache"
     );
     assert_eq!(call(&["ls", "-q", "-f", "dangling=true"]), "dev.cache");
+    assert_eq!(
+        call(&[
+            "ls",
+            "-q",
+            "-f",
+            "label=project=example",
+            "-f",
+            "label=flag"
+        ]),
+        "dev.cache"
+    );
+    assert!(call(&["ls", "-q", "-f", "label=project=other"]).is_empty());
     let inspected: Value = serde_json::from_str(&call(&["inspect", "dev.cache"])).unwrap();
+    assert_eq!(
+        inspected[0]["Labels"],
+        json!({"project":"example", "flag":""})
+    );
     assert_eq!(inspected[0]["Name"], "dev.cache");
     assert_eq!(inspected[0]["Driver"], "local");
     assert_eq!(call(&["rm", "dev.cache"]), "dev.cache");
@@ -208,5 +244,188 @@ fn docker_volume_lifecycle_and_filters() {
     let generated = call(&["create"]);
     assert_eq!(generated.len(), 64);
     assert_eq!(call(&["rm", "-f", &generated]), generated);
+    server.shutdown();
+}
+
+#[test]
+fn volume_labels_survive_restart_and_follow_the_volume_lifetime() {
+    use super::{thread, Duration, Instant, UnixStream, TIMEOUT};
+    let mut server = Server::start("vol-labels");
+    let data = server.base.join("volumes/cache");
+    let metadata = server.base.join("volume-labels/cache");
+    let labels = json!({"project":"lab","flag":"","url":"x=a+b&y=2"});
+    let info = create(&server, json!({"Name":"cache","Labels":labels}), 201);
+    assert_eq!(info["Labels"], labels);
+    assert_eq!(
+        metadata.metadata().unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(fs::read_dir(&data).unwrap().next().is_none());
+    assert_eq!(
+        create(
+            &server,
+            json!({"Name":"cache","Labels":{"project":"other"}}),
+            201
+        ),
+        info
+    );
+    create(
+        &server,
+        json!({"Name":"other","Labels":{"project":"lab"}}),
+        201,
+    );
+    assert_eq!(
+        names(&server, json!({"label":["project"]})),
+        ["cache", "other"]
+    );
+    assert_eq!(
+        names(
+            &server,
+            json!({"label":{"project=lab":true,"flag=":true},"dangling":["true"]})
+        ),
+        ["cache"]
+    );
+    assert_eq!(
+        names(&server, json!({"label":["url=x=a%2Bb%26y=2"]})),
+        ["cache"]
+    );
+    assert!(names(&server, json!({"label":["project=other","flag"]})).is_empty());
+    assert!(names(&server, json!({"label":["flag=x"]})).is_empty());
+
+    server.shutdown();
+    let output = Command::new(env!("CARGO_BIN_EXE_bolt"))
+        .env("BOLT_HOME", &server.base)
+        .args(["volume", "inspect", "cache"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!([info])
+    );
+    let socket = server.base.join("api.sock");
+    server.process = Command::new(env!("CARGO_BIN_EXE_bolt"))
+        .env("BOLT_HOME", &server.base)
+        .env_remove("BOLT_CGROUP_PARENT")
+        .args(["serve", "--socket"])
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while UnixStream::connect(&socket).is_err() {
+        assert!(server.process.try_wait().unwrap().is_none());
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(server.call("GET", "/volumes/cache", 200), info);
+    fs::write(data.join("keep"), b"data").unwrap();
+    server.call("DELETE", "/volumes/cache?force=1", 409);
+    assert_eq!(server.call("GET", "/volumes/cache", 200), info);
+    fs::remove_file(data.join("keep")).unwrap();
+    server.call("DELETE", "/volumes/cache", 204);
+    assert!(!metadata.exists());
+    // Simulate a daemon interrupted between rmdir and metadata cleanup.
+    fs::write(&metadata, labels.to_string()).unwrap();
+    assert_eq!(
+        create(&server, json!({"Name":"cache"}), 201)["Labels"],
+        json!({})
+    );
+    assert!(!metadata.exists());
+    assert!(Command::new(env!("CARGO_BIN_EXE_bolt"))
+        .env("BOLT_HOME", &server.base)
+        .args(["volume", "rm", "other"])
+        .status()
+        .unwrap()
+        .success());
+    assert!(!server.base.join("volume-labels/other").exists());
+    server.shutdown();
+}
+
+#[test]
+fn volume_label_files_are_never_followed_or_mounted() {
+    let mut server = Server::start("vol-label-path");
+    let outside = server.base.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let dir = server.base.join("volume-labels");
+    symlink(&outside, &dir).unwrap();
+    let options = json!({"Name":"cache","Labels":{"project":"lab"}});
+    create(&server, options.clone(), 409);
+    assert!(!server.base.join("volumes/cache").exists());
+    assert!(!outside.join("cache").exists());
+    fs::remove_file(&dir).unwrap();
+    create(&server, options, 201);
+    let file = dir.join("cache");
+    fs::rename(&file, outside.join("cache")).unwrap();
+    symlink(outside.join("cache"), &file).unwrap();
+    server.call("GET", "/volumes/cache", 500);
+    server.call("GET", "/volumes", 500);
+    server.call("DELETE", "/volumes/cache", 500);
+    assert!(server.base.join("volumes/cache").is_dir());
+    fs::remove_file(&file).unwrap();
+    fs::write(&file, b"broken").unwrap();
+    server.call("GET", "/volumes/cache", 500);
+    server.shutdown();
+}
+
+#[test]
+fn concurrent_volume_changes_do_not_replace_labels() {
+    use std::os::fd::AsRawFd;
+    let mut server = Server::start("vol-label-lock");
+    let info = create(
+        &server,
+        json!({"Name":"cache","Labels":{"project":"lab"}}),
+        201,
+    );
+    let root = server.base.join("volumes");
+    let guard = fs::File::open(&root).unwrap();
+    // SAFETY: the directory descriptor remains open through the requests.
+    assert_eq!(
+        unsafe { libc::flock(guard.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    create(
+        &server,
+        json!({"Name":"other","Labels":{"project":"new"}}),
+        409,
+    );
+    assert!(!root.join("other").exists());
+    assert!(!server.base.join("volume-labels/other").exists());
+    server.call("DELETE", "/volumes/cache", 409);
+    // A suspended writer should not block reads or reuse of published names.
+    assert_eq!(create(&server, json!({"Name":"cache"}), 201), info);
+    drop(guard);
+    let lease = fs::File::open(root.join("cache")).unwrap();
+    // SAFETY: this holds the same kind of shared lease as a container.
+    assert_eq!(
+        unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) },
+        0
+    );
+    server.call("DELETE", "/volumes/cache?force=true", 409);
+    assert_eq!(server.call("GET", "/volumes/cache", 200), info);
+    drop(lease);
+    server.call("DELETE", "/volumes/cache", 204);
+    assert!(!server.base.join("volume-labels/cache").exists());
+    server.shutdown();
+}
+
+#[test]
+fn volume_response_budget_applies_only_to_matching_rows() {
+    let mut server = Server::start("volume-budget");
+    create(
+        &server,
+        json!({"Name":"single","Labels":{"small":"yes"}}),
+        201,
+    );
+    let data = serde_json::to_vec(&json!({"padding": "x".repeat(8100)})).unwrap();
+    for i in 0..130 {
+        let name = format!("large-{i}");
+        fs::create_dir(server.base.join("volumes").join(&name)).unwrap();
+        fs::write(server.base.join("volume-labels").join(&name), &data).unwrap();
+    }
+    let response = server.call("GET", "/volumes", 500);
+    assert!(response["message"].as_str().unwrap().contains("1 MiB"));
+    assert!(response.get("Volumes").is_none());
+    assert_eq!(names(&server, json!({"label":["small=yes"]})), ["single"]);
     server.shutdown();
 }

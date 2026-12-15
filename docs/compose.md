@@ -46,8 +46,11 @@ Use `bolt compose -f FILE COMMAND` or `--file FILE`. Without a path Bolt looks i
 
 | Command | Behavior |
 | --- | --- |
-| `config` | Validate the document offline and print normalized YAML, including environment values. Host permissions, images and available ports are checked later. |
+| `config` | Validate the document offline and print normalized YAML, including inline environment values and `env_file` paths. Values from those files stay out of the output. Host permissions, images and available ports are checked later. |
 | `config --services` | Print the dependency order with lexical tie-breaking. Concurrent jobs may finish in a different order. |
+| `config --images` | Print one local image tag per service in the same order as `--services`. Shared tags appear once for each service using them. |
+| `config --volumes` | Print the declared volume keys in alphabetical order, including unused declarations. An explicit `name` or a generated project prefix does not change the output. |
+| `config --quiet` or `config -q` | Validate without printing the project. Success returns 0. Errors go to stderr and return 125. |
 | `build` | Build each declared local context and import its image under the specified tag. |
 | `pull` | Resolve each unique tag, fetching full images for [deferred aliases](registry.md). Existing local tags stay unchanged. |
 | `up` | Build missing declared images, resolve all tags and check the resulting commands before launching any service in the foreground. Add `--build` to rebuild declared images first. |
@@ -59,6 +62,8 @@ Use `bolt compose -f FILE COMMAND` or `--file FILE`. Without a path Bolt looks i
 | `logs [SERVICE]` | Read the in-memory output tail of one or all detached services. Foreground output goes directly to the terminal. |
 | `exec [-T or -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]` | Run a command inside one running service. Use `-it` for an interactive terminal or `-i` for piped input. `-T` explicitly selects the default pipe mode. |
 | `down [-t SECONDS]` | Send SIGTERM to all running services and allow one second by default before SIGKILL. Use `-t` or `--timeout` with 0–600 whole seconds for the [shared shutdown deadline](services.md#graceful-shutdown). Zero forces immediate cleanup. Images and named volumes remain. |
+
+Choose at most one `config` flag. Every mode validates the entire project, including referenced environment files, before producing output. Use `bolt compose config -q` in CI to avoid printing inline environment values. Validation runs without fetching or building images or creating volumes.
 
 The [exec options](services.md#run-a-command-inside-a-service) work with both detached and foreground service projects. Exec uses the active supervisor’s configuration. Editing the YAML does not change running jobs. A pending service, a completed initializer or an offline sequential batch cannot accept exec commands.
 
@@ -134,9 +139,31 @@ A document can contain `services`, optional `volumes` and one optional project n
 
 - Each service needs a local `image` tag. See [image defaults and overrides](#image-defaults-and-overrides) for `command` and `entrypoint`. A `build` string specifies a local context relative to the Compose directory or an absolute path. Only one service may define the build for a shared tag.
 - `environment` accepts a string map or an array of explicit `NAME=VALUE` strings. Quote numbers and booleans. Use `$$` for a literal dollar sign, such as `$$RESULT` for the job's shell. Bolt does not expand host variables.
+- `env_file` accepts a project-relative path or an ordered list of [environment files](#environment-files).
 - `working_dir` must be an absolute directory available inside the job after mounting. `hostname` and `read_only` match `bolt run`. Set `cpus`, `pids_limit` and `mem_limit` such as `64m` or `1g` with [delegated cgroup v2 controllers](limits.md).
 - Service `volumes` use short syntax, such as `["./src:/workspace:ro", "data:/data"]`. Bind sources may be absolute or start with `./`. A single `.` selects the project directory. See [mount restrictions](mounts.md).
 - Declare named volumes at the top level. With `volumes: {data: {}}`, the stored name is `compose-<hash>_data`. The hash is the first 20 hexadecimal digits of SHA-256 over the absolute Compose file path with its parent directory resolved. Moving or renaming the file changes the project key. Use `volumes: {data: {name: shared-data}}` to deliberately share a stable volume across projects or CLI jobs.
+
+### Environment files
+
+Use `env_file: ./defaults.env` for one file. List multiple files in the order Bolt should read them. Later assignments replace earlier ones. File values override image defaults, and the service’s `environment` wins over every file, even when it sets a variable to an empty string.
+
+```yaml
+services:
+  worker:
+    image: counter
+    command: [worker]
+    env_file:
+      - ./defaults.env
+      - {path: ./local.env, required: false}
+      - {path: ./literal.env, format: raw}
+    environment:
+      LOG_LEVEL: info
+```
+
+Write one explicit `NAME=VALUE` assignment per line in UTF-8. Names use letters, digits and underscores and cannot start with a digit. Blank lines and lines starting with `#` are ignored. Use whitespace before an inline `#` comment. Single quotes preserve dollar signs literally. Double quotes support `\n`, `\r`, `\t`, `\"` and `\\`. Use `$$` for a literal dollar in double-quoted and unquoted values. In `raw` mode everything after `=` stays literal, including quotes, spaces, dollar signs and inline comments. Bolt does not source a shell, interpolate host variables or load a project `.env` automatically.
+
+Paths must name regular files inside the Compose file’s directory tree. Absolute paths, `..` components and symlinks are rejected. `required: false` allows a missing file. Unreadable and malformed files still stop validation before a build or job starts. Each service can read up to 32 files totaling 128 KiB and set up to 4,096 distinct variables from them. The project limit is 1 MiB of file reads, counting repeated references. `config` validates these files and prints their paths. Keep credentials out of inline `environment` values, which appear in `config` output.
 
 ### Networking
 

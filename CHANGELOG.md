@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0-dev.16 · Unreleased
+
+- Respond to repeated slow foreground launches by preparing single-use workers earlier during sustained offline traffic. Keep the existing resource checks and total reserve limit.
+- List local images with Docker, find jobs by image, network or TCP port, and [prune completed jobs](docs/api.md#remove-completed-containers) by label and age. Running and never-started jobs remain intact.
+- Create and filter [persistent volume labels](docs/volumes.md) from Docker or Bolt. Add [local image tags](docs/registry.md#tag-a-local-image) without pulling or duplicating a filesystem.
+- Load ordered service environment files with [Bolt Compose](docs/compose.md). List images and volumes or validate quietly with `compose config`. Use `bolt build --pull` to refresh BuildKit base images.
+
 ## 0.3.0-dev.15 · Unreleased
 
 - Start the included engine and Alpine image on first launch. Run scripts and manage background containers directly in the desktop app.

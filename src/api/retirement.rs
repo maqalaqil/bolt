@@ -31,6 +31,7 @@ pub(super) struct Retirement {
     deferred: u8,
     starts: u8,
     discarded: bool,
+    slow_launches: u8,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -269,9 +270,28 @@ impl Retirement {
             self.deferred = 0;
             self.starts = 0;
             self.discarded = false;
+            self.slow_launches = 0;
         }
         self.starts = self.starts.saturating_add(1);
         self.last = Some(now);
+    }
+
+    // Two foreground launches over the pacing interval in the last eight
+    // eligible jobs are an early sign that setup is blocking the API loop.
+    // Move to the existing gradual drain, without waiting out the full
+    // retention window. No background work for short bursts or quiet hosts.
+    pub(super) fn observe_launch(&mut self, elapsed: Duration) {
+        if self.draining
+            || self.held.is_empty()
+            || self.budget.is_none_or(|b| standby_cap(b.count / 4) == 0)
+        {
+            return;
+        }
+        self.slow_launches = (self.slow_launches << 1) | u8::from(elapsed >= super::standby::STEP);
+        if self.starts >= MIN_STARTS && self.slow_launches.count_ones() >= 2 {
+            self.draining = true;
+            self.next = self.next.min(self.last);
+        }
     }
 
     pub(super) fn track(&mut self, pid: libc::pid_t) {
@@ -393,6 +413,60 @@ mod tests {
                 other => panic!("unexpected pin state: {other:?}"),
             })
             .sum()
+    }
+
+    #[test]
+    fn launch_pressure_advances_drain_only_for_a_sustained_burst() {
+        let now = Instant::now();
+        let (mut queue, mut peers) = pending(now, 3);
+        queue.budget = Some(Budget::from_limits(1024, 65536, 65536));
+        let slow = super::super::standby::STEP;
+        let fast = slow - Duration::from_nanos(1);
+        for _ in 1..MIN_STARTS {
+            queue.record_start(now);
+            queue.observe_launch(slow);
+        }
+        assert!(!queue.draining);
+        assert_eq!(queue.next, Some(now + WINDOW));
+        queue.record_start(now);
+        queue.observe_launch(fast);
+        assert_eq!(queue.next, Some(now));
+        assert_eq!(queue.standby_capacity(now), MAX_STANDBY);
+        queue.tick(now, &mut 500);
+        assert_eq!(closed(&mut peers), 1);
+        queue.record_start(now);
+        queue.observe_launch(slow);
+        assert_eq!(queue.next, Some(now + STEP));
+        queue.tick(now + QUIET, &mut 500);
+        assert_eq!(closed(&mut peers), 3);
+        queue.record_start(now + REARM);
+        assert_eq!(queue.slow_launches, 0);
+        assert!(!queue.draining);
+    }
+
+    #[test]
+    fn isolated_slow_launches_and_small_hosts_keep_the_normal_window() {
+        let now = Instant::now();
+        let slow = super::super::standby::STEP;
+        let (mut queue, _peers) = pending(now, 3);
+        queue.starts = MIN_STARTS;
+        queue.budget = Some(Budget::from_limits(128, 65536, 65536));
+        queue.observe_launch(slow);
+        queue.observe_launch(slow);
+        assert!(!queue.draining);
+        queue.budget = Some(Budget::from_limits(1024, 65536, 65536));
+        queue.observe_launch(slow);
+        for _ in 0..7 {
+            queue.observe_launch(Duration::ZERO);
+        }
+        queue.observe_launch(slow);
+        assert!(!queue.draining);
+        assert_eq!(queue.next, Some(now + WINDOW));
+        for _ in 0..6 {
+            queue.observe_launch(Duration::ZERO);
+        }
+        queue.observe_launch(slow);
+        assert!(queue.draining);
     }
 
     #[test]

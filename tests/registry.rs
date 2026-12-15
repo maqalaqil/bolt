@@ -204,3 +204,113 @@ fn reject_invalid_jobs_before_a_cold_pull() {
         );
     }
 }
+
+#[test]
+fn local_aliases_pin_the_image_record_and_never_pull() {
+    let store = Store::new("local-aliases");
+    let run = |args: &[&str], code: i32| {
+        let out = store.cli().env("PATH", "").args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let first = store.archive("original");
+    run(&["import", "app:v1", first.to_str().unwrap()], 0);
+    let file = store.0.join("tags/app:v1");
+    let digest = fs::read_to_string(&file).unwrap();
+    let record = serde_json::json!({
+        "version": 1, "rootfs": digest,
+        "config": {
+            "Entrypoint": ["/bin/sh"], "Cmd": ["-ec", "echo ready"],
+            "Env": ["MODE=one"], "WorkingDir": "/tmp", "User": "0"
+        }
+    });
+    fs::write(&file, record.to_string()).unwrap();
+    let inspect = |tag| {
+        serde_json::from_str::<serde_json::Value>(&run(&["image", "inspect", tag], 0)).unwrap()
+    };
+    let source = inspect("app:v1");
+    let id = source["Id"].as_str().unwrap();
+    assert_eq!(
+        run(&["image", "tag", "app:v1", "app:demo"], 0),
+        format!("app:demo {id}\n")
+    );
+    run(&["tag", "app:demo", "app:stable"], 0);
+    assert_eq!(fs::read_dir(store.0.join("images")).unwrap().count(), 1);
+    let listed = run(&["image", "ls"], 0);
+    assert_eq!(listed, run(&["images"], 0));
+    assert_eq!(
+        listed,
+        format!("app:demo {id}\napp:stable {id}\napp:v1 {id}\n")
+    );
+
+    run(
+        &["import", "app:v1", store.archive("new").to_str().unwrap()],
+        0,
+    );
+    assert_ne!(inspect("app:v1")["Id"], id);
+    run(&["tag", "app:v1", "app:demo"], 125);
+    let mut alias = inspect("app:demo");
+    assert_eq!(alias["RepoTags"], serde_json::json!(["app:demo"]));
+    alias["RepoTags"] = source["RepoTags"].clone();
+    assert_eq!(alias, source);
+
+    run(&["pull", "--lazy", "example.invalid/app:v2", "later"], 0);
+    run(&["tag", "app:v1", "later"], 125);
+    run(&["tag", "later", "unused"], 125);
+    assert_eq!(
+        fs::read_to_string(store.0.join("pending/later")).unwrap(),
+        "example.invalid/app:v2"
+    );
+    assert!(!store.0.join("tags/later").exists());
+    assert!(!store.0.join("tags/unused").exists());
+    for args in [
+        &["image", "ls", "extra"][..],
+        &["tag", "app:v1", "../invalid"],
+        &["tag", "app:v1", "unused", "extra"],
+        &["image", "tag", "app:v1"],
+    ] {
+        run(args, 125);
+    }
+    for dir in ["pending", "tags"] {
+        let path = store.0.join(dir).join("unused");
+        symlink("missing", &path).unwrap();
+        run(&["tag", "app:v1", "unused"], 125);
+        assert_eq!(fs::read_link(&path).unwrap(), PathBuf::from("missing"));
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn concurrent_tag_writers_publish_one_complete_reference() {
+    let store = Store::new("tag-race");
+    let sources = ["first", "second"];
+    for name in sources {
+        ok(store
+            .cli()
+            .args(["import", name])
+            .arg(store.archive(name))
+            .output()
+            .unwrap());
+    }
+    let jobs = sources.map(|source| {
+        store
+            .cli()
+            .args(["tag", source, "winner"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+    let outputs = jobs.map(|child| child.wait_with_output().unwrap());
+    let published = outputs.iter().position(|o| o.status.success()).unwrap();
+    assert_eq!(outputs[1 - published].status.code(), Some(125));
+    let expected = fs::read_to_string(store.0.join("tags").join(sources[published])).unwrap();
+    assert_eq!(
+        fs::read_to_string(store.0.join("tags/winner")).unwrap(),
+        expected
+    );
+    assert_eq!(
+        outputs[published].stdout,
+        format!("winner sha256:{expected}\n").as_bytes()
+    );
+}

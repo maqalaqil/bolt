@@ -10,7 +10,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-const USAGE: &str = "usage: bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--no-cache] CONTEXT";
+const USAGE: &str = "usage: bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--pull] [--no-cache] CONTEXT";
 const PLATFORM: &str = if cfg!(target_arch = "aarch64") {
     "platform=linux/arm64"
 } else {
@@ -25,12 +25,23 @@ struct Build {
     no_cache: bool,
 }
 
+// Match the Docker CLI's Go boolean flags. A bare flag must leave the
+// following positional argument (the build context) untouched.
+fn switch(flag: &str, inline: Option<&str>) -> Result<bool> {
+    match inline {
+        None | Some("1" | "t" | "T" | "true" | "TRUE" | "True") => Ok(true),
+        Some("0" | "f" | "F" | "false" | "FALSE" | "False") => Ok(false),
+        _ => bail!("expected true or false for {flag}"),
+    }
+}
+
 impl Build {
     fn parse(args: Vec<OsString>) -> Result<Self> {
         let mut tag = None;
         let mut file = None;
         let mut target = None;
         let mut context = None;
+        let mut pull = false;
         let mut no_cache = false;
         let mut opts = Vec::new();
         let mut args = args.iter();
@@ -86,13 +97,17 @@ impl Build {
                         "specify one target stage"
                     );
                 }
-                "--no-cache" if inline.is_none() => no_cache = true,
+                "--pull" => pull = switch(flag, inline)?,
+                "--no-cache" => no_cache = switch(flag, inline)?,
                 _ if raw.starts_with('-') => bail!("unsupported build option {flag}"),
                 _ => ensure!(!raw.is_empty() && context.replace(raw).is_none(), "{USAGE}"),
             }
         }
         if let Some(stage) = target {
             opts.push(format!("target={stage}"));
+        }
+        if pull {
+            opts.push("image-resolve-mode=pull".into());
         }
         let tag = tag.context(USAGE)?;
         let context =

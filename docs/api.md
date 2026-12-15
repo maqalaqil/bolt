@@ -118,11 +118,13 @@ Use `POST /containers/create?name=report-job` or pass `--name report-job` to `do
 
 - `POST /containers/report-job/rename?name=report-done` returns 204 on success. The previous name immediately becomes available. The ID, process, hostname, logs, pending waits and existing exec records stay with the same container.
 - A name stays taken after exit until removal or rename. A conflicting name returns 409. Invalid names and renaming to the same name return 400. Names live only in the current daemon. A later request by name can refer to a replacement job, so use the full ID for cleanup as in the example above.
-- The [Docker list filters](https://docs.docker.com/reference/cli/docker/container/ls/#filtering---filter) supported here are `name`, `id`, `status`, `exited`, `before`, `since`, `label` and `volume`. Combine keys to narrow a result. Multiple values for one key are alternatives except for `label`, where every condition must match, and `before` and `since`, which each take a single value. Filters apply before the limit. A positive limit or an explicit status includes non-running records. Without those options use `-a` to see stopped jobs.
+- The [Docker list filters](https://docs.docker.com/reference/cli/docker/container/ls/#filtering---filter) supported here are `name`, `id`, `status`, `exited`, `before`, `since`, `label`, `volume`, `ancestor`, `network`, `publish` and `expose`. Combine keys to narrow a result, except that `publish` and `expose` match either port condition. Multiple values for one key are alternatives except for `label`, where every condition must match, and `before` and `since`, which each take a single value. Filters apply before the limit. A positive limit or an explicit status includes non-running records. Without those options use `-a` to see stopped jobs.
 - To find jobs that returned 17 or 137, run `docker -H "unix://$socket" ps -a --filter exited=17 --filter exited=137`. Only completed jobs have an exit code. Running and never-started jobs do not match `exited=0`.
 - Use `--filter since=first-job` for jobs created after a particular container and `--filter before=last-job` for jobs created earlier. Combining them selects the open interval, newest first. Creation order is independent of when jobs ran or exited. Both filters accept a current name with an optional leading slash, a full ID or a unique ID prefix of at least 12 characters. Timestamps are unsupported. The referenced container must still be present in this daemon. Missing or ambiguous references return 404.
 - Name and ID expressions match substrings. Use `^` and `$` to anchor the start and end. A dot matches one character, and `\.` matches a literal dot. For example, `--filter 'name=^/worker\.1$'` selects only `worker.1`. Bolt supports these fixed-width patterns and rejects other regex operators. Name matching checks both the bare and slash-prefixed forms. Bolt reports `created`, `running` and `exited`. The other Docker statuses match no jobs.
 - `docker -H "unix://$socket" ps -a --filter volume=cache` matches the exact name of a mounted volume. Use `--filter volume=/data` to match an exact mount destination for either a volume or a bind mount. A host source path does not select containers.
+- Use `--filter ancestor=local:demo` to select the immutable image currently referenced by a local tag, including containers started through another tag for the same image. An image ID can use 12 to 64 unique hexadecimal digits with an optional `sha256:` prefix. An exact materialized tag takes precedence, including tags beginning with `sha256:`. Bolt checks retained records and local tags without pulling an image. Flattened images have no parent layer history.
+- Use `--filter network=none` or `--filter network=bolt-loopback` for an exact network mode. Use `--filter publish=8000-8099` for live host ports or `--filter expose=80/tcp` for declared container ports, including bindings. Each port filter takes a single number or an inclusive range with an optional `/tcp` suffix.
 - Send the URL-encoded `filters` JSON object to `GET /containers/json`. Both `{"name":["worker"],"status":["running"]}` and Docker's `{"name":{"worker":true},"status":{"running":true}}` are accepted. Use strings even for decimal exit codes, such as `{"exited":["0","17"]}`. Supply 1 to 64 values per key, with just one per creation boundary. Unknown keys or invalid expressions return 400.
 
 ### Find containers by label
@@ -146,6 +148,14 @@ Use `label=key` to check for a key, `label=key=` for an empty value and `label=k
 Labels remain attached to the original container through rename and exit. Inspect returns them under `Config.Labels` and list returns them under `Labels`. Bolt uses labels supplied in the create request. It does not import image labels or add labels to the process environment. Anyone with socket access can read them, including in event history after removal. Keep secrets out of labels.
 
 The list endpoint supports the project, service and config-hash label selectors used for Docker Compose discovery. This does not provide full Docker Compose orchestration. The [roadmap](roadmap.md) tracks remaining gaps.
+
+## Remove completed containers
+
+Use `docker -H "unix://$socket" container prune --filter label=project=lab --filter 'label!=keep' --filter until=24h` to remove completed jobs in the lab project that were created at least a day ago and lack the `keep` label. Preview candidates with `docker -H "unix://$socket" ps -a --filter label=project=lab --filter status=exited`. The age and exclusion filters narrow that list further. Removing a record discards its retained logs and frees its name.
+
+`POST /containers/prune` accepts the same encoded `filters` object as container lists. All positive `label` conditions must match. Bolt skips records that match all supplied `label!` conditions. A single `until` value can be a whole Unix timestamp in seconds or a whole duration in seconds, minutes or hours, such as `30m`. Bolt rejects invalid filters before removing anything.
+
+Without filters, Bolt removes every record with an observed exit. Running and never-started containers, images and named volumes remain intact. The result includes the deleted IDs and zero disk bytes reclaimed because job overlays disappear on exit. Removal releases leases, notifies waiters and emits a destroy event for each deleted container.
 
 ## Watch lifecycle events
 
@@ -192,13 +202,13 @@ The Docker adapter and `bolt volume` share [local storage](mounts.md) under the 
 | Request | Result |
 | --- | --- |
 | `POST /volumes/create` | Send `{"Name":"cache","Driver":"local"}` to create or reuse a volume. An empty object generates a persistent 64-character name. Returns 201 with the volume record. |
-| `GET /volumes` | List volumes in the store. Use `filters` with `name`, `driver` or `dangling`. The scan limit is 1,024 entries. For larger stores, use `bolt volume ls` or inspect by name. |
+| `GET /volumes` | List volumes in the store. Use `filters` with `name`, `driver`, `label` or `dangling`. Bolt scans up to 1,024 entries and returns at most 1 MiB of JSON. A larger list fails with HTTP 500 without returning partial results. Narrow the filters for a smaller response. For larger stores, use `bolt volume ls` or inspect by name. |
 | `GET /volumes/{name}` | Inspect a volume, including its local driver, scope and absolute Linux mountpoint. A missing name returns 404. |
 | `DELETE /volumes/{name}` | Remove an empty, unused volume. Returns 204 on success or 409 if leased or nonempty. `?force=1` tolerates a missing name. It never bypasses leases or deletes files recursively. |
 
 `docker -H "unix://$socket" volume ls --filter driver=local --filter dangling=true` selects unused volumes. The `name` filter supports the [fixed-width patterns](#names-and-list-filters) used by container lists. `driver` matches exactly. `dangling` takes one boolean and checks for a lease, including leases held by other Bolt processes using this store. An unused volume can still contain data.
 
-Volume names start with an ASCII letter or digit and may contain letters, digits, dots, underscores and hyphens, up to 128 bytes. Only the local driver is supported. Volume labels and driver options are unsupported.
+Volume names start with an ASCII letter or digit and may contain letters, digits, dots, underscores and hyphens, up to 128 bytes. Only the local driver is supported. Set [volume labels](volumes.md) at creation for inspection and filtering. Driver options are unsupported.
 
 Bolt creates missing named volumes when the API creates a container, including for a read-only mount. A volume stays leased until the record is removed, even before start and after exit. `--rm` and `docker rm -v` leave named volumes intact. Every mount needs an explicit source. To generate a name, run `docker volume create` first as in the example.
 
@@ -315,7 +325,9 @@ The daemon permits 32 simultaneous exec commands and retains up to 128 exec reco
 | Request | Result |
 | --- | --- |
 | `HEAD /_ping` or `GET /_ping` | API version and OS headers. GET also returns `OK`. |
+| `GET /images/json` | [List materialized local images](image-list.md) by ID with matching tags and container counts. Supports `reference` and `dangling` filters. |
 | `GET /images/{tag}/json` | Image ID, flattened root filesystem layer digest and saved execution defaults in `Config`. |
+| `POST /containers/prune` | [Remove completed records](#remove-completed-containers) with optional label and age filters. |
 | `GET /containers/json` | Running jobs, newest first. Set `all=1` for all records and `limit=N` for the newest N. |
 | `GET /containers/{id}/json` | Effective entrypoint, command, environment, labels, working directory, image ID, limits, state, timestamps, running PID, exit code and log truncation flag. |
 | `GET /containers/{id}/logs?stdout=1&stderr=1` | Snapshot of the retained output. Select at least one stream. Use `tail=N` for the last N lines of selected output, or `tail=all` for all retained bytes. Set `follow=1` to continue reading a running job. |
@@ -360,13 +372,15 @@ On some kernels, every fresh network namespace contains several dormant tunnel d
 
 - On the first offline launch, the daemon checks the job’s network interfaces. If it sees no fallback tunnels it skips retention. Publishing ports, using the standalone CLI and running services through Bolt Compose follow their existing cleanup paths.
 - The cap is 128 handles, one eighth of the soft file limit, one sixteenth of each applicable user and network namespace limit, or one per 12 MiB of available memory, whichever is smallest. The memory estimate at detection includes visible cgroup v2 limits. Below 128 MiB of headroom the daemon skips retention. This estimate does not reserve memory. On the tested ARM64 LinuxKit guest, 128 additional isolated networks used about 80 MiB of kernel slab memory. Other kernels may differ.
-- The event loop starts releasing handles after 32 ms without a new offline launch, when the cap is reached or after 200 ms from the first retained handle. It releases up to eight every 5 ms while quiet, or one per tick during active launches. The deadlines schedule the start of cleanup. Event-loop stalls and kernel reclamation can extend it.
+- The event loop starts releasing handles after 32 ms without a new offline launch, when the cap is reached or after 200 ms from the first retained handle. With standby enabled, repeated slow launches can start this gradual drain earlier. It releases up to eight every 5 ms while quiet, or one per tick during active launches. The deadlines schedule the start of cleanup. Event-loop stalls and kernel reclamation can extend it.
 - While draining, Bolt retains no new network handles. Retention resumes only after draining and a 100 ms gap in offline launches. On resource errors the daemon can discard its retained handles immediately. Closing the daemon also releases them.
 - Waiting for a job still returns its real exit status after it exits. Removing the record does not wait for the kernel to reclaim every namespace resource. For capacity planning, measure both short bursts and continuous traffic.
 
 ### Standby workers for sustained offline jobs
 
 Starting with `0.3.0-dev.12`, `bolt serve` can prepare a reserve of single-use workers while a stream of offline jobs is running. This is enabled by default on kernels where Bolt detects fallback tunnels. Preparation can begin after at least 64 offline starts in the current burst, once the daemon has started draining retained network handles and the last offline start was less than 32 ms ago. It also needs [enough spare resources](operations.md#budget-for-standby-workers).
+
+Starting in `0.3.0-dev.16`, Bolt measures foreground launch time for eligible jobs. If two of the last eight launches take at least 760 microseconds each, Bolt can begin draining early. This requires 64 offline starts and a large enough retention budget for at least eight workers. Isolated slow launches keep the ordinary deadline. The daemon checks resource limits again before preparing workers.
 
 The daemon prepares workers for one resolved image, read-only setting and scratch size at a time. A job must use `NetworkMode: "none"` with no mounts, per-job resource limits, open stdin or terminal. Other jobs follow the ordinary launch path with their requested settings.
 

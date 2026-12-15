@@ -25,6 +25,23 @@ The first argument identifies the source and the second is a local tag. For repr
 
 Pending tags live under `$BOLT_HOME/pending`. The image listing shows materialized tags. Concurrent first users of a tag share one successful download. Warm runs use the image store and require no crane installation or registry access. If a fetch fails, a later lookup can retry. A successful explicit import or eager pull supersedes the pending reference. A lazy registration refuses to replace a materialized tag.
 
+## Tag a local image
+
+Give an existing image a second name for a test or release.
+
+```sh
+bolt image tag base app:trial
+bolt tag app:trial app:stable
+bolt image ls
+bolt image inspect app:stable
+```
+
+`bolt tag` and `bolt image tag` pin the source image ID and its startup settings under a new local name. Both names share the immutable files. Importing or pulling a different image into the original name later leaves the new name unchanged. Concurrent writers to the same new name can publish only one alias.
+
+Use an existing materialized source and a fresh target. Bolt rejects occupied targets, including pending downloads. Tagging and listing stay offline. To fetch a pending source first, run `bolt image inspect SOURCE`, or use [`bolt clone`](snapshots.md) to fetch and create one or more names. The source and target are Bolt local tags, up to 128 ASCII characters. Start with a letter or digit and use letters, digits, periods, underscores, colons or hyphens. Registry paths containing slashes are unsupported as local names.
+
+`bolt image ls` and `bolt images` both show one line per materialized tag with its image ID, sorted by tag.
+
 ## Work offline
 
 ```sh

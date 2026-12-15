@@ -1,7 +1,13 @@
 //! Bounded Docker list filters. Parse once per request, before scanning jobs.
 use anyhow::{ensure, Context, Result};
 use serde::{de, Deserialize};
-use std::{collections::BTreeMap, fmt, marker::PhantomData};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    marker::PhantomData,
+    ops::RangeInclusive,
+    path::Path,
+};
 
 // Docker filter sets and container labels are both bounded string-keyed
 // objects. A normal map deserializer silently overwrites earlier keys.
@@ -113,6 +119,14 @@ struct Query {
     status: Vec<String>,
     #[serde(deserialize_with = "values")]
     volume: Vec<String>,
+    #[serde(deserialize_with = "values")]
+    ancestor: Vec<String>,
+    #[serde(deserialize_with = "values")]
+    network: Vec<String>,
+    #[serde(deserialize_with = "values")]
+    publish: Vec<String>,
+    #[serde(deserialize_with = "values")]
+    expose: Vec<String>,
 }
 
 // Only fixed-width ASCII expressions. No backtracking or repetition.
@@ -155,6 +169,23 @@ impl Pattern {
     }
 }
 
+fn image_prefix(value: &str) -> bool {
+    (12..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+// Keep ranges compact, even for a request spanning every TCP port.
+fn port_range(value: &str) -> Result<RangeInclusive<u16>> {
+    let value = value.strip_suffix("/tcp").unwrap_or(value);
+    let (low, high) = value.split_once('-').unwrap_or((value, value));
+    ensure!(!value.contains('/'), "expected TCP port or range");
+    let (low, high) = (
+        crate::network::container_port(low)?,
+        crate::network::container_port(high)?,
+    );
+    ensure!(low <= high, "reversed port range");
+    Ok(low..=high)
+}
+
 #[derive(Default)]
 pub(super) struct Filters {
     pub(super) before: Option<String>,
@@ -165,6 +196,10 @@ pub(super) struct Filters {
     ids: Vec<Pattern>,
     states: Vec<String>,
     volumes: Vec<String>,
+    ancestors: Vec<String>,
+    networks: Vec<String>,
+    published: Vec<RangeInclusive<u16>>,
+    exposed: Vec<RangeInclusive<u16>>,
 }
 
 impl Filters {
@@ -176,6 +211,12 @@ impl Filters {
         // Serde struct deserialization also accepts positional arrays.
         ensure!(raw.trim_start().starts_with('{'), "expected filters object");
         let query: Query = serde_json::from_str(&raw)?;
+        for value in &query.ancestor {
+            crate::image::validate_tag(value)?;
+        }
+        for value in &query.network {
+            crate::mounts::validate_name(value).context("invalid network filter")?;
+        }
         for value in &query.volume {
             ensure!(
                 !value.is_empty() && !value.contains('\0'),
@@ -218,7 +259,73 @@ impl Filters {
                 .collect::<Result<_>>()?,
             states: query.status,
             volumes: query.volume,
+            ancestors: query.ancestor,
+            networks: query.network,
+            published: query
+                .publish
+                .iter()
+                .map(|s| port_range(s))
+                .collect::<Result<_>>()?,
+            exposed: query
+                .expose
+                .iter()
+                .map(|s| port_range(s))
+                .collect::<Result<_>>()?,
         })
+    }
+
+    // Bolt images are flat. Resolve local aliases once, without initiating a
+    // deferred pull. IDs also identify jobs whose original tag has moved.
+    pub(super) fn ancestor_ids<'a>(
+        &self,
+        base: &Path,
+        ids: impl Iterator<Item = &'a str> + Clone,
+    ) -> Result<Option<BTreeSet<String>>> {
+        if self.ancestors.is_empty() {
+            return Ok(None);
+        }
+        let mut selected = BTreeSet::new();
+        for value in &self.ancestors {
+            // Even "sha256:dev" is a legal local tag. Prefer an exact
+            // materialized name over interpreting a string as a digest.
+            if let Ok(image) = crate::image::resolve(base, value) {
+                selected.insert(format!("sha256:{}", image.id()));
+                continue;
+            }
+            let prefix = if let Some(id) = value.strip_prefix("sha256:") {
+                ensure!(image_prefix(id), "invalid image ID");
+                id
+            } else if image_prefix(value) {
+                value.as_str()
+            } else {
+                continue;
+            };
+            let prefix = format!("sha256:{}", prefix.to_ascii_lowercase());
+            let mut matches = ids.clone().filter(|id| id.starts_with(&prefix));
+            if let Some(first) = matches.next() {
+                ensure!(matches.all(|id| id == first), "ambiguous image ID");
+                selected.insert(first.to_owned());
+            }
+        }
+        Ok(Some(selected))
+    }
+
+    pub(super) fn matches_network(&self, mode: &str) -> bool {
+        self.networks.is_empty() || self.networks.iter().any(|n| n == mode)
+    }
+
+    pub(super) fn matches_ports<'a>(
+        &self,
+        mut exposed: impl Iterator<Item = &'a u16>,
+        assigned: &[(u16, u16)],
+    ) -> bool {
+        // Docker combines publish and expose as alternatives, with publish
+        // matching live host ports and expose matching container ports.
+        (self.published.is_empty() && self.exposed.is_empty())
+            || exposed.any(|p| self.exposed.iter().any(|r| r.contains(p)))
+            || assigned
+                .iter()
+                .any(|(p, _)| self.published.iter().any(|r| r.contains(p)))
     }
 
     pub(super) fn matches_exit(&self, code: Option<i32>) -> bool {
@@ -301,6 +408,37 @@ mod tests {
     }
 
     #[test]
+    fn port_filters_use_distinct_sides_and_combine_as_alternatives() -> Result<()> {
+        let f = Filters::parse(Some(
+            r#"{"publish":{"3000-3002/tcp":true},"expose":["80","443"]}"#,
+        ))?;
+        assert!(f.matches_ports([8080].iter(), &[(3002, 8080)]));
+        assert!(f.matches_ports([443].iter(), &[]));
+        assert!(!f.matches_ports([3001].iter(), &[(80, 3001)]));
+        assert!(!f.matches_ports([8080].iter(), &[(3003, 8080)]));
+        assert!(!f.matches_ports([].iter(), &[]));
+        assert!(Filters::default().matches_ports([].iter(), &[]));
+        Ok(())
+    }
+
+    #[test]
+    fn id_prefix_requires_a_single_distinct_image() -> Result<()> {
+        let f = Filters::parse(Some(r#"{"ancestor":["sha256:123456789abc"]}"#))?;
+        let a = format!("sha256:123456789abc{}", "f".repeat(52));
+        let b = format!("sha256:123456789abc{}", "e".repeat(52));
+        let base = Path::new(".");
+        let ids = f
+            .ancestor_ids(base, [a.as_str(), a.as_str()].into_iter())?
+            .unwrap();
+        assert_eq!(ids.len(), 1);
+        assert!(ids.contains(&a));
+        assert!(f
+            .ancestor_ids(base, [a.as_str(), b.as_str()].into_iter())
+            .is_err());
+        Ok(())
+    }
+
+    #[test]
     fn reject_invalid_filters_without_widening_a_list() {
         for raw in [
             "%",
@@ -326,6 +464,15 @@ mod tests {
             r#"{"since":{"one":true,"one":true}}"#,
             r#"{"before":["one"],"before":["two"]}"#,
             r#"{"unsupported":["foo"]}"#,
+            r#"{"network":[".*"]}"#,
+            r#"{"ancestor":["demo@sha256:dead"]}"#,
+            r#"{"ancestor":["../demo"]}"#,
+            r#"{"expose":["80/udp"]}"#,
+            r#"{"expose":["65536"]}"#,
+            r#"{"publish":["0"]}"#,
+            r#"{"publish":["81-80"]}"#,
+            r#"{"publish":["80-"]}"#,
+            r#"{"publish":["80","80/tcp/tcp"]}"#,
             r#"{"name":["a"],"name":["b"]}"#,
             r#"{"id":"abc"}"#,
         ] {

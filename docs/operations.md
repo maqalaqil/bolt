@@ -38,7 +38,7 @@ Check the job's returned status even after HTTP 200. For sensitive workloads use
 
 ## Budget for standby workers
 
-During [sustained offline API traffic](api.md#standby-workers-for-sustained-offline-jobs), the daemon can hold up to 32 unused workers, including up to five still preparing. Each uses a process, private namespaces and mounts, a control socket and usually a process descriptor. Writable workers also have a fresh scratch layer. These resources count toward host and service limits even when the API has few active jobs.
+During [sustained offline API traffic](api.md#standby-workers-for-sustained-offline-jobs), the daemon can hold up to 32 unused workers, including up to eight still preparing. Each uses a process, private namespaces and mounts, a control socket and usually a process descriptor. Writable workers also have a fresh scratch layer. These resources count toward host and service limits even when the API has few active jobs.
 
 Allow for one cleanup helper and an extra mount namespace descriptor for each running job dispatched through a worker. After a job exits, the daemon can pass the descriptor to the helper for closing. The helper holds the latest descriptor until another arrives or the helper shuts down. That way, the daemon has already closed its copy when the helper drops the previous one. A bounded socket queue (16 KiB requested send buffer) may also hold references while the kernel tears down earlier mounts. Each reference can retain a complete mount tree and its scratch data. If the helper or its queue is unavailable, the daemon closes the descriptor itself.
 

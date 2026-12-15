@@ -191,7 +191,11 @@ impl Container {
         }
     }
 
-    fn assigned(&self) -> &[(u16, u16)] {
+    pub(super) fn exposed_ports(&self) -> impl Iterator<Item = &u16> {
+        self.options.ports.iter().flat_map(|c| &c.exposed)
+    }
+
+    pub(super) fn assigned(&self) -> &[(u16, u16)] {
         self.ports
             .as_ref()
             .map_or(&[], |active| active.assigned.as_slice())

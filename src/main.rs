@@ -26,15 +26,17 @@ use std::{
 
 const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
   bolt import [--if-absent] <tag> <rootfs.tar|rootfs.tar.gz>
-  bolt images
+  bolt images | image ls
   bolt image inspect TAG
-  bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--no-cache] CONTEXT
-  bolt volume create NAME | ls | inspect NAME | rm NAME
+  bolt [image] tag SOURCE TARGET
+  bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--pull] [--no-cache] CONTEXT
+  bolt volume create [--label KEY[=VALUE]]... NAME | ls [--filter label=KEY[=VALUE]]...
+  bolt volume inspect NAME | rm NAME
   bolt pull [--lazy] SOURCE TAG
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
   bolt clone SOURCE NEW_TAG [--count N]
   bolt pool [--size N] [--parallel N] [--runs N] [run options] TAG [program [args...]]
-  bolt compose [-f FILE] config | build | pull | up [--build] [-d] [--wait] [--wait-timeout SECONDS]
+  bolt compose [-f FILE] config [--services | --images | --volumes | --quiet | -q] | build | pull | up [--build] [-d] [--wait] [--wait-timeout SECONDS]
   bolt compose [-f FILE] ps | logs [SERVICE] | down [-t SECONDS]
   bolt run [options] <tag> [program [args...]]
   bolt exec [-i] [-t] [-e NAME=VALUE] [-w PATH] NAME PROGRAM [args...]
@@ -362,24 +364,13 @@ fn execute() -> Result<i32> {
                 None => println!("{tag} already exists, skipping import"),
             }
         }
-        Some("image") => {
-            ensure!(
-                args.next().as_deref() == Some(std::ffi::OsStr::new("inspect")),
-                "usage: bolt image inspect TAG"
+        Some("image") => return registry::image_command(&store()?, args.collect()),
+        Some(command @ ("tag" | "images")) => {
+            let op = if command == "images" { "ls" } else { command };
+            return registry::image_command(
+                &store()?,
+                std::iter::once(OsString::from(op)).chain(args).collect(),
             );
-            let tag = args
-                .next()
-                .and_then(|s| s.into_string().ok())
-                .context("missing tag")?;
-            ensure!(args.next().is_none(), "expected a single tag");
-            let image = registry::resolve(&store()?, &tag)?;
-            println!("{}", serde_json::to_string_pretty(&image.inspect(&tag)?)?);
-        }
-        Some("images") => {
-            ensure!(args.next().is_none(), "too many arguments");
-            for (name, digest) in image::list(&store()?)? {
-                println!("{name} sha256:{digest}")
-            }
         }
         Some("serve") => {
             ensure!(

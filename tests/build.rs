@@ -89,6 +89,10 @@ fn reject_bad_requests_before_contacting_the_builder() {
         &["--tag=demo", "app source", "--build-arg", "TOKEN"],
         &["--tag=demo", "app source", "--build-arg", "bad.key=1"],
         &["--tag=demo", "app source", "--target="],
+        &["--tag=demo", "app source", "--pull="],
+        &["--tag=demo", "app source", "--pull=always"],
+        &["--tag=demo", "app source", "--no-cache=off"],
+        &["--tag=demo", "--pull", "false", "app source"],
         &["--tag=demo", "app source", "app source"],
         &["-t", "demo", "-f", "link", "app source"],
         &["-t", "demo", "-f", "missing", "app source"],
@@ -97,6 +101,46 @@ fn reject_bad_requests_before_contacting_the_builder() {
         let out = p.build(args).output().unwrap();
         assert_eq!(out.status.code(), Some(125), "{args:?}: {out:?}");
         assert!(!p.0.join("called").exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn base_image_resolution_and_build_cache_are_independent() {
+    let p = Project::new("pull");
+    p.helper("buildctl", r#"printf '%s\n' "$@" > arguments; exit 23"#);
+    for (flags, pull, no_cache) in [
+        (&[][..], false, false),
+        (&["--pull"], true, false),
+        (&["--pull=false", "--no-cache"], false, true),
+        (&["--pull=1", "--pull=true", "--no-cache=TRUE"], true, true),
+        (
+            &["--pull", "--pull=0", "--no-cache", "--no-cache=false"],
+            false,
+            false,
+        ),
+    ] {
+        let out = p
+            .build(&["-t", "demo"])
+            .args(flags)
+            .arg("app source")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(125), "{flags:?}: {out:?}");
+        let actual = fs::read_to_string(p.0.join("arguments")).unwrap();
+        let args = actual.lines().collect::<Vec<_>>();
+        assert_eq!(
+            args.windows(2)
+                .filter(|pair| *pair == ["--opt", "image-resolve-mode=pull"])
+                .count(),
+            usize::from(pull),
+            "{flags:?}: {args:?}"
+        );
+        assert_eq!(
+            args.iter().filter(|&&s| s == "--no-cache").count(),
+            usize::from(no_cache)
+        );
+        fs::remove_file(p.0.join("arguments")).unwrap();
+        p.check_cleanup();
     }
 }
 
@@ -187,6 +231,7 @@ esac"#,
         "--tag=demo:v1",
         "-f",
         "Customfile",
+        "--pull",
         "--no-cache",
         "--target",
         "final",
@@ -225,6 +270,8 @@ esac"#,
             "build-arg:TWO=space = $(echo data)",
             "--opt",
             "target=final",
+            "--opt",
+            "image-resolve-mode=pull",
             "--no-cache",
             "--output",
             "type=docker,name=bolt-build:local"

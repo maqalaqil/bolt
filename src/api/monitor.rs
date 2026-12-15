@@ -133,7 +133,7 @@ impl Container {
 }
 
 impl State {
-    pub(super) fn list(&self, query: &str) -> Result<Reply> {
+    pub(super) fn list(&self, base: &std::path::Path, query: &str) -> Result<Reply> {
         let mut args = query_args(query)?;
         let all = boolean(args.remove("all"))?;
         let limit = args
@@ -146,6 +146,7 @@ impl State {
             !boolean(args.remove("size"))? && args.is_empty(),
             "unsupported list query"
         );
+        let images = filters.ancestor_ids(base, self.jobs.values().map(|c| c.image_id.as_str()))?;
         // Resolve both anchors against the full table before applying any
         // other predicate. Sequence is unique even within a clock tick.
         let resolve = |name: &str| {
@@ -169,6 +170,11 @@ impl State {
                     || !filters.matches_exit(c.exit.get())
                     || !filters.matches_labels(&c.options.labels)
                     || !filters.matches_mounts(&c.job.mounts)
+                    || images
+                        .as_ref()
+                        .is_some_and(|ids| !ids.contains(&c.image_id))
+                    || !filters.matches_network(c.network_mode())
+                    || !filters.matches_ports(c.exposed_ports(), c.assigned())
                 {
                     return None;
                 }

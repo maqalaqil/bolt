@@ -6,11 +6,13 @@ mod docker;
 mod events;
 mod exec;
 mod filters;
-mod labels;
+mod images;
+pub(crate) mod labels;
 pub(crate) mod logs;
 mod monitor;
 mod mounts;
 mod ports;
+mod prune;
 mod retirement;
 mod signals;
 mod standby;
@@ -683,7 +685,9 @@ impl State {
                     head: method == "HEAD",
                 });
             }
-            ("GET", "containers/json") => return self.list(query),
+            ("GET", "containers/json") => return self.list(base, query),
+            ("POST", "containers/prune") => return self.prune(query),
+            ("GET", "images/json") => return self.image_list(base, query),
             ("GET", "events") => return self.events.subscribe(query),
             ("GET", "version") => {
                 ensure!(query.is_empty(), "unsupported version query");
@@ -838,6 +842,7 @@ impl State {
                 if c.child.is_some() {
                     return Ok(error(409, "already started"));
                 }
+                let mut foreground = None;
                 let child = match crate::pool::Gate::immediate().and_then(|(mut gate, ack)| {
                     // Reserve first so a collision can never run the user's command.
                     let ports = ports::Active::reserve(c.options.ports.as_deref())?;
@@ -851,6 +856,13 @@ impl State {
                         {
                             c.mount_pin = pin;
                             return Ok(child);
+                        }
+                        if !self.standby.disabled
+                            && !capture.tty
+                            && capture.stdin.is_none()
+                            && standby::eligible(&c.job)
+                        {
+                            foreground = Some(Instant::now());
                         }
                         runtime::spawn_captured(&c.image, &c.job, capture, Some(gate))
                     })?;
@@ -884,7 +896,11 @@ impl State {
                 c.started = Some(started);
                 c.events.record("start", started);
                 if !c.job.network.enabled() {
+                    let elapsed = foreground.map(|start| start.elapsed());
                     self.retirement.track(child.pid());
+                    if let Some(elapsed) = elapsed {
+                        self.retirement.observe_launch(elapsed);
+                    }
                 }
                 c.child = Some(child);
             }

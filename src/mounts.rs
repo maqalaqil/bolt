@@ -1,10 +1,11 @@
 //! Directory mounts for trusted jobs. The parent leases named volumes until
 //! reap. Only the child, inside its private mount namespace, attaches them.
+use crate::api::labels;
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     ffi::{CString, OsString},
     fs::{self, DirBuilder, File, OpenOptions},
-    io,
+    io::{self, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
@@ -172,7 +173,116 @@ fn private_dir(path: &Path, create: bool) -> io::Result<bool> {
     Ok(false)
 }
 
-fn volume(store: &Path, name: &str, create: bool, exclusive: bool) -> Result<(File, bool)> {
+type VolumeLabels = std::collections::BTreeMap<String, String>;
+
+// Never put metadata inside a mounted directory. The volume owner can write
+// its contents, and an empty data directory must remain removable with rmdir.
+fn labels_path(store: &Path, name: &str, create: bool) -> Result<Option<PathBuf>> {
+    let dir = store.join("volume-labels");
+    match private_dir(&dir, create) {
+        Ok(_) => Ok(Some(dir.join(name))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !create => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn read_labels(store: &Path, name: &str) -> Result<VolumeLabels> {
+    let Some(path) = labels_path(store, name, false)? else {
+        return Ok(VolumeLabels::new());
+    };
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(VolumeLabels::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file() && metadata.nlink() == 1,
+        "invalid volume labels file"
+    );
+    let mut bytes = Vec::new();
+    file.take(8193).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 8192, "oversized volume labels");
+    let labels: VolumeLabels = serde_json::from_slice(&bytes)?;
+    labels::validate(&labels)?;
+    Ok(labels)
+}
+
+fn forget_labels(store: &Path, name: &str) -> Result<()> {
+    if let Some(path) = labels_path(store, name, false)? {
+        match fs::remove_file(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            result => result?,
+        }
+    }
+    Ok(())
+}
+
+// Serialize publication and removal across the CLI and all daemons. This
+// lock is never held for the life of a job, nor when opening an existing
+// volume for use. Its acquisition must not block the API event loop.
+fn lock_volume_root(root: &Path) -> Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root)?;
+    // SAFETY: the lock stays with this open file description until close.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error()).context("volume store is busy");
+    }
+    Ok(file)
+}
+
+fn create_volume(store: &Path, name: &str, labels: &VolumeLabels) -> Result<bool> {
+    let root = store.join("volumes");
+    let path = root.join(name);
+    let exists = || match private_dir(&path, false) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    };
+    if exists()? {
+        return Ok(false);
+    }
+    let _guard = lock_volume_root(&root)?;
+    if exists()? {
+        return Ok(false);
+    }
+    // A crash between preparing metadata and publishing the directory, or
+    // between removal and cleanup, can leave an orphan. Never inherit it.
+    forget_labels(store, name)?;
+    let publish = || -> Result<()> {
+        if !labels.is_empty() {
+            let file = labels_path(store, name, true)?.context("missing volume label directory")?;
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(file)?;
+            output.write_all(&serde_json::to_vec(labels)?)?;
+            output.sync_all()?;
+        }
+        DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(())
+    };
+    if let Err(e) = publish() {
+        let _ = forget_labels(store, name);
+        return Err(e);
+    }
+    Ok(true)
+}
+
+fn volume(
+    store: &Path,
+    name: &str,
+    labels: Option<&VolumeLabels>,
+    exclusive: bool,
+) -> Result<(File, bool)> {
+    let create = labels.is_some();
     validate_name(name)?;
     let root = store.join("volumes");
     if create {
@@ -183,7 +293,11 @@ fn volume(store: &Path, name: &str, create: bool, exclusive: bool) -> Result<(Fi
     }
     private_dir(&root, create)?;
     let path = root.join(name);
-    let created = private_dir(&path, create).with_context(|| format!("opening volume {name:?}"))?;
+    let created = match labels {
+        Some(labels) => create_volume(store, name, labels)?,
+        None => false,
+    };
+    private_dir(&path, false).with_context(|| format!("opening volume {name:?}"))?;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -229,7 +343,7 @@ pub(crate) fn hold_volumes_with(
         {
             continue;
         }
-        let (lease, created) = volume(store, name, true, false)?;
+        let (lease, created) = volume(store, name, Some(&VolumeLabels::new()), false)?;
         if created {
             on_create(name);
         }
@@ -265,26 +379,43 @@ pub(crate) fn volume_names(store: &Path, limit: usize) -> Result<Vec<String>> {
     Ok(names)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct VolumeInfo {
+    name: String,
+    driver: &'static str,
+    scope: &'static str,
+    mountpoint: String,
+    pub(crate) labels: VolumeLabels,
+    options: VolumeLabels,
+}
+
 pub(crate) fn volume_info(
     store: &Path,
     name: &str,
-    create: bool,
-) -> Result<(serde_json::Value, bool)> {
+    create: Option<&VolumeLabels>,
+) -> Result<(VolumeInfo, bool)> {
     let (_lease, created) = volume(store, name, create, false)?;
     let path = store.join("volumes").join(name).canonicalize()?;
     Ok((
-        serde_json::json!({
-            "Name":name, "Driver":"local", "Scope":"local",
-            "Mountpoint":path.to_str().context("expected a UTF-8 store path")?,
-            "Labels":{}, "Options":{}
-        }),
+        VolumeInfo {
+            name: name.to_owned(),
+            driver: "local",
+            scope: "local",
+            mountpoint: path
+                .to_str()
+                .context("expected a UTF-8 store path")?
+                .to_owned(),
+            labels: read_labels(store, name)?,
+            options: VolumeLabels::new(),
+        },
         created,
     ))
 }
 
 pub(crate) fn volume_in_use(store: &Path, name: &str) -> Result<bool> {
     // A temporary exclusive lock also detects CLI jobs and other daemons.
-    match volume(store, name, false, true) {
+    match volume(store, name, None, true) {
         Ok(_) => Ok(false),
         Err(e)
             if e.downcast_ref::<io::Error>()
@@ -297,35 +428,98 @@ pub(crate) fn volume_in_use(store: &Path, name: &str) -> Result<bool> {
 }
 
 pub(crate) fn remove_volume(store: &Path, name: &str) -> Result<()> {
-    let _lease = volume(store, name, false, true)?;
+    let _lease = volume(store, name, None, true)?;
+    let _guard = lock_volume_root(&store.join("volumes"))?;
+    // Reject unsafe or corrupt metadata before changing the data directory.
+    read_labels(store, name)?;
     fs::remove_dir(store.join("volumes").join(name))
-        .context("only empty, unused volumes can be removed")
+        .context("only empty, unused volumes can be removed")?;
+    forget_labels(store, name)
+}
+
+const VOLUME_USAGE: &str = "usage: bolt volume create [--label KEY[=VALUE]]... NAME | ls [--filter label=KEY[=VALUE]]... | inspect NAME | rm NAME";
+
+fn volume_options<'a>(
+    args: &[&'a str],
+    long: &str,
+    short: &str,
+    mut apply: impl FnMut(&str) -> Result<()>,
+) -> Result<Option<&'a str>> {
+    let mut name = None;
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        if !arg.starts_with('-') {
+            ensure!(name.replace(arg).is_none(), VOLUME_USAGE);
+            continue;
+        }
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        ensure!(flag == long || flag == short, VOLUME_USAGE);
+        apply(inline.or_else(|| args.next()).context(VOLUME_USAGE)?)?;
+    }
+    Ok(name)
 }
 
 pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
     let args = args
         .iter()
-        .map(|arg| arg.to_str().context("expected a UTF-8 volume name"))
+        .map(|arg| arg.to_str().context("expected UTF-8 volume arguments"))
         .collect::<Result<Vec<_>>>()?;
     match args.as_slice() {
-        ["ls"] => {
+        ["ls", options @ ..] => {
+            let mut filter = labels::Filter::default();
+            let name = volume_options(options, "--filter", "-f", |value| {
+                filter.push(
+                    value
+                        .strip_prefix("label=")
+                        .context("expected label=KEY[=VALUE]")?,
+                )
+            })?;
+            ensure!(name.is_none(), VOLUME_USAGE);
             for name in volume_names(store, usize::MAX)? {
+                if !filter.is_empty() {
+                    // Hold a shared lease while checking metadata, just as
+                    // inspect does. Another CLI may remove a listed name.
+                    match volume_info(store, &name, None) {
+                        Ok((info, _)) if filter.matches(&info.labels) => (),
+                        Ok(_) => continue,
+                        Err(e)
+                            if e.downcast_ref::<io::Error>()
+                                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+                        {
+                            continue
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
                 println!("{name}");
             }
         }
-        ["create", name] => {
-            volume(store, name, true, false)?;
+        ["create", options @ ..] => {
+            let mut labels = VolumeLabels::new();
+            let name = volume_options(options, "--label", "-l", |pair| {
+                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                ensure!(
+                    labels.insert(key.to_owned(), value.to_owned()).is_none(),
+                    "duplicate volume label"
+                );
+                Ok(())
+            })?
+            .context(VOLUME_USAGE)?;
+            labels::validate(&labels)?;
+            volume(store, name, Some(&labels), false)?;
             println!("{name}");
         }
         ["inspect", name] => {
-            let (info, _) = volume_info(store, name, false)?;
+            let (info, _) = volume_info(store, name, None)?;
             println!("{}", serde_json::json!([info]));
         }
         ["rm", name] => {
             remove_volume(store, name)?;
             println!("{name}");
         }
-        _ => bail!("usage: bolt volume create NAME | ls | inspect NAME | rm NAME"),
+        _ => bail!(VOLUME_USAGE),
     }
     Ok(0)
 }

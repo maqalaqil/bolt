@@ -15,11 +15,11 @@ use std::{
 // Leave enough time between launches for setup and the kernel's teardown
 // work. Allow a second launch after an idle tick but never accumulate credit
 // for a large burst. Only matching jobs in a sustained stream are paced.
-const STEP: Duration = Duration::from_micros(760);
+pub(super) const STEP: Duration = Duration::from_micros(760);
 const IDLE: Duration = Duration::from_millis(40);
 const REFRESH: Duration = Duration::from_millis(250);
 const BACKOFF: Duration = Duration::from_secs(1);
-const PREPARING: usize = 5;
+const PREPARING: usize = 8;
 
 struct Template {
     image: PathBuf,
@@ -293,7 +293,7 @@ impl Reserve {
     }
 }
 
-fn eligible(job: &Job) -> bool {
+pub(super) fn eligible(job: &Job) -> bool {
     !job.network.enabled()
         && job.mounts.is_empty()
         && job.snapshot.is_none()

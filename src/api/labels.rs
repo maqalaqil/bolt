@@ -1,4 +1,4 @@
-//! Immutable container metadata shared by inspect, list and event history.
+//! Label validation and filters for containers and volumes.
 //! Labels never become process environment variables or runtime options.
 use super::filters::{values, UniqueMap};
 use anyhow::{ensure, Result};
@@ -11,6 +11,19 @@ type Map = BTreeMap<String, String>;
 
 fn valid_key(key: &str) -> bool {
     (1..=256).contains(&key.len()) && !key.contains('=') && !key.chars().any(char::is_control)
+}
+
+pub(crate) fn validate(map: &Map) -> Result<()> {
+    ensure!(map.len() <= 64, "expected at most 64 labels");
+    for (key, value) in map {
+        ensure!(valid_key(key), "invalid label key");
+        ensure!(!value.contains('\0'), "NUL in label value");
+    }
+    ensure!(
+        serde_json::to_vec(map)?.len() <= MAX_BYTES,
+        "labels exceed 8 KiB"
+    );
+    Ok(())
 }
 
 #[derive(Clone, Debug, Default)]
@@ -28,20 +41,17 @@ impl Labels {
             #[serde(rename = "Labels")]
             labels: Option<UniqueMap<String>>,
         }
-        let Some(UniqueMap(map)) = serde_json::from_slice::<Request>(body)?.labels else {
+        Self::from_map(serde_json::from_slice::<Request>(body)?.labels)
+    }
+
+    pub(super) fn from_map(labels: Option<UniqueMap<String>>) -> Result<Self> {
+        let Some(UniqueMap(map)) = labels else {
             return Ok(Self::default());
         };
         if map.is_empty() {
             return Ok(Self::default());
         }
-        for (key, value) in &map {
-            ensure!(valid_key(key), "invalid container label key");
-            ensure!(!value.contains('\0'), "NUL in container label value");
-        }
-        ensure!(
-            serde_json::to_vec(&map)?.len() <= MAX_BYTES,
-            "container labels exceed 8 KiB"
-        );
+        validate(&map)?;
         Ok(Self(Some(Rc::new(map))))
     }
 
@@ -54,31 +64,38 @@ impl Labels {
 // Unlike the alternative names or statuses in other filters, Docker's label
 // predicates must all match. "key" tests presence and "key=" tests emptiness.
 #[derive(Debug, Default)]
-pub(super) struct Filter(Vec<(String, Option<String>)>);
+pub(crate) struct Filter(Vec<(String, Option<String>)>);
 
 impl<'de> Deserialize<'de> for Filter {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let mut conditions = Vec::new();
+        let mut filter = Self::default();
         for expression in values(d)? {
-            let (key, value) = match expression.split_once('=') {
-                Some((key, value)) => (key, Some(value.to_owned())),
-                None => (expression.as_str(), None),
-            };
-            if !valid_key(key) || expression.len() > MAX_BYTES || expression.contains('\0') {
-                return Err(de::Error::custom("invalid label filter"));
-            }
-            conditions.push((key.to_owned(), value));
+            filter.push(&expression).map_err(de::Error::custom)?;
         }
-        Ok(Self(conditions))
+        Ok(filter)
     }
 }
 
 impl Filter {
-    pub(super) fn is_empty(&self) -> bool {
+    pub(crate) fn push(&mut self, expression: &str) -> Result<()> {
+        let (key, value) = match expression.split_once('=') {
+            Some((key, value)) => (key, Some(value.to_owned())),
+            None => (expression, None),
+        };
+        ensure!(self.0.len() < 64, "expected at most 64 label filters");
+        ensure!(
+            valid_key(key) && expression.len() <= MAX_BYTES && !expression.contains('\0'),
+            "invalid label filter"
+        );
+        self.0.push((key.to_owned(), value));
+        Ok(())
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    pub(super) fn matches(&self, labels: &Map) -> bool {
+    pub(crate) fn matches(&self, labels: &Map) -> bool {
         self.0.iter().all(|(key, expected)| {
             labels
                 .get(key)

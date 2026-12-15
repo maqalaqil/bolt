@@ -1,8 +1,8 @@
 //! The Docker client and Bolt CLI share the same local directories and leases.
 use super::{
     boolean, error,
-    filters::{decode_query_value, values, Pattern},
-    query_args, Http, Reply, State,
+    filters::{decode_query_value, values, Pattern, UniqueMap},
+    labels, query_args, Http, Reply, State,
 };
 use crate::mounts;
 use anyhow::{ensure, Context, Result};
@@ -19,6 +19,9 @@ use std::{
 // Bound the directory scan and work done in one turn of the API event loop.
 // Larger stores remain accessible by name or through the Bolt CLI.
 const MAX_LIST: usize = 1024;
+// Responses can remain buffered for slow clients. Charge the exact encoded
+// size (including JSON escapes) before retaining each matching row.
+const MAX_RESPONSE: usize = 1024 * 1024;
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "PascalCase", deny_unknown_fields)]
@@ -26,11 +29,11 @@ struct Create {
     name: String,
     driver: String,
     driver_opts: Option<BTreeMap<String, String>>,
-    labels: Option<BTreeMap<String, String>>,
+    labels: Option<UniqueMap<String>>,
 }
 
 impl Create {
-    fn parse(body: &[u8]) -> Result<String> {
+    fn parse(body: &[u8]) -> Result<(String, labels::Labels)> {
         ensure!(
             body.trim_ascii_start().starts_with(b"{"),
             "expected volume options object"
@@ -44,10 +47,7 @@ impl Create {
             request.driver_opts.is_none_or(|opts| opts.is_empty()),
             "volume driver options are unsupported"
         );
-        ensure!(
-            request.labels.is_none_or(|labels| labels.is_empty()),
-            "volume labels are unsupported"
-        );
+        let labels = labels::Labels::from_map(request.labels)?;
         if request.name.is_empty() {
             let mut bytes = [0u8; 32];
             File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -57,10 +57,10 @@ impl Create {
             for byte in bytes {
                 write!(name, "{byte:02x}")?;
             }
-            return Ok(name);
+            return Ok((name, labels));
         }
         mounts::validate_name(&request.name)?;
-        Ok(request.name)
+        Ok((request.name, labels))
     }
 }
 
@@ -73,6 +73,7 @@ struct Filters {
     driver: Vec<String>,
     #[serde(deserialize_with = "values")]
     dangling: Vec<String>,
+    label: labels::Filter,
 }
 
 fn list(base: &Path, query: &str) -> Result<Reply> {
@@ -100,6 +101,8 @@ fn list(base: &Path, query: &str) -> Result<Reply> {
         _ => anyhow::bail!("expected one dangling filter"),
     };
     let mut volumes = Vec::new();
+    let mut remaining = MAX_RESPONSE - br#"{"Volumes":[],"Warnings":[]}"#.len();
+    let mut encoded = Vec::new();
     if filters.driver.is_empty() || filters.driver.iter().any(|name| name == "local") {
         let names = match mounts::volume_names(base, MAX_LIST) {
             Ok(names) => names,
@@ -117,8 +120,18 @@ fn list(base: &Path, query: &str) -> Result<Reply> {
                     Err(e) => return Ok(failure(&e)),
                 }
             }
-            match mounts::volume_info(base, &name, false) {
-                Ok((info, _)) => volumes.push(info),
+            match mounts::volume_info(base, &name, None) {
+                Ok((info, _)) if filters.label.matches(&info.labels) => {
+                    encoded.clear();
+                    serde_json::to_writer(&mut encoded, &info)?;
+                    let row = encoded.len() + usize::from(!volumes.is_empty());
+                    let Some(left) = remaining.checked_sub(row) else {
+                        return Ok(error(500, "volume list exceeds 1 MiB, narrow the filters"));
+                    };
+                    remaining = left;
+                    volumes.push(info);
+                }
+                Ok(_) => continue,
                 // A concurrent CLI removal can win between enumeration and open.
                 Err(e) if kind(&e) == Some(io::ErrorKind::NotFound) => continue,
                 Err(e) => return Ok(failure(&e)),
@@ -155,13 +168,13 @@ impl State {
     ) -> Result<Reply> {
         if (method, path) == ("POST", "volumes/create") {
             ensure!(query.is_empty(), "unsupported volume create option");
-            let name = Create::parse(body)?;
-            return Ok(match mounts::volume_info(base, &name, true) {
+            let (name, labels) = Create::parse(body)?;
+            return Ok(match mounts::volume_info(base, &name, Some(labels.map())) {
                 Ok((info, created)) => {
                     if created {
                         self.events.volume(&name, "create");
                     }
-                    Http(201, info)
+                    Http(201, json!(info))
                 }
                 Err(e) => failure(&e),
             });
@@ -177,8 +190,8 @@ impl State {
         match method {
             "GET" => {
                 ensure!(query.is_empty(), "unsupported volume inspect option");
-                Ok(match mounts::volume_info(base, name, false) {
-                    Ok((info, _)) => Http(200, info),
+                Ok(match mounts::volume_info(base, name, None) {
+                    Ok((info, _)) => Http(200, json!(info)),
                     Err(e) => failure(&e),
                 })
             }
