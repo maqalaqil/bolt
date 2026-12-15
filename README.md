@@ -7,7 +7,7 @@
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
 </p>
 <p align="center">
-  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.12/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="#desktop-apps">Desktop apps</a> · <a href="docs/compatibility.md">Docker compatibility</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.12/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
@@ -16,7 +16,19 @@ Bolt is a rootless container runner written in Rust for **trusted Linux jobs and
 
 Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
-## Mac desktop
+## Desktop apps
+
+Run a script, inspect its output and reuse it from history. Choose the app for your platform.
+
+| System | How jobs run | Get started |
+| --- | --- | --- |
+| macOS on Apple Silicon | Disposable offline Alpine VM, or an existing Lima VM | [Build and open Bolt.app](docs/macos.md) |
+| Linux x86-64 | Local rootless engine | [Open Bolt for Linux](docs/desktop.md#linux) |
+| Windows x86-64 | Linux containers inside a WSL 2 distribution | [Connect Bolt to WSL](docs/desktop.md#windows) |
+
+The [CI workflow](https://github.com/maqalaqil/bolt/actions/workflows/ci.yml?query=branch%3Amaster) builds Linux and Windows development archives with SHA-256 checksums. Open a successful run and download the artifact for your platform. These builds are unsigned. For a local build, follow the [desktop build guide](docs/desktop.md#build-and-check-a-package).
+
+### Mac workspace
 
 On Apple Silicon, [build Bolt.app](docs/macos.md#build-the-local-app) and press **Command-Return**. Every built-in job gets a fresh Alpine Linux VM without networking or shared host folders. The app includes its own kernel and works offline. Open a shell script, inspect the exit status, then search or repeat any of the last 20 runs. Session history stays in memory.
 

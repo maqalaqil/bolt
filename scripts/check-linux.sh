@@ -12,9 +12,10 @@ if ! unshare -Urnmpf --mount-proc true; then
     exit 1
 fi
 
-# Upstream SHA-256 values for go-containerregistry v0.22.1 and slirp4netns v1.3.8.
+# Upstream SHA-256 values for go-containerregistry v0.22.1, slirp4netns v1.3.8 and Compose v5.1.1.
 case $(uname -m) in
     x86_64)
+        compose_sha=2ac954c9d506b912a12477d72f01601dc72ec918c429c7bae48fd707bdf0f3e5
         slirp_sha=ceb1be636223078d3f7bac59ac65dc316b4d8b04291ba2781553c52b8199309a
         arch=amd64
         asset=x86_64
@@ -22,6 +23,7 @@ case $(uname -m) in
         export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
         ;;
     aarch64)
+        compose_sha=4b5c42952b7dd81f508d01a771df2a9e5dbffe9b8c5c7d983e738504ad38f056
         slirp_sha=10e7e8e39dd0a88b6d867b3167a98b5fb84209ba5262ad4e33ba49a389ae8d05
         arch=arm64
         asset=arm64
@@ -53,6 +55,10 @@ if command -v docker >/dev/null; then
     BOLT_TEST_DOCKER_CLI=$(command -v docker)
     export BOLT_TEST_DOCKER_CLI
     "$BOLT_TEST_DOCKER_CLI" --version
+    curl -q -fsSL --proto '=https' --retry 2 --max-time 120 -o "$work/docker-compose" \
+        "https://github.com/docker/compose/releases/download/v5.1.1/docker-compose-linux-$(uname -m)"
+    (cd "$work" && printf '%s  docker-compose\n' "$compose_sha" | sha256sum -c -)
+    chmod 755 "$work/docker-compose"
 fi
 export BOLT_TEST_DOCKER_ARCHIVE="$work/alpine.tar"
 python3 bench/mkimage.py "$work/alpine.tgz" "$BOLT_TEST_DOCKER_ARCHIVE" "$arch"
@@ -82,6 +88,10 @@ cli_version=$("$bolt" --version)
 "$bolt" --help
 export BOLT_HOME="$work/store"
 "$bolt" import alpine:demo "$work/alpine.tgz"
+if [[ -x $work/docker-compose ]]; then
+    BOLT_BIN="$bolt" BOLT_FIXTURE="$work/alpine.tgz" BOLT_COMPOSE_PLUGIN="$work/docker-compose" \
+        bash scripts/check-compose-discovery.sh
+fi
 machine=$("$bolt" run --read-only alpine:demo /bin/uname -m)
 [[ $machine == "$(uname -m)" ]]
 output=$("$bolt" compose -f examples/compose.yaml up)

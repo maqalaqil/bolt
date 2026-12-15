@@ -1,0 +1,305 @@
+"""Local Bolt commands. The only user-supplied shell text runs inside a job."""
+from __future__ import annotations
+
+import hashlib
+import os
+import platform
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+
+MAX_SCRIPT = 16 * 1024
+MAX_OUTPUT = 256 * 1024
+APP_DIR = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+BUNDLED = APP_DIR / "engine" / "bolt"
+WINDOWS = sys.platform == "win32"
+ALPINE = {
+    "x86_64": "2d7f46af9b7e86ad64ebeba3fe9b75b62dd5b259e708afb2ab21268f627696e5",
+    "aarch64": "36091efacd083c1cf5a8c837272530bff4fc72db1fbfdef559f52de0d890bca4",
+}
+
+
+def valid_name(value: str, *, image: bool = False) -> str:
+    extra = ":" if image else ""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_." + extra + r"-]{0,127}", value):
+        raise ValueError("Use 1–128 letters, digits, dots, underscores or hyphens. Start with a letter or digit."
+                         + (" An image tag may also contain a colon." if image else ""))
+    return value
+
+
+def check_script(script: str) -> None:
+    if not script.strip() or "\0" in script or len(script.encode()) > MAX_SCRIPT:
+        raise ValueError("Enter a nonempty shell script up to 16 KiB without null characters.")
+
+
+def images(text: str) -> dict[str, str]:
+    result = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) != 2 or not re.fullmatch(r"sha256:[a-fA-F0-9]{64}", fields[1]):
+            raise ValueError("Could not read the image list. Check your Bolt installation.")
+        name = valid_name(fields[0], image=True)
+        if name in result:
+            raise ValueError("Duplicate image tag.")
+        result[name] = fields[1]
+    return result
+
+
+def services(text: str) -> dict[str, tuple[str, str]]:
+    rows = text.splitlines()
+    if not rows or rows[0] != "NAME\tPID\tSTATUS":
+        raise ValueError("Could not read the service list. Update the Bolt CLI and retry.")
+    found = {}
+    for row in rows[1:]:
+        name, pid, status = row.split("\t")
+        if name in found or not status or not (pid == "-" or re.fullmatch("[1-9][0-9]*", pid)):
+            raise ValueError("Unexpected service details.")
+        found[valid_name(name)] = (pid, status)
+    return found
+
+
+@dataclass(frozen=True)
+class Result:
+    code: int
+    text: str
+    cancelled: bool = False
+    timed_out: bool = False
+
+    def checked(self) -> str:
+        if self.cancelled:
+            raise RuntimeError("Request cancelled.")
+        if self.timed_out:
+            raise RuntimeError("The engine took too long to respond.")
+        if self.code:
+            raise RuntimeError(self.text.strip()[:800] or f"Bolt exited with status {self.code}.")
+        return self.text
+
+
+class Runner:
+    """One operation at a time. Drain even discarded output to protect writers."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._process = None
+        self._cancel = threading.Event()
+
+    def cancel(self):
+        self._cancel.set()
+        with self._lock:
+            if self._process is not None:
+                self._kill(self._process)
+
+    @property
+    def cancelled(self):
+        return self._cancel.is_set()
+
+    @staticmethod
+    def _kill(process):
+        if process.poll() is not None:
+            return
+        try:
+            if WINDOWS:
+                process.kill()
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    def run(self, argv: list[str], seconds: float = 15) -> Result:
+        env = os.environ.copy()
+        # PyInstaller prepends its own native libraries. The installed CLI,
+        # timeout and WSL must see the host's normal dynamic loader paths.
+        if getattr(sys, "frozen", False) and not WINDOWS:
+            if "LD_LIBRARY_PATH_ORIG" in env:
+                env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
+            else:
+                env.pop("LD_LIBRARY_PATH", None)
+        with self._lock:
+            if self._cancel.is_set():
+                return Result(-1, "", cancelled=True)
+            if self._process is not None:
+                raise RuntimeError("Another command is running.")
+            process = subprocess.Popen(
+                argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                start_new_session=not WINDOWS, creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0,
+            )
+            self._process = process
+        data = bytearray()
+
+        def drain():
+            with process.stdout as output:
+                while chunk := output.read1(16384):
+                    if len(data) <= MAX_OUTPUT:
+                        data.extend(chunk[:MAX_OUTPUT + 1 - len(data)])
+
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        expired = False
+        try:
+            try:
+                process.wait(timeout=seconds)
+            except subprocess.TimeoutExpired:
+                expired = True
+                self._kill(process)
+                process.wait()
+            reader.join(timeout=1)
+        finally:
+            with self._lock:
+                self._process = None
+        # WSL's own diagnostics may be UTF-16. Linux command output is UTF-8.
+        raw = bytes(data[:MAX_OUTPUT])
+        encoding = "utf-16-le" if WINDOWS and raw[1:16:2].count(0) >= 4 else "utf-8"
+        text = raw.decode(encoding, errors="replace").lstrip("\ufeff")
+        if len(data) > MAX_OUTPUT:
+            text += "\n… Output capped at 256 KiB."
+        return Result(process.returncode, text, self._cancel.is_set(), expired)
+
+
+def executable(candidate: Path) -> bool:
+    return candidate.is_absolute() and candidate.is_file() and os.access(candidate, os.X_OK)
+
+
+def local_cli(override: str = "", bundled: Path = BUNDLED) -> Path:
+    if override:
+        if not executable(Path(override)):
+            raise ValueError("Choose an executable Bolt CLI using an absolute path.")
+        return Path(override)
+    candidates = [Path.home() / ".local/bin/bolt", Path("/usr/local/bin/bolt"), Path("/usr/bin/bolt")]
+    path = shutil.which("bolt")
+    if path:
+        candidates.append(Path(path))
+    for candidate in [*candidates, bundled]:
+        if executable(candidate):
+            return candidate
+    raise RuntimeError("Install the Linux Bolt CLI or choose its location in Runtime.")
+
+
+def wsl_prefix(distro: str) -> list[str]:
+    if distro and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_. -]{0,127}", distro):
+        raise ValueError("Check the WSL distribution name with wsl --list --verbose.")
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "wsl.exe"
+    return [str(system)] + (["--distribution", distro] if distro else []) + ["--cd", "~", "--exec"]
+
+
+def mapped_path(run: Runner, prefix: tuple[str, ...], path: Path) -> str:
+    if not prefix:
+        return str(path)
+    result = run.run([*prefix, "/usr/bin/wslpath", "-a", "-u", str(path)]).checked().rstrip("\r\n")
+    if not result.startswith("/") or "\n" in result or "\r" in result:
+        raise RuntimeError("WSL could not open this path. Try a local drive mounted inside WSL.")
+    return result
+
+
+@dataclass(frozen=True)
+class Engine:
+    cli: str
+    prefix: tuple[str, ...] = ()
+    label: str = "Local Linux"
+    arch: str = "x86_64"
+
+    def arguments(self, *args: str, timeout: int = 60) -> list[str]:
+        # A guest-side deadline still applies if a Windows client disconnects.
+        return [*self.prefix, "/usr/bin/timeout", "-k", "2s", f"{timeout}s", self.cli, *args]
+
+    def job(self, image: str, script: str, read_only: bool, name: str = "") -> list[str]:
+        check_script(script)
+        valid_name(image, image=True)
+        mode = ["-d", "--name", valid_name(name)] if name else ["--rm"]
+        access = ["--read-only"] if read_only else []
+        return self.arguments("run", *mode, "--network", "none", *access,
+                              "--entrypoint", "/bin/sh", image, "-ec", script)
+
+    def service(self, action: str, name: str) -> list[str]:
+        if action not in ("logs", "stop"):
+            raise ValueError("Unknown service action.")
+        return self.arguments(action, valid_name(name))
+
+    def load_images(self, run: Runner):
+        return images(run.run(self.arguments("images")).checked())
+
+    def import_image(self, run: Runner, path: Path, tag: str):
+        valid_name(tag, image=True)
+        if not path.is_absolute() or not path.is_file():
+            raise ValueError("Choose a local root filesystem archive.")
+        if tag in self.load_images(run):
+            raise ValueError("That tag already exists. Choose a new tag.")
+        archive = mapped_path(run, self.prefix, path)
+        run.run(self.arguments("import", tag, archive, timeout=180), 185).checked()
+        return self.load_images(run)
+
+    def starter(self, run: Runner):
+        """Explicit opt-in only. Verify a fixed upstream artifact before import."""
+        if self.arch not in ALPINE:
+            raise ValueError("The Alpine starter supports x86_64 and aarch64.")
+        url = (f"https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/{self.arch}/"
+               f"alpine-minirootfs-3.22.8-{self.arch}.tar.gz")
+        with tempfile.TemporaryDirectory(prefix="bolt-image-") as work:
+            path = Path(work) / "alpine.tar.gz"
+            digest = hashlib.sha256()
+            deadline = time.monotonic() + 120
+            with urllib.request.urlopen(url, timeout=15) as response, path.open("xb") as output:
+                if not response.geturl().startswith("https://"):
+                    raise RuntimeError("Alpine download requires HTTPS.")
+                while chunk := response.read(64 * 1024):
+                    if run.cancelled:
+                        raise RuntimeError("Download cancelled.")
+                    if time.monotonic() > deadline or output.tell() + len(chunk) > 16 * 1024 * 1024:
+                        raise RuntimeError("Alpine download exceeded the time or size limit.")
+                    digest.update(chunk)
+                    output.write(chunk)
+            if digest.hexdigest() != ALPINE[self.arch]:
+                raise RuntimeError("Alpine checksum mismatch. The downloaded file was discarded.")
+            return self.import_image(run, path, "alpine:demo")
+
+
+# No desktop input is interpolated into the fixed WSL discovery script.
+PROBE = r'''set -eu
+test "$(id -u)" != 0 || { echo "Choose a non-root WSL user."; exit 1; }
+test -x /usr/bin/timeout || { echo "Install GNU coreutils in this distribution."; exit 1; }
+printf '%s\n' "$WSL_DISTRO_NAME" "$(uname -r)" "$(uname -m)"
+for engine in "$HOME/.local/bin/bolt" /usr/local/bin/bolt /usr/bin/bolt; do
+    if test -x "$engine" && test -f "$engine"; then printf '%s\n' "$engine"; break; fi
+done'''
+
+
+def connect(run: Runner, target: str = "", use_bundled: bool = False):
+    if WINDOWS:
+        prefix = tuple(wsl_prefix(target.strip()))
+        if not Path(prefix[0]).is_file():
+            raise RuntimeError("Install WSL 2 and a Linux distribution, then connect again.")
+        details = run.run([*prefix, "/bin/sh", "-c", PROBE], 30).checked().splitlines()
+        if len(details) not in (3, 4) or not details[0] or "wsl2" not in details[1].lower():
+            raise RuntimeError("Select a WSL 2 distribution with a standard WSL 2 kernel.")
+        # Pin the selected distribution even if Windows changes its default.
+        prefix = tuple(wsl_prefix(details[0]))
+        if use_bundled:
+            if details[2] != "x86_64" or not BUNDLED.is_file():
+                raise RuntimeError("The bundled engine needs an x86_64 distribution and the full package.")
+            cli = mapped_path(run, prefix, BUNDLED)
+        elif len(details) == 4 and details[3].startswith("/"):
+            cli = details[3]
+        else:
+            raise RuntimeError("Install Bolt in ~/.local/bin inside WSL, or select Use bundled engine.")
+        engine = Engine(cli, prefix, f"WSL · {details[0]}", details[2])
+    elif sys.platform.startswith("linux"):
+        if os.geteuid() == 0:
+            raise RuntimeError("Run Bolt as a regular Linux user.")
+        if not executable(Path("/usr/bin/timeout")):
+            raise RuntimeError("Install GNU coreutils for /usr/bin/timeout.")
+        cli = local_cli(target)
+        engine = Engine(str(cli), label="Bundled Linux" if cli == BUNDLED else "Local Linux",
+                        arch=platform.machine())
+    else:
+        raise RuntimeError("Use the native Bolt app on macOS, or run this client on Linux or Windows.")
+    version = run.run(engine.arguments("--version")).checked().strip()
+    if not re.fullmatch(r"bolt [0-9][0-9A-Za-z._+-]*", version):
+        raise RuntimeError("This executable did not report a Bolt version.")
+    return engine, version, engine.load_images(run)
