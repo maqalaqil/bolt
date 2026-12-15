@@ -1,0 +1,32 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Container API throughput</title>
+<style>
+body{margin:auto;max-width:1024px;padding:4vw;background:#f5f7f6;color:#132b35;font:16px/1.5 system-ui,sans-serif}
+h1,h2{letter-spacing:-.025em;line-height:1.15}h1{font-size:clamp(32px,5vw,48px);margin:12px 0}
+h2{margin-top:36px;font-size:23px}p{max-width:85ch;color:#42565f}strong,b{color:#056650}
+small{font-weight:650;letter-spacing:.04em;color:#056650}.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;background:white;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{text-align:right;border-bottom:1px solid #d7e1dc;padding:10px}
+th:nth-child(2){text-align:left}thead{font-size:13px;color:#48616a}footer{margin-top:34px;border-top:1px solid #adbfba}
+footer,code{font-size:14px;overflow-wrap:anywhere}.error{color:#95211c}
+</style></head><body><main>
+<small>2026-12-15T19:30:22Z · aarch64 · Kernel 6.12.76-linuxkit · 4 logical CPUs</small>
+<h1>Container API throughput</h1><p>Fallback tunnels · every network namespace (0)</p>
+<p><strong>Bolt 0.3.0-dev.17 · Kiri Lite 0.3.3</strong></p>
+<p>Each client creates, starts, waits for and removes one container before taking the next job.
+Higher throughput and lower latency are better. Rows are sorted by throughput within each client count.</p>
+<p>Each row covers 1 blocks of 1200 jobs after 5
+warmups per client per block. The range shows the slowest and fastest block.</p>
+<section><h2>No-op</h2><div class="scroll">
+<table><thead><tr><th>Clients</th><th>Engine</th><th>Jobs/s</th><th>Block range (jobs/s)</th>
+<th>Median (ms)</th><th>p95 (ms)</th><th>p99 (ms)</th></tr></thead>
+<tbody><tr><td>1</td><th scope="row">Bolt</th><td><b>1,197.1</b></td><td>1,197.1–1,197.1</td><td>0.737</td><td>1.745</td><td>2.329</td></tr><tr><td>1</td><th scope="row">Kiri Lite</th><td><b>559.2</b></td><td>559.2–559.2</td><td>1.656</td><td>2.230</td><td>5.338</td></tr><tr><td>2</td><th scope="row">Bolt</th><td><b>1,245.7</b></td><td>1,245.7–1,245.7</td><td>1.426</td><td>2.865</td><td>3.967</td></tr><tr><td>2</td><th scope="row">Kiri Lite</th><td><b>696.2</b></td><td>696.2–696.2</td><td>2.575</td><td>5.831</td><td>7.700</td></tr><tr><td>4</td><th scope="row">Bolt</th><td><b>1,296.6</b></td><td>1,296.6–1,296.6</td><td>3.055</td><td>4.473</td><td>5.818</td></tr><tr><td>4</td><th scope="row">Kiri Lite</th><td><b>596.1</b></td><td>596.1–596.1</td><td>6.181</td><td>11.109</td><td>12.872</td></tr><tr><td>8</td><th scope="row">Bolt</th><td><b>1,290.5</b></td><td>1,290.5–1,290.5</td><td>6.266</td><td>8.109</td><td>9.446</td></tr><tr><td>8</td><th scope="row">Kiri Lite</th><td><b>592.2</b></td><td>592.2–592.2</td><td>12.964</td><td>19.952</td><td>27.369</td></tr></tbody></table></div></section><section><h2>Shell write, read and verify</h2><div class="scroll">
+<table><thead><tr><th>Clients</th><th>Engine</th><th>Jobs/s</th><th>Block range (jobs/s)</th>
+<th>Median (ms)</th><th>p95 (ms)</th><th>p99 (ms)</th></tr></thead>
+<tbody><tr><td>1</td><th scope="row">Bolt</th><td><b>1,190.3</b></td><td>1,190.3–1,190.3</td><td>0.647</td><td>1.698</td><td>2.543</td></tr><tr><td>1</td><th scope="row">Kiri Lite</th><td><b>525.6</b></td><td>525.6–525.6</td><td>1.769</td><td>2.347</td><td>5.275</td></tr><tr><td>2</td><th scope="row">Bolt</th><td><b>1,239.2</b></td><td>1,239.2–1,239.2</td><td>1.564</td><td>2.782</td><td>3.779</td></tr><tr><td>2</td><th scope="row">Kiri Lite</th><td><b>702.7</b></td><td>702.7–702.7</td><td>2.562</td><td>5.629</td><td>7.794</td></tr><tr><td>4</td><th scope="row">Bolt</th><td><b>1,289.3</b></td><td>1,289.3–1,289.3</td><td>3.024</td><td>4.520</td><td>6.264</td></tr><tr><td>4</td><th scope="row">Kiri Lite</th><td><b>764.0</b></td><td>764.0–764.0</td><td>4.700</td><td>9.356</td><td>10.340</td></tr><tr><td>8</td><th scope="row">Bolt</th><td><b>1,321.1</b></td><td>1,321.1–1,321.1</td><td>6.184</td><td>7.764</td><td>9.286</td></tr><tr><td>8</td><th scope="row">Kiri Lite</th><td><b>760.0</b></td><td>760.0–760.0</td><td>9.690</td><td>14.763</td><td>15.463</td></tr></tbody></table></div></section>
+<footer><h2>Measurement scope</h2><p>Closed-loop create/start/wait/remove over Unix sockets, one engine per block. Jobs/s = total successes divided by summed block wall time. Per-job latency includes HTTP and reconnects. Nearest-rank p95 and p99.</p>
+<p>Only cached images with external networking disabled were tested. Setup, payload output collection
+and pool dispatch are outside this comparison. The client and server may compete for CPU.
+Small samples make tail percentiles sensitive to a single slow job.</p>
+<p>Image layers &nbsp; <code>sha256:2ba6e0c6091bbf5f0d106ec673cfd4cd0fa5911f75f632ea149b3a81e4dad65d</code></p></footer></main></body></html>

@@ -248,6 +248,79 @@ fn docker_volume_lifecycle_and_filters() {
 }
 
 #[test]
+#[ignore = "requires Docker CLI, BOLT_TEST_ROOTFS, mount_setattr and Linux user namespaces"]
+fn docker_volume_roundtrips_through_external_compose_service() {
+    if std::env::var_os("BOLT_TEST_DOCKER_CLI").is_none()
+        || std::env::var_os("BOLT_TEST_ROOTFS").is_none()
+    {
+        return;
+    }
+    let mut server = Server::with_demo("vol-compose");
+    let run = |volume: &str, script: &str| {
+        docker(
+            &server,
+            &[
+                "run",
+                "--rm",
+                "--network=none",
+                "--pull=never",
+                "-v",
+                volume,
+                "demo",
+                "sh",
+                "-ec",
+                script,
+            ],
+        )
+    };
+    docker(
+        &server,
+        &["volume", "create", "--label=owner=ci", "shared-data"],
+    );
+    run("shared-data:/data", "echo docker > /data/value");
+    fs::write(
+        server.base.join("compose.yaml"),
+        r#"
+volumes:
+  cache: {external: true, name: shared-data}
+services:
+  writer:
+    image: demo
+    volumes: ["cache:/cache"]
+    command: [sh, -ec, 'grep -qx docker /cache/value; echo composed >> /cache/value; exec sleep 30']
+    healthcheck:
+      test: [CMD, grep, -qx, composed, /cache/value]
+      interval: 50ms
+      timeout: 2s
+      retries: 5
+"#,
+    )
+    .unwrap();
+    let compose = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_bolt"))
+            .env("BOLT_HOME", &server.base)
+            .current_dir(&server.base)
+            .arg("compose")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    // Wait for the write to be visible before tearing down the service.
+    compose(&["up", "--wait-timeout", "10"]);
+    compose(&["down", "-t", "0"]);
+    assert_eq!(
+        server.call("GET", "/volumes/shared-data", 200)["Labels"],
+        json!({"owner":"ci"})
+    );
+    assert_eq!(
+        run("shared-data:/data:ro", "cat /data/value"),
+        "docker\ncomposed\n"
+    );
+    server.shutdown();
+}
+
+#[test]
 fn volume_labels_survive_restart_and_follow_the_volume_lifetime() {
     use super::{thread, Duration, Instant, UnixStream, TIMEOUT};
     let mut server = Server::start("vol-labels");

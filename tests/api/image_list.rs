@@ -371,3 +371,60 @@ fn docker_tag_shares_native_images_and_runs_implicit_latest() {
     );
     server.shutdown();
 }
+
+#[test]
+#[ignore = "requires Docker CLI and Linux user namespaces with BOLT_TEST_ROOTFS"]
+fn docker_run_by_image_id_preserves_identity_through_logs_and_removal() {
+    let mut server = Server::with_demo("image-id-run");
+    if docker_command(&server, &[]).is_none() {
+        return;
+    }
+    docker(&server, &["tag", "demo", "worker:stable"]);
+    let image = server.call("GET", "/images/worker:stable/json", 200);
+    let id = image["Id"].as_str().unwrap();
+    let short = &id.strip_prefix("sha256:").unwrap()[..12];
+    for key in [id, short] {
+        let result = docker(
+            &server,
+            &[
+                "run",
+                "-d",
+                "--network=none",
+                "--pull=never",
+                key,
+                "echo",
+                "done",
+            ],
+        );
+        let job = result.trim();
+        assert_eq!(job.len(), 64);
+        assert_eq!(docker(&server, &["wait", job]).trim(), "0");
+        let inspect = format!("/containers/{job}/json");
+        assert_eq!(server.call("GET", &inspect, 200)["Image"], id);
+        assert_eq!(
+            docker(&server, &["inspect", "--format", "{{.Image}}", job]).trim(),
+            id
+        );
+        // The alias must find a job launched without the alias in its config.
+        assert_eq!(
+            docker(
+                &server,
+                &[
+                    "ps",
+                    "-aq",
+                    "--no-trunc",
+                    "--filter",
+                    "ancestor=worker:stable"
+                ]
+            )
+            .trim(),
+            job
+        );
+        let logs = docker(&server, &["logs", "--timestamps", job]);
+        assert!(logs.ends_with("Z done\n"), "{logs:?}");
+        docker(&server, &["rm", job]);
+        server.call("GET", &inspect, 404);
+    }
+    assert_eq!(server.call("GET", "/info", 200)["Images"], 1);
+    server.shutdown();
+}
