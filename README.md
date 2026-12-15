@@ -7,7 +7,7 @@
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
 </p>
 <p align="center">
-  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.10/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.11/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
@@ -134,25 +134,43 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
-We tested the same Bolt 0.3.0-dev.10 binary across **six fresh LinuxKit guests and 50,400 timed jobs** on one Apple M4 Max. Each row pools three trials. Scores count how often Bolt had lower latency or higher throughput across 44 matched comparisons.
+We tested Bolt 0.3.0-dev.11 across **six fresh LinuxKit guests and 50,400 timed jobs** on one Apple M4 Max. Each row pools three trials of the same executable. Scores count the comparisons in which Bolt had lower latency or higher throughput.
 
 | LinuxKit 6.12.76 | Pooled vs Kiri Lite | Per trial vs Kiri Lite | Pooled vs Docker | Per trial vs Docker |
 | --- | ---: | --- | ---: | --- |
-| [`fb_tunnels=initns`](results/0.3-dev.10/) | 44/44 | 44/44, 44/44, 44/44 | 44/44 | 44/44, 44/44, 44/44 |
-| [Default settings](results/0.3-dev.10/stock/) | 38/44 | 40/44, 39/44, 39/44 | 44/44 | 44/44, 44/44, 44/44 |
+| [Default settings](results/0.3-dev.11/stock/) | 43/44 | 44/44, 42/44, 44/44 | 44/44 | 44/44, 44/44, 44/44 |
+| [`fb_tunnels=initns`](results/0.3-dev.11/) | 44/44 | 44/44, 44/44, 44/44 | 44/44 | 44/44, 44/44, 44/44 |
 
-| LinuxKit | Pooled result | Bolt 0.3.0-dev.10 | Kiri Lite 0.3.3 | Docker 29.10.2 |
+| LinuxKit | Pooled result | Bolt 0.3.0-dev.11 | Kiri Lite 0.3.3 | Docker 29.10.2 |
 | --- | --- | ---: | ---: | ---: |
-| Tuned | Serial API no-op median | 1.146 ms | 2.359 ms | 56.495 ms |
-| Tuned | Serial API shell median | 1.211 ms | 2.450 ms | 55.372 ms |
-| Tuned | Eight clients, no-op jobs/s | 2,336.9 | 750.4 | 84.1 |
-| Tuned | Eight clients, shell jobs/s | 2,060.0 | 718.5 | 80.0 |
-| Default | Serial API no-op median | 1.100 ms | 2.172 ms | 50.737 ms |
-| Default | Serial API shell median | 1.211 ms | 2.278 ms | 51.248 ms |
-| Default | Eight clients, no-op jobs/s | 1,545.1 | 651.3 | 91.7 |
-| Default | Eight clients, shell jobs/s | 1,451.8 | 624.0 | 89.6 |
+| Default | Serial API no-op median | 1.206 ms | 2.311 ms | 52.588 ms |
+| Default | Serial API shell median | 1.305 ms | 2.415 ms | 54.224 ms |
+| Default | Two clients, shell p99 | 4.7188 ms | 15.2943 ms | 102.6146 ms |
+| Default | Eight clients, no-op jobs/s | 1,657.4 | 562.2 | 79.3 |
+| Default | Eight clients, shell jobs/s | 1,422.3 | 601.4 | 78.7 |
+| Tuned | Serial API no-op median | 0.964 ms | 2.011 ms | 50.319 ms |
+| Tuned | Serial API shell median | 1.054 ms | 2.122 ms | 51.379 ms |
+| Tuned | Two clients, shell p99 | 2.3534 ms | 3.5623 ms | 72.9804 ms |
+| Tuned | Eight clients, no-op jobs/s | 2,354.7 | 796.8 | 87.7 |
+| Tuned | Eight clients, shell jobs/s | 2,383.3 | 685.0 | 89.6 |
 
-On the default kernel, Kiri led the six pooled API p99 comparisons at one, two and four clients. The two-client shell check was the only comparison Kiri won in all three default guests. Both reports include the raw observations and the scores with each guest omitted in turn. Three guests per setting show how these short offline jobs varied on this host. The tests exclude the new port, mount and event features.
+On default LinuxKit, Bolt improved from [38/44 in dev.10](results/0.3-dev.10/stock/) to **43/44** against Kiri Lite. It now leads on all six p99 comparisons it lost previously. Kiri led on eight-client shell p99 at **23.11 ms** against **28.32 ms** for Bolt. One of nine Bolt blocks accounted for the slowdown. All nine count toward the result.
+
+[Five more guests](results/0.3-dev.11/head-to-head/) timed only Bolt and Kiri on default LinuxKit. Bolt led 43/44 across 28,000 jobs, including eight-client shell p99. This time Kiri led on eight-client no-op p99 at 27.87 ms against 49.45 ms for Bolt. The Docker daemon still ran. Removing its jobs changed the spacing between blocks, so we report this comparison separately.
+
+### Sustained API load
+
+Each row counts how often Bolt beat Kiri across eight combinations of workload and concurrency. Each test used a fresh guest and a 500 ms pause between blocks. These checks are separate from the 44 comparisons above.
+
+| LinuxKit | Jobs per block | Throughput | Median | p95 | p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Default, three blocks](results/0.3-dev.11/stress/) | 100 | 8/8 | 8/8 | 8/8 | 8/8 |
+| [Default, one block](results/0.3-dev.11/stress/) | 1,200 | 8/8 | 8/8 | 6/8 | **0/8** |
+| [Tuned, one block](results/0.3-dev.11/tuned-stress/) | 1,200 | 8/8 | 8/8 | 8/8 | **8/8** |
+
+For offline workers in a dedicated LinuxKit VM, see [how to check and configure fallback tunnels](docs/benchmarking.md#offline-linuxkit-guests). The setting applies to all engines in the guest. With LinuxKit defaults, Bolt [defers some network cleanup](docs/api.md#offline-network-cleanup) during bursts. Reclaiming those resources can overlap later jobs. One sustained run per setting cannot separate the effect of kernel tuning from changes in host load.
+
+### Earlier results
 
 The [three dev.9 trials](results/0.3-dev.9/) scored 44/44 against both peers. An [earlier dev.9 executable](results/0.3-dev.9/initial-build/) scored 43/44 against Kiri and 44/44 against Docker. The [five-trial study of dev.6](results/0.3-dev.6-confirmation/) and the single trials of [dev.7](results/0.3-dev.7/) and [dev.8](results/0.3-dev.8/) each recorded 44/44 against both peers. Results for different executables remain separate.
 
