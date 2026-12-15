@@ -68,11 +68,13 @@ Use Docker’s `logs --timestamps` (or `-t`) against a [running Bolt API server]
 
 ```bash
 socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
-docker -H "unix://$socket" logs --timestamps --tail 20 report-job
+docker -H "unix://$socket" logs --timestamps --since 30m --until 5m --tail 20 report-job
 docker -H "unix://$socket" logs -t --follow --tail 0 report-job
 ```
 
-The first command prints up to 20 retained lines. The second skips history and follows new output until the container exits. A stopped container returns its snapshot immediately.
+The first command prints up to 20 retained lines from between 30 and 5 minutes ago. The second skips history and follows new output until the container exits. Add `--until` with a future date to stop following at a deadline even if the job is silent. A stopped container returns its snapshot immediately.
+
+The [Docker CLI](https://docs.docker.com/reference/cli/docker/container/logs/) converts relative durations and calendar dates to Unix timestamps using the client clock. Use an explicit zone such as `Z` for UTC. The server compares both bounds with the time it read each block of output. The bounds are inclusive and work without `--timestamps`. A line written across a boundary can appear as a fragment.
 
 Each line starts with a UTC timestamp in RFC 3339 format with nine fractional digits and one space.
 
@@ -85,19 +87,20 @@ Bolt records the time when the daemon reads the first bytes of a line. Multiple 
 ### HTTP API
 
 ```http
-GET /v1.44/containers/report-job/logs?stdout=1&stderr=1&timestamps=1&tail=20&follow=1
+GET /v1.44/containers/report-job/logs?stdout=1&stderr=1&timestamps=1&since=1780272000.5&tail=20&follow=1
 ```
 
 - Select at least one of `stdout` and `stderr`. With a TTY, select `stdout=1` to read both streams as raw terminal bytes.
 - `timestamps`, `follow`, `stdout` and `stderr` accept `1` or `true` to enable and `0` or `false` to disable. All default to disabled. Without `timestamps`, the payload contains the original output.
-- `tail` accepts `all` (the default) or a nonnegative integer. It counts lines in the selected output in daemon read order before adding prefixes. It applies only to the initial snapshot.
-- Unknown or repeated options produce HTTP 400. Time filters (`since`, `until`) and `details` are unsupported.
+- `since` and `until` accept nonnegative Unix seconds with up to nine fractional digits. Both are optional. A future `since` suppresses earlier output during follow. A past `until` limits the snapshot and ends the stream immediately.
+- `tail` accepts `all` (the default) or a nonnegative integer. It counts lines after stream and time filtering, in daemon read order, before adding prefixes. It applies only to the initial snapshot.
+- Invalid times, a `since` later than `until`, unknown options and repeated options produce HTTP 400. Bolt does not support `details`.
 
 For a live response, decode HTTP chunks first. Without a TTY, decode [Docker’s multiplexed frames](api.md#inspect-jobs-and-retrieve-output) and reassemble each stream separately. A frame can contain several lines or just part of a line. The frame length includes the prefixes. Attach streams do not add timestamps.
 
 ### Retention and delivery
 
-Bolt retains up to 256 KiB of raw output and 1,024 consecutive runs of a single stream per job in memory. Timestamps cover the most recent 1,024 daemon reads. The encoded history, including prefixes and frame headers, has a separate 264 KiB limit. A timestamped request can therefore return less history than a plain request. Bolt keeps the newest bytes that fit.
+Bolt retains up to 256 KiB of raw output and 1,024 consecutive runs of a single stream per job in memory. Timestamps and time filters cover the most recent 1,024 daemon reads. The encoded history, including prefixes and frame headers, has a separate 264 KiB limit. A timestamped or time-filtered request can therefore return less history than a plain request. Bolt keeps the newest bytes that fit.
 
 Check `X-Bolt-Logs-Truncated` on the response. It is true if raw history was lost or the timestamp limits omitted requested output. Inspect’s `BoltLogsTruncated` describes raw history only. Choosing a shorter tail by itself does not mark the response truncated.
 

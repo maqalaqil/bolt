@@ -104,7 +104,15 @@ impl Defaults {
         Ok(())
     }
 
-    fn check_user(&self) -> Result<()> {
+    pub(crate) fn user(&self) -> &str {
+        &self.user
+    }
+
+    pub(crate) fn has_default_command(&self) -> bool {
+        !self.entrypoint.is_empty() || !self.cmd.is_empty()
+    }
+
+    pub(crate) fn check_user(&self) -> Result<()> {
         // A rootless single-ID mapping cannot honor an arbitrary user. Never
         // silently substitute namespace root for a non-root image request.
         ensure!(

@@ -29,8 +29,39 @@ struct Observation {
     at: SystemTime,
 }
 
-#[derive(Default)]
+#[derive(Copy, Clone)]
+struct Window {
+    since: Option<SystemTime>,
+    until: Option<SystemTime>,
+}
+
+impl Window {
+    fn parse(since: Option<&str>, until: Option<&str>) -> Result<Self> {
+        let parse = |text| {
+            SystemTime::UNIX_EPOCH
+                .checked_add(super::events::timestamp(text)?)
+                .context("log timestamp out of range")
+        };
+        let since = since.map(parse).transpose()?;
+        let until = until.map(parse).transpose()?;
+        if let (Some(start), Some(end)) = (since, until) {
+            ensure!(start <= end, "since cannot be later than until");
+        }
+        Ok(Self { since, until })
+    }
+
+    fn active(self) -> bool {
+        self.since.is_some() || self.until.is_some()
+    }
+
+    fn accepts(self, at: SystemTime) -> bool {
+        self.since.is_none_or(|t| at >= t) && self.until.is_none_or(|t| at <= t)
+    }
+}
+
 struct Lines {
+    window: Window,
+    timestamps: bool,
     // A partial stdout line and a partial stderr line may coexist. A
     // subscriber owns this state across the snapshot/live handoff.
     partial: [bool; 2],
@@ -63,12 +94,12 @@ impl Lines {
                 break;
             }
             let start = end.saturating_sub(read.len);
-            if enabled[read.stream] {
+            if enabled[read.stream] && self.window.accepts(read.at) {
                 let mut cost = if tty { 0 } else { 8 };
                 let mut left = end;
                 while left > start {
                     cost += 1;
-                    if !seen[read.stream] || data[left - 1] == b'\n' {
+                    if self.timestamps && (!seen[read.stream] || data[left - 1] == b'\n') {
                         cost += PREFIX;
                     }
                     if cost > budget {
@@ -99,6 +130,9 @@ impl Lines {
     }
 
     fn write(&mut self, out: &mut Vec<u8>, tty: bool, read: &Observation, data: &[u8]) -> bool {
+        if !self.window.accepts(read.at) {
+            return true;
+        }
         let header = out.len();
         if !tty {
             if header + 8 > MAX_BATCH {
@@ -108,7 +142,7 @@ impl Lines {
         }
         let mut stamp = None;
         for line in data.split_inclusive(|&b| b == b'\n') {
-            if !self.partial[read.stream] {
+            if self.timestamps && !self.partial[read.stream] {
                 let text = stamp.get_or_insert_with(|| super::monitor::timestamp(Some(read.at)));
                 if out.len() + text.len() + 1 > MAX_BATCH {
                     return false;
@@ -177,6 +211,7 @@ impl Subscriber {
 #[derive(Debug)]
 pub(super) struct Follower {
     exit: Exit,
+    until: Option<SystemTime>,
     batch: Rc<Batch>,
     history: Vec<u8>,
     upgrade: bool,
@@ -212,8 +247,18 @@ impl Follower {
         Ok(true)
     }
 
-    pub(super) fn ready(&self) -> bool {
+    fn ready(&self) -> bool {
         self.exit.get().is_some() || self.batch.borrow().as_ref().is_none_or(|b| !b.is_empty())
+    }
+
+    pub(super) fn wake(&self, timeout: &mut i32) {
+        if self.ready() {
+            *timeout = 0;
+        } else if let Some(until) = self.until {
+            let left = until.duration_since(SystemTime::now()).unwrap_or_default();
+            let ms = left.as_nanos().div_ceil(1_000_000);
+            *timeout = (*timeout).min(ms.min(i32::MAX as u128) as i32);
+        }
     }
 
     pub(super) fn start(&mut self, output: &mut Vec<u8>) -> io::Result<()> {
@@ -250,7 +295,7 @@ impl Follower {
         })?;
         chunk(output, bytes)?;
         bytes.clear();
-        if self.exit.get().is_some() {
+        if self.exit.get().is_some() || self.until.is_some_and(|t| SystemTime::now() >= t) {
             output.extend_from_slice(b"0\r\n\r\n");
             return Ok(false);
         }
@@ -537,43 +582,67 @@ impl Logs {
     }
 
     pub(super) fn reply(&mut self, query: &str, running: Option<&Exit>) -> Result<Reply> {
-        let mut args = super::query_args_with_limit(query, 5)?;
+        let mut args = super::query_args_with_limit(query, 7)?;
         let enabled = [
             super::boolean(args.remove("stdout"))?,
             super::boolean(args.remove("stderr"))?,
         ];
         ensure!(enabled.contains(&true), "select stdout or stderr");
         let follow = super::boolean(args.remove("follow"))?;
-        let mut lines = super::boolean(args.remove("timestamps"))?.then(Lines::default);
+        let timestamps = super::boolean(args.remove("timestamps"))?;
+        let window = Window::parse(args.remove("since"), args.remove("until"))?;
+        let mut lines = (timestamps || window.active()).then_some(Lines {
+            window,
+            timestamps,
+            partial: [false; 2],
+        });
         let tail = match args.remove("tail") {
             None | Some("all") => None,
             Some(n) => Some(n.parse::<usize>()?),
         };
         ensure!(args.is_empty(), "unsupported logs query");
         let data = self.bytes.make_contiguous();
-        let mut skip = 0;
-        if let Some(lines) = tail {
+        let skip = if tail == Some(0) {
+            data.len()
+        } else if let Some(lines) = tail {
             // Count backwards in the selected byte stream only. A terminal
             // newline ends the last line, without introducing an empty one.
             let mut end = data.len();
             let mut seen = 0;
             let mut last = true;
-            'outer: for &(stream, len) in self.spans.iter().rev() {
-                end -= len;
-                if enabled[stream] {
-                    for i in (end..end + len).rev() {
+            let mut scan = |len, selected| {
+                let range = end.saturating_sub(len)..end;
+                end = range.start;
+                if selected {
+                    for i in range.rev() {
                         if !last && data[i] == b'\n' {
                             seen += 1;
                         }
                         if seen == lines {
-                            skip = i + 1;
-                            break 'outer;
+                            return Some(i + 1);
                         }
                         last = false;
                     }
                 }
+                None
+            };
+            if window.active() {
+                // Count eligible lines before applying the tail. Missing
+                // read times cannot be inferred from coalesced spans.
+                self.observations
+                    .iter()
+                    .rev()
+                    .find_map(|r| scan(r.len, enabled[r.stream] && window.accepts(r.at)))
+            } else {
+                self.spans
+                    .iter()
+                    .rev()
+                    .find_map(|&(stream, len)| scan(len, enabled[stream]))
             }
-        }
+            .unwrap_or(0)
+        } else {
+            0
+        };
         let tty = self.terminal.is_some();
         let mut offset = 0;
         let mut spans = self.spans.iter().filter_map(|&(stream, len)| {
@@ -627,6 +696,7 @@ impl Logs {
             lines,
         } = snapshot.unwrap_or_default();
         let batch = Rc::new(RefCell::new(Some(Vec::new())));
+        let until = lines.as_ref().and_then(|v| v.window.until);
         self.subscribers.retain(|s| s.batch.strong_count() > 0);
         self.subscribers.push(Subscriber {
             enabled,
@@ -636,6 +706,7 @@ impl Logs {
         });
         Reply::Wait(Pending::Logs(Follower {
             exit: exit.clone(),
+            until,
             batch,
             history,
             upgrade,
@@ -706,6 +777,69 @@ mod tests {
         ] {
             assert!(logs.reply(bad, None).is_err(), "{bad}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn time_windows_filter_reads_before_tail_and_keep_nanosecond_edges() -> Result<()> {
+        let mut logs = Logs::default();
+        for (stream, ns, text) in [
+            (0, 1, "old\n"),
+            (1, 2, "err\n"),
+            (0, 3, "middle\nfinal\n"),
+            (0, 4, "new\n"),
+        ] {
+            logs.append(stream, text.as_bytes());
+            logs.observations.back_mut().unwrap().at =
+                SystemTime::UNIX_EPOCH + std::time::Duration::new(1, ns);
+        }
+        let query = "stdout=1&stderr=1&since=1%2E000000002&until=1.000000003";
+        assert!(matches!(logs.reply(query, None)?,
+            Reply::Logs(b, false, false) if b == b"\x02\0\0\0\0\0\0\x04err\n\x01\0\0\0\0\0\0\x0dmiddle\nfinal\n"));
+        assert!(
+            matches!(logs.reply(&format!("{query}&tail=1&timestamps=1"), None)?,
+            Reply::Logs(b, false, false) if &b[8..] == b"1970-01-01T00:00:01.000000003Z final\n")
+        );
+        assert!(
+            matches!(logs.reply("stderr=1&since=1.000000002&until=1.000000002", None)?,
+            Reply::Logs(b, false, false) if &b[8..] == b"err\n")
+        );
+        assert!(matches!(logs.reply("stdout=1&until=0", None)?,
+            Reply::Logs(b, false, false) if b.is_empty()));
+        for bad in [
+            "since=2&until=1",
+            "since=1&since=0",
+            "until=-1",
+            "since=invalid",
+            "until=9223372036.854775808",
+            "until=1.1234567890",
+        ] {
+            assert!(
+                logs.reply(&format!("stdout=1&{bad}"), None).is_err(),
+                "{bad}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn past_deadline_wakes_idle_follower_and_excludes_later_bytes() -> Result<()> {
+        let mut logs = Logs::default();
+        let exit = Exit::default();
+        let Reply::Wait(Pending::Logs(stream)) =
+            logs.reply("stdout=1&follow=1&until=1", Some(&exit))?
+        else {
+            panic!("expected a follower")
+        };
+        logs.append(0, b"too late\n");
+        assert!(!stream.ready());
+        let mut timeout = 500;
+        stream.wake(&mut timeout);
+        assert_eq!(timeout, 0);
+        let mut end = vec![];
+        assert!(!stream.advance(&mut end)?);
+        assert_eq!(end, b"0\r\n\r\n");
+        assert_eq!(exit.get(), None);
         Ok(())
     }
 
@@ -786,6 +920,14 @@ mod tests {
         assert!(matches!(
             logs.reply("stderr=1&timestamps=1", None)?,
             Reply::Logs(b, true, false) if b.is_empty()
+        ));
+        assert!(matches!(
+            logs.reply("stderr=1&since=0", None)?,
+            Reply::Logs(b, true, false) if b.is_empty()
+        ));
+        assert!(matches!(
+            logs.reply("stderr=1&since=0&tail=0", None)?,
+            Reply::Logs(b, false, false) if b.is_empty()
         ));
 
         let mut logs = Logs::default();

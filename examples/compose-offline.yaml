@@ -1,0 +1,14 @@
+services:
+  writer:
+    image: local:demo
+    network_mode: none
+    volumes: ["cache:/data"]
+    command: [sh, -ec, 'echo bolt-ready > /data/status; echo writer-ready; exec sleep 300']
+  reader:
+    image: local:demo
+    network_mode: none
+    depends_on: [writer]
+    volumes: ["cache:/data:ro"]
+    command: [sh, -ec, 'until grep -qx bolt-ready /data/status 2>/dev/null; do sleep 1; done; echo reader-ready; exec sleep 300']
+volumes:
+  cache: {}

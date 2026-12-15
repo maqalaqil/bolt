@@ -1,7 +1,7 @@
 //! The Docker CLI sends many explicit default values on run and create.
 //! Strip only recognized defaults in that envelope, then use the same strict
 //! parser as other callers. A non-default field never silently disappears.
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::OnceLock;
 
 fn defaults() -> &'static Value {
@@ -16,10 +16,24 @@ pub(super) fn strip_defaults(body: &mut Value) {
         || !body["AttachStderr"].is_boolean()
         || !body["AttachStdin"].is_boolean()
         || !body["Tty"].is_boolean()
-        || body["NetworkingConfig"] != defaults()["NetworkingConfig"]
-        || body["HostConfig"]["LogConfig"] != defaults()["HostConfig"]["LogConfig"]
     {
         return;
+    }
+    let allowed = defaults();
+    // Compose omits endpoint configuration in network_mode: none, and
+    // represents unset values differently from docker run. Never infer a
+    // network mode or drop nonempty settings from either client.
+    let compose = body.get("NetworkingConfig").is_none()
+        && body["HostConfig"]["NetworkMode"] == "none"
+        && body["HostConfig"]["LogConfig"] == json!({"Type":"","Config":null});
+    if !compose
+        && (body["NetworkingConfig"] != allowed["NetworkingConfig"]
+            || body["HostConfig"]["LogConfig"] != allowed["HostConfig"]["LogConfig"])
+    {
+        return;
+    }
+    if compose && body["Volumes"].is_null() {
+        body.as_object_mut().unwrap().remove("Volumes");
     }
     let Some(host) = body.get_mut("HostConfig").and_then(Value::as_object_mut) else {
         return;
@@ -33,7 +47,32 @@ pub(super) fn strip_defaults(body: &mut Value) {
             host.remove(key);
         }
     }
-    let allowed = defaults();
+    if compose {
+        host.remove("LogConfig");
+        for key in [
+            "BlkioWeightDevice",
+            "BlkioDeviceReadBps",
+            "BlkioDeviceWriteBps",
+            "BlkioDeviceReadIOps",
+            "BlkioDeviceWriteIOps",
+            "Devices",
+            "MemorySwappiness",
+            "PidsLimit",
+        ] {
+            if host.get(key).is_some_and(Value::is_null) {
+                host.remove(key);
+            }
+        }
+        if host
+            .get("ExtraHosts")
+            .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
+        {
+            host.remove("ExtraHosts");
+        }
+        if host.get("RestartPolicy") == Some(&json!({"Name":"","MaximumRetryCount":0})) {
+            host.remove("RestartPolicy");
+        }
+    }
     host.retain(|key, value| allowed["HostConfig"].get(key) != Some(value));
     body.as_object_mut()
         .unwrap()
@@ -44,7 +83,58 @@ pub(super) fn strip_defaults(body: &mut Value) {
 mod tests {
     use super::*;
     use crate::api::parse_create;
-    use serde_json::json;
+
+    #[test]
+    fn compose_defaults_are_limited_to_offline_services() {
+        let mut create = defaults().clone();
+        create.as_object_mut().unwrap().remove("NetworkingConfig");
+        create["Image"] = json!("local:demo");
+        create["Cmd"] = json!(["sleep", "60"]);
+        create["Volumes"] = Value::Null;
+        create["AttachStdout"] = json!(true);
+        create["AttachStderr"] = json!(true);
+        let host = &mut create["HostConfig"];
+        host["NetworkMode"] = json!("none");
+        host["LogConfig"] = json!({"Type":"","Config":null});
+        host["ExtraHosts"] = json!([]);
+        host["RestartPolicy"] = json!({"Name":"","MaximumRetryCount":0});
+        for key in [
+            "Devices",
+            "BlkioDeviceReadBps",
+            "MemorySwappiness",
+            "PidsLimit",
+        ] {
+            host[key] = Value::Null;
+        }
+        let parse = |v: &Value| parse_create(v.to_string().as_bytes());
+        assert_eq!(parse(&create).unwrap().2.attach, [true, true]);
+        for (key, value) in [
+            ("NetworkMode", json!("bridge")),
+            (
+                "RestartPolicy",
+                json!({"Name":"always","MaximumRetryCount":0}),
+            ),
+            ("LogConfig", json!({"Type":"local","Config":null})),
+            ("Devices", json!([{}])),
+            ("MemorySwappiness", json!(30)),
+            ("ExtraHosts", json!(["host:127.0.0.1"])),
+            ("Privileged", json!(true)),
+            ("Unknown", Value::Null),
+        ] {
+            let mut bad = create.clone();
+            bad["HostConfig"][key] = value;
+            assert!(parse(&bad).is_err(), "{key}");
+        }
+        for (key, value) in [
+            ("User", json!("1001")),
+            ("Volumes", json!({"/state":{}})),
+            ("NetworkingConfig", json!({"EndpointsConfig":{"net":{}}})),
+        ] {
+            let mut bad = create.clone();
+            bad[key] = value;
+            assert!(parse(&bad).is_err(), "{key}");
+        }
+    }
 
     #[test]
     fn only_inert_docker_defaults_are_accepted() {

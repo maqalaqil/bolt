@@ -6,7 +6,7 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{
     ffi::OsString,
     fs::{self, DirBuilder, File},
-    io::{self, Read},
+    io::{self, Read, Write},
     os::{
         fd::AsRawFd,
         unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -254,6 +254,60 @@ pub(crate) fn tag_local(
     Ok(())
 }
 
+// A lazy pull has no local config yet. Report a broken local reference even
+// when a pending record also exists. The offline check cannot repair it.
+fn unresolved_issue(base: &Path, tag: &str) -> &'static str {
+    for (dir, issue) in [("tags", "invalid_reference"), ("pending", "pending_pull")] {
+        match fs::symlink_metadata(base.join(dir).join(tag)) {
+            Ok(meta) if meta.is_file() => return issue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            _ => return "invalid_reference",
+        }
+    }
+    "missing_tag"
+}
+
+fn check_images(base: &Path, names: &[&str]) -> Result<i32> {
+    use serde::ser::{SerializeSeq, Serializer};
+    for name in names {
+        image::validate_tag(name)?;
+    }
+    // Stream one record at a time. A batch can repeat large configurations.
+    let mut writer = serde_json::Serializer::new(io::stdout().lock());
+    let mut records = writer.serialize_seq(Some(names.len()))?;
+    let mut failed = false;
+    for name in names {
+        // Only read the local store. The registry resolver can start a pull.
+        let image = image::resolve(base, name).ok();
+        let config = image.as_ref().and_then(image::Resolved::defaults);
+        let has_command = image
+            .as_ref()
+            .map(|_| config.is_some_and(|c| c.has_default_command()));
+        let mut issues = Vec::new();
+        if image.is_none() {
+            issues.push(unresolved_issue(base, name));
+        } else {
+            if config.is_some_and(|c| c.check_user().is_err()) {
+                issues.push("unsupported_user");
+            }
+            if has_command == Some(false) {
+                issues.push("command_required");
+            }
+        }
+        failed |= !issues.is_empty();
+        records.serialize_element(&serde_json::json!({
+            "tag": name,
+            "id": image.as_ref().map(|i| format!("sha256:{}", i.id())),
+            "user": config.map(|c| c.user()),
+            "has_default_command": has_command,
+            "issues": issues,
+        }))?;
+    }
+    records.end()?;
+    writeln!(writer.into_inner())?;
+    Ok(i32::from(failed))
+}
+
 pub fn image_command(base: &Path, args: Vec<OsString>) -> Result<i32> {
     let args = args
         .iter()
@@ -269,13 +323,14 @@ pub fn image_command(base: &Path, args: Vec<OsString>) -> Result<i32> {
             let image = resolve(base, name)?;
             println!("{}", serde_json::to_string_pretty(&image.inspect(name)?)?);
         }
+        ["check", names @ ..] if !names.is_empty() => return check_images(base, names),
         ["tag", source, target] => {
             // The registry resolver would start a deferred download.
             let pinned = image::resolve(base, source)?;
             tag_local(base, &pinned, target, TagLock::Wait)?;
             println!("{target} sha256:{}", pinned.id());
         }
-        _ => bail!("usage: bolt image ls | inspect TAG | tag SOURCE TARGET"),
+        _ => bail!("usage: bolt image ls | inspect TAG | check TAG [TAG ...] | tag SOURCE TARGET"),
     }
     Ok(0)
 }

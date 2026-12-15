@@ -319,7 +319,11 @@ impl Filters {
     }
 
     pub(super) fn matches_network(&self, mode: &str) -> bool {
-        self.networks.is_empty() || self.networks.iter().any(|n| n == mode)
+        self.networks.is_empty()
+            || self
+                .networks
+                .iter()
+                .any(|n| super::networks::matches_network(mode, n))
     }
 
     pub(super) fn matches_ports<'a>(

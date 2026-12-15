@@ -76,20 +76,33 @@ struct Filters {
     label: labels::Filter,
 }
 
-fn list(base: &Path, query: &str) -> Result<Reply> {
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PruneFilters {
+    #[serde(deserialize_with = "values")]
+    all: Vec<String>,
+    label: labels::Filter,
+    #[serde(rename = "label!")]
+    exclude: labels::Filter,
+}
+
+fn parse_filters<T: Default + serde::de::DeserializeOwned>(query: &str) -> Result<T> {
     let mut args = query_args(query)?;
-    let filters: Filters = match args.remove("filters") {
-        Some(value) => {
-            let raw = decode_query_value(value)?;
-            ensure!(
-                raw.trim_start().starts_with('{'),
-                "expected volume filters object"
-            );
-            serde_json::from_str(&raw)?
-        }
-        None => Filters::default(),
+    let filters = args.remove("filters");
+    ensure!(args.is_empty(), "unsupported volume query option");
+    let Some(value) = filters else {
+        return Ok(T::default());
     };
-    ensure!(args.is_empty(), "unsupported volume list option");
+    let raw = decode_query_value(value)?;
+    ensure!(
+        raw.trim_start().starts_with('{'),
+        "expected volume filters object"
+    );
+    Ok(serde_json::from_str(&raw)?)
+}
+
+fn list(base: &Path, query: &str) -> Result<Reply> {
+    let filters: Filters = parse_filters(query)?;
     let patterns = filters
         .name
         .into_iter()
@@ -158,6 +171,53 @@ fn failure(e: &anyhow::Error) -> Reply {
 }
 
 impl State {
+    fn prune_volumes(&mut self, base: &Path, query: &str) -> Result<Reply> {
+        let filters: PruneFilters = parse_filters(query)?;
+        let all = match filters.all.as_slice() {
+            [] => false,
+            [value] => boolean(Some(value))?,
+            _ => anyhow::bail!("expected one all filter"),
+        };
+        // Even generated names are persistent. Never infer anonymous status
+        // from a name's length, contents or user-controlled labels.
+        let mut deleted = Vec::new();
+        if all {
+            let names = match mounts::volume_names(base, MAX_LIST) {
+                Ok(names) => names,
+                Err(_) => return Ok(error(500, "could not list local volumes (limit 1024)")),
+            };
+            for name in names {
+                match mounts::remove_volume_if(base, &name, |labels| {
+                    filters.label.matches(labels)
+                        && (filters.exclude.is_empty() || !filters.exclude.matches(labels))
+                }) {
+                    Ok(true) => {
+                        self.events.volume(&name, "destroy");
+                        deleted.push(name);
+                    }
+                    Ok(false) => (),
+                    Err(e) => match kind(&e) {
+                        Some(
+                            io::ErrorKind::WouldBlock
+                            | io::ErrorKind::DirectoryNotEmpty
+                            | io::ErrorKind::NotFound,
+                        ) => (),
+                        _ => {
+                            return Ok(error(
+                                500,
+                                "volume prune interrupted, check remaining volumes",
+                            ))
+                        }
+                    },
+                }
+            }
+        }
+        Ok(Http(
+            200,
+            json!({"VolumesDeleted":deleted,"SpaceReclaimed":0}),
+        ))
+    }
+
     pub(super) fn volume_request(
         &mut self,
         base: &Path,
@@ -180,6 +240,9 @@ impl State {
             });
         }
         ensure!(body.is_empty(), "unexpected volume request body");
+        if (method, path) == ("POST", "volumes/prune") {
+            return self.prune_volumes(base, query);
+        }
         if (method, path) == ("GET", "volumes") {
             return list(base, query);
         }

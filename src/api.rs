@@ -12,6 +12,7 @@ pub(crate) mod labels;
 pub(crate) mod logs;
 mod monitor;
 mod mounts;
+mod networks;
 mod ports;
 mod prune;
 mod retirement;
@@ -212,7 +213,7 @@ impl Pending {
         let ready = match self {
             Self::Job(exit) | Self::NextExit(exit) => exit.get().is_some(),
             Self::Pull(status) | Self::Stopped(status) => status.get().is_some(),
-            Self::Logs(stream) => stream.ready(),
+            Self::Logs(stream) => return stream.wake(timeout),
             Self::Events(stream) => return stream.wake(timeout),
         };
         if ready {
@@ -696,6 +697,10 @@ impl State {
                     head: method == "HEAD",
                 });
             }
+            ("GET", "networks") => return self.network_list(query),
+            ("GET", p) if p.starts_with("networks/") => {
+                return self.network_inspect(&p[9..], query)
+            }
             ("GET", "containers/json") => return self.list(base, query),
             ("POST", "containers/prune") => return self.prune(query),
             ("GET", "images/json") => return self.image_list(base, query),
@@ -1146,8 +1151,8 @@ impl Client {
             if self.input.is_empty() && stream.wants_input() {
                 events |= libc::POLLIN;
             }
-            if self.output.is_empty() && stream.ready() {
-                *timeout = 0;
+            if self.output.is_empty() {
+                stream.wake(timeout);
             }
             events
         } else if !self.output.is_empty() {

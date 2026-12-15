@@ -17,6 +17,8 @@ mod labels;
 mod log_timestamps;
 #[path = "api/mounts.rs"]
 mod mounts;
+#[path = "api/networks.rs"]
+mod networks;
 #[path = "api/offline.rs"]
 mod offline;
 #[path = "api/ports.rs"]

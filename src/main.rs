@@ -28,6 +28,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt import [--if-absent] <tag> <rootfs.tar|rootfs.tar.gz>
   bolt images | image ls
   bolt image inspect TAG
+  bolt image check TAG [TAG ...]
   bolt [image] tag SOURCE TARGET
   bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--pull] [--no-cache] CONTEXT
   bolt volume create [--label KEY[=VALUE]]... NAME | ls [--filter label=KEY[=VALUE]]...

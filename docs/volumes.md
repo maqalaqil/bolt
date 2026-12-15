@@ -1,4 +1,4 @@
-# Local volume labels
+# Manage local volumes
 
 Use labels to find a project's caches and other persistent data across daemon restarts. The native CLI works without a daemon.
 
@@ -39,3 +39,20 @@ Bolt allows up to 64 unique label keys and 8 KiB of compact JSON per volume. Key
 Back up both `$BOLT_HOME/volumes/` and `$BOLT_HOME/volume-labels/` together. The second directory appears when the first labeled volume is created. Only the data directory is mounted into a container. Existing volumes without a metadata file still work.
 
 Only the local driver without driver options is supported. An unused **empty** volume can be removed with `docker --host "$socket" volume rm demo-cache` or `bolt volume rm demo-cache`. Both remove its labels. A failed removal of a busy or nonempty volume preserves its data and labels, even with `--force`. Stopped containers can still hold a volume until they are removed. Generated names do not trigger automatic cleanup.
+
+## Prune empty volumes
+
+Use the Docker CLI against the Bolt socket above. List unused volumes for a project first, then review the names before confirming the prune. The second command removes matching **empty** volumes unless they carry the `keep` label.
+
+```sh
+docker --host "$socket" volume ls --filter dangling=true --filter label=project=demo
+docker --host "$socket" volume prune --all --filter label=project=demo --filter 'label!=keep'
+```
+
+Without `--all`, Docker requests only anonymous volumes. Bolt gives every volume a persistent name, including generated names, so the default prune removes nothing. With `--all`, an unfiltered prune can remove every empty, unused volume in this store. `--force` skips the confirmation prompt. It cannot bypass the checks for data or active leases.
+
+Created, running and exited containers hold leases until their records are removed. Leases held by other Bolt processes also prevent deletion. A volume listed as dangling can still contain files, so the list can include more names than the final report.
+
+`POST /volumes/prune` accepts an empty body and URL-encoded `filters` such as `{"all":["true"],"label":["project=demo"],"label!":["keep"]}`. Every inclusion condition must match. A volume matching all exclusion conditions is protected. The response lists `VolumesDeleted` and reports `SpaceReclaimed` as zero because pruning deletes no data files. Each removal emits a volume `destroy` event.
+
+Invalid filters return HTTP 400 before deletion. A scan exceeding 1,024 entries fails before deletion with HTTP 500. A later storage error can interrupt the operation after some removals. If this happens, list the remaining volumes before retrying.

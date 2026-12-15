@@ -459,13 +459,25 @@ pub(crate) fn volume_in_use(store: &Path, name: &str) -> Result<bool> {
 }
 
 pub(crate) fn remove_volume(store: &Path, name: &str) -> Result<()> {
+    remove_volume_if(store, name, |_| true).map(|_| ())
+}
+
+pub(crate) fn remove_volume_if(
+    store: &Path,
+    name: &str,
+    selected: impl FnOnce(&VolumeLabels) -> bool,
+) -> Result<bool> {
     let _lease = volume(store, name, None, true)?;
     let _guard = lock_volume_root(&store.join("volumes"))?;
-    // Reject unsafe or corrupt metadata before changing the data directory.
-    read_labels(store, name)?;
+    // Read and match the current labels under both locks. Another client
+    // may have replaced a volume by the same name since enumeration.
+    if !selected(&read_labels(store, name)?) {
+        return Ok(false);
+    }
     fs::remove_dir(store.join("volumes").join(name))
         .context("only empty, unused volumes can be removed")?;
-    forget_labels(store, name)
+    forget_labels(store, name)?;
+    Ok(true)
 }
 
 const VOLUME_USAGE: &str = "usage: bolt volume create [--label KEY[=VALUE]]... NAME | ls [--filter label=KEY[=VALUE]]... | inspect NAME | rm NAME";

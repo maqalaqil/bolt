@@ -206,6 +206,103 @@ fn reject_invalid_jobs_before_a_cold_pull() {
 }
 
 #[test]
+fn image_check_reports_offline_startup_blockers() {
+    use serde_json::{json, Value};
+    let store = Store::new("image-check");
+    let run = |args: &[&str], code: i32| {
+        let out = store.cli().env("PATH", "").args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    run(
+        &["import", "raw", store.archive("raw").to_str().unwrap()],
+        0,
+    );
+    run(
+        &["pull", "--lazy", "example.invalid/private:v1", "later"],
+        0,
+    );
+    let pull_lock = store.0.join("pull-locks/later");
+    fs::remove_file(&pull_lock).unwrap();
+    let tags = store.0.join("tags");
+    let digest = fs::read_to_string(tags.join("raw")).unwrap();
+    for (tag, user, entrypoint, cmd) in [
+        ("ready", "root:0", json!([]), json!(["hidden-command"])),
+        ("worker", "1001:900", json!(["hidden-command"]), json!([])),
+        ("empty", "service", json!([]), json!([])),
+    ] {
+        let record = json!({
+            "version": 1, "rootfs": digest,
+            "config": {
+                "Entrypoint": entrypoint, "Cmd": cmd, "User": user,
+                "Env": ["SECRET=never-print"], "WorkingDir": "/tmp"
+            }
+        });
+        fs::write(tags.join(tag), record.to_string()).unwrap();
+    }
+    fs::write(tags.join("broken"), "invalid").unwrap();
+    symlink("ready", tags.join("link")).unwrap();
+    let ready: Value = serde_json::from_str(&run(&["image", "check", "ready"], 0)).unwrap();
+    let inspect: Value = serde_json::from_str(&run(&["image", "inspect", "ready"], 0)).unwrap();
+    assert_eq!(
+        ready,
+        json!([{
+            "tag": "ready", "user": "root:0", "id": inspect["Id"],
+            "has_default_command": true, "issues": []
+        }])
+    );
+    let output = run(
+        &[
+            "image", "check", "worker", "empty", "raw", "later", "missing", "broken", "link",
+            "ready",
+        ],
+        1,
+    );
+    for secret in ["never-print", "hidden-command", "example.invalid"] {
+        assert!(!output.contains(secret));
+    }
+    let checks: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(checks[0]["user"], "1001:900");
+    assert_eq!(checks[0]["has_default_command"], true);
+    assert_eq!(checks[0]["issues"], json!(["unsupported_user"]));
+    assert_eq!(
+        checks[1]["issues"],
+        json!(["unsupported_user", "command_required"])
+    );
+    assert_eq!(
+        checks[2],
+        json!({
+            "tag": "raw", "user": null, "id": format!("sha256:{digest}"),
+            "has_default_command": false, "issues": ["command_required"]
+        })
+    );
+    assert_eq!(
+        checks[3],
+        json!({
+            "tag": "later", "user": null, "id": null,
+            "has_default_command": null, "issues": ["pending_pull"]
+        })
+    );
+    assert_eq!(checks[4]["issues"], json!(["missing_tag"]));
+    for i in [5, 6] {
+        assert_eq!(checks[i]["issues"], json!(["invalid_reference"]));
+    }
+    assert_eq!(checks[7], ready[0]);
+    assert!(!pull_lock.exists(), "preflight attempted a download");
+    assert!(store.0.join("pending/later").is_file());
+    assert!(!tags.join("later").exists());
+    assert!(run(&["image", "check"], 125).is_empty());
+    assert!(run(&["image", "check", "ready", "../bad"], 125).is_empty());
+    let refused = store
+        .cli()
+        .args(["run", "--entrypoint", "/bin/sh", "worker"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(125));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("image USER"));
+}
+
+#[test]
 fn local_aliases_pin_the_image_record_and_never_pull() {
     let store = Store::new("local-aliases");
     let run = |args: &[&str], code: i32| {

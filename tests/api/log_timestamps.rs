@@ -45,6 +45,19 @@ fn timestamps_survive_partial_lines_follow_and_snapshot_replay() {
         assert!(Instant::now() < deadline, "missing initial output");
         thread::sleep(Duration::from_millis(5));
     }
+    // An idle follower must finish at the deadline without waiting for
+    // the next log line or the job to exit. Keep the sender gated.
+    let cutoff = super::events::until(Duration::from_millis(40));
+    let idle = server.follow(&job, &format!("stdout=1&tail=0&until={cutoff}"));
+    assert_eq!(finish_log(idle), [Vec::<u8>::new(), Vec::new()]);
+    let newer = server.follow(&job, &format!("{streams}&since={cutoff}"));
+    let future = server.follow(&job, "stdout=1&stderr=1&since=4102444800");
+    for query in ["since=2&until=1", "until=bad", "since=1&since=2"] {
+        read_reply(
+            server.request("GET", &format!("{job}/logs?stdout=1&{query}"), ""),
+            400,
+        );
+    }
     let mut both = server.follow(&job, "stdout=1&stderr=1&tail=all&timestamps=true");
     let [mut out, mut err] = demux(&read_chunk(&mut both));
     let body = payload(&out);
@@ -57,6 +70,15 @@ fn timestamps_survive_partial_lines_follow_and_snapshot_replay() {
         200,
     );
     let [end, warning] = finish_log(both);
+    assert_eq!(
+        finish_log(newer),
+        [b"ial\n\0\xff\n".to_vec(), b"ing\n".to_vec()]
+    );
+    assert_eq!(finish_log(future), [Vec::<u8>::new(), Vec::new()]);
+    assert_eq!(
+        server.logs(&job, &format!("{streams}&until={cutoff}"), false),
+        [b"old\npart".to_vec(), b"warn".to_vec()]
+    );
     assert!(end.starts_with(b"ial\n"));
     assert_eq!(payload(&end[4..]), b"\0\xff\n");
     assert_eq!(warning, b"ing\n");
@@ -88,7 +110,18 @@ fn docker_timestamps_with_follow_tail_and_terminal() {
     let id = job.strip_prefix("/containers/").unwrap();
     let mut follower = docker_command(
         &server,
-        &["logs", "--timestamps", "--follow", "--tail", "1", id],
+        &[
+            "logs",
+            "--timestamps",
+            "--follow",
+            "--tail",
+            "1",
+            "--since",
+            "5m",
+            "--until",
+            "2100-01-01T00:00:00Z",
+            id,
+        ],
     )
     .unwrap()
     .stdout(Stdio::piped())
@@ -114,5 +147,13 @@ fn docker_timestamps_with_follow_tail_and_terminal() {
     let id = terminal.strip_prefix("/containers/").unwrap();
     let last = docker(&server, &["logs", "-t", "--tail", "1", id]);
     assert_eq!(payload(last.as_bytes()), b"second\r\n");
+    assert_eq!(
+        docker(&server, &["logs", "--since", "5m", "--tail", "1", id]),
+        "second\r\n"
+    );
+    assert_eq!(
+        docker(&server, &["logs", "--until", "2000-01-01T00:00:00Z", id]),
+        ""
+    );
     server.shutdown();
 }

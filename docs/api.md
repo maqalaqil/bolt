@@ -126,7 +126,7 @@ Use `POST /containers/create?name=report-job` or pass `--name report-job` to `do
 - Name and ID expressions match substrings. Use `^` and `$` to anchor the start and end. A dot matches one character, and `\.` matches a literal dot. For example, `--filter 'name=^/worker\.1$'` selects only `worker.1`. Bolt supports these fixed-width patterns and rejects other regex operators. Name matching checks both the bare and slash-prefixed forms. Bolt reports `created`, `running` and `exited`. The other Docker statuses match no jobs.
 - `docker -H "unix://$socket" ps -a --filter volume=cache` matches the exact name of a mounted volume. Use `--filter volume=/data` to match an exact mount destination for either a volume or a bind mount. A host source path does not select containers.
 - Use `--filter ancestor=local:demo` to select the immutable image currently referenced by a local tag, including containers started through another tag for the same image. An image ID can use 12 to 64 unique hexadecimal digits with an optional `sha256:` prefix. An exact materialized tag takes precedence, including tags beginning with `sha256:`. Bolt checks retained records and local tags without pulling an image. Flattened images have no parent layer history.
-- Use `--filter network=none` or `--filter network=bolt-loopback` for an exact network mode. Use `--filter publish=8000-8099` for live host ports or `--filter expose=80/tcp` for declared container ports, including bindings. Each port filter takes a single number or an inclusive range with an optional `/tcp` suffix.
+- Use `--filter network=none`, `--filter network=bolt-loopback` or an [API network ID](networking.md#inspect-networks-with-docker) with at least 12 leading characters. Use `--filter publish=8000-8099` for live host ports or `--filter expose=80/tcp` for declared container ports, including bindings. Each port filter takes a single number or an inclusive range with an optional `/tcp` suffix.
 - Send the URL-encoded `filters` JSON object to `GET /containers/json`. Both `{"name":["worker"],"status":["running"]}` and Docker's `{"name":{"worker":true},"status":{"running":true}}` are accepted. Use strings even for decimal exit codes, such as `{"exited":["0","17"]}`. Supply 1 to 64 values per key, with just one per creation boundary. Unknown keys or invalid expressions return 400.
 
 ### Find containers by label
@@ -149,7 +149,7 @@ Use `label=key` to check for a key, `label=key=` for an empty value and `label=k
 
 Labels remain attached to the original container through rename and exit. Inspect returns them under `Config.Labels` and list returns them under `Labels`. Bolt uses labels supplied in the create request. It does not import image labels or add labels to the process environment. Anyone with socket access can read them, including in event history after removal. Keep secrets out of labels.
 
-The list endpoint supports the project, service and config-hash label selectors used for Docker Compose discovery. This does not provide full Docker Compose orchestration. The [roadmap](roadmap.md) tracks remaining gaps.
+The list endpoint supports the project, service and config-hash label selectors used for Docker Compose discovery. The plugin can also [launch and remove offline projects](compatibility.md#run-a-docker-compose-project-offline). Use `GET /networks` and `GET /networks/{name-or-id}` to [inspect the built-in modes](networking.md#inspect-networks-with-docker).
 
 ## Remove completed containers
 
@@ -206,6 +206,7 @@ The Docker adapter and `bolt volume` share [local storage](mounts.md) under the 
 | `POST /volumes/create` | Send `{"Name":"cache","Driver":"local"}` to create or reuse a volume. An empty object generates a persistent 64-character name. Returns 201 with the volume record. |
 | `GET /volumes` | List volumes in the store. Use `filters` with `name`, `driver`, `label` or `dangling`. Bolt scans up to 1,024 entries and returns at most 1 MiB of JSON. A larger list fails with HTTP 500 without returning partial results. Narrow the filters for a smaller response. For larger stores, use `bolt volume ls` or inspect by name. |
 | `GET /volumes/{name}` | Inspect a volume, including its local driver, scope and absolute Linux mountpoint. A missing name returns 404. |
+| `POST /volumes/prune` | [Prune empty volumes](volumes.md#prune-empty-volumes). Encode `all=true` in `filters` to include persistent names. Optional `label` and `label!` narrow selection. |
 | `DELETE /volumes/{name}` | Remove an empty, unused volume. Returns 204 on success or 409 if leased or nonempty. `?force=1` tolerates a missing name. It never bypasses leases or deletes files recursively. |
 
 `docker -H "unix://$socket" volume ls --filter driver=local --filter dangling=true` selects unused volumes. The `name` filter supports the [fixed-width patterns](#names-and-list-filters) used by container lists. `driver` matches exactly. `dangling` takes one boolean and checks for a lease, including leases held by other Bolt processes using this store. An unused volume can still contain data.
@@ -334,7 +335,7 @@ The daemon permits 32 simultaneous exec commands and retains up to 128 exec reco
 | `POST /containers/prune` | [Remove completed records](#remove-completed-containers) with optional label and age filters. |
 | `GET /containers/json` | Running jobs, newest first. Set `all=1` for all records and `limit=N` for the newest N. |
 | `GET /containers/{id}/json` | Effective entrypoint, command, environment, labels, working directory, image ID, limits, state, timestamps, running PID, exit code and log truncation flag. |
-| `GET /containers/{id}/logs?stdout=1&stderr=1` | Snapshot of the retained output. Select at least one stream. Use `tail=N` for the last N lines of selected output, or `tail=all` for all retained bytes. Set `follow=1` to continue reading a running job. |
+| `GET /containers/{id}/logs?stdout=1&stderr=1` | Snapshot of the retained output. Select at least one stream. Use `tail=N` for the last N lines of selected output, or `tail=all` for all retained bytes. Use [`since` and `until`](docker-cli.md#container-log-timestamps) in Unix seconds to select reads before applying `tail`. Set `follow=1` to continue until exit or the requested deadline. |
 | `POST /containers/{id}/attach?stream=1&stdout=1&stderr=1` | Subscribe before start or while running. Select at least one of `stdin`, `stdout` and `stderr`. Use `stdin=1` only if created with `OpenStdin`. |
 | `POST /containers/{id}/resize?h=42&w=113` | Resize the main terminal and update `HostConfig.ConsoleSize` in inspect. Returns 200 on success, 400 without a TTY or 409 if the terminal job is inactive. |
 

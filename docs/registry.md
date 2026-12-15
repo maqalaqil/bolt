@@ -55,6 +55,27 @@ Use `bolt import TAG FILE` instead when FILE is already a flattened rootfs tar, 
 
 Use trusted content only. Format and digest checks do not authenticate the publisher. Bolt requires /dev, /proc and /tmp directories and /bin as a directory or symlink. Some minimal images lack those paths. Keep local archives unchanged throughout a pull.
 
+## Check image compatibility offline
+
+Run `bolt image check TAG [TAG ...]` before migrating services. It reads exact local tags without downloading deferred images, starting containers or printing environment variables and command arguments.
+
+```sh
+bolt image check app
+bolt image check web worker database
+```
+
+The command prints a JSON array in request order. Each record contains `tag`, `id`, `user`, `has_default_command` and `issues`. The user is the saved image setting, including an empty string when the image uses the default identity. Unknown fields are `null`. Exit status is 0 when every issues list is empty, 1 when any tag has issues and 125 for invalid command usage.
+
+| Issue | What to do |
+| --- | --- |
+| `unsupported_user` | Keep the service on a runtime that can honor its user and group. Bolt currently maps only container UID and GID zero. Changing the command cannot bypass this check. |
+| `command_required` | Supply an executable in the service configuration or on the command line. Raw imports have no saved command, even when `bolt run` can fall back to `/bin/sh`. |
+| `pending_pull` | Use `bolt image inspect TAG` to download the image, then check again. |
+| `missing_tag` | Check the local tag spelling or pull the image. |
+| `invalid_reference` | Check store permissions and restore or reimport the image if its record or filesystem is damaged. |
+
+The check covers saved user and command settings. It does not verify the executable, working directory, kernel features or application health. Test the workload before switching traffic.
+
 ## Image settings and identity
 
 `bolt image inspect TAG` prints one JSON object. Inspecting a deferred tag first downloads the image. The saved `Config` contains `Entrypoint`, `Cmd`, `Env`, `WorkingDir` and `User`. Inspect output can reveal sensitive environment values. Keep credentials out of the image.

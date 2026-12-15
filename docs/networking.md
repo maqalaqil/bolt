@@ -11,6 +11,23 @@ Bolt starts jobs offline. Choose the least access your workload needs. The modes
 
 A port mapping without a network selection enables private loopback. It never enables outbound access. Explicit `none` rejects port mappings. Use [localhost TCP publishing](services.md#publish-a-local-tcp-port) to let a Linux host client connect to one service. Avoid publishing ports used only between services.
 
+## Inspect networks with Docker
+
+Start [Bolt’s local API server](api.md#run-a-job), then point the Docker CLI at its socket.
+
+```sh
+socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+docker -H "unix://$socket" network ls --filter type=builtin
+docker -H "unix://$socket" network inspect bolt-loopback
+docker -H "unix://$socket" ps --filter network=bolt-loopback
+```
+
+The two local networks describe API container modes. `none` uses the `null` driver and `bolt-loopback` enables private loopback. Containers listed together still have separate namespaces and cannot reach each other through loopback. Use [Bolt Compose](compose.md#networking) for a shared network.
+
+`network inspect` accepts the mode name, its stable ID or at least 12 leading ID characters. Its `Containers` map shows live endpoints, updates on rename and drops entries on exit. Container inspection keeps the configured network ID before start and after exit, with an empty endpoint ID. These modes assign no peer IP, MAC address or gateway.
+
+`GET /networks` supports filters for `name` (substring with optional `^` and `$` anchors), `id` (prefix), `driver`, `scope`, `type` and `label`. Both modes are built-in and have no labels, so custom network and Compose project label queries return an empty list. `GET /networks/{name-or-id}` accepts `scope=local` and `verbose=true`. The API does not expose native Compose networks or host interfaces. Creating, connecting, disconnecting, removing and pruning networks through Docker remain unsupported.
+
 ## Try the private bridge
 
 Start with a local Alpine minirootfs tagged `alpine:demo`. Run from the repository or an extracted Linux package.

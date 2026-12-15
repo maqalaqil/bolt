@@ -37,7 +37,7 @@ pub(super) fn timestamp(at: Option<SystemTime>) -> String {
 }
 
 impl Container {
-    fn name(&self, id: &str) -> String {
+    pub(super) fn name(&self, id: &str) -> String {
         match self.custom_name.as_deref() {
             Some(name) => format!("/{name}"),
             None => format!("/bolt-{}", &id[..12]),
@@ -125,7 +125,7 @@ impl Container {
                     "NanoCpus":(job.limits.cpus.unwrap_or_default() * 1_000_000_000.0).round() as u64,
                     "LogConfig":{"Type":"local","Config":{}}
                 },
-                "Mounts":self.mount_points(), "NetworkSettings":{"Ports":self.port_map(),"Networks":{}},
+                "Mounts":self.mount_points(), "NetworkSettings":{"Ports":self.port_map(),"Networks":self.network_settings(id)},
                 "BoltLogsTruncated":self.logs.truncated
             }),
         ))
@@ -208,7 +208,7 @@ impl State {
                     "Id":id, "Names":[name], "Image":c.tag, "ImageID":c.image_id,
                     "Command":command, "Created":seconds(c.created), "State":c.state(),
                     "Status":c.status(), "Labels":c.options.labels.map(), "Ports":c.summary_ports(), "Mounts":c.mount_points(),
-                    "HostConfig":{"NetworkMode":c.network_mode()}, "NetworkSettings":{"Networks":{}}
+                    "HostConfig":{"NetworkMode":c.network_mode()}, "NetworkSettings":{"Networks":c.network_settings(id)}
                 })
             })
             .collect();

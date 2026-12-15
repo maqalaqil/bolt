@@ -243,7 +243,7 @@ impl Publisher {
 
 // Docker clients normalize calendar dates and relative durations to Unix
 // seconds. Avoid floating-point rounding when resuming a nanosecond cursor.
-fn timestamp(encoded: &str) -> Result<Duration> {
+pub(super) fn timestamp(encoded: &str) -> Result<Duration> {
     let text = decode_query_value(encoded)?;
     let (seconds, nanos) = match text.split_once('.') {
         Some((s, fraction)) => {

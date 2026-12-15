@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the Docker Compose plugin's read-only discovery commands. No pulls,
+# Exercise Docker Compose discovery and a local service lifecycle. No pulls,
 # builds, Docker Engine, active Docker context or external network are needed.
 set -euo pipefail
 umask 077
@@ -37,7 +37,7 @@ cleanup() {
     fi
     rm -rf -- "$work"
     if ((status == 0)); then
-        echo "Verified Docker Compose ls and ps against the private Bolt socket."
+        echo "Verified Docker Compose ls, up, ps, logs, exec, run and down against the private Bolt socket."
     fi
     exit "$status"
 }
@@ -152,3 +152,45 @@ for row in services:
     if service == "init":
         require(row.get("ExitCode") == 17, "lost the initializer's exit status", row)
 PY
+
+# Compose owns this second project from creation through removal. Preserve a
+# snapshot of every unrelated container, including the stopped initializer.
+cp "$repo/examples/compose-offline.yaml" lifecycle.yaml
+lifecycle() {
+    client compose -f "$work/lifecycle.yaml" -p bolt-lifecycle "$@"
+}
+inventory() {
+    client ps --all --no-trunc --format '{{.ID}} {{.State}}' | sort
+}
+before=$(inventory)
+grep -Fxq "$web running" <<<"$before" || fail "the original web job is missing"
+lifecycle up -d --pull never --no-build
+running=$(lifecycle ps --status running --services | sort)
+[[ $running == $'reader\nwriter' ]] || fail "expected reader and writer running, got $running"
+
+created=$(inventory)
+lifecycle up -d --pull never --no-build
+[[ $(inventory) == "$created" ]] || fail "an unchanged project replaced containers"
+
+# Log capture may trail process startup briefly on a loaded runner.
+for ((attempt=0; attempt<20; attempt++)); do
+    lifecycle logs --no-color --no-log-prefix >lifecycle.log
+    if grep -Fxq writer-ready lifecycle.log && grep -Fxq reader-ready lifecycle.log; then
+        break
+    fi
+    sleep 0.05
+done
+((attempt < 20)) || fail "missing writer or reader output in Compose logs"
+[[ $(lifecycle exec -T reader cat /data/status </dev/null) == bolt-ready ]] ||
+    fail "exec could not read the shared volume"
+[[ $(lifecycle run -T --rm --no-deps --pull never reader cat /data/status </dev/null) == bolt-ready ]] ||
+    fail "one-off service could not read the shared volume"
+[[ $(inventory) == "$created" ]] || fail "the one-off service left a container behind"
+lifecycle down -t 1
+remaining=$(lifecycle ps --all --quiet)
+[[ -z $remaining ]] || fail "Compose down left containers behind: $remaining"
+after=$(inventory)
+[[ $before == "$after" ]] || fail "Compose down did not restore the original jobs and states"
+# The named volume must remain readable after all of its services are gone.
+client run --rm --pull never --network none -v bolt-lifecycle_cache:/data:ro \
+    local:demo grep -qx bolt-ready /data/status

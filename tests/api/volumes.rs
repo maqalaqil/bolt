@@ -24,6 +24,73 @@ fn names(server: &Server, filters: Value) -> Vec<String> {
         .collect()
 }
 
+const PRUNE_ALL: &str = r#"/v1.44/volumes/prune?filters={"all":{"true":true}}"#;
+
+#[test]
+fn volume_prune_validates_every_filter_before_removing_empty_directories() {
+    let mut server = Server::start("vol-prune");
+    for (name, labels) in [
+        ("empty", json!({"project":"ci","cache":""})),
+        ("kept", json!({"project":"ci","cache":"","keep":"yes"})),
+        ("data", json!({"project":"ci","cache":""})),
+        ("other", json!({"project":"ci"})),
+    ] {
+        create(&server, json!({"Name":name,"Labels":labels}), 201);
+    }
+    let generated = create(&server, json!({}), 201);
+    let file = server.base.join("volumes/data/keep");
+    fs::write(&file, b"important").unwrap();
+    let before = names(&server, json!({}));
+    read_reply(server.request("POST", PRUNE_ALL, "{}"), 400);
+    for query in [
+        "all=1",
+        "filters=%xx",
+        "filters=[]",
+        r#"filters={"all":["1"]}&filters={}"#,
+        r#"filters={"all":["1"]}&force=1"#,
+        r#"filters={"all":["true"],"all":["true"]}"#,
+        r#"filters={"all":["1","0"]}"#,
+        r#"filters={"all":["yes"]}"#,
+        r#"filters={"all":{"true":false}}"#,
+        r#"filters={"all":["1"],"name":["empty"]}"#,
+        r#"filters={"all":["1"],"label":[]}"#,
+        r#"filters={"all":["1"],"label!":{"keep":false}}"#,
+        r#"filters={"all":["1"],"label":["project"],"label":["cache"]}"#,
+    ] {
+        server.call("POST", &format!("/volumes/prune?{query}"), 400);
+    }
+    for path in [
+        "/volumes/prune",
+        r#"/volumes/prune?filters={"label":["project"]}"#,
+        r#"/volumes/prune?filters={"all":["false"]}"#,
+    ] {
+        assert_eq!(
+            server.call("POST", path, 200),
+            json!({"VolumesDeleted":[],"SpaceReclaimed":0})
+        );
+    }
+    assert_eq!(names(&server, json!({})), before);
+    let filtered = r#"/volumes/prune?filters={"all":["1"],"label":["project=ci","cache="],"label!":{"keep=yes":true}}"#;
+    assert_eq!(
+        server.call("POST", filtered, 200),
+        json!({"VolumesDeleted":["empty"],"SpaceReclaimed":0})
+    );
+    assert!(!server.base.join("volume-labels/empty").exists());
+    assert_eq!(names(&server, json!({"label":["keep"]})), ["kept"]);
+    server.call("GET", "/volumes/other", 200);
+    let deleted = server.call("POST", PRUNE_ALL, 200);
+    let removed = deleted["VolumesDeleted"].as_array().unwrap();
+    assert_eq!(removed.len(), 3);
+    assert!(removed.contains(&generated["Name"]));
+    assert_eq!(names(&server, json!({"label":["cache"]})), ["data"]);
+    assert_eq!(fs::read(file).unwrap(), b"important");
+    assert_eq!(
+        server.call("POST", PRUNE_ALL, 200)["VolumesDeleted"],
+        json!([])
+    );
+    server.shutdown();
+}
+
 #[test]
 fn volume_api_shares_cli_store_and_never_removes_data() {
     let mut server = Server::start("volume-api");
@@ -144,6 +211,7 @@ fn volume_validation_fails_closed_before_mutation() {
     server.call("GET", "/volumes/bad", 409);
     server.call("DELETE", "/volumes/bad?force=1", 409);
     server.call("GET", "/volumes", 500);
+    server.call("POST", PRUNE_ALL, 500);
     assert!(safe.is_dir());
     assert!(root.join("bad").is_symlink());
     server.shutdown();
@@ -154,17 +222,20 @@ fn volume_validation_fails_closed_before_mutation() {
 fn volume_references_survive_exit_and_block_both_removal_interfaces() {
     let mut server = Server::with_demo("volume-busy");
     let owner = server.create(
-        &["true"],
+        &["sleep", "60"],
         json!({"NetworkMode":"none","Binds":["shared:/one","shared:/two:ro"]}),
     );
-    for stage in ["created", "exited"] {
-        if stage == "exited" {
+    for stage in ["created", "running", "exited"] {
+        if stage == "running" {
             server.call("POST", &format!("{owner}/start"), 204);
-            assert_eq!(
-                server.call("POST", &format!("{owner}/wait"), 200)["StatusCode"],
-                0
-            );
+        } else if stage == "exited" {
+            server.call("POST", &format!("{owner}/kill"), 204);
+            server.call("POST", &format!("{owner}/wait"), 200);
         }
+        assert_eq!(
+            server.call("POST", PRUNE_ALL, 200)["VolumesDeleted"],
+            json!([])
+        );
         assert_eq!(names(&server, json!({"dangling":["false"]})), ["shared"]);
         assert!(names(&server, json!({"dangling":["true"]})).is_empty());
         server.call("DELETE", "/volumes/shared?force=1", 409);
@@ -178,7 +249,69 @@ fn volume_references_survive_exit_and_block_both_removal_interfaces() {
     }
     server.call("DELETE", &owner, 204);
     assert_eq!(names(&server, json!({"dangling":["true"]})), ["shared"]);
-    server.call("DELETE", "/volumes/shared", 204);
+    assert_eq!(
+        server.call("POST", PRUNE_ALL, 200)["VolumesDeleted"],
+        json!(["shared"])
+    );
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires Docker CLI"]
+fn docker_volume_prune_respects_labels_and_emits_destroy_once() {
+    let mut server = Server::start("vol-prune-cli");
+    if docker_command(&server, &[]).is_none() {
+        return;
+    }
+    for (name, purpose) in [("build", "cache"), ("protected", "keep")] {
+        docker(
+            &server,
+            &[
+                "volume",
+                "create",
+                "--label",
+                "project=demo",
+                "--label",
+                purpose,
+                name,
+            ],
+        );
+    }
+    docker(&server, &["volume", "create", "other"]);
+    docker(&server, &["volume", "prune", "--force"]);
+    assert_eq!(names(&server, json!({})), ["build", "other", "protected"]);
+    let report = docker(
+        &server,
+        &[
+            "volume",
+            "prune",
+            "--all",
+            "--force",
+            "--filter",
+            "label=project=demo",
+            "--filter",
+            "label!=keep",
+        ],
+    );
+    assert!(report.lines().any(|line| line == "build"), "{report}");
+    assert_eq!(names(&server, json!({})), ["other", "protected"]);
+    let events = docker(
+        &server,
+        &[
+            "events",
+            "--since",
+            "1h",
+            "--until",
+            &super::events::until(std::time::Duration::ZERO),
+            "--filter",
+            "event=destroy",
+            "--filter",
+            "type=volume",
+            "--format",
+            "{{.Actor.ID}}",
+        ],
+    );
+    assert_eq!(events.trim(), "build");
     server.shutdown();
 }
 
@@ -434,6 +567,7 @@ fn volume_label_files_are_never_followed_or_mounted() {
     server.call("GET", "/volumes/cache", 500);
     server.call("GET", "/volumes", 500);
     server.call("DELETE", "/volumes/cache", 500);
+    server.call("POST", PRUNE_ALL, 500);
     assert!(server.base.join("volumes/cache").is_dir());
     fs::remove_file(&file).unwrap();
     fs::write(&file, b"broken").unwrap();
@@ -475,6 +609,10 @@ fn concurrent_volume_changes_do_not_replace_labels() {
         0
     );
     server.call("DELETE", "/volumes/cache?force=true", 409);
+    assert_eq!(
+        server.call("POST", PRUNE_ALL, 200)["VolumesDeleted"],
+        json!([])
+    );
     assert_eq!(server.call("GET", "/volumes/cache", 200), info);
     // Model a sibling test between fork and exec deterministically.
     let inherited = lease.try_clone().unwrap();
