@@ -6,10 +6,11 @@ import Glibc
 #endif
 
 public enum BridgeError: LocalizedError {
-    case invalidVM, invalidImage, invalidCommand, missingLima
+    case invalidVM, invalidImage, invalidCommand, missingLima, invalidService
     case missingGuest, missingKernel, missingRamdisk, invalidKernel, unsupportedMac, invalidOfflineImage
     public var errorDescription: String? {
         switch self {
+        case .invalidService: return "Choose a valid detached service name."
         case .invalidVM: return "Enter a Lima instance name, for example bolt."
         case .invalidImage: return "Choose a valid local image tag in this VM."
         case .invalidCommand: return "Enter a shell command of up to 16 KiB."
@@ -83,7 +84,8 @@ public enum OfflineGuest {
 }
 
 public enum Action: Sendable {
-    case version, images
+    case version, images, services, logs(String), stop(String)
+    case start(name: String, image: String, script: String, readOnly: Bool)
     case run(image: String, script: String, readOnly: Bool)
 }
 
@@ -115,13 +117,28 @@ public struct Lima: Sendable {
         switch action {
         case .version: return base + ["--version"]
         case .images: return base + ["images"]
+        case .services: return base + ["ps"]
+        case let .stop(name):
+            guard Self.valid(name, extras: "._-", max: 128) else { throw BridgeError.invalidService }
+            return base + ["stop", name]
+        case let .logs(name):
+            guard Self.valid(name, extras: "._-", max: 128) else { throw BridgeError.invalidService }
+            return base + ["logs", name]
+        case let .start(name, image, script, readOnly):
+            guard Self.valid(name, extras: "._-", max: 128) else { throw BridgeError.invalidService }
+            return try shell(base + ["run", "-d", "--name", name], image, script, readOnly)
         case let .run(image, script, readOnly):
-            guard Self.valid(image, extras: "_.:-", max: 128) else { throw BridgeError.invalidImage }
-            try validateScript(script)
-            var args = base + ["run", "--rm", "--network", "none"]
-            if readOnly { args.append("--read-only") }
-            return args + [image, "/bin/sh", "-ec", script]
+            return try shell(base + ["run", "--rm"], image, script, readOnly)
         }
+    }
+
+    private func shell(_ prefix: [String], _ image: String, _ script: String, _ readOnly: Bool) throws -> [String] {
+        guard Self.valid(image, extras: "_.:-", max: 128) else { throw BridgeError.invalidImage }
+        try validateScript(script)
+        var args = prefix + ["--network", "none"]
+        if readOnly { args.append("--read-only") }
+        // An image entrypoint must not reinterpret the user's shell program.
+        return args + ["--entrypoint", "/bin/sh", image, "-ec", script]
     }
 
     public static func imageNames(in output: String) -> [String] {

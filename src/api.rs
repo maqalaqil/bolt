@@ -1,6 +1,6 @@
 //! Small Unix-only Docker lifecycle API for trusted, local batch clients.
 //! One nonblocking HTTP/1.1 loop owns all child processes. No managed networking,
-//! arbitrary mounts, primary process attachment or persistent container state.
+//! arbitrary mounts, primary process stdin or persistent container state.
 mod docker;
 mod exec;
 mod filters;
@@ -30,9 +30,17 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[derive(Debug, Default)]
+struct CreateOptions {
+    attach: [bool; 2],
+    auto_remove: bool,
+}
+
 struct Container {
     sequence: u64,
     custom_name: Option<Box<str>>,
+    options: CreateOptions,
+    removed: Option<Exit>,
     tag: String,
     created: SystemTime,
     started: Option<SystemTime>,
@@ -139,6 +147,7 @@ enum Pending {
     Job(Exit),
     NextExit(Exit),
     Pull(PullStatus),
+    Logs(logs::Follower),
 }
 
 impl Pending {
@@ -146,6 +155,7 @@ impl Pending {
         match self {
             Self::Job(exit) | Self::NextExit(exit) => exit.get().is_some(),
             Self::Pull(status) => status.get().is_some(),
+            Self::Logs(stream) => stream.ready(),
         }
     }
 }
@@ -235,24 +245,35 @@ fn command_array(value: &Value, field: &str) -> Result<Option<Vec<OsString>>> {
 }
 
 // Parsing must have no registry side effects, even for a deferred tag.
-fn parse_create(body: &[u8]) -> Result<(String, runtime::Job)> {
+fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     let mut v: Value = serde_json::from_slice(body)?;
+    ensure!(v["Tty"] != true, "TTY is unsupported. Omit -t");
     ensure!(
-        v["Tty"] != true,
-        "TTY is unsupported. Use detached mode without -t"
-    );
-    ensure!(
-        !["AttachStdin", "AttachStdout", "AttachStderr"]
-            .iter()
-            .any(|key| v[*key] == true),
-        "attached execution is unsupported. Use Docker detached mode (-d)"
+        v["AttachStdin"] != true,
+        "container stdin is unsupported. Omit -i"
     );
     docker::strip_defaults(&mut v);
     let obj = v.as_object().context("expected JSON object")?;
+    let mut options = CreateOptions::default();
+    for (i, field) in ["AttachStdout", "AttachStderr"].iter().enumerate() {
+        if let Some(value) = obj.get(*field) {
+            options.attach[i] = value
+                .as_bool()
+                .context("output attachment must be boolean")?;
+        }
+    }
     if let Some(field) = obj.keys().find(|k| {
         !matches!(
             k.as_str(),
-            "Image" | "Cmd" | "Entrypoint" | "HostConfig" | "WorkingDir" | "Env" | "Hostname"
+            "Image"
+                | "Cmd"
+                | "Entrypoint"
+                | "HostConfig"
+                | "WorkingDir"
+                | "Env"
+                | "Hostname"
+                | "AttachStdout"
+                | "AttachStderr"
         )
     }) {
         anyhow::bail!("unsupported create option {field:?}");
@@ -265,7 +286,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job)> {
     if let Some(field) = host.keys().find(|k| {
         !matches!(
             k.as_str(),
-            "NetworkMode" | "ReadonlyRootfs" | "Memory" | "NanoCpus" | "PidsLimit"
+            "NetworkMode" | "ReadonlyRootfs" | "Memory" | "NanoCpus" | "PidsLimit" | "AutoRemove"
         )
     }) {
         anyhow::bail!("unsupported HostConfig option {field:?}");
@@ -317,7 +338,10 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job)> {
     }
     job.entrypoint = entrypoint;
     if host.len() == 1 {
-        return Ok((tag, job));
+        return Ok((tag, job, options));
+    }
+    if let Some(value) = host.get("AutoRemove") {
+        options.auto_remove = value.as_bool().context("AutoRemove must be a boolean")?;
     }
     if let Some(value) = host.get("ReadonlyRootfs") {
         job.read_only = value
@@ -352,7 +376,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job)> {
     // Apply the CLI's range checks before a deferred pull can run. Delegation
     // and kernel enforcement are checked at start, as for the CLI.
     job.limits.settings()?;
-    Ok((tag, job))
+    Ok((tag, job, options))
 }
 
 // A first-use image pull can wait on a separate process's tag lock, run
@@ -419,10 +443,29 @@ struct State {
     // Drop order matters. Reap every exec before waiting on namespace PID 1.
     execs: HashMap<String, exec::Record>,
     jobs: HashMap<String, Container>,
+    auto_remove: Vec<(String, Exit)>,
     pulls: HashMap<String, Pull>,
     next: u64,
 }
 impl State {
+    // Only opted-in jobs need an extra reference. Avoid scanning the job
+    // table for the common explicit-removal path. Waiters and log followers
+    // own their copies of the terminal status and final output.
+    fn remove_exited(&mut self) {
+        if self.auto_remove.is_empty() {
+            return;
+        }
+        self.auto_remove.retain(|(id, exit)| {
+            if exit.get().is_none() {
+                return true;
+            }
+            if self.jobs.remove(id).is_some() {
+                self.execs.retain(|_, r| r.owner != *id);
+            }
+            false
+        });
+    }
+
     fn name_taken(&self, name: &str) -> bool {
         self.jobs
             .values()
@@ -586,7 +629,7 @@ impl State {
                 if self.jobs.len() >= 64 {
                     return Ok(error(409, "remove containers before creating more"));
                 }
-                let (tag, mut job) = parse_create(body)?;
+                let (tag, mut job, options) = parse_create(body)?;
                 let image = match self.lookup(base, &tag) {
                     Ok(p) => p,
                     Err(reply) => return Ok(reply),
@@ -597,6 +640,8 @@ impl State {
                 let c = Container {
                     sequence: self.next,
                     custom_name,
+                    options,
+                    removed: None,
                     tag,
                     created,
                     started: None,
@@ -612,6 +657,9 @@ impl State {
                     ready: false,
                     watch: ChildWatch::default(),
                 };
+                if c.options.auto_remove {
+                    self.auto_remove.push((id.clone(), c.exit.clone()));
+                }
                 self.jobs.insert(id.clone(), c);
                 return Ok(Http(201, json!({"Id":id,"Warnings":[]})));
             }
@@ -621,14 +669,24 @@ impl State {
             return Ok(error(404, "unknown endpoint"));
         };
         let (requested, action) = tail.split_once('/').unwrap_or((tail, ""));
-        let id = self.expand_id(requested, method == "GET");
+        let id = self.expand_id(requested, method == "GET" || action == "attach");
         let id = id.as_ref();
         let Some(c) = self.jobs.get_mut(id) else {
             return Ok(error(404, "unknown or ambiguous container"));
         };
         match (method, action) {
             ("GET", "json") => return c.inspect(id, query),
-            ("GET", "logs") => return c.logs.reply(query),
+            ("GET", "logs") => {
+                let running = c.child.is_some() && c.exit.get().is_none();
+                return c.logs.reply(query, running.then_some(&c.exit));
+            }
+            ("POST", "attach") => {
+                ensure!(upgrade, "attach requires HTTP upgrade");
+                if c.exit.get().is_some() {
+                    return Ok(error(409, "job already exited"));
+                }
+                return c.logs.attach(query, &c.exit);
+            }
             ("POST", "rename") => {
                 let name = requested_name(query)?;
                 ensure!(
@@ -655,6 +713,7 @@ impl State {
                     Err(e) => {
                         // Release pre-start subscribers but allow a later retry.
                         std::mem::take(&mut c.exit).set(Some(125));
+                        c.logs = logs::Logs::default();
                         eprintln!("bolt: starting container {id}: {e:#}");
                         return Ok(error(500, "could not launch job, check daemon logs"));
                     }
@@ -665,6 +724,14 @@ impl State {
                 c.child = Some(child);
             }
             ("POST", "wait") => {
+                if query == "condition=removed" {
+                    let signal = if c.options.auto_remove {
+                        c.exit.clone()
+                    } else {
+                        c.removed.get_or_insert_default().clone()
+                    };
+                    return Ok(Reply::Wait(Pending::NextExit(signal)));
+                }
                 if query == "condition=next-exit" {
                     if c.exit.get().is_some() {
                         return Ok(error(409, "job already exited"));
@@ -677,6 +744,9 @@ impl State {
                 );
                 return Ok(match c.reap(false)? {
                     Some(code) => exited(code),
+                    // Docker attach waits for a subscription acknowledgement
+                    // before opening the upgraded output connection.
+                    None if query.is_empty() => Reply::Wait(Pending::NextExit(c.exit.clone())),
                     None => Reply::Wait(Pending::Job(c.exit.clone())),
                 });
             }
@@ -699,6 +769,9 @@ impl State {
                 if c.child.is_none() {
                     c.exit.set(Some(125));
                 }
+                if let Some(removed) = &c.removed {
+                    removed.set(c.exit.get());
+                }
                 self.execs.retain(|_, r| r.owner != id);
                 self.jobs.remove(id);
             }
@@ -715,7 +788,7 @@ fn exited(code: i32) -> Reply {
 const MAX_HEADER: usize = 16 * 1024;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_CLIENTS: usize = 128;
-// Pending waits, deferred pulls and attached exec streams share a cap.
+// Pending waits, deferred pulls, live logs and attached exec streams share a cap.
 // Leave connections available for stop, kill and removal.
 const MAX_WAITERS: usize = 96;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
@@ -779,18 +852,17 @@ fn parse(input: &[u8]) -> Result<Option<Request<'_>>> {
         }
     }
     if upgrade || conn_upgrade {
-        let tail = path
-            .strip_prefix("/v1.44/exec/")
-            .or_else(|| path.strip_prefix("/exec/"));
+        let route = path.strip_prefix("/v1.44/").unwrap_or(&path[1..]);
+        let (endpoint, _) = route.split_once('?').unwrap_or((route, ""));
+        let mut pieces = endpoint.split('/');
+        let valid = match (pieces.next(), pieces.next(), pieces.next(), pieces.next()) {
+            (Some("exec"), Some(id), Some("start"), None) => !id.is_empty() && !route.contains('?'),
+            (Some("containers"), Some(id), Some("attach"), None) => !id.is_empty(),
+            _ => false,
+        };
         ensure!(
-            upgrade
-                && conn_upgrade
-                && !close
-                && req.method == Some("POST")
-                && tail.is_some_and(|s| s
-                    .split_once('/')
-                    .is_some_and(|(id, action)| !id.is_empty() && action == "start")),
-            "only exec start supports HTTP Upgrade"
+            upgrade && conn_upgrade && !close && req.method == Some("POST") && valid,
+            "only exec start and container attach support HTTP Upgrade"
         );
     }
     let n = length.unwrap_or(0);
@@ -892,12 +964,25 @@ impl Client {
                 self.close = true;
                 return Ok(());
             }
+            Reply::Wait(Pending::Logs(mut stream)) => {
+                self.close = true;
+                stream.start(&mut self.output)?;
+                self.waiting = Some(Pending::Logs(stream));
+                return Ok(());
+            }
             Reply::Wait(pending) => {
-                // Docker waits for these headers before sending start over
-                // another connection. The eventual JSON body is EOF-delimited.
+                // Docker awaits these headers before sending start or attach
+                // over another socket. Keep pipelined HTTP/1.1 requests valid.
                 if matches!(pending, Pending::NextExit(_)) {
-                    self.close = true;
-                    self.output.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n");
+                    let framing = if self.close {
+                        "Connection: close"
+                    } else {
+                        "Transfer-Encoding: chunked"
+                    };
+                    write!(
+                        self.output,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{framing}\r\n\r\n"
+                    )?;
                 }
                 self.waiting = Some(pending);
                 return Ok(());
@@ -964,14 +1049,32 @@ impl Client {
             } else if events & libc::POLLOUT == 0 {
                 return Ok(true);
             }
-        } else if let Some(Pending::NextExit(exit)) = &self.waiting {
+        } else if let Some(pending @ (Pending::NextExit(_) | Pending::Logs(_))) = &self.waiting {
             if self.output.is_empty() {
-                let Some(code) = exit.get() else {
-                    return Ok(true);
-                };
-                self.waiting = None;
+                match pending {
+                    Pending::Logs(stream) => {
+                        if !stream.advance(&mut self.output)? {
+                            self.waiting = None;
+                        }
+                        if self.output.is_empty() {
+                            return Ok(self.waiting.is_some());
+                        }
+                    }
+                    Pending::NextExit(exit) => {
+                        let Some(code) = exit.get() else {
+                            return Ok(true);
+                        };
+                        let body = json!({"StatusCode":code}).to_string();
+                        if self.close {
+                            self.output.extend_from_slice(body.as_bytes());
+                        } else {
+                            write!(self.output, "{:x}\r\n{body}\r\n0\r\n\r\n", body.len())?;
+                        }
+                        self.waiting = None;
+                    }
+                    _ => unreachable!(),
+                }
                 self.deadline = Instant::now() + IO_TIMEOUT;
-                write!(self.output, "{}", json!({"StatusCode":code}))?;
             } else if Instant::now() >= self.deadline {
                 return Ok(false);
             } else if events & libc::POLLOUT == 0 {
@@ -1017,6 +1120,9 @@ impl Client {
                             .dispatch_http(base, r.method, r.path, r.body, r.upgrade)
                             .unwrap_or_else(|e| error(400, &e.to_string()))
                     };
+                    // A wait, stop, exec check or failed start can also
+                    // observe an exit. Free the name before the next request.
+                    state.remove_exited();
                     self.close = r.close;
                     if !matches!(reply, Reply::Wait(Pending::Pull(_))) {
                         self.input.drain(..r.consumed);
@@ -1149,6 +1255,7 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
                 c.logs.drain(Some(&fds));
             }
         }
+        state.remove_exited();
         let mut events = fds[1..first_child].iter();
         clients.retain_mut(|c| {
             let event = events.next().unwrap();
@@ -1167,7 +1274,7 @@ fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
             } else if keep && c.pending() {
                 if waiters >= MAX_WAITERS {
                     c.waiting = None;
-                    // A next-exit header is staged, never written, on the
+                    // Wait and live log headers are staged, never written, on the
                     // dispatch turn. Replace it with the overload response.
                     c.output.clear();
                     c.close = true;
@@ -1455,7 +1562,7 @@ mod tests {
                 "Memory":67_108_864, "PidsLimit":8, "NanoCpus":375_000_000
             }
         });
-        let (_, job) = parse_create(body.to_string().as_bytes())?;
+        let (_, job, _) = parse_create(body.to_string().as_bytes())?;
         assert!(job.read_only);
         assert_eq!(
             job.limits.settings()?,
@@ -1473,6 +1580,7 @@ mod tests {
         let mut state = State::default();
         for (key, val) in [
             ("ReadonlyRootfs", json!("true")),
+            ("AutoRemove", json!(1)),
             ("Memory", json!(0)),
             ("Memory", json!(1_048_577)),
             ("Memory", json!(1_u64 << 63)),

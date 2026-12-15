@@ -24,7 +24,7 @@ bolt compose -f examples/bridge.yaml up --exit-code-from client
 
 The first job shows a connected route to `10.0.2.0/24` and no default route. In the [Compose example](../examples/bridge.yaml), a client fetches `http://web:8080/` from another container, prints `hello bridge` and exits. Bolt then stops the server. No host port, registry request or external DNS is needed.
 
-For your own stack, declare one bridge and list it on each participating service. This example keeps both jobs alive so you can run a lookup with `bolt compose exec -T client nslookup web`.
+For your own stack, declare one bridge and list it on each participating service. This example gives `web` two extra names on the bridge.
 
 ```yaml
 networks:
@@ -34,7 +34,9 @@ networks:
 services:
   web:
     image: alpine:demo
-    networks: [backend]
+    networks:
+      backend:
+        aliases: [api, web.test]
     command: [sleep, "300"]
   client:
     image: alpine:demo
@@ -42,12 +44,23 @@ services:
     command: [sleep, "300"]
 ```
 
-Save this as `compose.yaml`, run `bolt compose up -d`, try the lookup and run `bolt compose down`. The name resolves even while a program is starting. Applications should retry until their peer is ready.
+Save this as `compose.yaml` and check that all three names return the same private address.
+
+```sh
+bolt compose up -d
+for name in web api web.test; do
+  bolt compose exec -T client nslookup -type=A "$name"
+done
+bolt compose down
+```
+
+Names resolve even while a program is starting. Applications should retry until their peer is ready.
 
 - Set `internal: true` for project-only traffic. Set `internal: false` only to grant outbound access to **every member**. Bolt requires an explicit boolean. The only supported driver is `bridge`.
 - A bridge named `default` includes services that omit both `networks` and `network_mode`. Without that declaration there is no automatic bridge. An explicit `network_mode: none` keeps a service offline.
-- With no top-level networks, use `network_mode: bridge` or `network_mode: slirp` on each connected service. Use one mode across connected services. Bolt rejects mixed networks, multiple memberships, aliases, static IP settings and external networks. A service cannot set both `networks` and `network_mode`.
-- Each bridge member has its own loopback interface and TCP port space. Two services can both listen on port 8080. Listen on `0.0.0.0` or the container address to accept traffic from peers or a published port. Use different host ports for different services.
+- An alias belongs to the declared bridge. It shares the service address and uses no extra address slot. Bolt rejects duplicate names, including aliases that differ from a member name or another alias only in capitalization. The same alias can be used in separate projects. For outbound bridges, a local name takes precedence over an external DNS record.
+- With no top-level networks, use `network_mode: bridge` or `network_mode: slirp` on each connected service. Use one mode across connected services. Bolt rejects mixed networks, multiple memberships, static IP settings and external networks. A service cannot set both `networks` and `network_mode`.
+- Each bridge member has its own loopback interface and TCP port space. Two services can both listen on port 8080. Listen on `0.0.0.0` or the container address to accept traffic from peers or a published port. Use `ports: [8080]` to assign a different host port to each service and look it up with `bolt compose port SERVICE 8080`.
 
 ## Enable outbound access
 
@@ -84,6 +97,6 @@ The commands share scratch files, namespace state and resource limits. Use separ
 
 - Both bridged modes require Linux 5.12 or newer, rootless OverlayFS and the full iproute2 `ip` tool. The BusyBox applet in a job is fine for listing routes. The host tool must support batch mode and veth creation.
 - The project has one private IPv4 subnet, `10.0.2.0/24`. Addresses from `.32` through `.254` allow 223 members. Addresses are assigned at startup. Use service names because assignments can change. The same subnet on an outside network is unreachable from the project.
-- Project DNS listens on `10.0.2.1` over UDP and TCP. It answers A queries for declared members, including services that have yet to start or have finished. Internal mode returns NXDOMAIN for unknown names. Each DNS label must be 1–63 ASCII letters, digits or interior hyphens. A service name must contain a letter and be unique ignoring case. `localhost` and names ending in `.localhost` are reserved.
+- Project DNS listens on `10.0.2.1` over UDP and TCP. It answers A queries for declared members and aliases, including services that have yet to start or have finished. Internal mode returns NXDOMAIN for unknown names. Each DNS label must be 1–63 ASCII letters, digits or interior hyphens. Each name must contain a letter. Aliases can contain up to 253 characters including dots. `localhost` and names ending in `.localhost` are reserved.
 - Bolt supplies a read-only `/etc/resolv.conf` in a disposable overlay, including for read-only jobs. Use a real `/etc` directory and a regular resolver file or leave them absent. Symlinks, overlapping mounts and `--snapshot` are rejected in both bridged modes. The image stays unchanged.
 - If a setup step fails, check `ip -Version`, kernel bridge and veth support, namespace permissions and the helper requirements above. A setup error returns 125. An unexpected helper exit stops the job or project. If internal names work but outside names fail, check the Linux host resolver first. The [helper's sandbox](https://github.com/rootless-containers/slirp4netns/blob/master/slirp4netns.1.md) needs the resolver file under `/etc` or `/run`.

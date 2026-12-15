@@ -1,19 +1,118 @@
 //! Retain a bounded tail in the daemon, independent of API reader speed.
 //! Only the daemon's pipe ends are nonblocking. Applications keep normal
 //! blocking stdio and never have to wait for a client to request their logs.
-use super::{pollfd, runtime, Reply};
+use super::{pollfd, runtime, Exit, Pending, Reply};
 use anyhow::{ensure, Result};
 use std::{
+    cell::RefCell,
     collections::VecDeque,
     fs::File,
-    io::{self, Read},
+    io::{self, Read, Write},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::Path,
+    rc::{Rc, Weak},
 };
 
 const MAX_BYTES: usize = 256 * 1024;
 // Alternating one-byte writes must also have a bounded metadata cost.
 const MAX_SPANS: usize = 1024;
+
+// The history snapshot and each subsequent batch are separately bounded.
+// A slow socket may hold one batch in Client::output and one in this queue.
+// No producer ever waits for a subscriber. None signals an overrun.
+type Batch = RefCell<Option<Vec<u8>>>;
+
+struct Subscriber {
+    enabled: [bool; 2],
+    batch: Weak<Batch>,
+}
+
+impl Subscriber {
+    fn push(&self, stream: usize, data: &[u8]) -> bool {
+        let Some(batch) = self.batch.upgrade() else {
+            return false; // the reader disconnected
+        };
+        if self.enabled[stream] {
+            let mut pending = batch.borrow_mut();
+            let Some(bytes) = pending.as_mut() else {
+                return false;
+            };
+            if bytes.len() + 8 + data.len() > MAX_BYTES + 8 * MAX_SPANS {
+                *pending = None;
+                return false;
+            }
+            frame(bytes, stream, data);
+        }
+        true
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Follower {
+    exit: Exit,
+    batch: Rc<Batch>,
+    history: Vec<u8>,
+    upgrade: bool,
+    truncated: bool,
+}
+
+impl Follower {
+    pub(super) fn ready(&self) -> bool {
+        self.exit.get().is_some() || self.batch.borrow().as_ref().is_none_or(|b| !b.is_empty())
+    }
+
+    pub(super) fn start(&mut self, output: &mut Vec<u8>) -> io::Result<()> {
+        if self.upgrade {
+            output.extend_from_slice(b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n\r\n");
+            return Ok(());
+        }
+        write!(output, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nX-Bolt-Logs-Truncated: {}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n", self.truncated)?;
+        chunk(output, &std::mem::take(&mut self.history))
+    }
+
+    // The container sets exit only after draining both pipes. A follower
+    // retains the batch and exit even when another client removes the job.
+    pub(super) fn advance(&self, output: &mut Vec<u8>) -> io::Result<bool> {
+        let mut pending = self.batch.borrow_mut();
+        if self.upgrade {
+            // Upgraded attach streams carry Docker frames directly. The
+            // reserved system-error stream (3) reports an overrun.
+            let Some(bytes) = pending.as_mut() else {
+                frame(output, 2, b"bolt: attached log reader fell behind");
+                return Ok(false);
+            };
+            output.append(bytes);
+            return Ok(self.exit.get().is_none());
+        }
+        let bytes = pending.as_mut().ok_or_else(|| {
+            // Abort without the terminal HTTP chunk so clients can detect
+            // missing bytes rather than silently accepting incomplete logs.
+            io::Error::other("log follower fell behind")
+        })?;
+        chunk(output, bytes)?;
+        bytes.clear();
+        if self.exit.get().is_some() {
+            output.extend_from_slice(b"0\r\n\r\n");
+            return Ok(false);
+        }
+        Ok(true)
+    }
+}
+
+fn chunk(output: &mut Vec<u8>, data: &[u8]) -> io::Result<()> {
+    if !data.is_empty() {
+        write!(output, "{:x}\r\n", data.len())?;
+        output.extend_from_slice(data);
+        output.extend_from_slice(b"\r\n");
+    }
+    Ok(())
+}
+
+fn frame(output: &mut Vec<u8>, stream: usize, data: &[u8]) {
+    output.extend_from_slice(&[stream as u8 + 1, 0, 0, 0]);
+    output.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    output.extend_from_slice(data);
+}
 
 struct Reader {
     file: File,
@@ -56,6 +155,7 @@ fn pipe(daemon: usize) -> io::Result<(File, OwnedFd)> {
 #[derive(Default)]
 pub(crate) struct Logs {
     readers: [Option<Reader>; 2],
+    subscribers: Vec<Subscriber>,
     // Each span describes a contiguous run of stdout (0) or stderr (1).
     spans: VecDeque<(usize, usize)>,
     bytes: VecDeque<u8>,
@@ -143,6 +243,7 @@ impl Logs {
     }
 
     fn append(&mut self, stream: usize, data: &[u8]) {
+        self.subscribers.retain(|s| s.push(stream, data));
         if let Some((_, len)) = self.spans.back_mut().filter(|(s, _)| *s == stream) {
             *len += data.len();
         } else {
@@ -164,13 +265,32 @@ impl Logs {
         }
     }
 
-    pub(super) fn reply(&mut self, query: &str) -> Result<Reply> {
+    pub(super) fn attach(&mut self, query: &str, exit: &Exit) -> Result<Reply> {
         let mut args = super::query_args(query)?;
         let enabled = [
             super::boolean(args.remove("stdout"))?,
             super::boolean(args.remove("stderr"))?,
         ];
         ensure!(enabled.contains(&true), "select stdout or stderr");
+        ensure!(
+            super::boolean(args.remove("stream"))?,
+            "attach requires stream=1"
+        );
+        ensure!(
+            !super::boolean(args.remove("stdin"))? && args.is_empty(),
+            "unsupported attach option"
+        );
+        Ok(self.subscribe(exit, enabled, Vec::new(), true))
+    }
+
+    pub(super) fn reply(&mut self, query: &str, running: Option<&Exit>) -> Result<Reply> {
+        let mut args = super::query_args(query)?;
+        let enabled = [
+            super::boolean(args.remove("stdout"))?,
+            super::boolean(args.remove("stderr"))?,
+        ];
+        ensure!(enabled.contains(&true), "select stdout or stderr");
+        let follow = super::boolean(args.remove("follow"))?;
         let tail = match args.remove("tail") {
             None | Some("all") => None,
             Some(n) => Some(n.parse::<usize>()?),
@@ -206,13 +326,37 @@ impl Logs {
             let start = offset.max(skip);
             offset += len;
             if enabled[stream] && offset > start {
-                // Docker's non-TTY stream header includes a big-endian length.
-                body.extend_from_slice(&[stream as u8 + 1, 0, 0, 0]);
-                body.extend_from_slice(&((offset - start) as u32).to_be_bytes());
-                body.extend_from_slice(&data[start..offset]);
+                frame(&mut body, stream, &data[start..offset]);
             }
         }
+        if let Some(exit) = running.filter(|_| follow) {
+            // Snapshot and registration run in one turn of the same event
+            // loop. Even a partial final line crosses this boundary once.
+            return Ok(self.subscribe(exit, enabled, body, false));
+        }
         Ok(Reply::Logs(body, self.truncated))
+    }
+
+    fn subscribe(
+        &mut self,
+        exit: &Exit,
+        enabled: [bool; 2],
+        history: Vec<u8>,
+        upgrade: bool,
+    ) -> Reply {
+        let batch = Rc::new(RefCell::new(Some(Vec::new())));
+        self.subscribers.retain(|s| s.batch.strong_count() > 0);
+        self.subscribers.push(Subscriber {
+            enabled,
+            batch: Rc::downgrade(&batch),
+        });
+        Reply::Wait(Pending::Logs(Follower {
+            exit: exit.clone(),
+            batch,
+            history,
+            upgrade,
+            truncated: self.truncated,
+        }))
     }
 }
 
@@ -253,7 +397,7 @@ mod tests {
         logs.append(0, b"first\npa");
         logs.append(1, b"err\n");
         logs.append(0, b"rtial\n\xff");
-        let Reply::Logs(data, false) = logs.reply("stdout=1&tail=2")? else {
+        let Reply::Logs(data, false) = logs.reply("stdout=1&tail=2", None)? else {
             panic!("expected a complete log response")
         };
         assert_eq!(
@@ -261,19 +405,56 @@ mod tests {
             b"\x01\0\0\0\0\0\0\x02pa\x01\0\0\0\0\0\0\x07rtial\n\xff"
         );
         assert!(
-            matches!(logs.reply("stderr=true&tail=1")?, Reply::Logs(b, false) if b == b"\x02\0\0\0\0\0\0\x04err\n")
+            matches!(logs.reply("stderr=true&tail=1", None)?, Reply::Logs(b, false) if b == b"\x02\0\0\0\0\0\0\x04err\n")
         );
-        assert!(matches!(logs.reply("stderr=true&tail=0")?, Reply::Logs(b, false) if b.is_empty()));
+        assert!(
+            matches!(logs.reply("stderr=true&tail=0", None)?, Reply::Logs(b, false) if b.is_empty())
+        );
         for bad in [
             "",
             "stdout=0",
-            "stdout=1&follow=1",
+            "stdout=1&follow=bad",
             "stdout=1&tail=-1",
             "stdout=1&stdout=0",
             "stderr=yes",
         ] {
-            assert!(logs.reply(bad).is_err(), "{bad}");
+            assert!(logs.reply(bad, None).is_err(), "{bad}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn followers_bound_queues_and_release_disconnected_readers() -> Result<()> {
+        let mut logs = Logs::default();
+        let exit = Exit::default();
+        let subscribe = |logs: &mut Logs, query| {
+            let Reply::Wait(Pending::Logs(stream)) = logs.reply(query, Some(&exit)).unwrap() else {
+                panic!("expected live stream")
+            };
+            stream
+        };
+        let mut slow = subscribe(&mut logs, "stdout=1&follow=1");
+        let mut fresh = subscribe(&mut logs, "stderr=true&follow=true");
+        slow.start(&mut vec![])?;
+        fresh.start(&mut vec![])?;
+        assert!(!fresh.ready());
+        for _ in 0..100 {
+            drop(subscribe(&mut logs, "stdout=1&follow=1"));
+            assert_eq!(logs.subscribers.len(), 3);
+        }
+        logs.append(0, &vec![0; MAX_BYTES]);
+        logs.append(0, &vec![0; 16384]);
+        assert!(slow.ready());
+        assert!(slow.advance(&mut vec![]).is_err());
+        assert!(!fresh.ready());
+        assert_eq!(logs.subscribers.len(), 1);
+        logs.append(1, b"ok");
+        assert!(fresh.ready());
+        exit.set(Some(0));
+        drop(logs);
+        let mut bytes = Vec::new();
+        assert!(!fresh.advance(&mut bytes)?);
+        assert_eq!(bytes, b"a\r\n\x02\0\0\0\0\0\0\x02ok\r\n0\r\n\r\n");
         Ok(())
     }
 

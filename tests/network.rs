@@ -2,7 +2,7 @@
 use std::{
     env, fs,
     io::{BufRead, BufReader, ErrorKind, Read, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
     os::unix::fs::{symlink, DirBuilderExt},
     path::PathBuf,
     process::Command,
@@ -103,8 +103,10 @@ fn server(name: &str, port: u16) -> String {
   {name}:
     image: demo
     read_only: true
-    networks: [private]
-    ports: ["127.0.0.1:{port}:8080"]
+    networks:
+      private:
+        aliases: [alt-{name}, {name}.test]
+    ports: ["127.0.0.1:{port}:8080", 8080]
     command:
       - sh
       - -ec
@@ -128,6 +130,95 @@ fn fetch(port: u16) -> Option<String> {
             .trim()
             .to_owned(),
     )
+}
+
+fn loopback_port(address: &str) -> u16 {
+    let addr: SocketAddrV4 = address.trim().parse().unwrap();
+    assert_eq!(addr.ip(), &Ipv4Addr::LOCALHOST);
+    assert_ne!(addr.port(), 0);
+    addr.port()
+}
+
+fn expect_server(port: u16, expected: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fetch(port).as_deref() != Some(expected) {
+        assert!(
+            Instant::now() < deadline,
+            "unreachable published service {expected}"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
+}
+
+#[test]
+#[ignore = "requires rootless Linux namespaces and BOLT_TEST_ROOTFS"]
+fn simultaneous_jobs_get_distinct_loopback_ports() {
+    let s = Store::new("ports");
+    struct Cleanup<'a>(&'a Store);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            for name in ["alpha", "beta", "collision"] {
+                let _ = self.0.cli().args(["stop", "-t", "0", name]).output();
+            }
+        }
+    }
+    let _cleanup = Cleanup(&s);
+    let names = ["alpha", "beta"];
+    let ports = names.map(|name| {
+        let script = format!(
+            r#"while true; do printf 'HTTP/1.0 200 OK\r\n\r\n{name}\n' | nc -l -p 8080 >/dev/null; done"#
+        );
+        s.call(
+            &["run", "-d", "--name", name, "-p", "8080", "-p", "127.0.0.1::8081/tcp", "demo", "sh", "-ec", &script],
+            0,
+        );
+        let endpoint = s.call(&["port", name, "8080/tcp"], 0);
+        let second = s.call(&["port", name, "8081"], 0);
+        assert_ne!(loopback_port(&endpoint), loopback_port(&second));
+        assert_eq!(
+            s.call(&["port", name], 0),
+            format!("8080/tcp -> {endpoint}8081/tcp -> {second}")
+        );
+        loopback_port(&endpoint)
+    });
+    assert_ne!(ports[0], ports[1]);
+    s.call(
+        &[
+            "run",
+            "-d",
+            "--name",
+            "collision",
+            "-p",
+            &format!("{}:80", ports[0]),
+            "demo",
+            "sleep",
+            "30",
+        ],
+        125,
+    );
+    for (name, port) in names.into_iter().zip(ports) {
+        expect_server(port, name);
+        for missing in ["9000", "0", "8080/udp", "65536"] {
+            s.call(&["port", name, missing], 125);
+        }
+        s.call(&["stop", "-t", "0", name], 0);
+        s.call(&["port", name], 125);
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+    }
+    s.call(&["port", "../alpha", "8080"], 125);
+    let out = s
+        .cli()
+        .args(["run", "-p", "0:8080", "demo", "echo", "ok"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"ok\n");
+    loopback_port(
+        std::str::from_utf8(&out.stderr)
+            .unwrap()
+            .strip_prefix("8080/tcp -> ")
+            .unwrap(),
+    );
 }
 
 #[test]
@@ -157,30 +248,90 @@ fn same_port_distinct_services_discovery_exec_and_cleanup() {
         "test -z \"$(ip route show)\"; ! grep -q eth0: /proc/net/dev",
     );
     exec("blue", "nslookup -type=A isolated 2>&1 | grep -q NXDOMAIN");
+    s.call(&["compose", "port", "absent", "8080"], 125);
+    s.call(&["compose", "port", "isolated", "8080"], 125);
+    s.call(&["compose", "port", "blue"], 125);
+    s.call(&["compose", "port", "blue", "8081"], 125);
+    let mut published = vec![red, blue];
     for (name, port, peer) in [("red", red, "blue"), ("blue", blue, "red")] {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while fetch(port).as_deref() != Some(name) {
-            assert!(
-                Instant::now() < deadline,
-                "unreachable published service {name}"
-            );
-            thread::sleep(Duration::from_millis(30));
-        }
+        let endpoints = s.call(&["compose", "port", name, "8080"], 0);
+        let ports = endpoints.lines().map(loopback_port).collect::<Vec<_>>();
+        assert_eq!(ports.len(), 2);
+        assert_eq!(ports[0], port);
+        assert!(!published.contains(&ports[1]));
+        published.push(ports[1]);
+        expect_server(port, name);
+        expect_server(ports[1], name);
         // Fetch by DNS name from the other service, not the host relay.
-        let fetch_peer = format!(
-            r#"
+        for host in [
+            name.to_owned(),
+            format!("ALT-{name}"),
+            format!("{name}.test"),
+        ] {
+            let request = format!(
+                r#"
             for i in 1 2 3 4 5; do
-              if wget -T 1 -qO - http://{name}:8080/; then exit 0; fi
+              if wget -T 1 -qO - http://{host}:8080/; then exit 0; fi
               sleep .1
             done
             exit 1
         "#
-        );
-        assert_eq!(exec(peer, &fetch_peer).trim(), name);
+            );
+            assert_eq!(exec(peer, &request).trim(), name);
+        }
     }
     s.call(&["compose", "down"], 0);
-    for port in [red, blue] {
+    for port in published {
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires rootless Linux bridge support and BOLT_TEST_ROOTFS"]
+fn alias_records_stay_inside_their_project() {
+    let first = Store::new("aliases-a");
+    let second = Store::new("aliases-b");
+    let start = |s: &Store, alias: &str| {
+        let yaml = format!(
+            r#"
+networks:
+  default: {{internal: true}}
+services:
+  server:
+    image: demo
+    command: [sleep, "60"]
+    networks:
+      default:
+        aliases: [{alias}]
+  client:
+    image: demo
+    command: [sleep, "60"]
+"#
+        );
+        fs::write(s.0.join("compose.yaml"), yaml).unwrap();
+        s.call(&["compose", "up", "-d"], 0);
+    };
+    start(&first, "alpha");
+    start(&second, "beta");
+    for (s, local, other) in [(&first, "alpha", "beta"), (&second, "beta", "alpha")] {
+        let address = s.call(
+            &[
+                "compose",
+                "exec",
+                "-T",
+                "server",
+                "sh",
+                "-ec",
+                "ip addr show eth0 | awk '/inet / {split($2, a, \"/\"); print a[1]}'",
+            ],
+            0,
+        );
+        let address: Ipv4Addr = address.trim().parse().unwrap();
+        let check = format!(
+            "nslookup -type=A {local} | grep -Fq '{address}'
+             nslookup -type=A {other} 2>&1 | grep -q NXDOMAIN"
+        );
+        s.call(&["compose", "exec", "-T", "client", "sh", "-ec", &check], 0);
     }
 }
 

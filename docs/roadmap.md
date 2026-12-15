@@ -9,9 +9,9 @@ Bolt targets trusted jobs and local services. The [working web stack](../example
 | Branches | Prepare a flattened snapshot, then share its digest | Add incremental capture and garbage collection without changing live references |
 | Dockerfiles | Build with BuildKit and retain startup defaults across pulls, clones and snapshots | Support non-root image users with verified UID and GID mappings and correct file ownership |
 | Storage | Directory binds and persistent named volumes | Validate ownership mapping and backup and restore with a running migration workload |
-| Compose | Gate startup on health checks, retry a failed service, inspect it with interactive exec and retain SQLite data | Run a separate database server with service DNS, private bridge networking, health checks and graceful shutdown |
-| Networking | One project bridge, service DNS, localhost TCP publishing and opt-in outbound IPv4 | Test multiple named networks, network aliases and per-service membership without leaking routes or DNS records |
+| Compose | Gate startup on health checks, retry a failed service, inspect it with interactive exec and stop services with a shared deadline | Run a separate database server with service DNS, private bridge networking, health checks and graceful shutdown |
+| Networking | One project bridge, DNS aliases, fixed or automatic localhost TCP ports and opt-in outbound IPv4 | Test multiple named networks and per-service membership without leaking routes or DNS records |
 | Resource controls | Enforce delegated cgroup v2 memory, CPU and task limits | Validate nested delegation, cancellation, crash recovery and sustained pressure |
-| Engine API | Docker CLI named detached runs, rename, filtered ps, exec with piped input, inspect, wait, bounded logs and removal | Add TTY sessions, attach, live logs and events with client conformance tests |
-| macOS | Standalone Apple Silicon guest, session history and optional Lima connection | Test a signed and notarized download on clean Macs and qualify repeated VM launches |
+| Engine API | Docker CLI foreground and detached runs, automatic removal, live logs, output attachment, named jobs and piped exec | Test interactive TTY sessions, primary stdin, signal forwarding, events and additional storage APIs |
+| macOS | Offline guest, shell workspace, searchable runs, image selection and Lima service controls | Verify service management on a real Lima installation and test a signed, notarized download on clean Macs |
 | Isolation | Namespaces, read-only procfs and capability removal | Independent review of runtime and archive handling, syscall policy, cancellation and host-resource limits before considering untrusted execution |

@@ -35,13 +35,18 @@ const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
   bolt clone SOURCE NEW_TAG [--count N]
   bolt pool [--size N] [--parallel N] [--runs N] [run options] TAG [program [args...]]
   bolt compose [-f FILE] config | build | pull | up [--build] [-d] [--wait] [--wait-timeout SECONDS]
-  bolt compose [-f FILE] ps | logs [SERVICE] | down
+  bolt compose [-f FILE] ps | logs [SERVICE] | down [-t SECONDS]
   bolt run [options] <tag> [program [args...]]
   bolt exec [-i] [-t] [-e NAME=VALUE] [-w PATH] NAME PROGRAM [args...]
   bolt compose [-f FILE] exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]
-  bolt ps | logs NAME | stop NAME    Manage detached CLI jobs
+  bolt compose [-f FILE] port SERVICE CONTAINER_PORT[/tcp]
+  bolt port NAME [CONTAINER_PORT[/tcp]]
+  bolt ps | logs NAME | stop [-t SECONDS] NAME    Manage detached CLI jobs
   bolt serve --socket PATH   Concurrent local lifecycle API
   bolt --version
+
+Stop and down options
+  -t, --timeout SECONDS  Time after SIGTERM before forcing exit (0–600, default 1)
 
 Run options (before tag)
   -d, --detach          Run under a local supervisor, optionally --name NAME
@@ -54,7 +59,7 @@ Run options (before tag)
   --health-start-interval D  Delay between checks during the grace period
   --rm                  Always remove scratch state on exit
   --network MODE        none (default), loopback, bridge or slirp (outbound)
-  -p, --publish H:C     Forward 127.0.0.1:H to private TCP port C
+  -p, --publish [H:]C   Forward localhost TCP to C. Omit H for a free host port
   -v, --volume SRC:DST[:ro|rw]  Absolute host directory or named volume
   --mount SPEC          type=bind|volume,src=...,dst=...[,readonly]
   --read-only           Make the root filesystem read-only
@@ -374,19 +379,30 @@ fn execute() -> Result<i32> {
             api::serve(&store()?, Path::new(&socket))?;
         }
         Some("exec") => return exec::execute(&store()?, None, args.collect()),
+        Some("port") => return supervisor::port(&store()?, None, args),
         Some("ps") => {
             ensure!(args.next().is_none(), "usage: bolt ps");
             return supervisor::list(&store()?);
         }
         Some(action @ ("logs" | "stop")) => {
+            let mut args = args.peekable();
+            let grace = if action == "stop" {
+                supervisor::stop_timeout(&mut args)?
+            } else {
+                None
+            };
             let name = args
                 .next()
                 .and_then(|s| s.into_string().ok())
                 .context("expected job name")?;
             ensure!(args.next().is_none(), "expected one job name");
             mounts::validate_name(&name)?;
-            let action = if action == "stop" { "down" } else { "logs" };
-            return supervisor::request(&store()?, &format!("run-{name}"), action, Some(&name));
+            let key = format!("run-{name}");
+            return if action == "stop" {
+                supervisor::stop(&store()?, &key, grace)
+            } else {
+                supervisor::request(&store()?, &key, action, Some(&name))
+            };
         }
         Some("run") => {
             let mut opts = RunOptions::default();

@@ -55,9 +55,10 @@ Use `bolt compose -f FILE COMMAND` or `--file FILE`. Without a path Bolt looks i
 | `up --wait` | Detach after checks pass. `--wait-timeout SECONDS` implies `--wait` and accepts 1–3600 whole seconds. The default is 120. Both conflict with `--exit-code-from`. |
 | `up --exit-code-from SERVICE` | Run in the foreground and stop the stack when that service exits. A failing sibling can also end the run. Use this for integration tests. |
 | `ps` | List pending, running, restarting and exited services with health and retry counts while the supervisor is active. |
+| `port SERVICE CONTAINER_PORT[/tcp]` | Read the active supervisor’s published loopback addresses for a service port, one per line. |
 | `logs [SERVICE]` | Read the in-memory output tail of one or all detached services. Foreground output goes directly to the terminal. |
 | `exec [-T or -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]` | Run a command inside one running service. Use `-it` for an interactive terminal or `-i` for piped input. `-T` explicitly selects the default pipe mode. |
-| `down` | Stop the supervised project and release its ports and volume locks. Images and named volumes remain. |
+| `down [-t SECONDS]` | Send SIGTERM to all running services and allow one second by default before SIGKILL. Use `-t` or `--timeout` with 0–600 whole seconds for the [shared shutdown deadline](services.md#graceful-shutdown). Zero forces immediate cleanup. Images and named volumes remain. |
 
 The [exec options](services.md#run-a-command-inside-a-service) work with both detached and foreground service projects. Exec uses the active supervisor’s configuration. Editing the YAML does not change running jobs. A pending service, a completed initializer or an offline sequential batch cannot accept exec commands.
 
@@ -141,9 +142,11 @@ A document can contain `services`, optional `volumes` and one optional project n
 
 Services are offline by default. For separate addresses and service-name DNS, use the [bridge example](../examples/bridge.yaml) and [networking guide](networking.md). Set `internal: true` for a private project or `internal: false` to grant all bridge members outbound IPv4 through slirp4netns. Bolt accepts one bridge per project. Use `network_mode: none` to isolate individual services.
 
+To give a service another DNS name, use the map form of `networks` on that service. For example, `networks: {backend: {aliases: [api, web.test]}}` joins the declared `backend` bridge and registers both aliases alongside the service name. Each name must be unique on the bridge, ignoring case. Other members can use `networks: [backend]` as usual. See the [lookup example](networking.md#try-the-private-bridge).
+
 **Shared loopback** remains available for existing stacks. A port without a network selection, `network_mode: loopback` or `network_mode: service:web` enables one shared loopback interface. Joining a peer adds a startup dependency. Publish ports on the owner. Connect to `127.0.0.1` and give each server a distinct internal port. Nested peer references and sharing an isolated or bridged owner are rejected.
 
-Choose one mode for connected services. All [published TCP ports](services.md#publish-a-local-tcp-port) must use distinct host ports on IPv4 localhost.
+Choose one mode for connected services. All [published TCP ports](services.md#publish-a-local-tcp-port) use IPv4 localhost. Set `ports: [8080]` or `ports: ["127.0.0.1::8080"]` on a service for a free host port. After startup, run `bolt compose port web 8080` to find the address for the `web` service. For a fixed endpoint use `ports: ["127.0.0.1:18080:8080"]`. Fixed host ports must be distinct.
 
 ## Troubleshooting
 

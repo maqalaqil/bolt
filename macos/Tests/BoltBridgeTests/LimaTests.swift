@@ -28,7 +28,7 @@ final class LimaTests: XCTestCase {
         let args = try vm.arguments(.run(image: "alpine:demo", script: script, readOnly: true))
         XCTAssertEqual(args, ["shell", "--workdir=/", "bolt-work", "/usr/bin/timeout", "-k", "2s", "60s",
                               "/bin/sh", "-c", #"exec "$HOME/.local/bin/bolt" "$@""#, "bolt", "run", "--rm", "--network", "none", "--read-only",
-                              "alpine:demo", "/bin/sh", "-ec", script])
+                              "--entrypoint", "/bin/sh", "alpine:demo", "-ec", script])
         XCTAssertEqual(try vm.arguments(.version).last, "--version")
         XCTAssertEqual(try vm.arguments(.images).last, "images")
     }

@@ -272,13 +272,38 @@ impl<'a> Service<'a> {
         Ok(Some(code))
     }
 
-    pub fn describe(&self, out: &mut impl Write) -> Result<()> {
+    pub fn begin_shutdown(&mut self) -> Result<()> {
+        // Dropping the monitor cancels any in-flight probe. Never let a
+        // pending launch or a retry enter the workload during shutdown.
+        self.health = None;
+        if let Some(child) = self.live() {
+            child.terminate()?;
+        } else if !matches!(self.phase, Phase::Exited(_)) {
+            self.phase = Phase::Exited(125);
+        }
+        Ok(())
+    }
+
+    pub fn drain_shutdown(&mut self, fds: &[libc::pollfd]) -> Result<()> {
+        if let Phase::Active(a) = &mut self.phase {
+            self.logs.drain(Some(fds));
+            if let Some(code) = a.child.try_wait()? {
+                self.logs.drain(None);
+                // Preserve volume leases until the entire project is gone.
+                self.phase = Phase::Exited(code);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn describe(&self, out: &mut impl Write, stopping: bool) -> Result<()> {
         let name = self.task.name;
         match &self.phase {
             Phase::Pending => write!(out, "{name}\t-\tpending")?,
             Phase::Backoff { code, .. } => write!(out, "{name}\t-\trestarting (exit {code})")?,
             Phase::Exited(code) => write!(out, "{name}\t-\texited ({code})")?,
             Phase::Active(a) if a.executed.is_none() => write!(out, "{name}\t-\tstarting")?,
+            Phase::Active(a) if stopping => write!(out, "{name}\t{}\tstopping", a.child.pid())?,
             Phase::Active(a) => {
                 write!(out, "{name}\t{}\trunning", a.child.pid())?;
                 if let Some(health) = &self.health {

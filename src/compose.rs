@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "bolt compose [-f FILE] config [--services] | build | pull | up [-d] [--build] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] | ps | logs [SERVICE] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down";
+const USAGE: &str = "bolt compose [-f FILE] config [--services] | build | pull | up [-d] [--build] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] | ps | logs [SERVICE] | port SERVICE CONTAINER_PORT[/tcp] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down [-t|--timeout SECONDS]";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +31,23 @@ struct Network {
     driver: Option<String>,
     // Never infer outbound permission from a missing field.
     internal: bool,
+}
+
+// A map is required here. Serde structs also accept positional sequences,
+// which would silently treat a malformed attachment like [[a]] as aliases.
+#[derive(Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+enum NetworkOption {
+    Aliases,
+}
+
+type NetworkAttachment = BTreeMap<NetworkOption, Vec<String>>;
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum PublishedPort {
+    Target(u16),
+    Mapping(String),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -68,7 +85,7 @@ struct Service {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     volumes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    ports: Vec<String>,
+    ports: Vec<PublishedPort>,
     #[serde(skip_serializing_if = "Option::is_none")]
     command: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,7 +113,7 @@ struct Service {
     #[serde(skip_serializing_if = "Option::is_none")]
     network_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    networks: Option<Vec<String>>,
+    networks: Option<ListOrMap<Option<NetworkAttachment>>>,
 }
 
 // Never substitute environment variables from the client. Compose's $$
@@ -168,7 +185,7 @@ impl Service {
         self.network_mode.as_deref()?.strip_prefix("service:")
     }
 
-    fn network<'a>(&'a self, project: &Project) -> Result<Option<&'a str>> {
+    fn network<'a>(&'a self, project: &Project) -> Result<(Option<&'a str>, &'a [String])> {
         if let Some(mode) = self.network_mode.as_deref() {
             ensure!(
                 self.networks.is_none(),
@@ -178,19 +195,37 @@ impl Service {
                 project.networks.is_empty() || !matches!(mode, "bridge" | "slirp"),
                 "use networks to join the declared project bridge"
             );
-            return Ok(Some(mode));
+            return Ok((Some(mode), &[]));
         }
-        let network = match self.networks.as_deref() {
-            Some([name]) => Some(project.networks.get(name).context("undeclared network")?),
+        let (name, aliases): (&str, &[String]) = match &self.networks {
+            Some(ListOrMap::List(names)) if names.len() == 1 => (&names[0], &[]),
+            Some(ListOrMap::Map(entries)) if entries.len() == 1 => {
+                let (name, attachment) = entries.first_key_value().unwrap();
+                let aliases = attachment
+                    .as_ref()
+                    .and_then(|a| a.get(&NetworkOption::Aliases))
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                (name, aliases)
+            }
             Some(_) => anyhow::bail!("expected one project network"),
-            None => project.networks.get("default"),
+            None => ("default", &[]),
         };
-        Ok(network.map(|n| if n.internal { "bridge" } else { "slirp" }))
+        let network = project.networks.get(name);
+        ensure!(
+            self.networks.is_none() || network.is_some(),
+            "undeclared network {name}"
+        );
+        Ok((
+            network.map(|n| if n.internal { "bridge" } else { "slirp" }),
+            aliases,
+        ))
     }
 
     fn job(
         &self,
         project: &Project,
+        name: &str,
         dir: &Path,
         prefix: &str,
         shared: bool,
@@ -211,7 +246,7 @@ impl Service {
         if self.peer().is_some() {
             ensure!(self.ports.is_empty(), "publish ports on the network owner");
         }
-        let mode = self.network(project)?;
+        let (mode, aliases) = self.network(project)?;
         if shared || self.peer().is_some() {
             ensure!(
                 !shared || matches!(mode, None | Some("loopback")),
@@ -222,7 +257,11 @@ impl Service {
             args.push(format!("--network={mode}").into());
         }
         for port in &self.ports {
-            args.extend(["--publish".into(), port.into()]);
+            let spec = match port {
+                PublishedPort::Target(n) => n.to_string().into(),
+                PublishedPort::Mapping(value) => value.into(),
+            };
+            args.extend(["--publish".into(), spec]);
         }
         for spec in &self.volumes {
             let spec = literal(spec)?;
@@ -289,6 +328,7 @@ impl Service {
         args.push(self.image.clone().into());
         args.extend(arguments("command", command)?);
         let mut job = job_from(args)?.1;
+        job.network.service_names(name, aliases)?;
         job.entrypoint = self
             .entrypoint
             .as_deref()
@@ -439,10 +479,9 @@ impl Project {
             if restart.restarts_success() {
                 continuous.insert(name);
             }
-            let mut job = svc
-                .job(self, dir, prefix, peers.contains(name))
+            let job = svc
+                .job(self, name, dir, prefix, peers.contains(name))
                 .with_context(|| format!("service {name}"))?;
-            job.network.service_name(name)?;
             steps.push(Step {
                 name,
                 image: &svc.image,
@@ -500,6 +539,14 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         // may have changed since startup, so never rebuild or reload it here.
         return crate::exec::execute(base, Some(&key), args.collect());
     }
+    if action == "port" {
+        return supervisor::port(base, Some(&key), args);
+    }
+    if action == "down" {
+        let grace = supervisor::stop_timeout(&mut args)?;
+        ensure!(args.next().is_none(), USAGE);
+        return supervisor::stop(base, &key, grace);
+    }
     let mut list = false;
     let mut detached = false;
     let mut wait = false;
@@ -545,7 +592,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         !detached || exit_from.is_none(),
         "--exit-code-from requires foreground mode"
     );
-    if matches!(action.as_str(), "ps" | "logs" | "down") {
+    if matches!(action.as_str(), "ps" | "logs") {
         return supervisor::request(base, &key, &action, log_service.as_deref());
     }
     ensure!(

@@ -1,11 +1,14 @@
 //! One local, single-threaded supervisor per project. Control uses a private
 //! Unix socket, never a PID read from disk. Services do not survive teardown.
 mod service;
+mod shutdown;
 use crate::{health, network, runtime};
 use anyhow::{ensure, Context, Result};
 pub use service::Restart;
 use service::Service;
 use sha2::{Digest, Sha256};
+use shutdown::Shutdown;
+pub use shutdown::{stop, stop_timeout};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, DirBuilder, File},
@@ -165,11 +168,60 @@ pub(crate) fn connect(base: &Path, key: &str) -> Result<UnixStream> {
 }
 
 pub fn request(base: &Path, key: &str, action: &str, service: Option<&str>) -> Result<i32> {
+    let header = format!("{action} {}", service.unwrap_or(""));
+    send(base, key, &header, Duration::ZERO)
+}
+
+pub fn port(
+    base: &Path,
+    project: Option<&str>,
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<i32> {
+    let usage = if project.is_some() {
+        "usage: bolt compose port SERVICE CONTAINER_PORT[/tcp]"
+    } else {
+        "usage: bolt port NAME [CONTAINER_PORT[/tcp]]"
+    };
+    let name = args
+        .next()
+        .and_then(|s| s.into_string().ok())
+        .context(usage)?;
+    crate::mounts::validate_name(&name).context("invalid port lookup target")?;
+    let target = match args.next() {
+        Some(s) => network::container_port(s.to_str().context(usage)?)?.to_string(),
+        None if project.is_none() => "*".to_owned(),
+        None => anyhow::bail!(usage),
+    };
+    ensure!(args.next().is_none(), usage);
+    // The colon is illegal in service names. An older supervisor rejects
+    // this request instead of silently returning an empty mapping.
+    let key = format!("run-{name}");
+    request(
+        base,
+        project.unwrap_or(&key),
+        "port",
+        Some(&format!("{name}:{target}")),
+    )
+}
+
+fn published(filter: &str, jobs: &BTreeMap<&str, Service<'_>>) -> Result<String> {
+    let (name, target) = filter
+        .split_once(':')
+        .context("expected service and port")?;
+    let service = jobs.get(name).context("unknown service")?;
+    let port = match target {
+        "*" => None,
+        s => Some(network::container_port(s)?),
+    };
+    service.task.job.network.published(port)
+}
+
+fn send(base: &Path, key: &str, header: &str, grace: Duration) -> Result<i32> {
     let mut client = connect(base, key)?;
-    let timeout = Some(Duration::from_secs(10));
-    client.set_read_timeout(timeout)?;
-    client.set_write_timeout(timeout)?;
-    write!(client, "{action} {}", service.unwrap_or(""))?;
+    let timeout = Duration::from_secs(10);
+    client.set_read_timeout(Some(timeout + grace))?;
+    client.set_write_timeout(Some(timeout))?;
+    client.write_all(header.as_bytes())?;
     client.shutdown(std::net::Shutdown::Write)?;
     let mut status = [0];
     client.read_exact(&mut status)?;
@@ -274,15 +326,19 @@ fn control_header(client: &mut UnixStream) -> Result<String> {
 
 fn handle(
     mut client: UnixStream,
-    commands: &mut Vec<Invocation>,
+    commands: Option<&mut Vec<Invocation>>,
     jobs: &BTreeMap<&str, Service<'_>>,
     detached: bool,
-) -> Result<Option<UnixStream>> {
+) -> Result<Option<(UnixStream, Duration)>> {
     let timeout = Some(Duration::from_millis(250));
     client.set_write_timeout(timeout)?;
     let command = control_header(&mut client)?;
     let (action, filter) = command.split_once(' ').context("invalid command")?;
     if matches!(action, "exec" | "exec-tty") {
+        let Some(commands) = commands else {
+            client.write_all(b"\x01project is stopping")?;
+            return Ok(None);
+        };
         let Some((target, job)) = jobs
             .get(filter)
             .and_then(|s| s.live().map(|c| (c, &s.task.job)))
@@ -315,8 +371,22 @@ fn handle(
         }
         return Ok(None);
     }
-    if action == "down" {
-        return Ok(Some(client));
+    if action == "port" {
+        match published(filter, jobs) {
+            Ok(ports) => write!(client, "\x00{ports}")?,
+            Err(error) => write!(client, "\x01{error}")?,
+        }
+        return Ok(None);
+    }
+    if action == "shutdown" {
+        let grace = filter
+            .strip_prefix("timeout=")
+            .and_then(|s| shutdown::parse_seconds(s).ok());
+        if let Some(grace) = grace {
+            return Ok(Some((client, grace)));
+        }
+        client.write_all(b"\x01invalid stop timeout")?;
+        return Ok(None);
     }
     if action == "logs" && !detached {
         client.write_all(b"\x01logs are available only for detached services")?;
@@ -326,6 +396,9 @@ fn handle(
         client.write_all(b"\x01unknown or pending service")?;
         return Ok(None);
     }
+    if action == "down" {
+        return Ok(Some((client, shutdown::DEFAULT_GRACE)));
+    }
     client.write_all(&[0])?;
     match action {
         "ps" | "list" => {
@@ -333,7 +406,7 @@ fn handle(
                 writeln!(client, "SERVICE\tPID\tSTATUS")?;
             }
             for service in jobs.values() {
-                service.describe(&mut client)?;
+                service.describe(&mut client, commands.is_none())?;
             }
         }
         "logs" => {
@@ -357,6 +430,22 @@ fn handle(
         _ => anyhow::bail!("unknown service command"),
     }
     Ok(None)
+}
+
+fn poll(fds: &mut [libc::pollfd], wake: Instant) -> Result<bool> {
+    let timeout = wake
+        .saturating_duration_since(Instant::now())
+        .as_nanos()
+        .div_ceil(1_000_000) as i32;
+    // SAFETY: all watched descriptors stay open across this poll.
+    if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) } < 0 {
+        let e = io::Error::last_os_error();
+        if e.kind() == io::ErrorKind::Interrupted {
+            return Ok(false);
+        }
+        return Err(e.into());
+    }
+    Ok(true)
 }
 
 fn run<'a>(
@@ -395,7 +484,8 @@ fn run<'a>(
     let mut shutdown = None;
     let mut fds = Vec::new();
     let result = loop {
-        if STOP.load(Ordering::Relaxed) {
+        if STOP.swap(false, Ordering::Relaxed) {
+            shutdown = Some(Shutdown::new(None, shutdown::DEFAULT_GRACE));
             break 130;
         }
         session.check()?;
@@ -441,17 +531,8 @@ fn run<'a>(
                 wake = wake.min(Instant::now() + Duration::from_millis(50));
             }
         }
-        let timeout = wake
-            .saturating_duration_since(Instant::now())
-            .as_nanos()
-            .div_ceil(1_000_000) as i32;
-        // SAFETY: all watched descriptors stay open across this poll.
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) } < 0 {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(e.into());
+        if !poll(&mut fds, wake)? {
+            continue;
         }
         if notify.is_some() && fds[1].revents != 0 {
             anyhow::bail!("startup client disconnected");
@@ -509,8 +590,10 @@ fn run<'a>(
         }
         if fds[0].revents & libc::POLLIN != 0 {
             if let Ok((client, _)) = control.listener.accept() {
-                if let Ok(Some(client)) = handle(client, &mut commands, &jobs, detached) {
-                    shutdown = Some(client);
+                if let Ok(Some((client, grace))) =
+                    handle(client, Some(&mut commands), &jobs, detached)
+                {
+                    shutdown = Some(Shutdown::new(Some(client), grace));
                     break 0;
                 }
             }
@@ -518,11 +601,14 @@ fn run<'a>(
     };
     // Acknowledge down only after workers, listeners and volume locks are gone.
     drop(commands);
+    if let Some(stop) = &mut shutdown {
+        stop.wait(&control, &mut jobs, detached)?;
+    }
     drop(jobs);
     drop(session);
     drop(control);
-    if let Some(mut client) = shutdown {
-        let _ = client.write_all(&[0]);
+    if let Some(stop) = shutdown {
+        stop.acknowledge();
     }
     Ok(result)
 }

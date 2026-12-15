@@ -12,13 +12,17 @@
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
 
-**0.3.0-dev.7** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
+**0.3.0-dev.8** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
 
 Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
 ## Mac desktop
 
-On Apple Silicon, [build Bolt.app](docs/macos.md#build-the-local-app) and click **Run job**. The app includes its own Linux kernel and Alpine guest. It works offline without Docker Desktop or a running VM. Use the numbered shell editor, inspect an exit status, copy output or repeat a job from the last 20 runs. History stays in memory. Each built-in job gets a new VM with no network or host file shares. Lima is an optional second runtime.
+On Apple Silicon, [build Bolt.app](docs/macos.md#build-the-local-app) and press **Command-Return**. Every built-in job gets a fresh Alpine Linux VM without networking or shared host folders. The app includes its own kernel and works offline. Open a shell script, inspect the exit status, then search or repeat any of the last 20 runs. Session history stays in memory.
+
+[![Bolt for macOS showing the environment script, syntax highlighting and real output from an Alpine guest](assets/workspace.png)](docs/macos.md)
+
+Connect to an [existing Lima VM](docs/macos.md#use-a-running-lima-instance) to select other local images and manage detached CLI services. These jobs can keep running after the app closes. The built-in guest remains disposable.
 
 ## Linux quick start
 
@@ -47,7 +51,7 @@ bolt compose logs web
 bolt compose down
 ```
 
-`--wait` returns after the worker commits its first update and the web service passes an HTTP check. Both retry up to three times after a process failure. Run `bolt compose up --wait` again to see the counter resume from the named volume. Use `bolt compose down` to stop it. See [Compose](docs/compose.md) for startup ordering and port limits. For a single background job use [`bolt run -d`](docs/services.md).
+`--wait` returns after the worker commits its first update and the web service passes an HTTP check. Both retry up to three times after a process failure. Run `bolt compose up --wait` again to see the counter resume from the named volume. Use `bolt compose down` to stop it. See [Compose](docs/compose.md) for startup ordering and port limits. For a single background job use [`bolt run -d`](docs/services.md). Add `-p 8080` to request a free loopback port and use `bolt port NAME 8080` to read its address. The Compose equivalents are `ports: [8080]` and `bolt compose port SERVICE 8080`. In a project, [network aliases](docs/networking.md) let a service answer to more than one DNS name.
 
 ### Run commands in a live service
 
@@ -74,9 +78,14 @@ The client resolves `web` by name and prints `hello bridge`. Neither service has
 
 ### Docker compatibility
 
-On Linux, the [Docker CLI example](docs/api.md#use-the-docker-cli) runs a named job against a Bolt socket, filters the list by name and status, renames the job, reads its logs and removes it. Use a native local image, `--network none` and `--pull never`. Built and pulled images can supply the command. Bolt's own CLI and Compose support mounts and localhost publishing separately from the API.
+On Linux, point the Docker CLI at a private Bolt socket. The [Docker CLI guide](docs/api.md#use-the-docker-cli) covers foreground and detached runs, `--rm`, `logs -f`, `attach --no-stdin`, piped exec, inspect, wait, rename and filtered lists. With a running server and an imported local tag, try a short job.
 
-Keep Docker for workflows that depend on multiple networks per service, non-root image users, interactive `docker exec`, attach, or the full Compose and Engine APIs. Bolt accepts a strict subset and rejects unsupported settings. The Mac app runs offline jobs only in its built-in guest. Run service commands on a Linux host or inside a Linux VM.
+```sh
+socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+docker -H "unix://$socket" run --rm --network none --pull never local:demo /bin/echo ready
+```
+
+Keep Docker for workflows that need primary-process stdin, Docker TTY sessions, signal forwarding, multiple networks per service, non-root image users or the full Compose and Engine APIs. Use Bolt's own CLI or Compose for mounts, port publishing and private networking. The current Docker adapter requires a native local tag and `--network none`.
 
 ### Run an image with its defaults
 
@@ -120,7 +129,7 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
-**Bolt 0.3.0-dev.6 led all 44 comparisons against Kiri Lite and Docker in each of [five fresh trials](results/0.3-dev.6-confirmation/).** Every four-trial subset also scored 44/44. The 38 API comparisons and six CLI comparisons cover short offline jobs on one Apple M4 Max. All three engines shared LinuxKit 6.12.76 with `fb_tunnels=initns`. Dev.7 led 44/44 comparisons against Kiri and 44/44 against Docker in [one separate run](results/0.3-dev.7/).
+**Bolt 0.3.0-dev.6 led all 44 comparisons against Kiri Lite and Docker in each of [five fresh trials](results/0.3-dev.6-confirmation/).** Every four-trial subset also scored 44/44. The 38 API comparisons and six CLI comparisons cover short offline jobs on one Apple M4 Max. All three engines shared LinuxKit 6.12.76 with `fb_tunnels=initns`. [Dev.7](results/0.3-dev.7/) and [dev.8](results/0.3-dev.8/) each led 44/44 against both peers in one separate trial per build.
 
 | Tuned LinuxKit · 42,000 timed jobs | Bolt 0.3.0-dev.6 | Kiri Lite 0.3.3 | Docker 29.10.2 |
 | --- | ---: | ---: | ---: |
@@ -165,7 +174,7 @@ By default the CLI discards changes on exit. Use --snapshot TAG to save a succes
 3. The child makes mount propagation private. Writable jobs use OverlayFS with fresh tmpfs upper and work directories. The writable layer defaults to 128 MiB. Read-only jobs use a private read-only bind mount, except when a bridge needs a disposable overlay for DNS configuration. It adds read-only procfs and selected devices.
 4. The child changes root with pivot_root, detaches the old root, clears capabilities, sets no_new_privs, closes inherited file descriptors above 2 and executes the command. The parent waits for it. The kernel releases private mounts with the namespace.
 
-The runtime uses a single-threaded parent. Do not call the raw clone path from a multithreaded server. Short jobs should avoid spawning background processes. The payload must handle its own PID 1 duties. There is no independent init process or graceful shutdown manager.
+The runtime uses a single-threaded parent. Do not call the raw clone path from a multithreaded server. Short jobs should avoid spawning background processes. The payload must handle its own PID 1 duties. There is no independent init process. For detached CLI jobs and Compose projects, [graceful shutdown](docs/services.md#graceful-shutdown) sends SIGTERM to running services and waits one second by default. Set `--timeout` on `bolt stop` or `bolt compose down` to choose a different deadline.
 
 ## Local API
 
@@ -177,7 +186,7 @@ mkdir -p -m 700 "$BOLT_HOME/run"
 bolt serve --socket "$BOLT_HOME/run/bolt.sock" </dev/null
 ```
 
-The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking event loop. Use separate connections for overlapping jobs. Up to 96 requests can wait for exit while other clients continue to start, stop or remove jobs. Up to four first-use image pulls run outside the event loop. Requests for the same tag share one pull. Each pull has a five-minute deadline. Preload images before timing. The server retains up to 64 records until removal. Restarting clears them. SIGINT and SIGTERM stop children and remove the socket. After an abrupt crash, verify that the old daemon exited before removing a stale socket. The prefix /v1.44 is optional.
+The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking event loop. Use separate connections for overlapping jobs. Up to 96 connections can wait for exit, pull an image or stream output while other clients continue to start, stop or remove jobs. Up to four first-use image pulls run outside the event loop. Requests for the same tag share one pull. Each pull has a five-minute deadline. Preload images before timing. The server retains up to 64 records until removal. Restarting clears them. SIGINT and SIGTERM stop children and remove the socket. After an abrupt crash, verify that the old daemon exited before removing a stale socket. The prefix /v1.44 is optional.
 
 | Request | Behavior |
 | --- | --- |
@@ -185,15 +194,16 @@ The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking e
 | GET /version | Report Bolt and API versions |
 | GET /containers/json | List running records, include stopped jobs with `?all=1` or [filter by name, ID and status](docs/api.md#names-and-list-filters) |
 | GET /containers/{id}/json | Inspect the command, state, limits and exit code |
-| GET /containers/{id}/logs | Read retained stdout and stderr using Docker stream frames |
+| GET /containers/{id}/logs | Read retained stdout and stderr, or stream new output with `follow=1` |
+| POST /containers/{id}/attach | Upgrade the connection to receive live stdout and stderr without stdin or TTY |
 | GET /images/{tag}/json | Return the local image ID, execution settings and flattened layer digest |
-| POST /containers/create | Set an optional `?name=NAME`. Require Image and HostConfig.NetworkMode set to none. Accept Cmd, Entrypoint, Env, Hostname, WorkingDir, ReadonlyRootfs and [cgroup limits](docs/api.md#create-options) |
+| POST /containers/create | Set an optional `?name=NAME`. Require Image and HostConfig.NetworkMode set to none. Accept Cmd, Entrypoint, Env, Hostname, WorkingDir, ReadonlyRootfs, AutoRemove and [cgroup limits](docs/api.md#create-options) |
 | POST /containers/{id}/rename | Change the name with `?name=NEW` while keeping the original ID |
 | POST /containers/{id}/start | Launch the job. Setup and command errors appear in the wait status |
 | POST /containers/{id}/exec | Create an [exec command](docs/api.md#execute-a-command-in-a-running-container) for a running container |
 | POST /exec/{id}/start | Stream command output, optionally with piped input, or run detached |
 | GET /exec/{id}/json | Check the command’s state and exit code |
-| POST /containers/{id}/wait | Wait for exit and return StatusCode |
+| POST /containers/{id}/wait | Return StatusCode on exit or subscribe before start with `condition=next-exit` or `condition=removed` |
 | POST /containers/{id}/stop or /kill | Immediately send SIGKILL if still running |
 | DELETE /containers/{id} | Remove the record. Use ?force=1 to terminate a running child |
 

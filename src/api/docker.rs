@@ -1,4 +1,4 @@
-//! The Docker CLI sends many explicit default values on detached runs.
+//! The Docker CLI sends many explicit default values on run and create.
 //! Strip only recognized defaults in that envelope, then use the same strict
 //! parser as other callers. A non-default field never silently disappears.
 use serde_json::Value;
@@ -12,8 +12,8 @@ fn defaults() -> &'static Value {
 }
 
 pub(super) fn strip_defaults(body: &mut Value) {
-    if body["AttachStdout"] != false
-        || body["AttachStderr"] != false
+    if !body["AttachStdout"].is_boolean()
+        || !body["AttachStderr"].is_boolean()
         || body["AttachStdin"] != false
         || body["Tty"] != false
         || body["NetworkingConfig"] != defaults()["NetworkingConfig"]
@@ -54,6 +54,9 @@ mod tests {
         create["HostConfig"]["NetworkMode"] = json!("none");
         let parse = |v: &Value| parse_create(v.to_string().as_bytes());
         assert!(parse(&create).is_ok());
+        let mut foreground = create.clone();
+        foreground["AttachStdout"] = json!(true);
+        assert_eq!(parse(&foreground).unwrap().2.attach, [true, false]);
         for (key, value) in [
             ("NetworkMode", json!("bridge")),
             ("Privileged", json!(true)),
@@ -71,7 +74,9 @@ mod tests {
             assert!(parse(&bad).is_err(), "{key}");
         }
         for (key, value) in [
-            ("AttachStdout", json!(true)),
+            ("AttachStdin", json!(true)),
+            ("AttachStdout", json!(1)),
+            ("AttachStderr", json!("true")),
             ("User", json!("nobody")),
             ("Entrypoint", json!("test")),
             ("NetworkingConfig", json!({})),

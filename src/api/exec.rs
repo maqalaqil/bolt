@@ -75,6 +75,16 @@ pub(super) struct Record {
     exit: Exit,
 }
 
+impl Drop for Record {
+    fn drop(&mut self) {
+        // An attached socket can outlive its owner's automatically removed
+        // record. Publish a terminal status before discarding an active child.
+        if self.process.is_some() && self.reap(true).is_err() {
+            self.exit.set(Some(125));
+        }
+    }
+}
+
 impl Record {
     pub(super) fn watch(&mut self, fds: &mut Vec<libc::pollfd>, timeout: &mut i32) {
         if self.process.is_some() {
@@ -457,13 +467,16 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_requires_an_unambiguous_exec_start() {
+    fn upgrade_requires_an_unambiguous_exec_start_or_container_attach() {
         let parse = |method: &str, path: &str, fields: &str| {
             let input = format!("{method} {path} HTTP/1.1\r\n{fields}\r\n\r\n");
             super::super::parse(input.as_bytes()).map(|r| r.unwrap().upgrade)
         };
         let good = "Connection: Upgrade\r\nUpgrade: tcp";
         assert!(parse("POST", "/v1.44/exec/id/start", good).unwrap());
+        assert!(parse("POST", "/containers/id/attach?stream=1&stdout=1", good).unwrap());
+        assert!(parse("GET", "/containers/id/attach", good).is_err());
+        assert!(parse("POST", "/containers/id/extra/attach", good).is_err());
         assert!(parse("GET", "/exec/id/start", good).is_err());
         assert!(parse("POST", "/containers/id/start", good).is_err());
         for headers in [

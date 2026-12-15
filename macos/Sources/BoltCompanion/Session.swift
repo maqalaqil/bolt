@@ -32,7 +32,14 @@ final class Session: ObservableObject {
 
     init() {
         let saved = UserDefaults.standard.string(forKey: "bolt.backend").flatMap(Backend.init(rawValue:))
-        backend = saved ?? (Bundle.main.bundleURL.pathExtension == "app" ? .offline : .lima)
+        // A previously selected Lima installation may have been removed.
+        // Prefer a working bundled guest at startup, without overwriting the preference.
+        let hasGuest = (try? OfflineGuest.executable()) != nil
+        if hasGuest && (saved != .lima || (try? Lima.executable()) == nil) {
+            backend = .offline
+        } else {
+            backend = saved ?? (Bundle.main.bundleURL.pathExtension == "app" ? .offline : .lima)
+        }
         reset()
     }
 

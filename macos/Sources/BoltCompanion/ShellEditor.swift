@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import BoltBridge
 
 /// The ruler asks TextKit for line positions so numbers stay aligned while
 /// scrolling, wrapping long lines and changing the editor's type size.
@@ -14,14 +15,14 @@ private final class LineNumbers: NSRulerView {
         let start = layout.characterRange(forGlyphRange: visible, actualGlyphRange: nil).location
         let origin = editor.textContainerOrigin
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: font.pointSize - 1, weight: .regular),
-            .foregroundColor: NSColor.secondaryLabelColor
+            .font: NSFont.monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular),
+            .foregroundColor: NSColor.ink(0x707988, 0x818a99)
         ]
         func draw(_ number: Int, at position: NSPoint) {
             let label = String(number) as NSString
             let width = label.size(withAttributes: attributes).width
             let y = convert(NSPoint(x: 0, y: position.y + origin.y), from: editor).y
-            label.draw(at: .init(x: ruleThickness - width - 9, y: y + 1), withAttributes: attributes)
+            label.draw(at: .init(x: ruleThickness - width - 12, y: y + 1), withAttributes: attributes)
         }
         var index = 0
         var line = 1
@@ -40,22 +41,53 @@ private final class LineNumbers: NSRulerView {
         }
     }
 
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.ink(0x191c20, 0xffffff).setFill()
+        dirtyRect.fill()
+        drawHashMarksAndLabels(in: dirtyRect)
+    }
+
     override func drawMarkers(in rect: NSRect) {}
+}
+
+private extension ShellToken {
+    var color: NSColor {
+        switch self {
+        case .comment: return .ink(0x8995a7, 0x697789)
+        case .string: return .ink(0xb9e994, 0x44771f)
+        case .substitution: return .ink(0xffc186, 0x9e5011)
+        case .command: return .ink(0x8dc7ff, 0x005db0)
+        case .number: return .ink(0xffad89, 0xa13914)
+        case .keyword: return .ink(0xd3afff, 0x8545c6)
+        }
+    }
 }
 
 struct ShellEditor: NSViewRepresentable {
     @Binding var script: String
     let editable: Bool
     let pointSize: CGFloat
+    @Environment(\.colorScheme) private var scheme
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         let text: Binding<String>
+        var lastScheme: ColorScheme?
         init(_ text: Binding<String>) { self.text = text }
         func textDidChange(_ notification: Notification) {
             if let editor = notification.object as? NSTextView {
                 text.wrappedValue = editor.string
-                editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
+                highlight(editor)
             }
+        }
+
+        func highlight(_ editor: NSTextView) {
+            guard let layout = editor.layoutManager else { return }
+            let entire = NSRange(location: 0, length: (editor.string as NSString).length)
+            layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: entire)
+            for (kind, range) in ShellToken.spans(in: editor.string) {
+                layout.addTemporaryAttribute(.foregroundColor, value: kind.color, forCharacterRange: range)
+            }
+            editor.enclosingScrollView?.verticalRulerView?.needsDisplay = true
         }
     }
 
@@ -64,6 +96,8 @@ struct ShellEditor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSTextView.scrollableTextView()
         guard let editor = scroll.documentView as? NSTextView else { return scroll }
+        scroll.drawsBackground = false
+        editor.drawsBackground = false
         editor.isRichText = false
         editor.allowsUndo = true
         editor.isAutomaticQuoteSubstitutionEnabled = false
@@ -73,11 +107,14 @@ struct ShellEditor: NSViewRepresentable {
         editor.isAutomaticTextCompletionEnabled = false
         editor.isContinuousSpellCheckingEnabled = false
         editor.isGrammarCheckingEnabled = false
-        editor.textContainerInset = NSSize(width: 6, height: 13)
+        editor.usesFindBar = true
+        editor.textContainerInset = NSSize(width: 5, height: 15)
+        editor.insertionPointColor = .ink(0x76ecc2, 0x057954)
+        editor.textColor = .ink(0xe0e6ef, 0x1e2734)
         editor.delegate = context.coordinator
-        editor.setAccessibilityLabel("Shell command")
+        editor.setAccessibilityLabel("Shell script")
         let ruler = LineNumbers(scrollView: scroll, orientation: .verticalRuler)
-        ruler.ruleThickness = 43
+        ruler.ruleThickness = 49
         ruler.clientView = editor
         scroll.verticalRulerView = ruler
         scroll.hasVerticalRuler = true
@@ -87,15 +124,28 @@ struct ShellEditor: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let editor = scroll.documentView as? NSTextView else { return }
+        var refresh = context.coordinator.lastScheme != scheme
         if editor.string != script {
+            editor.breakUndoCoalescing()
             editor.string = script
             editor.undoManager?.removeAllActions(withTarget: editor)
+            editor.setSelectedRange(NSRange(location: 0, length: 0))
             editor.scrollToBeginningOfDocument(nil)
+            refresh = true
         }
-        if editor.font?.pointSize != pointSize || editor.font?.isFixedPitch != true {
-            editor.font = .monospacedSystemFont(ofSize: pointSize, weight: .regular)
+        if editor.font?.pointSize != pointSize || editor.font?.isFixedPitch != true || refresh {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 5
+            let font = NSFont.monospacedSystemFont(ofSize: pointSize, weight: .regular)
+            editor.font = font
+            editor.defaultParagraphStyle = paragraph
+            let all = NSRange(location: 0, length: (editor.string as NSString).length)
+            editor.textStorage?.addAttribute(.paragraphStyle, value: paragraph, range: all)
+            editor.typingAttributes = [.font: font, .paragraphStyle: paragraph,
+                                       .foregroundColor: NSColor.ink(0xe0e6ef, 0x1e2734)]
+            context.coordinator.highlight(editor)
+            context.coordinator.lastScheme = scheme
         }
         editor.isEditable = editable
-        scroll.verticalRulerView?.needsDisplay = true
     }
 }

@@ -345,7 +345,12 @@ fn process_for(job: &Job, program: &std::ffi::OsStr) -> Command {
 
 pub fn run(image: &crate::image::Resolved, mut job: Job) -> Result<i32> {
     let mut session = if job.network.enabled() {
-        crate::network::Session::start([&mut job.network])?
+        let announce = job.network.needs_assignment();
+        let session = crate::network::Session::start([&mut job.network])?;
+        if announce {
+            eprint!("{}", job.network.published(None)?);
+        }
+        session
     } else {
         crate::network::Session::default()
     };
@@ -580,6 +585,23 @@ impl Child {
     }
     pub fn try_wait(&mut self) -> Result<Option<i32>> {
         self.reap(libc::WNOHANG)
+    }
+
+    /// Ask the namespace's PID 1 to flush state. Its supervisor owns the
+    /// deadline and keeps draining both output streams while waiting.
+    pub(crate) fn terminate(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.exec_group && self.code.is_none() && self.pid > 1,
+            "expected an unreaped service"
+        );
+        // SAFETY: the single-threaded launcher owns this unreaped child,
+        // so its PID cannot be reused between the check and the signal.
+        if let Err(e) = check(unsafe { libc::kill(self.pid, libc::SIGTERM) }) {
+            if e.raw_os_error() != Some(libc::ESRCH) {
+                return Err(e).context("signalling service");
+            }
+        }
+        Ok(())
     }
 
     pub fn stop(&mut self) -> Result<i32> {

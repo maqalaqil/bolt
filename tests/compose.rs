@@ -558,8 +558,18 @@ services:
         let valid = yaml.replace("bridge", mode);
         let config = store.compose(&valid, &["config"], 0).stdout;
         store.compose(&String::from_utf8(config).unwrap(), &["config"], 0);
+        let dynamic = valid
+            .replace("\"32001:80\"", "80")
+            .replace("32002:80", "127.0.0.1::80/tcp");
+        let config = store.compose(&dynamic, &["config"], 0).stdout;
+        store.compose(&String::from_utf8(config).unwrap(), &["config"], 0);
     }
     for invalid in [
+        yaml.replace("\"32001:80\"", "0"),
+        yaml.replace("\"32001:80\"", "65536"),
+        yaml.replace("\"32001:80\"", "-1"),
+        yaml.replace("\"32001:80\"", "true"),
+        yaml.replace("\"32001:80\"", "80, '0:80'"),
         yaml.replace("32002", "32001"),
         yaml.replace("  db:", "  APP:"),
         yaml.replace("  db:", "  api.LocalHost:"),
@@ -571,6 +581,67 @@ services:
         yaml.replacen("bridge", "slirp", 1),
         yaml.replacen("network_mode: bridge", "", 1),
         yaml.replace("network_mode: none", "network_mode: service:app"),
+    ] {
+        store.compose(&invalid, &["config"], 125);
+    }
+    assert!(!store.0.join("store").exists());
+}
+
+#[test]
+fn bridge_aliases_roundtrip_and_require_unambiguous_dns_names() {
+    let store = Store::new();
+    let yaml = r#"
+networks:
+  default: {internal: true}
+services:
+  web:
+    image: demo
+    networks:
+      default:
+        aliases: [api, Site.test]
+  db:
+    image: demo
+  worker:
+    image: demo
+    networks: {default: null}
+"#;
+    for project in [
+        yaml.to_owned(),
+        yaml.replace("internal: true", "internal: false"),
+        yaml.replace("default: null", "default: {}"),
+        yaml.replace("default:", "private:"),
+    ] {
+        let normalized = String::from_utf8(store.compose(&project, &["config"], 0).stdout).unwrap();
+        assert!(normalized.contains("Site.test"));
+        assert_eq!(
+            store.compose(&normalized, &["config"], 0).stdout,
+            normalized.as_bytes()
+        );
+    }
+    let prefix = format!("{}.", "x".repeat(63)).repeat(3);
+    let longest = format!("{prefix}{}", "y".repeat(61));
+    store.compose(&yaml.replace("Site.test", &longest), &["config"], 0);
+    for invalid in [
+        yaml.replace("api, Site.test", "api, API"),
+        yaml.replace("api, Site.test", "WEB"),
+        yaml.replace("api, Site.test", "db"),
+        yaml.replace("default: null", "default: {aliases: [SITE.test]}"),
+        yaml.replace("default: null", "missing: {}"),
+        yaml.replace("default: null", "default: {}, other: {}"),
+        yaml.replace("default: null", "default: {ipv4_address: 10.0.2.99}"),
+        yaml.replace("default: null", "default: {aliases: api}"),
+        yaml.replace("default: null", "default: []"),
+        yaml.replace("default: null", "default: [[oops]]"),
+        yaml.replace("default: null", "default: {aliases: [7]}"),
+        yaml.replace("default: null", "default: {aliases: [bad_name]}"),
+        yaml.replace("default: null", "default: {aliases: [127.0.0.1]}"),
+        yaml.replace("default: null", "default: {aliases: ['']}"),
+        yaml.replace("Site.test", "x.LocalHost"),
+        yaml.replace("Site.test", "localhost"),
+        yaml.replace("Site.test", "bad..name"),
+        yaml.replace("Site.test", &"a".repeat(64)),
+        yaml.replace("Site.test", &format!("{longest}z")),
+        yaml.replace("    networks:", "    network_mode: none\n    networks:"),
     ] {
         store.compose(&invalid, &["config"], 125);
     }

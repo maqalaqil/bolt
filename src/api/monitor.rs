@@ -96,12 +96,14 @@ impl Container {
                 },
                 "Config":{
                     "Image":self.tag, "Hostname":job.hostname, "Env":env,
+                    "AttachStdout":self.options.attach[0], "AttachStderr":self.options.attach[1], "AttachStdin":false,
                     "Entrypoint":(!entrypoint.is_empty()).then_some(entrypoint),
                     "Cmd":(!cmd.is_empty()).then_some(cmd),
                     "WorkingDir":job.cwd.to_string_lossy(), "Tty":false, "Labels":{}
                 },
                 "HostConfig":{
                     "NetworkMode":"none", "ReadonlyRootfs":job.read_only,
+                    "AutoRemove":self.options.auto_remove,
                     "Memory":job.limits.memory_mb.unwrap_or_default() << 20,
                     "PidsLimit":job.limits.pids,
                     "NanoCpus":(job.limits.cpus.unwrap_or_default() * 1_000_000_000.0).round() as u64,

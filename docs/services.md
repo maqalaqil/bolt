@@ -18,9 +18,10 @@ Place all options before the image tag. A detached job uses the same [image defa
 | Command | What to expect |
 | --- | --- |
 | `bolt ps` | List active detached CLI jobs in the current store. Use `bolt compose ps` for a project. |
+| `bolt port NAME [CONTAINER_PORT[/tcp]]` | List all TCP mappings or print only the loopback addresses for a specific container port. |
 | `bolt logs NAME` | Print a snapshot of captured standard output and error. Early calls may return no data if the program has yet to write or flush it. |
 | `bolt exec NAME PROGRAM [args...]` | Run a second process in an active job and return its exit status. |
-| `bolt stop NAME` | Terminate the job immediately, wait for cleanup and release its name. |
+| `bolt stop [-t SECONDS] NAME` | Request shutdown, wait for cleanup and release the name. The default grace period is one second. |
 
 Use the same Linux account and `BOLT_HOME` for all commands. `--detach` is equivalent to `-d`. The `--name` option requires detached mode. Detached jobs cannot produce filesystem snapshots. For an exit code or output from a short command, use foreground `bolt run`.
 
@@ -94,17 +95,20 @@ The following example uses the Python image from the [counter project](../exampl
   bolt compose -f examples/stack/compose.yaml build
   site=$(mktemp -d)
   printf '%s\n' 'Hello from Bolt' > "$site/index.html"
-  bolt run -d --name preview -v "$site:/srv:ro" -p 127.0.0.1:18081:8080 \
+  bolt run -d --name preview -v "$site:/srv:ro" -p 8080 \
     --entrypoint python3 bolt-stack:local -u -m http.server 8080 --bind 127.0.0.1 --directory /srv
   trap 'bolt stop preview; rm "$site/index.html"; rmdir "$site"' EXIT
-  curl --retry 5 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:18081/
+  endpoint=$(bolt port preview 8080)
+  curl --retry 5 --retry-all-errors --retry-delay 1 -fsS "http://$endpoint/"
   bolt logs preview
 )
 ```
 
 The command should print `Hello from Bolt`. The subshell stops the service when it exits. A successful launch confirms that the program executed. The application may still be starting, so retry a real request before sending work.
 
-- Use `HOST_PORT:CONTAINER_PORT` or `127.0.0.1:HOST_PORT:CONTAINER_PORT`, optionally ending in `/tcp`. Port numbers must be 1–65535. Choose an unused, unprivileged host port.
+- To let Linux choose a free host port, use `-p 8080`, `-p 0:8080` or `-p 127.0.0.1::8080`. Bolt keeps the listener open from allocation until teardown. Concurrent jobs can use the same container port with different host ports. In a foreground `bolt run`, requesting a dynamic port prints the mappings to standard error.
+- To select a fixed host port, use `HOST_PORT:CONTAINER_PORT` or `127.0.0.1:HOST_PORT:CONTAINER_PORT`. Each form accepts an optional `/tcp` suffix. Container ports and fixed host ports must be 1–65535.
+- `bolt port preview` lists all mappings as `8080/tcp -> 127.0.0.1:49152`. A lookup by container port returns one address per line in declaration order and fails for an unpublished port. Use `bolt compose port SERVICE 8080` for a running project. After recreating a job or project, look up the new assignment.
 - The relay listens only on the Linux host's IPv4 loopback address and connects to the service address on a bridge or to `127.0.0.1` in loopback mode. Other local users may reach a published port. Require application authentication for sensitive endpoints. If Bolt runs inside a VM, test from that VM.
 - Each independent `bolt run` has its own network. Bridge members can reuse internal ports. Loopback services share a port space. Host networking and UDP publication are unsupported.
 - Each job or project can publish up to 32 ports. Its relay accepts up to 64 simultaneous forwarded connections. It allows two seconds for a backend connection and sets 120-second socket read and write timeouts. A failed connection may appear as a reset while an application starts.
@@ -117,6 +121,19 @@ Detached startup fails if setup or execution fails. The supervisor cancels a pen
 
 The supervisor keeps up to 256 KiB of combined output per detached service in memory. Frequent switching between streams can shorten that history. Truncated logs carry a marker. Logs disappear when the supervisor exits. Save important results to a [named volume or writable bind mount](mounts.md).
 
-**Stopping is immediate.** `bolt stop` and `bolt compose down` use SIGKILL for running jobs. Flush durable state through the application's own shutdown mechanism first when needed. The supervisor reaps children, releases port listeners and volume locks, and removes its control socket. Scratch files disappear even without `--rm`. Named volumes and changes made through writable binds persist.
+## Graceful shutdown
+
+`bolt stop NAME` and `bolt compose down` send SIGTERM to each running service’s PID 1. The supervisor allows one second for clean exit before it sends SIGKILL to survivors. Linux namespace PID 1 needs an explicit SIGTERM handler to act on this signal. Launch the application directly or use shell `exec` so the signal reaches the intended process. Test that your application flushes important writes to a bind mount or named volume.
+
+```sh
+bolt stop --timeout 15 worker
+bolt compose down -t 30
+```
+
+The timeout accepts whole seconds from 0 to 600. Set it before the name. Zero skips SIGTERM and forces immediate cleanup. All services in a project share one deadline and receive the signal before the supervisor waits. A second stop can shorten the remaining grace period. A supervisor started by an earlier Bolt version keeps its original shutdown behavior. Restart it with the new binary to use graceful stops.
+
+During shutdown, the supervisor cancels exec commands, probes and retries. `ps` shows `stopping` and `logs` remains available while the supervisor drains output. New exec commands are rejected. A successful stop confirms that cleanup finished, even when Bolt had to force termination. Cleanup can take additional time beyond the grace period. The supervisor reaps children, releases port listeners and volume locks, and removes its control socket. Scratch files disappear even without `--rm`. Named volumes and changes made through writable binds persist.
+
+SIGTERM and SIGINT to the supervisor also request the default grace period. A second signal forces cleanup. Startup failures and automatic teardown after a service failure still trigger immediate cleanup. Jobs started through [the Docker API](api.md) have separate shutdown behavior.
 
 If a service disappears from `bolt ps`, check that you are using the same store. Run the command without `-d` and `--name` to see startup errors and the final exit code. If a port cannot bind, choose another host port or stop the service already using it. See the [operations guide](operations.md) for host requirements and recovery.

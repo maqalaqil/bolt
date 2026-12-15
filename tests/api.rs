@@ -5,7 +5,8 @@ mod common;
 use serde_json::{json, Value};
 use std::{
     env, fs,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
+    os::fd::AsRawFd,
     os::unix::{fs::DirBuilderExt, fs::PermissionsExt, net::UnixStream},
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -91,7 +92,11 @@ impl Server {
     // Receipt of the headers fences the subscription before another client
     // starts, renames or removes the job.
     fn next_exit(&self, job: &str) -> UnixStream {
-        let mut waiting = self.request("POST", &format!("{job}/wait?condition=next-exit"), "");
+        self.subscribe(job, "next-exit")
+    }
+
+    fn subscribe(&self, job: &str, condition: &str) -> UnixStream {
+        let mut waiting = self.request("POST", &format!("{job}/wait?condition={condition}"), "");
         let mut header = Vec::new();
         while !header.ends_with(b"\r\n\r\n") {
             let mut byte = [0];
@@ -246,6 +251,7 @@ fn concurrent_wait_stop_and_remove() {
     server.call("POST", &path, 503);
     // No speculative success header may escape for a refused early wait.
     server.call("POST", &format!("{path}?condition=next-exit"), 503);
+    server.call("GET", &format!("{long}/logs?stdout=1&follow=true"), 503);
     server.call("POST", &format!("{long}/stop"), 204);
     for waiter in waiters {
         assert_eq!(read_reply(waiter, 200)["StatusCode"], 137);
@@ -380,6 +386,19 @@ impl Server {
         assert!(status.success());
     }
 
+    fn follow(&self, path: &str, flags: &str) -> BufReader<UnixStream> {
+        let request = self.request("GET", &format!("{path}/logs?follow=1&{flags}"), "");
+        let mut reader = BufReader::new(request);
+        let mut header = String::new();
+        while !header.ends_with("\r\n\r\n") {
+            assert_ne!(reader.read_line(&mut header).unwrap(), 0);
+        }
+        assert!(header.starts_with("HTTP/1.1 200 OK"), "{header}");
+        assert!(header.contains("Transfer-Encoding: chunked"));
+        assert!(header.contains("Content-Type: application/vnd.docker.multiplexed-stream"));
+        reader
+    }
+
     fn logs(&self, path: &str, flags: &str, truncated: bool) -> [Vec<u8>; 2] {
         let mut raw = Vec::new();
         self.request("GET", &format!("{path}/logs?{flags}"), "")
@@ -419,9 +438,16 @@ impl Server {
     }
 
     fn exec_start(&self, id: &str) -> UnixStream {
+        self.upgrade(
+            &format!("{id}/start"),
+            r#"{"Detach":false,"Tty":false}"#,
+            101,
+        )
+    }
+
+    fn upgrade(&self, path: &str, body: &str, status: u16) -> UnixStream {
         let mut stream = self.connect();
-        let body = r#"{"Detach":false,"Tty":false}"#;
-        write!(stream, "POST /v1.44{id}/start HTTP/1.1\r\nContent-Length: {}\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n{body}",body.len()).unwrap();
+        write!(stream, "POST /v1.44{path} HTTP/1.1\r\nContent-Length: {}\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n{body}",body.len()).unwrap();
         let mut header = Vec::new();
         while !header.ends_with(b"\r\n\r\n") {
             let mut byte = [0];
@@ -430,7 +456,8 @@ impl Server {
         }
         let header = String::from_utf8(header).unwrap();
         assert!(
-            header.starts_with("HTTP/1.1 101 ") && header.contains("Upgrade: tcp"),
+            header.starts_with(&format!("HTTP/1.1 {status} "))
+                && (status != 101 || header.contains("Upgrade: tcp")),
             "{header}"
         );
         stream
@@ -446,6 +473,30 @@ impl Server {
             assert!(Instant::now() < deadline, "exec did not finish: {result}");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+fn read_chunk(reader: &mut BufReader<UnixStream>) -> Vec<u8> {
+    let mut header = String::new();
+    reader.read_line(&mut header).unwrap();
+    let length = usize::from_str_radix(header.trim_end(), 16).unwrap();
+    let mut data = vec![0; length];
+    reader.read_exact(&mut data).unwrap();
+    let mut end = [0; 2];
+    reader.read_exact(&mut end).unwrap();
+    assert_eq!(end, *b"\r\n");
+    data
+}
+
+fn finish_log(mut reader: BufReader<UnixStream>) -> [Vec<u8>; 2] {
+    let mut data = Vec::new();
+    loop {
+        let chunk = read_chunk(&mut reader);
+        if chunk.is_empty() {
+            assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+            return demux(&data);
+        }
+        data.extend(chunk);
     }
 }
 
@@ -926,12 +977,162 @@ fn monitor_created_running_and_exited_jobs() {
         server.logs(&second, "stdout=1&tail=1", false),
         [b"two\n".to_vec(), Vec::new()]
     );
-    server.call("GET", &format!("{second}/logs?follow=1&stdout=1"), 400);
+    assert_eq!(
+        server.logs(&second, "follow=1&stdout=1", false),
+        [b"one\ntwo\n".to_vec(), Vec::new()]
+    );
+    server.call("GET", &format!("{second}/logs?follow=bad&stdout=1"), 400);
     server.call("GET", &format!("{second}/logs?stderr=1&timestamps=1"), 400);
     server.call("GET", &format!("{second}/json?size=1"), 400);
     server.call("DELETE", &second, 204);
     server.call("GET", &format!("{second}/logs?stdout=1"), 404);
     server.call("DELETE", &format!("{first}?force=1"), 204);
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn early_wait_headers_preserve_pipelined_requests() {
+    let mut server = Server::with_demo("pipelined-wait");
+    let job = server.launch(&["/bin/sleep", "30"]);
+    let mut conn = server.connect();
+    write!(conn, "POST {job}/wait HTTP/1.1\r\nContent-Length: 0\r\n\r\nGET /version HTTP/1.1\r\nConnection: close\r\n\r\n").unwrap();
+    let mut reader = BufReader::new(conn);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+    }
+    assert!(headers.contains("Transfer-Encoding: chunked"));
+    server.call("POST", &format!("{job}/stop"), 204);
+    let status: Value = serde_json::from_slice(&read_chunk(&mut reader)).unwrap();
+    assert_eq!(status["StatusCode"], 137);
+    assert!(read_chunk(&mut reader).is_empty());
+    let mut next = String::new();
+    reader.read_to_string(&mut next).unwrap();
+    assert!(next.starts_with("HTTP/1.1 200 OK") && next.contains("BoltVersion"));
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn auto_remove_releases_waiters_and_names_on_exit_cancel_and_failed_start() {
+    let mut server = Server::with_demo("auto-remove");
+    let name = "/containers/reusable";
+    for (action, expected) in [("fail", 125), ("run", 13), ("cancel", 125), ("run", 13)] {
+        let mut host = json!({"NetworkMode":"none","AutoRemove":true});
+        if action == "fail" {
+            // This daemon deliberately has no delegated cgroup.
+            host["Memory"] = json!(67_108_864);
+        }
+        let job = server.create(
+            &["/bin/sh", "-ec", "printf out; printf err >&2; exit 13"],
+            host,
+        );
+        server.call("POST", &format!("{job}/rename?name=reusable"), 204);
+        assert_eq!(
+            server.call("GET", &format!("{job}/json"), 200)["HostConfig"]["AutoRemove"],
+            true
+        );
+        let mut waiters = [server.next_exit(&job), server.subscribe(name, "removed")];
+        let mut output = server.upgrade(&format!("{name}/attach?stdout=1&stream=1"), "", 101);
+        // Reject unsupported modes without switching protocols or starting.
+        for flags in [
+            "stdout=1",
+            "stdout=1&stream=1&stdin=1",
+            "stream=1",
+            "stream=1&stdout=1&logs=1",
+        ] {
+            server.upgrade(&format!("{name}/attach?{flags}"), "", 400);
+        }
+        server.call("POST", &format!("{name}/attach?stream=1&stdout=1"), 400);
+        match action {
+            "fail" => {
+                server.call("POST", &format!("{job}/start"), 500);
+            }
+            "cancel" => {
+                server.call("DELETE", &job, 204);
+            }
+            _ => {
+                server.call("POST", &format!("{job}/start"), 204);
+            }
+        }
+        for waiter in &mut waiters {
+            let status: Value = serde_json::from_reader(waiter).unwrap();
+            assert_eq!(status["StatusCode"], expected);
+        }
+        server.call("GET", &format!("{job}/json"), 404);
+        server.call("GET", &format!("{name}/json"), 404);
+        let mut raw = Vec::new();
+        output.read_to_end(&mut raw).unwrap();
+        let expected = if action == "run" {
+            b"out".to_vec()
+        } else {
+            vec![]
+        };
+        assert_eq!(demux(&raw), [expected, vec![]]);
+    }
+    // A removal waiter on a regular record lasts past process exit.
+    let regular = server.launch(&["/bin/sh", "-ec", "exit 8"]);
+    let removed = server.subscribe(&regular, "removed");
+    assert_eq!(
+        server.call("POST", &format!("{regular}/wait"), 200)["StatusCode"],
+        8
+    );
+    server.upgrade(&format!("{regular}/attach?stream=1&stdout=1"), "", 409);
+    server.call("DELETE", &regular, 204);
+    let status: Value = serde_json::from_reader(removed).unwrap();
+    assert_eq!(status["StatusCode"], 8);
+    server.shutdown();
+}
+
+const LOG_PROBE: &str = r#"
+    printf 'old\nready\n'
+    while ! test -f /tmp/release; do sleep 0.01; done
+    printf 'final\000\377'
+    printf 'warning\n' >&2
+"#;
+
+fn log_probe(server: &Server) -> String {
+    let job = server.launch(&["/bin/sh", "-ec", LOG_PROBE]);
+    // Fence the snapshot before starting a follow with an initial tail.
+    let deadline = Instant::now() + TIMEOUT;
+    while server.logs(&job, "stdout=1", false)[0] != b"old\nready\n" {
+        assert!(Instant::now() < deadline, "missing initial output");
+        thread::sleep(Duration::from_millis(5));
+    }
+    job
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn live_logs_select_streams_across_rename_exit_and_removal() {
+    let mut server = Server::with_demo("follow");
+    let job = log_probe(&server);
+    server.call("POST", &format!("{job}/rename?name=original"), 204);
+    let mut out = server.follow("/containers/original", "stdout=true&tail=1");
+    assert_eq!(demux(&read_chunk(&mut out)), [b"ready\n".to_vec(), vec![]]);
+    let err = server.follow(&job, "stderr=1&tail=0");
+    let both = server.follow(&job, "stdout=1&stderr=1&tail=0");
+    drop(server.follow(&job, "stdout=1&tail=0"));
+    server.call("POST", &format!("{job}/rename?name=changed"), 204);
+    let release = server.exec_create(&job, json!({"Cmd":["/bin/touch", "/tmp/release"]}));
+    read_reply(
+        server.request("POST", &format!("{release}/start"), r#"{"Detach":true}"#),
+        200,
+    );
+    assert_eq!(
+        server.call("POST", &format!("{job}/wait"), 200)["StatusCode"],
+        0
+    );
+    server.call("DELETE", &job, 204);
+    let expected = [b"final\0\xff".to_vec(), b"warning\n".to_vec()];
+    assert_eq!(finish_log(both), expected);
+    assert_eq!(finish_log(out), [expected[0].clone(), vec![]]);
+    assert_eq!(finish_log(err), [vec![], expected[1].clone()]);
+    let job = server.launch(&["/bin/sleep", "30"]);
+    let live = server.follow(&job, "stdout=1");
+    server.call("DELETE", &format!("{job}?force=1"), 204);
+    assert_eq!(finish_log(live), [Vec::<u8>::new(), vec![]]);
     server.shutdown();
 }
 
@@ -961,6 +1162,39 @@ fn output_larger_than_a_pipe_drains_without_a_log_client() {
     server.shutdown();
 }
 
+fn read_live(child: &mut Child, mut bytes: &mut [u8]) {
+    let stdout = child.stdout.as_mut().unwrap();
+    let mut fd = libc::pollfd {
+        fd: stdout.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    while !bytes.is_empty() {
+        // SAFETY: stdout owns the descriptor and fd is one writable poll entry.
+        assert_eq!(
+            unsafe { libc::poll(&mut fd, 1, TIMEOUT.as_millis() as i32) },
+            1
+        );
+        let n = stdout.read(bytes).unwrap();
+        assert_ne!(n, 0, "Docker closed stdout early");
+        bytes = &mut bytes[n..];
+    }
+}
+
+fn finish_live(mut child: Child) -> std::process::Output {
+    let deadline = Instant::now() + TIMEOUT;
+    while child.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "Docker output stream did not finish"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    result
+}
+
 #[test]
 #[ignore = "requires BOLT_TEST_ROOTFS, BOLT_TEST_DOCKER_CLI, crane and Linux user namespaces"]
 fn docker_client_monitoring() {
@@ -978,18 +1212,20 @@ fn docker_client_monitoring() {
         server.call("POST", &format!("{job}/wait"), 200)["StatusCode"],
         9
     );
-    let docker = |args: &[&str]| {
+    let command = |args: &[&str]| {
         // Force the test socket and an empty home, ignoring any user context,
         // credentials, plugins or daemon settings on this host.
-        let output = Command::new(&executable)
-            .env_clear()
+        let mut cli = Command::new(&executable);
+        cli.env_clear()
             .env("HOME", &server.base)
             .env("PATH", "/usr/bin:/bin")
             .arg("-H")
             .arg(format!("unix://{}", server.base.join("api.sock").display()))
-            .args(args)
-            .output()
-            .unwrap();
+            .args(args);
+        cli
+    };
+    let docker = |args: &[&str]| {
+        let output = command(args).output().unwrap();
         assert!(
             output.status.success(),
             "{args:?}: {}",
@@ -1059,6 +1295,84 @@ fn docker_client_monitoring() {
         b"done\n"
     );
     docker(&["rm", "bolt-done"]);
+
+    let foreground = command(&[
+        "run",
+        "--name",
+        "foreground",
+        "--pull",
+        "never",
+        "--network",
+        "none",
+        "demo",
+        "/bin/sh",
+        "-ec",
+        "printf 'out'; printf 'err' >&2; exit 17",
+    ])
+    .output()
+    .unwrap();
+    assert_eq!(foreground.status.code(), Some(17), "{foreground:?}");
+    assert_eq!(foreground.stdout, b"out");
+    assert_eq!(foreground.stderr, b"err");
+    docker(&["rm", "foreground"]);
+
+    for _ in 0..2 {
+        let auto = command(&[
+            "run",
+            "--rm",
+            "--name",
+            "foreground",
+            "--pull",
+            "never",
+            "--network",
+            "none",
+            "demo",
+            "/bin/sh",
+            "-ec",
+            "printf 'fast'; printf 'last' >&2; exit 7",
+        ])
+        .output()
+        .unwrap();
+        assert_eq!(auto.status.code(), Some(7), "{auto:?}");
+        assert_eq!(auto.stdout, b"fast");
+        assert_eq!(auto.stderr, b"last");
+        server.call("GET", "/containers/foreground/json", 404);
+    }
+    let detached = docker(&[
+        "run", "-d", "--rm", "--name", "foreground", "--pull", "never", "--network", "none",
+        "demo", "/bin/sh", "-ec", "while ! test -f /tmp/release; do echo live; sleep 0.02; done; printf final; echo warning >&2",
+    ]);
+    let id = std::str::from_utf8(&detached.stdout).unwrap().trim();
+    let mut observer = command(&["attach", "--no-stdin", id])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut live = [0; 5];
+    read_live(&mut observer, &mut live);
+    assert_eq!(&live, b"live\n");
+    docker(&["exec", "-d", id, "/bin/touch", "/tmp/release"]);
+    let observed = finish_live(observer);
+    assert!(observed.stdout.ends_with(b"final"));
+    assert_eq!(observed.stderr, b"warning\n");
+    server.call("GET", "/containers/foreground/json", 404);
+
+    let probe = log_probe(&server);
+    let id = probe.strip_prefix("/containers/").unwrap();
+    let mut follower = command(&["logs", "--follow", "--tail", "1", id])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The Docker CLI must actually receive data before the container exits.
+    let mut ready = [0; 6];
+    read_live(&mut follower, &mut ready);
+    assert_eq!(&ready, b"ready\n");
+    docker(&["exec", "-d", id, "/bin/touch", "/tmp/release"]);
+    let result = finish_live(follower);
+    assert_eq!(result.stdout, b"final\0\xff");
+    assert_eq!(result.stderr, b"warning\n");
+    docker(&["rm", id]);
 
     server.pull_configured(json!({
         "Entrypoint":["/bin/sh","-c"], "Cmd":["echo \"$MESSAGE:$PWD\""],
@@ -1198,6 +1512,27 @@ fn api_exec_ends_with_its_namespace_and_daemon() {
     assert_eq!(stream.read(&mut [0]).unwrap(), 0);
     assert!(server.exec_wait(&id)["ExitCode"].as_i64().unwrap() > 0);
     server.call("DELETE", &owner, 204);
+    // An attached exec must see EOF even when its owner's record and
+    // exec metadata vanish in the same turn as the owner's exit.
+    let owner = server.create(
+        &[
+            "/bin/sh",
+            "-ec",
+            "while ! test -e /tmp/exit; do sleep 0.01; done; exit 17",
+        ],
+        json!({"NetworkMode":"none","AutoRemove":true}),
+    );
+    let removed = server.subscribe(&owner, "removed");
+    server.call("POST", &format!("{owner}/start"), 204);
+    let id = server.exec_create(
+        &owner,
+        json!({"Cmd":["/bin/sh","-ec","touch /tmp/exit; exec sleep 60"],"AttachStdout":true}),
+    );
+    let mut stream = server.exec_start(&id);
+    let status: Value = serde_json::from_reader(removed).unwrap();
+    assert_eq!(status["StatusCode"], 17);
+    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    server.call("GET", &format!("{id}/json"), 404);
     for stop_daemon in [false, true] {
         let owner = server.launch(&["/bin/sleep", "60"]);
         let id = server.exec_create(

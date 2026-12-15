@@ -5,7 +5,8 @@ mod dns;
 use anyhow::{bail, ensure, Context, Result};
 pub use bridge::Link;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     fs, io,
     net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpListener, TcpStream},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
@@ -25,9 +26,27 @@ enum Kind {
 #[derive(Default)]
 pub struct Mode {
     requested: Option<Kind>,
-    ports: BTreeMap<u16, u16>,
-    service: Option<String>,
+    ports: Vec<Port>,
+    names: Vec<String>,
     address: Option<Ipv4Addr>,
+}
+
+struct Port {
+    // Zero asks bind(2) for a host port. Session::start replaces it with
+    // the actual port while the listening socket stays open.
+    host: u16,
+    target: u16,
+}
+
+fn port_number(s: &str) -> Result<u16> {
+    ensure!(s.bytes().all(|b| b.is_ascii_digit()), "invalid TCP port");
+    s.parse().context("invalid TCP port")
+}
+
+pub fn container_port(spec: &str) -> Result<u16> {
+    let port = port_number(spec.strip_suffix("/tcp").unwrap_or(spec))?;
+    ensure!(port != 0, "container port must be in 1–65535");
+    Ok(port)
 }
 
 impl Mode {
@@ -64,19 +83,24 @@ impl Mode {
         matches!(self.kind(), Kind::Bridge | Kind::Slirp)
     }
 
-    pub fn service_name(&mut self, name: &str) -> Result<()> {
-        if self.bridged() {
+    pub fn service_names(&mut self, name: &str, aliases: &[String]) -> Result<()> {
+        if !self.bridged() {
+            ensure!(aliases.is_empty(), "DNS aliases require a project bridge");
+            return Ok(());
+        }
+        for name in std::iter::once(name).chain(aliases.iter().map(String::as_str)) {
             ensure!(
-                !name.eq_ignore_ascii_case("localhost")
+                name.len() <= 253
+                    && !name.eq_ignore_ascii_case("localhost")
                     && !name.to_ascii_lowercase().ends_with(".localhost")
                     && name.bytes().any(|b| b.is_ascii_alphabetic())
                     && name.split('.').all(|part| (1..=63).contains(&part.len())
                         && !part.starts_with('-')
                         && !part.ends_with('-')
                         && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
-                "invalid or reserved DNS service name {name:?}"
+                "invalid or reserved DNS name {name:?}"
             );
-            self.service = Some(name.to_ascii_lowercase());
+            self.names.push(name.to_ascii_lowercase());
         }
         Ok(())
     }
@@ -113,27 +137,52 @@ impl Mode {
             self.requested != Some(Kind::None),
             "cannot publish with --network none"
         );
-        let spec = spec.strip_suffix("/tcp").unwrap_or(spec);
-        let spec = spec.strip_prefix("127.0.0.1:").unwrap_or(spec);
-        let (host, target) = spec
-            .split_once(':')
-            .context("expected [127.0.0.1:]HOST_PORT:CONTAINER_PORT")?;
-        let parse = |s: &str| -> Result<u16> {
-            ensure!(
-                s.bytes().all(|b| b.is_ascii_digit()),
-                "only localhost TCP port mappings are supported"
-            );
-            let port: u16 = s.parse().context("invalid TCP port")?;
-            ensure!(port != 0, "port zero is unsupported");
-            Ok(port)
+        let (host, target) = if let Some(local) = spec.strip_prefix("127.0.0.1:") {
+            local
+                .split_once(':')
+                .context("expected 127.0.0.1:HOST_PORT:CONTAINER_PORT")?
+        } else {
+            spec.split_once(':').unwrap_or(("", spec))
         };
-        let host = parse(host)?;
+        let host = if host.is_empty() {
+            0
+        } else {
+            port_number(host)?
+        };
+        let target = container_port(target)?;
         ensure!(
-            self.ports.insert(host, parse(target)?).is_none(),
-            "duplicate published port {host}"
+            !self
+                .ports
+                .iter()
+                .any(|p| p.host == host && (host != 0 || p.target == target)),
+            "duplicate published port {spec}"
         );
-        ensure!(self.ports.len() <= 32, "at most 32 published ports");
+        ensure!(self.ports.len() < 32, "at most 32 published ports");
+        self.ports.push(Port { host, target });
         Ok(())
+    }
+
+    pub fn needs_assignment(&self) -> bool {
+        self.ports.iter().any(|p| p.host == 0)
+    }
+
+    pub fn published(&self, target: Option<u16>) -> Result<String> {
+        let mut output = String::new();
+        for port in &self.ports {
+            if target.is_some_and(|n| n != port.target) {
+                continue;
+            }
+            ensure!(port.host != 0, "TCP port is not bound");
+            if target.is_none() {
+                write!(output, "{}/tcp -> ", port.target)?;
+            }
+            writeln!(output, "127.0.0.1:{}", port.host)?;
+        }
+        ensure!(
+            target.is_none() || !output.is_empty(),
+            "TCP port is not published"
+        );
+        Ok(output)
     }
 }
 
@@ -141,13 +190,14 @@ impl Mode {
 struct Layout {
     kind: Option<Kind>,
     services: BTreeMap<String, Ipv4Addr>,
-    ports: BTreeMap<u16, SocketAddrV4>,
     addresses: Vec<Ipv4Addr>,
 }
 
 fn layout<'a>(modes: impl IntoIterator<Item = &'a Mode>) -> Result<Layout> {
     let mut plan = Layout::default();
     let mut targets = BTreeMap::new();
+    let mut hosts = BTreeSet::new();
+    let mut published = 0;
     for mode in modes.into_iter().filter(|m| m.enabled()) {
         let kind = mode.kind();
         ensure!(
@@ -159,7 +209,9 @@ fn layout<'a>(modes: impl IntoIterator<Item = &'a Mode>) -> Result<Layout> {
             // Leave infrastructure and the entire slirp DHCP range free.
             ensure!(index < 223, "at most 223 bridged services per project");
             let addr = Ipv4Addr::new(10, 0, 2, 32 + index as u8);
-            if let Some(name) = &mode.service {
+            // Aliases share their owner's address. Claim them in the same
+            // namespace as service names so resolution never depends on order.
+            for name in &mode.names {
                 ensure!(
                     plan.services.insert(name.clone(), addr).is_none(),
                     "duplicate DNS name {name}"
@@ -170,22 +222,20 @@ fn layout<'a>(modes: impl IntoIterator<Item = &'a Mode>) -> Result<Layout> {
             Ipv4Addr::LOCALHOST
         };
         plan.addresses.push(addr);
-        for (&host, &port) in &mode.ports {
+        for &Port { host, target: port } in &mode.ports {
+            published += 1;
             let target = SocketAddrV4::new(addr, port);
             ensure!(
                 *targets.entry(target).or_insert(index) == index,
                 "private TCP port {port} is published by more than one service"
             );
             ensure!(
-                plan.ports.insert(host, target).is_none(),
+                host == 0 || hosts.insert(host),
                 "duplicate published port {host}"
             );
         }
     }
-    ensure!(
-        plan.ports.len() <= 32,
-        "at most 32 published ports per project"
-    );
+    ensure!(published <= 32, "at most 32 published ports per project");
     Ok(plan)
 }
 
@@ -226,18 +276,28 @@ pub struct Session(Vec<(libc::pid_t, &'static str)>);
 
 impl Session {
     pub fn start<'a>(modes: impl IntoIterator<Item = &'a mut Mode>) -> Result<Self> {
-        let modes: Vec<_> = modes.into_iter().filter(|m| m.enabled()).collect();
+        let mut modes: Vec<_> = modes.into_iter().filter(|m| m.enabled()).collect();
         let mut session = Self::default();
         let plan = layout(modes.iter().map(|m| &**m))?;
         let Some(kind) = plan.kind else {
             return Ok(session);
         };
         let mut listeners = Vec::new();
-        for (host, target) in plan.ports {
-            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, host))
-                .with_context(|| format!("binding 127.0.0.1:{host}"))?;
-            listener.set_nonblocking(true)?;
-            listeners.push((listener, target));
+        // Reserve every fixed endpoint first so an ephemeral request cannot
+        // accidentally take a host port requested by another project member.
+        for dynamic in [false, true] {
+            for (mode, &addr) in modes.iter_mut().zip(&plan.addresses) {
+                for port in &mut mode.ports {
+                    if (port.host == 0) != dynamic {
+                        continue;
+                    }
+                    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port.host))
+                        .with_context(|| format!("binding 127.0.0.1:{}", port.host))?;
+                    listener.set_nonblocking(true)?;
+                    port.host = listener.local_addr()?.port();
+                    listeners.push((listener, SocketAddrV4::new(addr, port.target)));
+                }
+            }
         }
         let outbound = if kind == Kind::Slirp {
             Some(bridge::prepare_slirp(&mut session)?)
@@ -466,6 +526,26 @@ mod tests {
     }
 
     #[test]
+    fn bridge_aliases_share_an_address_and_never_consume_a_slot() {
+        for kind in ["bridge", "slirp"] {
+            let mut web = Mode::default();
+            let mut db = Mode::default();
+            web.set(kind).unwrap();
+            db.set(kind).unwrap();
+            web.service_names("Web", &["API".into(), "site.Test".into()])
+                .unwrap();
+            db.service_names("db", &[]).unwrap();
+            let plan = layout([&web, &db]).unwrap();
+            assert_eq!(plan.addresses.len(), 2);
+            assert_eq!(plan.services.len(), 4);
+            for name in ["web", "api", "site.test"] {
+                assert_eq!(plan.services[name], plan.addresses[0]);
+            }
+            assert_eq!(plan.services["db"], plan.addresses[1]);
+        }
+    }
+
+    #[test]
     fn bridge_addresses_exclude_infrastructure_and_broadcast() {
         let modes: Vec<_> = (0..224)
             .map(|_| {
@@ -482,6 +562,28 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_ports_preserve_ownership_limits_and_validation() {
+        let mut web = Mode::default();
+        for spec in ["8080", ":8081", "0:8082", "127.0.0.1::8083/tcp"] {
+            web.publish(spec).unwrap();
+        }
+        assert!(web.needs_assignment());
+        assert!(web.published(None).is_err());
+        assert!(web.publish("0:8080").is_err());
+        let mut other = Mode::default();
+        other.publish("8080").unwrap();
+        assert!(validate([&web, &other]).is_err());
+        for target in 1..=28 {
+            web.publish(&target.to_string()).unwrap();
+        }
+        validate([&web]).unwrap();
+        assert!(web.publish("29").is_err());
+        let mut too_many = Mode::default();
+        too_many.publish("29").unwrap();
+        assert!(validate([&web, &too_many]).is_err());
+    }
+
+    #[test]
     fn publish_is_local_only_and_requires_session() {
         let mut mode = Mode::default();
         assert_eq!(mode.clone_flags().unwrap(), libc::CLONE_NEWNET);
@@ -490,9 +592,17 @@ mod tests {
         assert!(mode.set("none").is_err());
         assert!(mode.publish("9080:81").is_err());
         for bad in [
-            "0:1",
+            "0",
+            "0:0",
+            ":0",
+            "127.0.0.1:80",
+            "127.0.0.1::0",
             "80:65536",
-            "80",
+            "65536:80",
+            "8080/udp",
+            "8080/tcp/tcp",
+            "+8080",
+            "",
             "0.0.0.0:80:80",
             "80:80/udp",
             "1:2:3",

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0-dev.8 · Unreleased
+
+- Mac build 3009 introduces a light and dark workspace with shell highlighting, script files, resizable output, image selection and searchable session history. Inspect, start and stop detached Linux CLI jobs on an existing Lima VM.
+- Run foreground jobs with the Docker CLI, automatically remove finished records with `--rm`, follow logs and attach to stdout and stderr. Main-process stdin and TTY remain unsupported.
+- Give a Compose service DNS aliases on its project bridge. Publish a TCP port on an automatically assigned loopback port and look it up with `bolt port` or `bolt compose port`.
+- Give services a grace period with `bolt stop` and `bolt compose down`. The default is one second. Use `--timeout` to select 0–600 seconds.
+
 ## 0.3.0-dev.7 · Unreleased
 
 - Give a detached API container a name with `docker run --name`. Inspect, control and remove it by name. `docker rename` preserves its ID, existing waiters and exec sessions. Duplicate names return HTTP 409 until the original name is released.

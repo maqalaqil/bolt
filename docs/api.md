@@ -34,7 +34,7 @@ In a second terminal, use the same store and send a create, start, wait and remo
 
 ## Use the Docker CLI
 
-With the same server and imported `local:demo` image, target Bolt explicitly for each command. This leaves your Docker context untouched. The Docker client negotiates API v1.44 with `HEAD /_ping`. We tested this named workflow with the Linux Docker CLI 28.5.1 and 29.10.2. Earlier detached runs without names or filters also worked with 27.5.1 and 28.0.4.
+With the same server and imported `local:demo` image, target Bolt explicitly for each command. This leaves your Docker context untouched. The Docker client negotiates API v1.44 with `HEAD /_ping`. We tested foreground and detached runs, automatic removal, live logs and output attachment with the Linux Docker CLI 28.5.1 and 29.10.2. Earlier detached runs without names or filters also worked with 27.5.1 and 28.0.4.
 
 ```bash
 (
@@ -52,7 +52,7 @@ With the same server and imported `local:demo` image, target Bolt explicitly for
 )
 ```
 
-Use a local tag and detached mode. A raw root filesystem imported with `bolt import` needs an explicit executable. If you used `bolt pull` to store a trusted image as `app:demo`, you can check its defaults and run it without supplying a command when it has one.
+Use a local tag. A raw root filesystem imported with `bolt import` needs an explicit executable. If you used `bolt pull` to store a trusted image as `app:demo`, you can check its defaults and run it without supplying a command when it has one.
 
 ```bash
 socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
@@ -60,11 +60,32 @@ docker -H "unix://$socket" image inspect --format '{{json .Config}}' app:demo
 docker -H "unix://$socket" run -d --pull never --network none app:demo
 ```
 
-The CLI adapter recognizes [specific default fields](../src/api/detached-defaults.json) sent by Docker, including zero for an unspecified resource limit. Explicit non-default values still have to pass the same checks as a direct API request. Attached startup of the main process, TTY, auto-removal, image pulls through Docker, host mounts and network access through this API remain unsupported. `docker stop` requests immediate termination in Bolt.
+The CLI adapter recognizes [specific default fields](../src/api/detached-defaults.json) sent by Docker, including zero for an unspecified resource limit. Explicit non-default values still have to pass the same checks as a direct API request. The main process has no stdin or TTY. Image pulls through Docker, host mounts and network access through this API remain unsupported. `docker stop` requests immediate termination in Bolt.
+
+### Run in the foreground or follow a service
+
+For a short job, omit `-d` to stream stdout and stderr and return the process exit code. Add `--rm` to release the container record, name and retained logs on exit. This example also starts a detached job and follows its last line and subsequent output.
+
+```bash
+(
+  set -eu
+  socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+  client() { docker -H "unix://$socket" "$@"; }
+  client run --rm --pull never --network none local:demo \
+    /bin/sh -ec 'echo ready; echo warning >&2'
+  id=$(client run -d --pull never --network none local:demo \
+    /bin/sh -ec 'echo started; sleep 2; echo finished')
+  trap 'client rm -f "$id" >/dev/null || true' EXIT
+  client logs --follow --tail 1 "$id"
+  client wait "$id"
+)
+```
+
+Use `docker -H "unix://$socket" attach --no-stdin ID` for new output only. Closing a log or attach connection leaves the job running. Bolt does not forward Ctrl-C or other named signals to the main process. Use `--sig-proxy=false` on `docker run` or `docker attach` to handle interrupts locally, then use `docker stop` on a separate connection to terminate the job. A detached `--rm` job can disappear before a later observer connects. Keep its record if you need to retrieve the result after exit.
 
 ## Names and list filters
 
-Use `POST /containers/create?name=report-job` or pass `--name report-job` to `docker run -d`. Names are case-sensitive, with 2 to 128 ASCII characters. Start with a letter or digit, then use letters, digits, dots, underscores or hyphens. Bolt reserves 12 to 64 lowercase hexadecimal characters for IDs and `bolt-` followed by 12 lowercase hexadecimal characters for generated names. Create and rename accept a single leading slash in the query value. Use the bare name in a route. Inspect and list display a leading slash.
+Use `POST /containers/create?name=report-job` or pass `--name report-job` to `docker run`. Names are case-sensitive, with 2 to 128 ASCII characters. Start with a letter or digit, then use letters, digits, dots, underscores or hyphens. Bolt reserves 12 to 64 lowercase hexadecimal characters for IDs and `bolt-` followed by 12 lowercase hexadecimal characters for generated names. Create and rename accept a single leading slash in the query value. Use the bare name in a route. Inspect and list display a leading slash.
 
 - `POST /containers/report-job/rename?name=report-done` returns 204 on success. The previous name immediately becomes available. The ID, process, hostname, logs, pending waits and existing exec records stay with the same container.
 - A name stays taken after exit until removal or rename. A conflicting name returns 409. Invalid names and renaming to the same name return 400. Names live only in the current daemon. A later request by name can refer to a replacement job, so use the full ID for cleanup as in the example above.
@@ -111,9 +132,16 @@ The daemon permits 32 simultaneous exec commands and retains up to 128 exec reco
 | `GET /images/{tag}/json` | Image ID, flattened root filesystem layer digest and saved execution defaults in `Config`. |
 | `GET /containers/json` | Running jobs, newest first. Set `all=1` for all records and `limit=N` for the newest N. |
 | `GET /containers/{id}/json` | Effective entrypoint, command, environment, working directory, image ID, limits, state, timestamps, running PID, exit code and log truncation flag. |
-| `GET /containers/{id}/logs?stdout=1&stderr=1` | Snapshot of the retained output. Select at least one stream. Use `tail=N` for the last N lines of selected output, or `tail=all` for all retained bytes. |
+| `GET /containers/{id}/logs?stdout=1&stderr=1` | Snapshot of the retained output. Select at least one stream. Use `tail=N` for the last N lines of selected output, or `tail=all` for all retained bytes. Set `follow=1` to continue reading a running job. |
+| `POST /containers/{id}/attach?stream=1&stdout=1&stderr=1` | Subscribe to new output before start or while running. Request `Upgrade: tcp` over the same Unix socket and select at least one stream. |
 
-All container operations accept the full ID or the exact current name, including generated names. Inspect, logs and exec creation also accept a unique ID prefix of at least 12 characters. Disk size reporting, log following, timestamps on output, primary process attachment and events are unsupported.
+All container operations accept the full ID or the exact current name, including generated names. Inspect, logs, attach and exec creation also accept a unique ID prefix of at least 12 characters. Disk size reporting, timestamps on output and events are unsupported.
+
+A live log request returns HTTP 200 with chunked transfer encoding. Decode HTTP chunks before reading Docker frames. `tail` applies once, at subscription time. Use `tail=0&follow=1` to skip the snapshot. A job that has not started or has already exited returns the snapshot immediately. A running job drains both pipes before the final HTTP chunk. The truncation header describes history at subscription time.
+
+Output attachment uses `Connection: Upgrade` and `Upgrade: tcp`. After HTTP 101, read Docker frames directly until EOF. `stream=1` is required. Attach does not replay old logs or accept stdin, custom detach keys or a TTY. Register the attachment and a `next-exit` or `removed` wait on separate sockets before starting a short job to avoid races. The subscriptions stay with the original job through rename and removal.
+
+Each reader has a bounded queue. The daemon can hold one batch in transit and up to 264 KiB of additional framed output per reader. A stalled reader never blocks the producer. If a reader falls behind, the daemon aborts its chunked response without the final HTTP chunk or sends a Docker system error frame on an upgraded stream. A blocked write times out after 15 seconds. An idle stream with no pending output has no deadline.
 
 The daemon drains stdout and stderr independently even without a log reader. It keeps the newest 256 KiB per job across both streams in memory, with a second limit of 1,024 consecutive runs of one stream. Earlier bytes may be discarded at either limit. Check `BoltLogsTruncated` in inspect or the `X-Bolt-Logs-Truncated` response header. The log response uses Docker's non-TTY binary format. Each frame has a one-byte stream ID (1 for stdout and 2 for stderr), three zero bytes and a four-byte big-endian length followed by the payload. Ordering within each stream is preserved. Interleaving reflects the order in which the daemon read the two pipes.
 
@@ -122,10 +150,10 @@ Removing the record or stopping the daemon discards its logs. Anyone with socket
 ## Scheduling and cleanup
 
 - Use a separate Unix connection per concurrent caller. Each connection supports HTTP/1.1 keep-alive and receives responses in request order. A pending wait delays subsequent requests on that connection. Other connections can start, wait on, stop or remove jobs while it waits.
-- The single-threaded launcher accepts up to 128 active connections and stores up to 64 container records. Each request has a 16 KiB header limit, a 64 KiB body limit and a 15-second read deadline. Responses have a 15-second write deadline. Up to 96 connections can wait for running jobs, deferred images or attached exec streams. At capacity, further pending waits and exec starts receive HTTP 503 so other callers can still stop jobs. A job wait has no deadline. Disconnecting a wait client leaves the main job or shared pull active.
+- The single-threaded launcher accepts up to 128 active connections and stores up to 64 container records. Each request has a 16 KiB header limit, a 64 KiB body limit and a 15-second read deadline. Responses have a 15-second write deadline. Up to 96 connections can wait for running jobs, deferred images, live logs or attached streams. At capacity, further pending waits and streams receive HTTP 503 so other callers can still stop jobs. A job wait has no deadline. Disconnecting a wait client leaves the main job or shared pull active.
 - The server reaps finished children even when no client calls wait. Linux process descriptors notify the event loop of exits. If the kernel denies a process descriptor, the server polls that child with nonblocking waitpid. Exit codes remain available until removal. A successful wait returns HTTP 200 even for a failed job, so check `StatusCode`.
 - Stop and kill both request immediate SIGKILL. Delete returns 409 while a job runs unless the caller supplies `?force=1`. Existing waiters still receive the final status after forced removal. Future calls for a removed ID return 404.
-- Container creation, exec creation and exec start accept request bodies. A normal wait accepts `?condition=not-running` and returns after exit. A client can register `?condition=next-exit` before starting the job. Bolt immediately sends the HTTP headers and closes that connection after sending the exit status. A failed start or deletion before start releases these waiters with status 125. Unsupported queries such as `?signal=HUP` on kill or `?t=30` on stop return HTTP 400 without changing the job.
+- Container creation, exec creation and exec start accept request bodies. Use `POST /containers/{id}/wait?condition=not-running` for a wait that allows connection reuse. A pending wait with no query sends headers immediately. Its JSON body uses chunked encoding on persistent connections and ends at EOF when the caller requests close. The same handshake lets a client register `?condition=next-exit` or `?condition=removed` before starting a job. The former completes on exit, the latter when the record is removed. A failed start releases next-exit waiters with status 125. Deleting a job before start also reports 125. Unsupported queries such as `?signal=HUP` on kill or `?t=30` on stop return HTTP 400 without changing the job.
 - Create and image inspection wait for a deferred image in a separate process. The daemon runs up to four concurrent pulls and shares a single pull across requests for the same tag. A fifth distinct cold tag receives HTTP 503. Each pull has a five-minute deadline, including time spent waiting on a store lock. Failure or timeout returns HTTP 500. Callers can retry. Other connections can continue to inspect cached images and control jobs while a pull runs. Materialize images before a latency-sensitive batch. See [the concurrent benchmark](benchmarking.md) for a same-host comparison.
 - SIGINT and SIGTERM shut down the server, terminate jobs and pull process groups, reap the direct children and remove the staging directories and socket it created. Records live only in memory. Abrupt termination can leave a socket path. Verify that no live daemon owns the socket before removing it.
 
@@ -138,6 +166,7 @@ Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.co
 | `Cmd` | An array of strings replaces the image arguments. Omit it or use `null` or `[]` to inherit the image command when the entrypoint allows it. |
 | `Entrypoint` | Omit it or use `null` to inherit the image entrypoint. A nonempty array of strings replaces the entrypoint and discards the default command. Supply the new arguments in `Cmd`. |
 | `Env` | An array of `NAME=VALUE` strings. Request values override matching image variables. |
+| `AttachStdout`, `AttachStderr` | Optional booleans recorded in inspect. The attach request selects the actual streams. |
 | `WorkingDir` | An absolute path overrides the image directory. The fallback is `/`. |
 
 Docker sends `Entrypoint: [""]` for `--entrypoint ""`. This clears both defaults and requires a command. The API also accepts `Entrypoint: []` to clear just the entrypoint and keep the image command if one is available. Bolt passes the combined argument list directly to the executable. It returns HTTP 400 if the result has no executable or if the image requests an unsupported user. The API never supplies an implicit shell.
@@ -148,6 +177,7 @@ Container inspect shows the effective `Config.Entrypoint` and `Config.Cmd` separ
 | --- | --- |
 | NetworkMode | Required. Only `"none"` is supported. |
 | ReadonlyRootfs | Boolean, false by default. |
+| AutoRemove | Boolean, false by default. Removes the record and frees the name after exit or a failed start. Existing subscriptions keep the final output and status. |
 | Memory | Positive integer bytes in whole MiB, for example 67108864 for 64 MiB. The byte count must fit in a signed 64-bit integer. |
 | NanoCpus | Integer in increments of 10,000 from 10,000,000 to 100,000,000,000,000. For example 375,000,000 grants 0.375 CPU. |
 | PidsLimit | Integer from 1 to 2,147,483,647 tasks. |

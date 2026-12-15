@@ -328,6 +328,170 @@ fn explicit_stop_during_backoff_prevents_further_restarts() {
 
 #[test]
 #[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn stop_drains_the_final_output_and_preserves_a_term_handlers_volume_write() {
+    let s = Store::fixture("grace");
+    s.call(
+        &[
+            "run",
+            "-d",
+            "--name",
+            "app",
+            "--restart=always",
+            "-v",
+            "state:/state",
+            "demo",
+            "sh",
+            "-ec",
+            // Write more than the pipe and retained log capacities before
+            // flushing application state. Waiting without draining deadlocks.
+            r#"trap 'dd if=/dev/zero bs=16384 count=64; echo saved >>/state/done; exit 0' TERM
+               echo ready
+               while :; do sleep .05; done"#,
+        ],
+        0,
+    );
+    s.wait_for(&["logs", "app"], "ready");
+    for args in [
+        &["stop", "-t", "-1", "app"][..],
+        &["stop", "--timeout=601", "app"],
+        &["stop", "-t", "1", "--timeout=3", "app"],
+    ] {
+        s.call(args, 125);
+    }
+    s.call(&["stop", "--timeout=5", "app"], 0);
+    assert!(!s.call(&["ps"], 0).contains("app\t"));
+    assert_eq!(
+        s.call(
+            &["run", "-v", "state:/state:ro", "demo", "cat", "/state/done"],
+            0
+        ),
+        "saved\n"
+    );
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn stop_deadline_forces_a_service_which_ignores_term() {
+    let s = Store::fixture("deadline");
+    s.call(
+        &[
+            "run",
+            "-d",
+            "--name",
+            "app",
+            "demo",
+            "sh",
+            "-ec",
+            "trap '' TERM; echo ready; exec sleep 60",
+        ],
+        0,
+    );
+    s.wait_for(&["logs", "app"], "ready");
+    let start = Instant::now();
+    s.call(&["stop", "-t", "1", "app"], 0);
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert!(start.elapsed() < Duration::from_secs(8));
+    assert!(!s.call(&["ps"], 0).contains("app\t"));
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn stop_keeps_controls_responsive_and_a_second_stop_can_force_cleanup() {
+    let s = Store::fixture("shorten");
+    s.call(
+        &[
+            "run",
+            "-d",
+            "--name",
+            "app",
+            "-v",
+            "state:/state",
+            "demo",
+            "sh",
+            "-ec",
+            "trap 'echo stopping' TERM; echo ready; while :; do sleep .05; done",
+        ],
+        0,
+    );
+    s.wait_for(&["logs", "app"], "ready");
+    let mut first = s
+        .cli()
+        .args(["stop", "--timeout", "30", "app"])
+        .spawn()
+        .unwrap();
+    s.wait_for(&["logs", "app"], "stopping");
+    assert!(s.call(&["ps"], 0).contains("\tstopping"));
+    s.call(&["exec", "app", "true"], 125);
+    s.call(&["volume", "rm", "state"], 125);
+    let start = Instant::now();
+    s.call(&["stop", "-t", "0", "app"], 0);
+    assert!(first.wait().unwrap().success());
+    assert!(start.elapsed() < Duration::from_secs(8));
+    s.call(&["volume", "rm", "state"], 0);
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn compose_down_signals_the_entire_project_before_waiting() {
+    let s = Store::fixture("down");
+    // Each service can finish only after the other receives SIGTERM.
+    s.project(
+        r#"
+volumes:
+  state: {}
+services:
+  a:
+    image: demo
+    volumes: ['state:/state']
+    command:
+      - sh
+      - -ec
+      - |
+        trap 'touch /state/a; until test -f /state/b; do sleep .05; done; echo a >/state/a.done; exit 0' TERM
+        echo ready
+        while :; do sleep .05; done
+  b:
+    image: demo
+    volumes: ['state:/state']
+    command:
+      - sh
+      - -ec
+      - |
+        trap 'touch /state/b; until test -f /state/a; do sleep .05; done; echo b >/state/b.done; exit 0' TERM
+        echo ready
+        while :; do sleep .05; done
+"#,
+    );
+    s.call(&["compose", "up", "-d"], 0);
+    for name in ["a", "b"] {
+        s.wait_for(&["compose", "logs", name], "ready");
+    }
+    s.call(&["compose", "down", "-t", "1", "--timeout=3"], 125);
+    s.call(&["compose", "down", "--timeout", "5"], 0);
+    let volumes = s.call(&["volume", "ls"], 0);
+    let state = volumes
+        .split_whitespace()
+        .find(|s| s.ends_with("state"))
+        .unwrap();
+    assert_eq!(
+        s.call(
+            &[
+                "run",
+                "-v",
+                &format!("{state}:/state:ro"),
+                "demo",
+                "cat",
+                "/state/a.done",
+                "/state/b.done"
+            ],
+            0,
+        ),
+        "a\nb\n"
+    );
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
 fn shell_probes_reap_descendants_even_when_pid_one_does_not() {
     let s = Store::fixture("reaper");
     // sleep never waits for adopted children. A timed-out shell and a
