@@ -12,7 +12,7 @@
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
 
-**0.3.0-dev.10** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
+**0.3.0-dev.11** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
 
 Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
@@ -203,6 +203,8 @@ export BOLT_HOME="${BOLT_HOME:-$HOME/.local/share/bolt}"
 mkdir -p -m 700 "$BOLT_HOME/run"
 bolt serve --socket "$BOLT_HOME/run/bolt.sock" </dev/null
 ```
+
+For bursts of offline API jobs, Bolt can [defer some network cleanup](docs/api.md#offline-network-cleanup) on Linux kernels that create fallback tunnel devices. This trades temporary kernel memory for fewer startup stalls. Each job gets its own network and filesystem.
 
 The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking event loop. Use separate connections for overlapping jobs. Up to 96 connections can wait for exit, pull an image or stream events or output while other clients continue to start, stop or remove jobs. Up to four first-use image pulls run outside the event loop. Requests for the same tag share one pull. Each pull has a five-minute deadline. Preload images before timing. The server retains up to 64 records until removal. Restarting clears them. SIGINT and SIGTERM stop children and remove the socket. After an abrupt crash, verify that the old daemon exited before removing a stale socket. The prefix /v1.44 is optional.
 

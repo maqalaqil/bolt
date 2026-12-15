@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0-dev.11 · Unreleased
+
+- Reduce Linux network cleanup stalls during short bursts of offline API jobs. Each job still gets a fresh private network. The daemon temporarily retains some network handles when it detects fallback tunnels and available resources.
+- Limit retention by memory headroom, namespace quotas, open file limits and time. Continuous demand switches back to normal cleanup. See the [operating limits](docs/api.md#offline-network-cleanup).
+- Test concurrent namespace isolation, scratch state, exit codes, forced removal, idle cleanup and resource pressure. Mac build 3012 bundles the updated engine.
+
 ## 0.3.0-dev.10 · Unreleased
 
 - Follow container and volume activity through `docker events`, with filters, time bounds and replay of the latest 256 entries.

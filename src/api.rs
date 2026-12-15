@@ -9,6 +9,7 @@ pub(crate) mod logs;
 mod monitor;
 mod mounts;
 mod ports;
+mod retirement;
 mod signals;
 mod stdio;
 mod volumes;
@@ -512,6 +513,7 @@ struct State {
     execs: HashMap<String, exec::Record>,
     jobs: HashMap<String, Container>,
     events: events::Journal,
+    retirement: retirement::Retirement,
     shares: mounts::Shares,
     auto_remove: Vec<(String, Exit)>,
     pulls: HashMap<String, Pull>,
@@ -827,6 +829,9 @@ impl State {
                 }) {
                     Ok(child) => child,
                     Err(e) => {
+                        if let Some(err) = e.downcast_ref::<io::Error>() {
+                            self.retirement.on_error(err);
+                        }
                         // Release pre-start subscribers but allow a later retry.
                         std::mem::take(&mut c.exit).set(Some(125));
                         c.logs = logs::Logs::new(c.options.stdio);
@@ -837,6 +842,9 @@ impl State {
                 let started = SystemTime::now();
                 c.started = Some(started);
                 c.events.record("start", started);
+                if !c.job.network.enabled() {
+                    self.retirement.track(child.pid());
+                }
                 c.child = Some(child);
             }
             ("POST", "wait") => {
@@ -1372,6 +1380,7 @@ fn run_loop(base: &Path, listener: &UnixListener, shares: mounts::Shares) -> Res
     while !STOP.load(Ordering::Relaxed) {
         // Bound the idle tick for timeouts and signals just before poll.
         let mut timeout = if state.pulls.is_empty() { 500 } else { 20 };
+        state.retirement.tick(Instant::now(), &mut timeout);
         fds.clear();
         fds.push(pollfd(
             listener.as_raw_fd(),
@@ -1491,6 +1500,7 @@ fn run_loop(base: &Path, listener: &UnixListener, shares: mounts::Shares) -> Res
                     Ok((socket, _)) => clients.push(Client::new(socket)?),
                     Err(e) if retry(&e) => break,
                     Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => continue,
+                    Err(e) if state.retirement.on_error(&e) => continue,
                     Err(e) => return Err(e.into()),
                 }
             }

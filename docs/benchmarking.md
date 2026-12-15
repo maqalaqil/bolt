@@ -31,6 +31,10 @@ To regenerate the combined report from a completed run, use the following comman
 python3 bench/native_report.py /path/to/results --environment 'Apple Virtualization guest'
 ```
 
+## Bursts and sustained load
+
+For kernels with fallback tunnels, the API server can [delay network reclamation](api.md#offline-network-cleanup). The normal timer ends at removal acknowledgement. Linux can still be reclaiming resources after that response, including during the next block. A 100-job block describes a short burst. To check the effect of the queue filling, also run an uninterrupted block of at least 1,200 jobs at each client count. Record p99, the slowest job and throughput separately. Let each engine settle between blocks in a separate control run to check for interference. Keep the normal rotating comparison unchanged.
+
 ## Offline LinuxKit guests
 
 In a dedicated VM for offline jobs, a kernel with built-in tunnel drivers can create extra interfaces such as `gre0` and `tunl0` for each network namespace. Creating and retiring those interfaces adds work even when a command never sends a packet. The [Linux kernel option](https://github.com/torvalds/linux/blob/v6.12/Documentation/admin-guide/kernel-parameters.txt#L1427-L1430) `fb_tunnels=initns` restricts automatic fallback tunnels to the initial namespace. This setting applies to every engine in the VM. Each Bolt job still gets its own network namespace.

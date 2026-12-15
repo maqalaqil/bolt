@@ -5,6 +5,8 @@ mod common;
 mod events;
 #[path = "api/mounts.rs"]
 mod mounts;
+#[path = "api/offline.rs"]
+mod offline;
 #[path = "api/ports.rs"]
 mod ports;
 #[path = "api/primary.rs"]
