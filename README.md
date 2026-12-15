@@ -7,7 +7,7 @@
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
 </p>
 <p align="center">
-  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.9/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.10/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
@@ -134,18 +134,27 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
-**Bolt 0.3.0-dev.9 led 44/44 comparisons against Kiri Lite and 44/44 against Docker** in the [combined results from three guests](results/0.3-dev.9/). Every individual trial and every two-guest subset had the same ranking. All three engines used LinuxKit 6.12.76 with `fb_tunnels=initns` on one Apple M4 Max.
+We tested the same Bolt 0.3.0-dev.10 binary across **six fresh LinuxKit guests and 50,400 timed jobs** on one Apple M4 Max. Each row pools three trials. Scores count how often Bolt had lower latency or higher throughput across 44 matched comparisons.
 
-| Tuned LinuxKit · 25,200 timed jobs | Bolt 0.3.0-dev.9 | Kiri Lite 0.3.3 | Docker 29.10.2 |
-| --- | ---: | ---: | ---: |
-| Serial API no-op median | 0.907 ms | 1.927 ms | 50.090 ms |
-| Serial API shell median | 0.990 ms | 2.046 ms | 50.061 ms |
-| Eight clients, no-op jobs/s | 1,749.5 | 329.5 | 62.9 |
-| Eight clients, shell jobs/s | 2,645.7 | 942.2 | 100.1 |
+| LinuxKit 6.12.76 | Pooled vs Kiri Lite | Per trial vs Kiri Lite | Pooled vs Docker | Per trial vs Docker |
+| --- | ---: | --- | ---: | --- |
+| [`fb_tunnels=initns`](results/0.3-dev.10/) | 44/44 | 44/44, 44/44, 44/44 | 44/44 | 44/44, 44/44, 44/44 |
+| [Default settings](results/0.3-dev.10/stock/) | 38/44 | 40/44, 39/44, 39/44 | 44/44 | 44/44, 44/44, 44/44 |
 
-The absolute rates varied. With eight clients running no-op jobs, all three engines slowed down in the third guest. Bolt ranged from 1,032.4 to 2,724.5 jobs/s. We kept the slower measurements in the table.
+| LinuxKit | Pooled result | Bolt 0.3.0-dev.10 | Kiri Lite 0.3.3 | Docker 29.10.2 |
+| --- | --- | ---: | ---: | ---: |
+| Tuned | Serial API no-op median | 1.146 ms | 2.359 ms | 56.495 ms |
+| Tuned | Serial API shell median | 1.211 ms | 2.450 ms | 55.372 ms |
+| Tuned | Eight clients, no-op jobs/s | 2,336.9 | 750.4 | 84.1 |
+| Tuned | Eight clients, shell jobs/s | 2,060.0 | 718.5 | 80.0 |
+| Default | Serial API no-op median | 1.100 ms | 2.172 ms | 50.737 ms |
+| Default | Serial API shell median | 1.211 ms | 2.278 ms | 51.248 ms |
+| Default | Eight clients, no-op jobs/s | 1,545.1 | 651.3 | 91.7 |
+| Default | Eight clients, shell jobs/s | 1,451.8 | 624.0 | 89.6 |
 
-An [earlier dev.9 executable](results/0.3-dev.9/initial-build/) scored 43/44 against Kiri and 44/44 against Docker. The [five-trial study of dev.6](results/0.3-dev.6-confirmation/) and the single trials of [dev.7](results/0.3-dev.7/) and [dev.8](results/0.3-dev.8/) each recorded 44/44 against both peers. Results for different executables remain separate.
+On the default kernel, Kiri led the six pooled API p99 comparisons at one, two and four clients. The two-client shell check was the only comparison Kiri won in all three default guests. Both reports include the raw observations and the scores with each guest omitted in turn. Three guests per setting show how these short offline jobs varied on this host. The tests exclude the new port, mount and event features.
+
+The [three dev.9 trials](results/0.3-dev.9/) scored 44/44 against both peers. An [earlier dev.9 executable](results/0.3-dev.9/initial-build/) scored 43/44 against Kiri and 44/44 against Docker. The [five-trial study of dev.6](results/0.3-dev.6-confirmation/) and the single trials of [dev.7](results/0.3-dev.7/) and [dev.8](results/0.3-dev.8/) each recorded 44/44 against both peers. Results for different executables remain separate.
 
 The earlier [three tuned trials](results/0.3-dev.6-linuxkit/) scored 43/44, 44/44 and 44/44 against Kiri. With LinuxKit defaults, Bolt scored [38/44](results/0.3-dev.6-linuxkit/stock/) after [37/44 in the first run](results/0.3-dev.6/linuxkit/). Kiri led the remaining p99 comparisons. On the [bundled Alpine kernel](results/0.3-dev.6/), the earlier three combined trials scored 44/44 against both peers.
 
