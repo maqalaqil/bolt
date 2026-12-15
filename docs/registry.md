@@ -1,6 +1,6 @@
 # Registry images and deferred downloads
 
-Bolt accepts Docker Hub names, private registry references and single-image Docker save archives. Pulling requires [crane](https://github.com/google/go-containerregistry/tree/main/cmd/crane) on PATH. The integration was tested with v0.22.1 on Linux x86-64. With a current Go installation, install it as your regular user.
+Bolt accepts Docker Hub names, private registry references and single-image Docker save archives. Pulling requires [crane](https://github.com/google/go-containerregistry/tree/main/cmd/crane) on PATH. The integration was tested with v0.22.1 on Linux x86-64 and ARM64. With a current Go installation, install it as your regular user.
 
 ```sh
 go install github.com/google/go-containerregistry/cmd/crane@v0.22.1

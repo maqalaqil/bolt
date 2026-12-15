@@ -78,12 +78,22 @@ impl Drop for Stage {
     }
 }
 
-fn unpack(mut input: BufReader<File>, root: &Path) -> Result<()> {
-    let mut reader: Box<dyn Read> = if input.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
-        Box::new(MultiGzDecoder::new(input))
-    } else {
-        Box::new(input)
-    };
+// Hash decompressed bytes as tar consumes them, including any trailing
+// padding. This avoids a second full gzip decode for a new compressed image.
+struct HashReader<R> {
+    inner: R,
+    hash: Sha256,
+}
+
+impl<R: Read> Read for HashReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.hash.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+fn unpack(mut reader: impl Read, root: &Path) -> Result<()> {
     // Archive::unpack confines writes to the fresh destination. Leave setuid,
     // owner IDs and extended attributes disabled for this single-UID runner.
     tar::Archive::new(&mut reader).unpack(root)?;
@@ -132,23 +142,32 @@ pub fn import(base: &Path, tag: &str, archive: &Path) -> Result<String> {
     let stage = Stage::new(base)?;
     let destination = images.join(&digest);
     let layer_ref = layers.join(&digest);
-    if !layer_ref.try_exists()? {
+    let new_tree = !destination.try_exists()?;
+    if new_tree || !layer_ref.try_exists()? {
+        let root = stage.0.join("rootfs");
         input.rewind()?;
         let diff = if input.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
-            let mut hasher = Sha256::new();
-            io::copy(&mut MultiGzDecoder::new(&mut input), &mut hasher)?;
-            format!("{:x}", hasher.finalize())
+            let mut decoded = HashReader {
+                inner: MultiGzDecoder::new(input),
+                hash: Sha256::new(),
+            };
+            if new_tree {
+                unpack(&mut decoded, &root).context("importing rootfs tar")?;
+            } else {
+                io::copy(&mut decoded, &mut io::sink())?;
+            }
+            format!("{:x}", decoded.hash.finalize())
         } else {
+            if new_tree {
+                unpack(input, &root).context("importing rootfs tar")?;
+            }
             digest.clone()
         };
         fs::write(stage.0.join("diff"), diff)?;
         fs::rename(stage.0.join("diff"), layer_ref)?;
-    }
-    if !destination.try_exists()? {
-        input.rewind()?;
-        let root = stage.0.join("rootfs");
-        unpack(input, &root).context("importing rootfs tar")?;
-        fs::rename(root, &destination)?;
+        if new_tree {
+            fs::rename(root, &destination)?;
+        }
     }
     ensure!(
         destination.symlink_metadata()?.is_dir(),
@@ -212,7 +231,13 @@ mod tests {
         gz.write_all(&fs::read(&tar)?)?;
         let bytes = gz.finish()?;
         fs::write(&gzip, &bytes)?;
-        import(base, "test", &gzip)?;
+        let id = import(base, "test", &gzip)?;
+        let layer = base.join("layers").join(&id);
+        let expected = format!("{:x}", Sha256::digest(fs::read(&tar)?));
+        assert_eq!(fs::read_to_string(&layer)?, expected);
+        fs::remove_file(&layer)?;
+        assert_eq!(import(base, "test", &gzip)?, id);
+        assert_eq!(fs::read_to_string(layer)?, expected);
         let original = resolve(base, "test")?;
         fs::write(&gzip, &bytes[..bytes.len() - 4])?;
         assert!(import(base, "test", &gzip).is_err());

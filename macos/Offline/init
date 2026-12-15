@@ -1,0 +1,27 @@
+#!/bin/sh
+# PID 1 of an ephemeral, offline Linux VM. No client command runs as guest root.
+[ "$$" -eq 1 ] || exit 1
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root
+mount -t proc proc /proc
+mount -t tmpfs -o mode=755,size=240m tmpfs /tmp
+finish() {
+    printf 'BOLT-EXIT %s %s\n' "$1" "$(wc -c </tmp/output)" > /dev/vdb
+    dd if=/tmp/output of=/dev/vdb bs=512 seek=1 conv=notrunc 2>/dev/null
+    sync
+    poweroff -f
+}
+echo 'Invalid offline job request.' >/tmp/output
+read -r mode size </dev/vdb
+case "$mode" in ro|rw) ;; *) finish 125 ;; esac
+case "$size" in ''|*[!0-9]*) finish 125 ;; esac
+[ "$size" -le 16384 ] || finish 125
+dd if=/dev/vdb bs=512 skip=1 count=32 2>/dev/null | head -c "$size" >/tmp/script
+printf '%s\n' "$mode" >/tmp/mode
+mkdir /tmp/store
+chown nobody /tmp/store
+# Drain even after the display cap. Keep the exit code on a separate channel.
+(
+    timeout -s KILL 60 su -s /bin/sh nobody -c 'exec /run-job' </dev/null
+    echo "$?" >/tmp/code
+) 2>&1 | (head -c 262145 > /tmp/output; cat >/dev/null)
+finish "$(cat /tmp/code)"

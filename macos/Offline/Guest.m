@@ -1,0 +1,113 @@
+// One short-lived Apple Silicon VM per job. Only a read-only root and a fresh
+// request/reply disk are attached. The guest has no network or host shares.
+#import <Foundation/Foundation.h>
+#import <Virtualization/Virtualization.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+static VZVirtualMachine *machine;
+static int requestFD = -1;
+static NSString *requestPath;
+static void cleanup(void) {
+    if (requestPath) unlink(requestPath.fileSystemRepresentation);
+    if (requestFD >= 0) close(requestFD);
+}
+
+static void fail(NSString *message) __attribute__((noreturn));
+static void fail(NSString *message) {
+    fprintf(stderr, "Bolt guest: %s\n", message.UTF8String);
+    exit(125);
+}
+
+@interface Guest : NSObject <VZVirtualMachineDelegate>
+@end
+@implementation Guest
+- (void)guestDidStopVirtualMachine:(VZVirtualMachine *)vm {
+    char header[513] = {0};
+    unsigned code = 0, length = 0;
+    if (pread(requestFD, header, 512, 0) != 512 ||
+        sscanf(header, "BOLT-EXIT %u %u", &code, &length) != 2 ||
+        code > 255 || length > 262145) {
+        fail(@"Linux stopped before reporting an exit status. Check the installed kernel.");
+    }
+    NSMutableData *output = [NSMutableData dataWithLength:length];
+    if (pread(requestFD, output.mutableBytes, length, 512) != length)
+        fail(@"Could not read the job output.");
+    fwrite(output.bytes, 1, length, stdout);
+    exit((int)code);
+}
+- (void)virtualMachine:(VZVirtualMachine *)vm didStopWithError:(NSError *)error {
+    fail(error.localizedDescription);
+}
+@end
+
+static Guest *delegate;
+static dispatch_source_t termination;
+static VZVirtioBlockDeviceConfiguration *disk(NSURL *url, BOOL readOnly) {
+    NSError *error = nil;
+    VZDiskImageStorageDeviceAttachment *attachment =
+        [[VZDiskImageStorageDeviceAttachment alloc] initWithURL:url readOnly:readOnly error:&error];
+    if (!attachment) fail(error.localizedDescription);
+    return [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:attachment];
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        if (argc != 4 || strcmp(argv[1], "run") ||
+            (strcmp(argv[2], "ro") && strcmp(argv[2], "rw")) ||
+            !strlen(argv[3]) || strlen(argv[3]) > 16384) {
+            fail(@"Expected run, ro or rw, and a script of up to 16 KiB.");
+        }
+        if (![VZVirtualMachine isSupported]) fail(@"Virtualization is unavailable on this Mac.");
+        NSURL *kernel = [NSURL fileURLWithPath:@"/Applications/Docker.app/Contents/Resources/linuxkit/kernel"];
+        NSURL *contents = [[[NSURL fileURLWithPath:@(argv[0])] URLByDeletingLastPathComponent]
+                            URLByDeletingLastPathComponent];
+        NSURL *image = [contents URLByAppendingPathComponent:@"Resources/guest.img"];
+        // Never interpolate the script into a shell command on the host.
+        char *path = strdup([NSTemporaryDirectory() stringByAppendingPathComponent:@"bolt-job.XXXXXX"].fileSystemRepresentation);
+        if (!path) fail(@"Could not allocate a request path.");
+        requestFD = mkstemp(path);
+        if (requestFD == -1) fail(@"Could not create a private job file.");
+        requestPath = @(path);
+        free(path);
+        atexit(cleanup);
+        signal(SIGTERM, SIG_IGN);
+        termination = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
+        dispatch_source_set_event_handler(termination, ^{ exit(143); });
+        dispatch_resume(termination);
+        size_t length = strlen(argv[3]);
+        if (ftruncate(requestFD, 512 * 1024) || dprintf(requestFD, "%s %zu\n", argv[2], length) < 0 ||
+            pwrite(requestFD, argv[3], length, 512) != (ssize_t)length) {
+            fail(@"Could not write the guest request.");
+        }
+        VZVirtualMachineConfiguration *config = [VZVirtualMachineConfiguration new];
+        VZLinuxBootLoader *loader = [[VZLinuxBootLoader alloc] initWithKernelURL:kernel];
+        loader.commandLine = @"console=hvc0 panic=0 quiet root=/dev/vda ro rootfstype=ext4 init=/init";
+        config.bootLoader = loader;
+        config.CPUCount = 2;
+        config.memorySize = 512UL * 1024 * 1024;
+        config.storageDevices = @[disk(image, YES), disk([NSURL fileURLWithPath:requestPath], NO)];
+        config.entropyDevices = @[[[VZVirtioEntropyDeviceConfiguration alloc] init]];
+        VZVirtioConsoleDeviceSerialPortConfiguration *port =
+            [[VZVirtioConsoleDeviceSerialPortConfiguration alloc] init];
+        port.attachment = [[VZFileHandleSerialPortAttachment alloc]
+            initWithFileHandleForReading:nil fileHandleForWriting:[NSFileHandle fileHandleForWritingAtPath:@"/dev/null"]];
+        config.serialPorts = @[port];
+        NSError *error = nil;
+        if (![config validateWithError:&error]) fail(error.localizedDescription);
+        machine = [[VZVirtualMachine alloc] initWithConfiguration:config];
+        delegate = [Guest new];
+        machine.delegate = delegate;
+        [machine startWithCompletionHandler:^(NSError *startError) {
+            if (startError) fail(startError.localizedDescription);
+            // The host and VM now hold descriptors. Remove the directory entry
+            // promptly so an interrupted job does not leave its script behind.
+            if (!unlink(requestPath.fileSystemRepresentation)) requestPath = nil;
+        }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 70LL * NSEC_PER_SEC),
+                       dispatch_get_main_queue(), ^{
+            fail(@"The guest timed out. Check kernel compatibility and job duration.");
+        });
+    }
+    dispatch_main();
+}

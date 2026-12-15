@@ -8,7 +8,7 @@ use std::{
     ffi::OsString,
     fs::File,
     io::{self, Read, Write},
-    os::fd::{AsRawFd, FromRawFd},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::Path,
     time::{Duration, Instant},
 };
@@ -89,25 +89,105 @@ impl Slot {
         Ok(())
     }
 
-    // The pipe writer closes in exec. An explicit X identifies exec failure.
-    // Always check the wait status too, since fatal signals can produce EOF.
-    fn dispatch(mut self) -> Result<(Duration, Duration, i32)> {
+    fn release(mut self, index: usize, parallel: usize) -> Result<Running> {
+        // No pidfd syscall on the default serial path.
+        let pidfd = if parallel > 1 {
+            Some(self.child.pidfd().context("monitoring parallel worker")?)
+        } else {
+            None
+        };
         let start = Instant::now();
         self.release.write_all(b"G")?;
-        let mut ack = Vec::new();
-        self.ack.read_to_end(&mut ack)?;
-        let dispatch = start.elapsed();
-        let code = self.child.wait()?;
-        ensure!(ack.is_empty() || code != 0, "worker failed to exec");
-        Ok((dispatch, start.elapsed(), code))
+        Ok(Running {
+            child: self.child,
+            ack: Some(self.ack),
+            pidfd,
+            start,
+            index,
+            exec: None,
+        })
     }
 }
 
-fn options(args: Vec<OsString>) -> Result<(usize, usize, Vec<OsString>)> {
+// Until exec, watch the acknowledgement pipe. After it closes, watch the
+// child itself. This keeps slow execs and long jobs off the dispatch path.
+struct Running {
+    child: runtime::Child,
+    ack: Option<File>,
+    pidfd: Option<OwnedFd>,
+    start: Instant,
+    index: usize,
+    exec: Option<Duration>,
+}
+
+impl Running {
+    fn event(&self) -> libc::pollfd {
+        let fd = match &self.ack {
+            Some(pipe) => pipe.as_raw_fd(),
+            None => self.pidfd.as_ref().expect("parallel worker").as_raw_fd(),
+        };
+        watch(fd)
+    }
+
+    fn progress(&mut self) -> Result<Option<i32>> {
+        if let Some(mut ack) = self.ack.take() {
+            let mut byte = [0];
+            loop {
+                match ack.read(&mut byte) {
+                    Ok(0) => self.exec = Some(self.start.elapsed()),
+                    Ok(_) => ensure!(byte == *b"X", "invalid exec message"),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.into()),
+                }
+                break;
+            }
+            // A short-lived job might already be done. Skip a second poll.
+            if self.pidfd.is_some() {
+                return self.child.try_wait();
+            }
+        }
+        self.child.wait().map(Some)
+    }
+}
+
+fn watch(fd: i32) -> libc::pollfd {
+    libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    }
+}
+
+fn wait_for_event(fds: &mut [libc::pollfd]) -> Result<()> {
+    loop {
+        // SAFETY: the backing slice and all watched files stay live during poll.
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } >= 0 {
+            ensure!(
+                fds.iter().all(|fd| fd.revents & libc::POLLNVAL == 0),
+                "invalid worker descriptor"
+            );
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e.into());
+        }
+    }
+}
+
+struct Options {
+    size: usize,
+    runs: usize,
+    parallel: usize,
+    args: Vec<OsString>,
+}
+
+fn options(args: Vec<OsString>) -> Result<Options> {
     let mut args = args.into_iter().peekable();
     let mut size = 4usize;
     let mut runs = 1usize;
-    while let Some("--size" | "--runs") = args.peek().and_then(|v| v.to_str()) {
+    let mut parallel = 1usize;
+    while let Some("--size" | "--runs" | "--parallel") = args.peek().and_then(|v| v.to_str()) {
         let flag = args.next().unwrap();
         let n = args
             .next()
@@ -116,13 +196,24 @@ fn options(args: Vec<OsString>) -> Result<(usize, usize, Vec<OsString>)> {
             .parse::<usize>()?;
         if flag == "--size" {
             size = n;
+        } else if flag == "--parallel" {
+            parallel = n;
         } else {
             runs = n;
         }
     }
     ensure!((1..=64).contains(&size), "pool size must be 1..=64");
     ensure!((1..=100_000).contains(&runs), "runs must be 1..=100000");
-    Ok((size.min(runs), runs, args.collect()))
+    ensure!(
+        (1..=size).contains(&parallel),
+        "parallel must be 1..=pool size"
+    );
+    Ok(Options {
+        size: size.min(runs),
+        runs,
+        parallel: parallel.min(runs),
+        args: args.collect(),
+    })
 }
 
 fn ms(t: Duration) -> f64 {
@@ -140,7 +231,12 @@ fn stats(mut samples: Vec<Duration>) -> Value {
 
 pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     let start = Instant::now();
-    let (size, runs, args) = options(args)?;
+    let Options {
+        size,
+        runs,
+        parallel,
+        args,
+    } = options(args)?;
     let (tag, job) = job_from(args)?;
     ensure!(
         job.snapshot.is_none(),
@@ -159,41 +255,88 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     let mut exit = Vec::with_capacity(runs);
     let mut refill = Duration::ZERO;
     let mut stall = Duration::ZERO;
-    let mut result = 0;
+    let mut first_failure = (runs, 0);
     let mut failures = 0;
-    for i in 0..runs {
-        let mut slot = slots.pop_front().context("pool empty")?;
-        if !slot.ready {
-            let waiting = Instant::now();
-            slot.ready()?;
-            stall += waiting.elapsed();
+    let mut active = Vec::with_capacity(parallel);
+    let mut events = Vec::with_capacity(size);
+    let mut issued = 0;
+    let mut prepared = size;
+    let mut peak = 0;
+    while !slots.is_empty() || !active.is_empty() {
+        // Dispatch any prepared slot, even if an earlier refill is slower.
+        while active.len() < parallel {
+            let Some(index) = slots.iter().position(|slot| slot.ready) else {
+                break;
+            };
+            let slot = slots.remove(index).expect("ready slot");
+            active.push(slot.release(issued, parallel)?);
+            issued += 1;
         }
-        let (exec, completed, code) = slot.dispatch()?;
-        if code != 0 {
-            if result == 0 {
-                result = code;
+        peak = peak.max(active.len());
+
+        events.clear();
+        if parallel == 1 {
+            // For serial jobs the only useful event is the next worker.
+            // Wait directly on its pipe instead of allocating a pidfd or polling.
+            if active.is_empty() {
+                let waiting = Instant::now();
+                slots.front_mut().expect("pending slot").ready()?;
+                stall += waiting.elapsed();
+                continue;
             }
-            failures += 1;
         } else {
-            dispatch.push(exec);
-            exit.push(completed);
+            events.extend(active.iter().map(Running::event));
+            let awaiting_refill = active.len() < parallel && !slots.is_empty();
+            if awaiting_refill {
+                // All remaining slots are still preparing. While at capacity
+                // only child events matter, so ignore pending readiness.
+                events.extend(slots.iter().map(|slot| watch(slot.ack.as_raw_fd())));
+            }
+            let waiting = Instant::now();
+            wait_for_event(&mut events)?;
+            if awaiting_refill {
+                stall += waiting.elapsed();
+                for (slot, event) in slots.iter_mut().zip(&events[active.len()..]) {
+                    if event.revents != 0 {
+                        slot.ready()?;
+                    }
+                }
+            }
         }
-        if i + size < runs {
+        // Reverse removal keeps every unprocessed event paired with its child.
+        for i in (0..active.len()).rev() {
+            if parallel > 1 && events[i].revents == 0 {
+                continue;
+            }
+            if let Some(code) = active[i].progress()? {
+                let done = active.swap_remove(i);
+                if code == 0 {
+                    dispatch.push(done.exec.context("worker failed to exec")?);
+                    exit.push(done.start.elapsed());
+                } else {
+                    first_failure = first_failure.min((done.index, code));
+                    failures += 1;
+                }
+            }
+        }
+        while prepared < runs && slots.len() + active.len() < size {
             let prep = Instant::now();
             slots.push_back(Slot::prepare(&image, &job)?);
+            prepared += 1;
             refill += prep.elapsed();
         }
     }
     let total = start.elapsed();
     let summary = json!({
-        "runs":runs,"size":size,"successes":runs-failures,"failures":failures,
+        "runs":runs,"size":size,"parallel":parallel,"peak_in_flight":peak,
+        "successes":runs-failures,"failures":failures,
         "initial_ms":ms(initial),"refill_spawn_ms":ms(refill),"refill_wait_ms":ms(stall),
         "dispatch_to_exec_ms":stats(dispatch),"dispatch_to_exit_ms":stats(exit),
         "wall_ms":ms(total),"wall_ms_per_job":ms(total)/runs as f64,
         "successful_jobs_per_second":(runs-failures) as f64/total.as_secs_f64()
     });
     eprintln!("bolt pool: {summary}");
-    Ok(result)
+    Ok(first_failure.1)
 }
 
 #[cfg(test)]
@@ -202,20 +345,45 @@ mod tests {
     #[test]
     fn option_bounds_and_forwarding() {
         let opts = |s: &str| options(s.split_whitespace().map(OsString::from).collect());
-        let (size, runs, rest) = opts("--size 8 --runs 2 tag echo --runs 7").unwrap();
-        assert_eq!((size, runs), (2, 2));
-        assert_eq!(rest, ["tag", "echo", "--runs", "7"]);
-        assert_eq!(opts("tag").unwrap().1, 1);
+        let parsed = opts("--parallel 3 --size 8 --runs 2 tag echo --runs 7 --parallel 6").unwrap();
+        assert_eq!((parsed.size, parsed.runs, parsed.parallel), (2, 2, 2));
+        assert_eq!(
+            parsed.args,
+            ["tag", "echo", "--runs", "7", "--parallel", "6"]
+        );
+        let defaults = opts("tag").unwrap();
+        assert_eq!((defaults.runs, defaults.parallel), (1, 1));
+        assert_eq!(opts("--runs 20 tag").unwrap().parallel, 1);
         for s in [
             "--size 0",
             "--size 65",
             "--runs 0",
             "--runs 100001",
             "--runs",
+            "--parallel",
+            "--parallel 0",
+            "--parallel 3 --size 2",
+            "--parallel 65 --size 64",
         ] {
             assert!(opts(s).is_err());
         }
     }
+    #[test]
+    fn poll_reports_ready_and_closed_pipes() {
+        let (idle, _held) = pipe().unwrap();
+        let (mut reader, mut writer) = pipe().unwrap();
+        let mut events = [watch(idle.as_raw_fd()), watch(reader.as_raw_fd())];
+        writer.write_all(b"R").unwrap();
+        wait_for_event(&mut events).unwrap();
+        assert_eq!(events[0].revents, 0);
+        assert_ne!(events[1].revents & libc::POLLIN, 0);
+        let mut byte = [0];
+        reader.read_exact(&mut byte).unwrap();
+        drop(writer);
+        wait_for_event(&mut events).unwrap();
+        assert_ne!(events[1].revents & libc::POLLHUP, 0);
+    }
+
     #[test]
     fn check_distribution() {
         let xs = (1..=20).rev().map(Duration::from_millis).collect();

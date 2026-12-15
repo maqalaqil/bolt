@@ -2,13 +2,53 @@ import Foundation
 
 public enum BridgeError: LocalizedError {
     case invalidVM, invalidImage, invalidCommand, missingLima
+    case missingGuest, missingKernel, unsupportedMac, invalidOfflineImage
     public var errorDescription: String? {
         switch self {
         case .invalidVM: return "Enter a Lima instance name, for example bolt."
         case .invalidImage: return "Choose a valid local image tag in this VM."
         case .invalidCommand: return "Enter a shell command of up to 16 KiB."
-        case .missingLima: return "Install Lima with Homebrew or set BOLT_LIMACTL to the path of limactl."
+        case .missingLima: return "Install Lima with brew install lima, or set BOLT_LIMACTL to the full path of limactl."
+        case .missingGuest: return "This build is missing BoltGuest or guest.img. Open the complete Bolt app or use Lima."
+        case .missingKernel: return "The built-in guest needs the Linux kernel from Docker Desktop in /Applications/Docker.app. You can also use Lima."
+        case .unsupportedMac: return "The built-in guest requires an Apple Silicon Mac. Use Lima on Intel Macs."
+        case .invalidOfflineImage: return "The built-in guest runs alpine:demo. Use Lima to select another image."
         }
+    }
+}
+
+func validateScript(_ script: String) throws {
+    guard script.utf8.count <= 16_384, !script.utf8.contains(0),
+          !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { throw BridgeError.invalidCommand }
+}
+
+/// The local image and version are bundled with the app. Only an actual job
+/// launches the helper, and the entire script remains a single argument.
+public enum OfflineGuest {
+    public static let image = "alpine:demo"
+    public static let version = "Bolt 0.2.0-rc.1"
+
+    public static func executable() throws -> URL {
+        #if os(macOS) && arch(arm64)
+        let contents = Bundle.main.bundleURL.appendingPathComponent("Contents")
+        let helper = contents.appendingPathComponent("MacOS/BoltGuest")
+        let disk = contents.appendingPathComponent("Resources/guest.img")
+        let kernel = URL(fileURLWithPath: "/Applications/Docker.app/Contents/Resources/linuxkit/kernel")
+        let files = FileManager.default
+        guard files.isExecutableFile(atPath: helper.path), files.isReadableFile(atPath: disk.path)
+        else { throw BridgeError.missingGuest }
+        guard files.isReadableFile(atPath: kernel.path) else { throw BridgeError.missingKernel }
+        return helper
+        #else
+        throw BridgeError.unsupportedMac
+        #endif
+    }
+
+    public static func arguments(image: String, script: String, readOnly: Bool) throws -> [String] {
+        guard image == Self.image else { throw BridgeError.invalidOfflineImage }
+        try validateScript(script)
+        return ["run", readOnly ? "ro" : "rw", script]
     }
 }
 
@@ -47,8 +87,7 @@ public struct Lima: Sendable {
         case .images: return base + ["images"]
         case let .run(image, script, readOnly):
             guard Self.valid(image, extras: "_.:-", max: 128) else { throw BridgeError.invalidImage }
-            guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !script.utf8.contains(0), script.utf8.count <= 16_384 else { throw BridgeError.invalidCommand }
+            try validateScript(script)
             var args = base + ["run", "--rm", "--network", "none"]
             if readOnly { args.append("--read-only") }
             return args + [image, "/bin/sh", "-ec", script]

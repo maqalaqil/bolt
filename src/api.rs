@@ -1,31 +1,61 @@
 //! Small Unix-only Docker lifecycle API for trusted, local batch clients.
-//! Serial HTTP/1.1 (one connection at a time). No daemon-managed networking,
+//! One nonblocking HTTP/1.1 loop owns all child processes. No managed networking,
 //! arbitrary mounts, attach streams or persistent container state.
 use crate::{job_from, registry, runtime};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
+    cell::Cell,
     collections::HashMap,
     ffi::OsString,
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, Read, Write},
+    os::fd::{AsRawFd, OwnedFd},
     os::unix::{
-        fs::PermissionsExt,
+        fs::{MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
-    time::Duration,
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
 };
 
 struct Container {
     image: PathBuf,
     job: runtime::Job,
     child: Option<runtime::Child>,
+    pidfd: Option<OwnedFd>,
+    exit: Exit,
 }
 
-type Reply = (u16, Value);
+impl Container {
+    fn reap(&mut self, stop: bool) -> Result<Option<i32>> {
+        let child = self.child.as_mut().context("not started")?;
+        let code = if stop {
+            Some(child.stop()?)
+        } else {
+            child.try_wait()?
+        };
+        if code.is_some() {
+            self.pidfd = None;
+            self.exit.set(code);
+        }
+        Ok(code)
+    }
+}
+
+// A waiting client keeps the exit code even if a second client removes the record.
+type Exit = Rc<Cell<Option<i32>>>;
+#[derive(Debug)]
+enum Reply {
+    Http(u16, Value),
+    Wait(Exit),
+}
+use Reply::Http;
+
 fn error(code: u16, msg: &str) -> Reply {
-    (code, json!({"message":msg}))
+    Http(code, json!({"message":msg}))
 }
 
 // Parsing must have no registry side effects, even for a deferred tag.
@@ -41,8 +71,16 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job)> {
     );
     let host = v["HostConfig"].as_object().context("HostConfig required")?;
     ensure!(
-        host.len() == 1 && v["HostConfig"]["NetworkMode"] == "none",
-        "HostConfig must specify NetworkMode none only"
+        v["HostConfig"]["NetworkMode"] == "none",
+        "HostConfig must specify NetworkMode none"
+    );
+    ensure!(
+        host.len() == 1
+            || host.keys().all(|k| matches!(
+                k.as_str(),
+                "NetworkMode" | "ReadonlyRootfs" | "Memory" | "NanoCpus" | "PidsLimit"
+            )),
+        "unsupported HostConfig option"
     );
     let tag = v["Image"].as_str().context("missing image")?;
     crate::image::validate_tag(tag)?;
@@ -75,7 +113,44 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job)> {
         argv.iter().all(|arg| !arg.as_bytes().contains(&0)),
         "NUL in create option or command"
     );
-    job_from(argv)
+    let (tag, mut job) = job_from(argv)?;
+    if host.len() == 1 {
+        return Ok((tag, job));
+    }
+    if let Some(value) = host.get("ReadonlyRootfs") {
+        job.read_only = value
+            .as_bool()
+            .context("ReadonlyRootfs must be a boolean")?;
+    }
+    if let Some(value) = host.get("Memory") {
+        let bytes = value
+            .as_u64()
+            .context("Memory must be an integer in bytes")?;
+        ensure!(
+            bytes % (1 << 20) == 0,
+            "Memory must be a whole number of MiB"
+        );
+        job.limits.memory_mb = Some(bytes >> 20);
+    }
+    if let Some(value) = host.get("PidsLimit") {
+        job.limits.pids = Some(
+            value
+                .as_u64()
+                .context("PidsLimit must be a positive integer")?,
+        );
+    }
+    if let Some(value) = host.get("NanoCpus") {
+        // The CLI uses a 100 ms period and a whole number of quota microseconds.
+        let nano = value
+            .as_u64()
+            .context("NanoCpus must be a positive integer")?;
+        ensure!(nano % 10_000 == 0, "NanoCpus must be a multiple of 10000");
+        job.limits.cpus = Some(nano as f64 / 1_000_000_000.0);
+    }
+    // Apply the CLI's range checks before a deferred pull can run. Delegation
+    // and kernel enforcement are checked at start, as for the CLI.
+    job.limits.settings()?;
+    Ok((tag, job))
 }
 
 fn lookup(base: &Path, tag: &str) -> std::result::Result<PathBuf, Reply> {
@@ -106,7 +181,7 @@ impl State {
         match (method, path) {
             ("GET", "version") => {
                 let ver = env!("CARGO_PKG_VERSION");
-                return Ok((
+                return Ok(Http(
                     200,
                     json!({"Version":ver,"BoltVersion":ver,"Platform":{"Name":"Bolt"},
                     "ApiVersion":"1.44","MinAPIVersion":"1.44","Os":"linux"}),
@@ -129,7 +204,7 @@ impl State {
                     .context("missing digest")?;
                 let diff = fs::read_to_string(base.join("layers").join(hex))
                     .context("missing rootfs digest, reimport this image")?;
-                return Ok((
+                return Ok(Http(
                     200,
                     json!({"Id":format!("sha256:{hex}"),"RootFS":{"Type":"layers",
                     "Layers":[format!("sha256:{diff}")]}}),
@@ -149,11 +224,13 @@ impl State {
                     image,
                     job,
                     child: None,
+                    pidfd: None,
+                    exit: Exit::default(),
                 };
                 self.next += 1;
                 let id = format!("{:016x}{:016x}", std::process::id(), self.next);
                 self.jobs.insert(id.clone(), c);
-                return Ok((201, json!({"Id":id,"Warnings":[]})));
+                return Ok(Http(201, json!({"Id":id,"Warnings":[]})));
             }
             _ => {}
         }
@@ -169,88 +246,163 @@ impl State {
                 if c.child.is_some() {
                     return Ok(error(409, "already started"));
                 }
-                c.child = Some(runtime::spawn(&c.image, &c.job)?);
+                let child = match runtime::spawn(&c.image, &c.job) {
+                    Ok(child) => child,
+                    Err(e) => {
+                        eprintln!("bolt: starting container {id}: {e:#}");
+                        return Ok(error(500, "could not launch job, check daemon logs"));
+                    }
+                };
+                // A syscall policy can disable pidfds. Keep a working waitpid fallback.
+                c.pidfd = child.pidfd().ok();
+                c.child = Some(child);
             }
             ("POST", "wait") => {
                 ensure!(
                     query.is_empty() || query == "condition=not-running",
                     "unsupported wait condition"
                 );
-                let child = c.child.as_mut().context("not started")?;
-                return Ok((200, json!({"StatusCode":child.wait()?})));
+                return Ok(match c.reap(false)? {
+                    Some(code) => exited(code),
+                    None => Reply::Wait(c.exit.clone()),
+                });
             }
             ("POST", "stop" | "kill") => {
-                c.child.as_mut().context("not started")?.stop()?;
+                c.reap(true)?;
             }
             ("DELETE", "") => {
-                if let Some(child) = &mut c.child {
-                    if child.try_wait()?.is_none() && query != "force=1" {
-                        return Ok(error(409, "still running"));
-                    }
+                if c.child.is_some() && c.reap(query == "force=1")?.is_none() {
+                    return Ok(error(409, "still running"));
                 }
                 self.jobs.remove(id);
             }
             _ => return Ok(error(404, "unsupported operation")),
         }
-        Ok((204, Value::Null))
+        Ok(Http(204, Value::Null))
     }
 }
 
-// Limit both header size and payload. This API only accepts Content-Length,
-// never Transfer-Encoding or HTTP upgrades. No exposure on TCP.
-fn connection(base: &Path, s: &mut State, stream: UnixStream) -> Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(15)))?;
-    let mut reader = BufReader::new(stream);
-    let mut header = Vec::with_capacity(1024);
-    loop {
-        header.clear();
-        loop {
-            let left = 16384 - header.len();
-            ensure!(left > 0, "header too large");
-            let n = reader
-                .by_ref()
-                .take(left as u64)
-                .read_until(b'\n', &mut header)?;
-            if n == 0 {
+fn exited(code: i32) -> Reply {
+    Http(200, json!({"StatusCode":code}))
+}
+
+const MAX_HEADER: usize = 16 * 1024;
+const MAX_BODY: usize = 64 * 1024;
+const MAX_CLIENTS: usize = 128;
+// Pending waits have no deadline. Leave connections available for stop,
+// kill and removal even if clients share a large number of wait requests.
+const MAX_WAITERS: usize = 96;
+const IO_TIMEOUT: Duration = Duration::from_secs(15);
+
+struct Request<'a> {
+    method: &'a str,
+    path: &'a str,
+    body: &'a [u8],
+    consumed: usize,
+    close: bool,
+}
+
+// Only consume complete, unambiguous frames. Leave pipelined bytes for the
+// next turn, including when a wait response has to be deferred.
+fn parse(input: &[u8]) -> Result<Option<Request<'_>>> {
+    let mut fields = [httparse::EMPTY_HEADER; 48];
+    let mut req = httparse::Request::new(&mut fields);
+    let httparse::Status::Complete(header) = req.parse(&input[..input.len().min(MAX_HEADER)])?
+    else {
+        ensure!(input.len() < MAX_HEADER, "header too large");
+        return Ok(None);
+    };
+    ensure!(
+        input[..header].ends_with(b"\r\n\r\n"),
+        "invalid header terminator"
+    );
+    let mut length = None;
+    let mut close = req.version != Some(1);
+    for item in req.headers.iter() {
+        ensure!(
+            !item.name.eq_ignore_ascii_case("transfer-encoding")
+                && !item.name.eq_ignore_ascii_case("upgrade")
+                && !item.name.eq_ignore_ascii_case("expect"),
+            "unsupported HTTP framing"
+        );
+        if item.name.eq_ignore_ascii_case("content-length") {
+            ensure!(length.is_none(), "duplicate length");
+            ensure!(item.value.iter().all(u8::is_ascii_digit), "invalid length");
+            length = Some(std::str::from_utf8(item.value)?.parse::<usize>()?);
+        }
+        if item.name.eq_ignore_ascii_case("connection") {
+            close |= item
+                .value
+                .split(|b| *b == b',')
+                .any(|s| s.trim_ascii().eq_ignore_ascii_case(b"close"));
+        }
+    }
+    let n = length.unwrap_or(0);
+    ensure!(n <= MAX_BODY, "request too large");
+    let consumed = header + n;
+    let Some(body) = input.get(header..consumed) else {
+        return Ok(None);
+    };
+    Ok(Some(Request {
+        method: req.method.context("method")?,
+        path: req.path.context("path")?,
+        body,
+        consumed,
+        close,
+    }))
+}
+
+struct Client {
+    stream: UnixStream,
+    input: Vec<u8>,
+    output: Vec<u8>,
+    written: usize,
+    close: bool,
+    waiting: Option<Exit>,
+    buffered: bool,
+    deadline: Instant,
+}
+
+impl Client {
+    fn new(stream: UnixStream) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self {
+            stream,
+            input: Vec::with_capacity(1024),
+            output: Vec::with_capacity(512),
+            written: 0,
+            close: false,
+            waiting: None,
+            buffered: false,
+            deadline: Instant::now() + IO_TIMEOUT,
+        })
+    }
+
+    fn interest(&self, timeout: &mut i32) -> i16 {
+        if let Some(exit) = &self.waiting {
+            if exit.get().is_some() {
+                *timeout = 0;
+            }
+            // poll still reports a disconnected peer while the job runs.
+            0
+        } else if !self.output.is_empty() {
+            libc::POLLOUT
+        } else {
+            if self.buffered {
+                *timeout = 0;
+            }
+            libc::POLLIN
+        }
+    }
+
+    fn respond(&mut self, reply: Reply) -> io::Result<()> {
+        let (code, value) = match reply {
+            Reply::Wait(exit) => {
+                self.waiting = Some(exit);
                 return Ok(());
             }
-            if header.ends_with(b"\r\n\r\n") {
-                break;
-            }
-        }
-        let mut fields = [httparse::EMPTY_HEADER; 48];
-        let mut request = httparse::Request::new(&mut fields);
-        ensure!(request.parse(&header)?.is_complete(), "incomplete request");
-        let mut length = None;
-        let mut close = false;
-        for item in request.headers.iter() {
-            ensure!(
-                !item.name.eq_ignore_ascii_case("transfer-encoding"),
-                "no transfer encoding"
-            );
-            if item.name.eq_ignore_ascii_case("content-length") {
-                ensure!(length.is_none(), "duplicate length");
-                length = Some(std::str::from_utf8(item.value)?.parse::<usize>()?);
-            }
-            if item.name.eq_ignore_ascii_case("connection")
-                && item.value.eq_ignore_ascii_case(b"close")
-            {
-                close = true;
-            }
-        }
-        let n = length.unwrap_or(0);
-        ensure!(n <= 65536, "request too large");
-        let mut body = vec![0; n];
-        reader.read_exact(&mut body)?;
-        let (code, value) = s
-            .dispatch(
-                base,
-                request.method.context("method")?,
-                request.path.context("path")?,
-                &body,
-            )
-            .unwrap_or_else(|e| error(400, &e.to_string()));
+            Http(code, value) => (code, value),
+        };
         let reason = match code {
             200 => "OK",
             201 => "Created",
@@ -258,6 +410,7 @@ fn connection(base: &Path, s: &mut State, stream: UnixStream) -> Result<()> {
             404 => "Not Found",
             409 => "Conflict",
             500 => "Internal Server Error",
+            503 => "Service Unavailable",
             _ => "Bad Request",
         };
         let data = if code == 204 {
@@ -265,12 +418,175 @@ fn connection(base: &Path, s: &mut State, stream: UnixStream) -> Result<()> {
         } else {
             value.to_string()
         };
-        let mode = if close { "close" } else { "keep-alive" };
-        write!(reader.get_mut(),"HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: {mode}\r\n\r\n{data}",data.len())?;
-        if close {
-            return Ok(());
+        let mode = if self.close { "close" } else { "keep-alive" };
+        self.deadline = Instant::now() + IO_TIMEOUT;
+        write!(self.output, "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: {mode}\r\n\r\n{data}", data.len())
+    }
+
+    // Process at most one request per turn. A client cannot monopolize the
+    // launcher by flooding it with pipelined requests or by ceasing to read.
+    fn advance(&mut self, base: &Path, state: &mut State, events: i16) -> io::Result<bool> {
+        if events & (libc::POLLERR | libc::POLLNVAL | libc::POLLHUP) != 0 {
+            return Ok(false);
+        }
+        if let Some(exit) = &self.waiting {
+            let Some(code) = exit.get() else {
+                return Ok(true);
+            };
+            self.waiting = None;
+            self.respond(exited(code))?;
+        } else if Instant::now() >= self.deadline {
+            return Ok(false);
+        } else if self.output.is_empty() {
+            if !std::mem::take(&mut self.buffered) {
+                if events & libc::POLLIN == 0 {
+                    return Ok(true);
+                }
+                let mut buf = [0; 8192];
+                match self.stream.read(&mut buf) {
+                    Ok(0) => return Ok(false),
+                    Ok(n) => self.input.extend_from_slice(&buf[..n]),
+                    Err(e) if retry(&e) => return Ok(true),
+                    Err(e) => return Err(e),
+                }
+            }
+            let reply = match parse(&self.input) {
+                Ok(None) => return Ok(true),
+                Ok(Some(r)) => {
+                    let reply = state
+                        .dispatch(base, r.method, r.path, r.body)
+                        .unwrap_or_else(|e| error(400, &e.to_string()));
+                    self.close = r.close;
+                    self.input.drain(..r.consumed);
+                    self.buffered = !self.input.is_empty();
+                    reply
+                }
+                Err(e) => {
+                    self.close = true;
+                    error(400, &e.to_string())
+                }
+            };
+            self.respond(reply)?;
+            if self.waiting.is_some() {
+                return Ok(true);
+            }
+        } else if events & libc::POLLOUT == 0 {
+            return Ok(true);
+        }
+        match self.stream.write(&self.output[self.written..]) {
+            Ok(0) => return Ok(false),
+            Ok(n) => self.written += n,
+            Err(e) if retry(&e) => return Ok(true),
+            Err(e) => return Err(e),
+        }
+        if self.written == self.output.len() {
+            self.output.clear();
+            self.written = 0;
+            self.deadline = Instant::now() + IO_TIMEOUT;
+            return Ok(!self.close);
+        }
+        Ok(true)
+    }
+}
+
+fn retry(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
+}
+
+fn pollfd(fd: i32, events: i16) -> libc::pollfd {
+    libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    }
+}
+
+static STOP: AtomicBool = AtomicBool::new(false);
+extern "C" fn shutdown(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+fn run_loop(base: &Path, listener: &UnixListener) -> Result<()> {
+    let mut state = State::default();
+    let mut clients: Vec<Client> = Vec::new();
+    let mut fds = Vec::with_capacity(MAX_CLIENTS + 65);
+    while !STOP.load(Ordering::Relaxed) {
+        // Bound the idle tick for timeouts and signals just before poll.
+        let mut timeout = 500;
+        fds.clear();
+        fds.push(pollfd(
+            listener.as_raw_fd(),
+            if clients.len() < MAX_CLIENTS {
+                libc::POLLIN
+            } else {
+                0
+            },
+        ));
+        let mut waiters = 0;
+        for c in &clients {
+            waiters += usize::from(c.waiting.is_some());
+            fds.push(pollfd(c.stream.as_raw_fd(), c.interest(&mut timeout)));
+        }
+        let first_child = fds.len();
+        for c in state.jobs.values() {
+            if c.child.is_some() && c.exit.get().is_none() {
+                if let Some(fd) = &c.pidfd {
+                    fds.push(pollfd(fd.as_raw_fd(), libc::POLLIN));
+                } else {
+                    timeout = timeout.min(1);
+                }
+            }
+        }
+        // SAFETY: the single owner keeps all descriptors open across poll.
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) } < 0 {
+            let e = io::Error::last_os_error();
+            if retry(&e) {
+                continue;
+            }
+            return Err(e.into());
+        }
+        if STOP.load(Ordering::Relaxed) {
+            break;
+        }
+        let ready = fds[first_child..].iter().any(|fd| fd.revents != 0);
+        for c in state.jobs.values_mut() {
+            if (ready || c.pidfd.is_none()) && c.child.is_some() && c.exit.get().is_none() {
+                c.reap(false)?;
+            }
+        }
+        let mut events = fds[1..first_child].iter();
+        clients.retain_mut(|c| {
+            let event = events.next().unwrap();
+            let was_waiting = c.waiting.is_some();
+            let keep = c.advance(base, &mut state, event.revents).unwrap_or(false);
+            if was_waiting {
+                waiters -= usize::from(!keep || c.waiting.is_none());
+            } else if keep && c.waiting.is_some() {
+                if waiters >= MAX_WAITERS {
+                    c.waiting = None;
+                    c.close = true;
+                    return c.respond(error(503, "too many pending waits")).is_ok();
+                }
+                waiters += 1;
+            }
+            keep
+        });
+        if fds[0].revents & libc::POLLIN != 0 {
+            while clients.len() < MAX_CLIENTS {
+                match listener.accept() {
+                    Ok((socket, _)) => clients.push(Client::new(socket)?),
+                    Err(e) if retry(&e) => break,
+                    Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => continue,
+                    Err(e) => return Err(e.into()),
+                }
+            }
         }
     }
+    // Dropping the state kills and reaps every remaining child.
+    Ok(())
 }
 
 pub fn serve(base: &Path, socket: &Path) -> Result<()> {
@@ -278,25 +594,86 @@ pub fn serve(base: &Path, socket: &Path) -> Result<()> {
         socket.is_absolute(),
         "provide an absolute socket path in a private directory"
     );
-    // SAFETY: process-wide umask in the dedicated single-threaded daemon.
+    // SAFETY: process-wide settings in the dedicated single-threaded daemon.
+    // The handler only sets an atomic flag. exec resets both dispositions.
     unsafe {
         libc::umask(0o077);
+        for sig in [libc::SIGTERM, libc::SIGINT] {
+            if libc::signal(sig, shutdown as *const () as libc::sighandler_t) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error().into());
+            }
+        }
     }
     let listener =
         UnixListener::bind(socket).context("binding Unix socket (path must be unused)")?;
-    fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
-    let mut state = State::default();
-    for conn in listener.incoming() {
-        if let Err(e) = connection(base, &mut state, conn?) {
-            eprintln!("bolt: client: {e:#}");
-        }
+    let bound = fs::symlink_metadata(socket)?;
+    let result = (|| {
+        fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
+        listener.set_nonblocking(true)?;
+        run_loop(base, &listener)
+    })();
+    // Do not remove a replacement socket if the original was moved or unlinked.
+    if fs::symlink_metadata(socket).is_ok_and(|m| (m.dev(), m.ino()) == (bound.dev(), bound.ino()))
+    {
+        fs::remove_file(socket)?;
     }
-    Ok(())
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parse_partial_frames_and_consume_only_one_request() -> Result<()> {
+        let first = "POST /containers/create HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}";
+        for end in 0..first.len() {
+            assert!(parse(&first.as_bytes()[..end])?.is_none());
+        }
+        let second = "GET /version HTTP/1.1\r\nConnection: keep-alive, Close\r\n\r\n";
+        let data = format!("{first}{second}");
+        let r = parse(data.as_bytes())?.unwrap();
+        assert_eq!(r.body, b"{}");
+        assert!(!r.close);
+        assert_eq!(r.consumed, first.len());
+        assert!(parse(&data.as_bytes()[r.consumed..])?.unwrap().close);
+        Ok(())
+    }
+
+    #[test]
+    fn reject_ambiguous_or_oversized_frames() {
+        for fields in [
+            "Content-Length: 1\r\ncontent-length: 1",
+            "Content-Length: +1",
+            "Transfer-Encoding: chunked",
+            "Connection: Upgrade\r\nUpgrade: h2c",
+            "Content-Length: 65537",
+            &format!("X-Large: {}", "a".repeat(MAX_HEADER)),
+        ] {
+            let request = format!("POST /containers/create HTTP/1.1\r\n{fields}\r\n\r\n");
+            assert!(parse(request.as_bytes()).is_err(), "{fields}");
+        }
+    }
+
+    #[test]
+    fn waiters_are_exempt_from_idle_timeouts() -> Result<()> {
+        let (local, _peer) = UnixStream::pair()?;
+        let mut client = Client::new(local)?;
+        let mut state = State::default();
+        let path = Path::new("/");
+        client.deadline = Instant::now();
+        assert!(!client.advance(path, &mut state, 0)?);
+        let exit = Exit::default();
+        client.respond(Reply::Wait(exit.clone()))?;
+        assert!(client.advance(path, &mut state, 0)?);
+        exit.set(Some(42));
+        let mut timeout = 100;
+        client.interest(&mut timeout);
+        assert_eq!(timeout, 0);
+        assert!(client.advance(path, &mut state, 0)?);
+        assert!(client.waiting.is_none());
+        Ok(())
+    }
+
     #[test]
     fn malformed_requests_are_rejected_before_image_lookup() {
         let mut state = State::default();
@@ -320,6 +697,64 @@ mod tests {
     }
 
     #[test]
+    fn host_config_maps_exactly_to_runtime_limits() -> Result<()> {
+        let body = json!({
+            "Image":"demo", "Cmd":["/bin/true"],
+            "HostConfig":{
+                "NetworkMode":"none", "ReadonlyRootfs":true,
+                "Memory":67_108_864, "PidsLimit":8, "NanoCpus":375_000_000
+            }
+        });
+        let (_, job) = parse_create(body.to_string().as_bytes())?;
+        assert!(job.read_only);
+        assert_eq!(
+            job.limits.settings()?,
+            vec![
+                ("memory.max", "67108864".to_string()),
+                ("pids.max", "8".to_string()),
+                ("cpu.max", "37500 100000".to_string()),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reject_bad_limits_before_resolving_an_image() {
+        let mut state = State::default();
+        for (key, val) in [
+            ("ReadonlyRootfs", json!("true")),
+            ("Memory", json!(0)),
+            ("Memory", json!(1_048_577)),
+            ("Memory", json!(1_u64 << 63)),
+            ("Memory", json!(null)),
+            ("NanoCpus", json!(9_990_000)),
+            ("NanoCpus", json!(10_000_001)),
+            ("NanoCpus", json!(100_000_000_010_000_u64)),
+            ("PidsLimit", json!(-1)),
+            ("PidsLimit", json!(0)),
+            ("PidsLimit", json!(2_147_483_648_u64)),
+            ("PidsLimit", json!(1.5)),
+        ] {
+            let mut body = json!({
+                "Image":"demo", "Cmd":["/bin/true"], "HostConfig":{"NetworkMode":"none"}
+            });
+            body["HostConfig"][key] = val;
+            assert!(
+                state
+                    .dispatch(
+                        Path::new("/no_bolt_store"),
+                        "POST",
+                        "/containers/create",
+                        body.to_string().as_bytes()
+                    )
+                    .is_err(),
+                "{body}"
+            );
+        }
+        assert!(state.jobs.is_empty());
+    }
+
+    #[test]
     fn distinguish_missing_images_from_failed_pulls() -> Result<()> {
         let base = std::env::temp_dir().join(format!("bolt-api-test-{}", std::process::id()));
         fs::create_dir(&base)?;
@@ -330,8 +765,8 @@ mod tests {
         fs::write(base.join("pending/demo"), "docker-archive:")?;
         let broken = state.dispatch(&base, "GET", endpoint, &[])?;
         fs::remove_dir_all(&base)?;
-        assert_eq!(missing.0, 404);
-        assert_eq!(broken.0, 500);
+        assert!(matches!(missing, Http(404, _)));
+        assert!(matches!(broken, Http(500, _)));
         Ok(())
     }
 
@@ -346,18 +781,17 @@ mod tests {
             let e = state
                 .dispatch(base, "POST", "/v1.44/containers/create", body.as_bytes())
                 .unwrap_err();
-            assert!(e.to_string().contains("NetworkMode"));
+            assert!(e.to_string().contains("HostConfig"));
         }
-        assert_eq!(
-            state.dispatch(base, "GET", "/version", &[]).unwrap().1["Platform"]["Name"],
-            "Bolt"
-        );
-        assert_eq!(
+        assert!(matches!(
+            state.dispatch(base, "GET", "/version", &[]).unwrap(),
+            Http(200, v) if v["Platform"]["Name"] == "Bolt"
+        ));
+        assert!(matches!(
             state
                 .dispatch(base, "POST", "/v1.44/containers/missing/start", &[])
-                .unwrap()
-                .0,
-            404
-        );
+                .unwrap(),
+            Http(404, _)
+        ));
     }
 }

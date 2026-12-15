@@ -23,10 +23,10 @@ const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
   bolt pull [--lazy] SOURCE TAG
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
   bolt clone SOURCE NEW_TAG [--count N]
-  bolt pool [--size N] [--runs N] [run options] TAG PROGRAM [args...]
+  bolt pool [--size N] [--parallel N] [--runs N] [run options] TAG PROGRAM [args...]
   bolt compose [-f FILE] config | pull | up
   bolt run [options] <tag> [program [args...]]
-  bolt serve --socket PATH   Local lifecycle API for one client at a time
+  bolt serve --socket PATH   Concurrent local lifecycle API
   bolt --version
 
 Run options (before tag)

@@ -1,36 +1,54 @@
 # Prewarmed single-use containers
 
-Use a pool when many short jobs need the same image, arguments and environment. The command prepares isolated containers up front, runs the requested payload once in each, and prepares replacements after each execution. Every job has its own writable layer. A released child can never return to the queue.
+Use a pool when many short jobs need the same image, arguments and environment. Each run consumes a fresh container. Writable jobs get a private layer. Every worker is discarded after one use.
 
 ```bash
 cargo build --locked --release
 target/release/bolt import lab /path/to/alpine-minirootfs.tar.gz
 target/release/bolt pool --size 4 --runs 200 lab /bin/true
+target/release/bolt pool --size 8 --parallel 4 --runs 200 lab /bin/true
 target/release/bolt pool --size 2 --runs 6 -w /tmp lab /bin/sh -ec \
     'test ! -e marker && echo fresh >marker && cat marker'
 ```
 
-Place pool settings before the usual run options. The pool size defaults to 4, with a range of 1 through 64. The run count defaults to 1 and supports up to 100,000. At most the requested number of jobs are prepared. The image is resolved once for the batch. A pool cannot publish a snapshot. Use trusted, noninteractive jobs. Each payload inherits standard streams and may perform its requested side effects multiple times.
+## Choose a batch size and concurrency
 
-## What happens before release
+Place pool settings before the usual run options. The image is resolved once for the batch. A pool cannot publish a snapshot.
 
-Each child completes namespace creation, optional cgroup placement, root filesystem setup, capability removal, working directory selection and command construction. The child keeps two control pipe ends until it executes. It acknowledges readiness and waits for a byte. The parent releases one child at a time and receives EOF when the kernel closes the pipe on exec. Payload execution is serial. Preparation can overlap across children. Once the payload exits, the parent reaps it and replenishes the queue if another job remains.
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--runs N` | 1 | Number of jobs to execute, from 1 to 100,000 |
+| `--size N` | 4 | Maximum number of workers in setup, ready or executing combined, from 1 to 64 |
+| `--parallel N` | 1 | Maximum number of dispatched jobs awaiting reap, from 1 to the pool size |
 
-A failed command still counts as one run. The batch returns the first failing exit status after finishing the requested runs. A preparation or control-channel error interrupts the batch and drops outstanding workers. The launcher kills and reaps each undispatched child on drop.
+Both size and parallelism are capped at the run count. With `--size 8 --parallel 4`, four workers can execute while the remaining four prepare or wait for release. A larger pool can hide setup delays but costs more memory, file descriptors and kernel resources. Linux must allow `pidfd_open` for parallel execution. Compare several settings on the target machine using the same command and run count, checking throughput alongside p95 latency.
+
+Keep the default of one active payload if order matters. Use parallelism only for independent, trusted, noninteractive jobs. Jobs share the caller's standard streams, so they can compete for input and interleave output. Per-job CPU, task and memory limits apply separately to every worker, including those waiting for dispatch. Budget for the entire pool.
+
+## How dispatch works
+
+Each child completes namespace creation, optional cgroup placement, root filesystem setup, capability removal, working directory selection and command construction. It retains two control pipe ends, acknowledges readiness and waits for a release byte. The first batch is fully prepared before dispatch.
+
+The launcher stays single-threaded. For parallel batches it polls readiness pipes, exec acknowledgements and Linux process descriptors. A newly ready worker can run while an earlier worker is still preparing. As payloads finish, the launcher reaps them in any order and starts replacements up to the size and run limits. In serial mode the parent waits directly on the next worker.
+
+A failed command counts as one run. The batch finishes all requested runs and returns the first failing exit status in dispatch order. A setup or control-channel error interrupts the batch. The launcher kills and reaps outstanding children on drop.
 
 ## Interpreting the report
 
 Payload output goes to stdout and stderr as usual. The final stderr line begins with `bolt pool: ` followed by JSON.
 
-| Field | Measured interval |
+| Field | Meaning |
 | --- | --- |
-| initial_ms | Option handling, image resolution, first worker setups and readiness |
+| runs, successes, failures | Requested run count and the number of zero and nonzero exits |
+| size, parallel | Effective worker and dispatch limits |
+| peak_in_flight | Highest number of released workers whose status had yet to be collected |
+| initial_ms | Option handling, image resolution, initial worker setup and readiness |
 | refill_spawn_ms | Parent time spent starting replacement workers |
-| refill_wait_ms | Parent time waiting for replacement readiness |
+| refill_wait_ms | Time blocked awaiting events while a replacement is needed and capacity is available. This can overlap other jobs. |
 | dispatch_to_exec_ms | Median and nearest-rank p95 from the release write through observed pipe closure |
 | dispatch_to_exit_ms | Median and p95 from release through reaping |
 | wall_ms | Whole batch including initial preparation, replacement waits, executions and cleanup |
 | wall_ms_per_job | Batch time divided by all requested jobs |
 | successful_jobs_per_second | Successful job count divided by total batch seconds |
 
-The two dispatch distributions include only jobs with status zero. A batch with no successful jobs reports null for both. The dispatch clock excludes preparation, and pipe closure can be observed after the first instructions have executed. The wall clock excludes CLI startup and final report formatting. For comparisons with Docker or Kiri use the complete lifecycle harnesses in `bench/`. Dispatch timing alone cannot establish a full-lifecycle speedup.
+Both dispatch distributions include only jobs with status zero. A batch with no successful jobs reports null for both. Dispatch excludes preparation, and the parent can observe pipe closure after execution has begun. In parallel batches, wall time per job measures throughput cost. It does not measure a single job's latency. The wall clock excludes CLI startup and final report formatting. Compare full lifecycles with Docker or Kiri using the harnesses in `bench/`.

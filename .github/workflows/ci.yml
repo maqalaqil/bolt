@@ -39,7 +39,7 @@ jobs:
           trap 'rm -rf -- "$work"' EXIT
           prepare_alpine "$work"
           export BOLT_TEST_ROOTFS="$work/layer.tar"
-          cargo test --locked --test containers --test snapshot --test pool --test compose --test limits -- --ignored
+          cargo test --locked --test api --test containers --test snapshot --test pool --test compose --test limits -- --ignored
   macos:
     runs-on: macos-15
     timeout-minutes: 15
@@ -52,3 +52,8 @@ jobs:
         run: |
           swift test
           swift build -c release
+          clang -Wall -Wextra -Werror -fobjc-arc -fsyntax-only Offline/Guest.m Offline/Icon.m
+          bash -n package.sh
+          bash -n test-offline.sh
+          sh -n Offline/init
+          sh -n Offline/run-job

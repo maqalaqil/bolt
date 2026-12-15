@@ -65,7 +65,13 @@ fn disposable_containers() {
         test -z "${HOST_ONLY_SENTINEL+x}${BOLT_HOME+x}"
         grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status
         grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status
-        test "$(grep -c ':' /proc/net/dev)" -eq 1
+        # Some kernels create dormant tunnel devices in every new network
+        # namespace. Verify the namespace, link state and routes directly.
+        test "$(readlink /proc/self/ns/net)" != "$HOST_NETNS"
+        links=$(ip link show)
+        if echo "$links" | grep -Eq '[<,]UP[,>]'; then exit 1; fi
+        routes=$(ip route show)
+        test -z "$routes"
         grep -q 'lo:' /proc/net/dev
         echo dirty > /etc/alpine-release
         echo marker > isolation-test
@@ -81,6 +87,11 @@ fn disposable_containers() {
             "/tmp",
             "-e",
             "VALUE=a b=c",
+            "-e",
+            &format!(
+                "HOST_NETNS={}",
+                fs::read_link("/proc/self/ns/net").unwrap().display()
+            ),
             TAG,
             "/bin/sh",
             "-ec",
@@ -123,6 +134,8 @@ fn disposable_containers() {
         test ! -e /tmp/isolation-test
         if touch /tmp/forbidden; then exit 1; fi
         test ! -e /tmp/forbidden
+        if echo dirty > /etc/alpine-release; then exit 1; fi
+        grep -q ' / [^ ]*ro[, ]' /proc/self/mountinfo
     "#;
     store.run(&["--read-only", TAG, "/bin/sh", "-ec", readonly], 0);
     store.run(&[TAG, "/bin/sh", "-c", "exit 37"], 37);

@@ -2,22 +2,22 @@
 
 Bolt runs disposable Linux containers from Rust. It can prepare single-use workers before a batch, save the filesystem produced by a setup command, and branch that image without copying its contents. The CLI works without a daemon. An optional private Unix socket provides a small Docker lifecycle API.
 
-**Development preview · 0.2.0-dev** · [Benchmark data](results/0.2-dev/) · [macOS setup](docs/macos.md) · [Roadmap](docs/roadmap.md)
+**Release candidate · 0.2.0-rc.1** · [Benchmark data](results/0.2-rc.1/) · [macOS setup](docs/macos.md) · [Roadmap](docs/roadmap.md)
 
 Use trusted inputs on a dedicated, unprivileged account. Bolt has no independent security audit, default per-job resource quotas or custom seccomp policy. Keep the service private. The project currently targets short jobs that run without external networking.
 
 ## Quick start
 
-Build with stable Rust on x86-64 Linux. The demo checks the SHA-256 of a pinned Alpine minirootfs, runs two jobs to verify that writes disappear and times 30 launches per workload. It uses a temporary store. It needs Bash, curl, gzip, sha256sum and Python 3.9+.
+Build with stable Rust on Linux x86-64 or arm64. The demo checks the SHA-256 of a pinned Alpine minirootfs, runs two jobs to verify that writes disappear and times 30 launches per workload. It uses a temporary store. It needs Bash, curl, gzip, sha256sum and Python 3.9+.
 
 ```bash
-git clone https://github.com/maqalaqil/bolt.git
+git clone --branch bolt-concurrent-runtime https://github.com/maqalaqil/bolt.git
 cd bolt
 cargo build --locked --release
 bash demo.sh
 ```
 
-Use Linux with unprivileged user namespaces, PID, network, mount, IPC and UTS namespaces, procfs, tmpfs, close_range and rootless OverlayFS. Linux 6.12 and 6.18 were tested. The demo fixture is x86-64. For arm64 use a matching native rootfs. On macOS the [SwiftUI companion](docs/macos.md) runs jobs inside a Lima Linux VM. A physical Mac build and Apple Silicon run are still pending.
+Use Linux with unprivileged user namespaces, PID, network, mount, IPC and UTS namespaces, procfs, tmpfs, close_range and rootless OverlayFS. The demo chooses a matching, pinned Alpine image on both supported architectures. For concurrent batches the kernel must support pidfd_open. On Apple Silicon, open the packaged [Bolt app](docs/macos.md) to run a local Alpine job using the installed Docker Desktop Linux kernel. The Docker daemon can stay stopped. You can also connect to a running Lima guest.
 
 ## Prepare once and fork a job
 
@@ -29,22 +29,24 @@ bolt pull alpine:3.22.8 alpine:demo
 bolt snapshot alpine:demo prepared /bin/sh -ec 'echo ready > /tmp/state'
 bolt clone prepared lab --count 3
 bolt run lab-2 /bin/cat /tmp/state
-bolt pool --size 4 --runs 200 prepared /bin/true
+bolt pool --size 8 --parallel 4 --runs 200 prepared /bin/true
 bolt compose -f examples/compose.yaml up
 ```
 
 | Capability | Scope in this build |
 | --- | --- |
-| [Prewarmed jobs](docs/pool.md) | Fixed-command batches. Every run consumes a clean child. The report separates dispatch from total work. |
+| [Prewarmed jobs](docs/pool.md) | Run up to 64 independent jobs at once. Every run consumes a clean child. The report separates dispatch from total work. |
 | [Filesystem snapshots](docs/snapshots.md) | Capture a successful job as a flattened image, then make metadata-only branches. |
 | [Registry and archive pulls](docs/registry.md) | Fetch and validate a complete image through crane. The lazy option defers the full transfer until first use. |
 | [Compose](docs/compose.md) | Validate, order and run finite jobs. Unsupported service settings fail validation. |
 | [Resource limits](docs/limits.md) | Optional delegated cgroup v2 CPU, memory and task limits. |
-| [Mac companion](docs/macos.md) | SwiftUI front end with a Linux guest. Swift bridge tests run on Linux. |
+| [Mac companion](docs/macos.md) | SwiftUI front end with an offline Apple Silicon guest or a connection to an existing Lima VM. |
 
 ## Reading performance results
 
-In the [0.2.0-dev trial](results/0.2-dev/), the median API lifecycle for a shell job was **66.27 ms for Bolt**, **153.00 ms for Kiri Lite** and **2,516.80 ms for Docker** across 20 samples each. The [0.1 results](results/README.md) remain available for comparison. The three engines ran in a software-emulated Linux VM. That can exaggerate client startup costs and change the ranking. Native Bolt-only data is separate. The tests measure short job lifecycles, with cached images and no external network. Real application readiness, build speed, sustained throughput and RAM usage require different tests.
+In an [8,400-job ARM64 trial](results/0.2-rc.1/), Bolt completed the no-op API lifecycle in **1.282 ms** at the median, compared with **2.596 ms** for Kiri Lite and **54.821 ms** for Docker. Bolt led throughput at one, two, four and eight clients for both cached Alpine jobs. At eight clients it reached **1,550.6 no-op jobs/s** and **1,392.4 shell jobs/s**. Kiri Lite had a lower p99 in four of the eight concurrent tests. All engines shared a hardware-virtualized Linux guest with RAM-backed storage. The [benchmark guide](docs/benchmarking.md) describes how to repeat the trial.
+
+In the earlier [0.2.0-dev trial](results/0.2-dev/), the median API lifecycle for a shell job was **66.27 ms for Bolt**, **153.00 ms for Kiri Lite** and **2,516.80 ms for Docker** across 20 samples each. The [0.1 results](results/README.md) remain available for comparison. The three engines ran in a software-emulated Linux VM. That can exaggerate client startup costs and change the ranking. Native Bolt-only data is separate. The tests measure short job lifecycles, with cached images and no external network. Real application readiness, build speed, sustained throughput and RAM usage require different tests.
 
 ## Run your own job
 
@@ -75,7 +77,7 @@ By default the CLI discards changes on exit. Use --snapshot TAG to save a succes
 
 1. Import hashes the archive, validates the required paths, extracts it once, then atomically updates the tag. File ownership is flattened to the importing user. Tags use letters, digits, underscore, period, colon and dash. Use a private local filesystem for the store.
 2. A single fork-like Linux clone creates a new child and six namespaces. UID 0 and GID 0 inside map to the caller outside. The job becomes PID 1, except during snapshot capture when the archive supervisor takes that role.
-3. The child makes mount propagation private and mounts an OverlayFS view above the image, using fresh tmpfs upper and work directories. The writable layer defaults to 128 MiB. It adds read-only procfs and selected devices.
+3. The child makes mount propagation private. Writable jobs use OverlayFS with fresh tmpfs upper and work directories. The writable layer defaults to 128 MiB. Read-only jobs mount the image directly with a private read-only bind mount. It adds read-only procfs and selected devices.
 4. The child changes root with pivot_root, detaches the old root, clears capabilities, sets no_new_privs, closes inherited file descriptors above 2 and executes the command. The parent waits for it. The kernel releases private mounts with the namespace.
 
 The runtime uses a single-threaded parent. Do not call the raw clone path from a multithreaded server. Short jobs should avoid spawning background processes. The payload must handle its own PID 1 duties. There is no independent init process or graceful shutdown manager.
@@ -89,13 +91,13 @@ mkdir -p -m 700 "$BOLT_HOME/run"
 bolt serve --socket "$BOLT_HOME/run/bolt.sock" </dev/null
 ```
 
-The daemon accepts one HTTP/1.1 client at a time. It supports the following subset, with an optional /v1.44 prefix. Calls are synchronous. Waiting on a long job will block other requests. The server retains up to 64 in-memory records until clients remove them. A restarted server has no prior state. Reuse of a stale socket filename requires removing the old socket after verifying the prior process has exited.
+The [local API](docs/api.md) handles up to 128 HTTP clients in one nonblocking event loop. Use separate connections for overlapping jobs. Up to 96 requests can wait for exit while other clients continue to start, stop or remove jobs. A first-use deferred pull can still block the loop. Preload images before timing. The server retains up to 64 records until removal. Restarting clears them. SIGINT and SIGTERM stop children and remove the socket. After an abrupt crash, verify that the old daemon exited before removing a stale socket. The prefix /v1.44 is optional.
 
 | Request | Behavior |
 | --- | --- |
 | GET /version | Report Bolt and API versions |
 | GET /images/{tag}/json | Return the archive ID and uncompressed layer digest |
-| POST /containers/create | Accept Image, Cmd and HostConfig with NetworkMode set to none. Also accepts Env, Hostname and WorkingDir |
+| POST /containers/create | Require Image, Cmd and HostConfig.NetworkMode set to none. Accept Env, Hostname, WorkingDir, ReadonlyRootfs and [cgroup limits](docs/api.md#create-options) |
 | POST /containers/{id}/start | Launch the job. Setup and command errors appear in the wait status |
 | POST /containers/{id}/wait | Wait for exit and return StatusCode |
 | POST /containers/{id}/stop or /kill | Immediately send SIGKILL if still running |
@@ -105,7 +107,7 @@ Create requests must have Content-Length. Bolt validates the job before fetching
 
 ## Build and test
 
-Use current stable Rust on Linux. The measured x86-64 musl build used Rust 1.100.1. Run the namespace tests with a trusted native Alpine root filesystem.
+Use current stable Rust on Linux. The ARM64 release candidate was built with Rust 1.97.1 and the musl target. Run the namespace tests with a trusted native Alpine root filesystem.
 
 ```bash
 cargo build --release --locked
@@ -113,7 +115,7 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 BOLT_TEST_ROOTFS=/absolute/path/to/alpine-minirootfs.tar.gz \
-    cargo test --locked --test containers --test pool --test limits --test compose --test snapshot -- --ignored
+    cargo test --locked --test api --test containers --test pool --test limits --test compose --test snapshot -- --ignored
 python3 -B -m unittest discover -s bench -p 'test_*.py'
 ```
 
@@ -133,7 +135,7 @@ To recreate the emulated test on Debian 13 x86-64, use the pinned [VM procedure]
 bash bench/vm/run.sh
 ```
 
-To measure native performance with both Docker and Kiri Lite already running on the same Linux x86-64 machine, set the two local socket paths as needed. This procedure loads a benchmark image tagged bolt-local:bench into each daemon if missing and leaves that image available. Use dedicated local test engines. It starts a temporary Bolt server, verifies image identity, rotates engine order for API trials, shuffles CLI trials and writes JSON into a new results directory. Default native settings are 100 samples and 5 warmups per engine and workload.
+To measure performance with both Docker and Kiri Lite already running on the same Linux x86-64 or arm64 machine, set the two local socket paths as needed. This procedure loads a benchmark image tagged bolt-local:bench into each daemon if missing and leaves that image available. Use dedicated local test engines. It starts a temporary Bolt server, verifies image identity, rotates engine order for API trials, shuffles CLI trials and writes JSON and an offline HTML report into a new results directory. The [native benchmark](docs/benchmarking.md) also measures concurrent lifecycle throughput and p95 and p99 latency. Default settings are 100 jobs per block and five warmups per client.
 
 ```bash
 DOCKER_SOCKET=/run/docker.sock KIRI_SOCKET=/run/kiri/docker.sock bash bench/native.sh

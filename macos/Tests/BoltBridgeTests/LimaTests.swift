@@ -2,6 +2,25 @@ import XCTest
 @testable import BoltBridge
 
 final class LimaTests: XCTestCase {
+    func testOfflineGuestPreservesScriptAndMode() throws {
+        let script = "--option 'a b' \"$HOME\"; echo $(uname)\nprintf '☀️'\n"
+        for readOnly in [true, false] {
+            let args = try OfflineGuest.arguments(image: "alpine:demo", script: script, readOnly: readOnly)
+            XCTAssertEqual(args, ["run", readOnly ? "ro" : "rw", script])
+        }
+    }
+
+    func testOfflineGuestChecksImageAndByteLimit() throws {
+        let exact = String(repeating: "é", count: 8192)
+        XCTAssertEqual(try OfflineGuest.arguments(image: OfflineGuest.image, script: exact, readOnly: true).last, exact)
+        for invalid in ["", "   \n\t", "a\0b", exact + "a"] {
+            XCTAssertThrowsError(try OfflineGuest.arguments(image: OfflineGuest.image, script: invalid, readOnly: true))
+        }
+        for invalid in ["", "other:demo", "--network", "alpine:demo\n"] {
+            XCTAssertThrowsError(try OfflineGuest.arguments(image: invalid, script: "true", readOnly: false))
+        }
+    }
+
     func testCommandPreservesBoundaries() throws {
         let script = "printf '%s' \"$HOME\"\ntrue"
         let vm = try Lima(instance: "bolt-work")

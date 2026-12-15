@@ -6,6 +6,7 @@ use anyhow::{bail, Context, Result};
 use std::{
     ffi::{CStr, CString, OsString},
     fs, io,
+    os::fd::{FromRawFd, OwnedFd},
     os::unix::{ffi::OsStrExt, fs::symlink, process::CommandExt},
     path::Path,
     process::Command,
@@ -68,18 +69,33 @@ fn setup_root(image: &Path, job: &Job) -> Result<()> {
     if sha.len() != 64 || !sha.iter().all(u8::is_ascii_hexdigit) {
         bail!("invalid image digest");
     }
-    let size = CString::new(format!("size={}m,mode=700", job.scratch_mb))?;
+    let digest = std::str::from_utf8(sha)?;
     const SAFE: libc::c_ulong = libc::MS_NODEV | libc::MS_NOSUID;
-    mount(c"tmpfs", c"launch", c"tmpfs", SAFE, Some(&size))?;
-    for name in ["launch/upper", "launch/work", "launch/root"] {
-        fs::create_dir(name)?;
+    if job.read_only {
+        // A non-recursive private bind needs no tmpfs upper, work directories
+        // or overlay superblock. Lock the mount read-only before entering it.
+        let lower = CString::new(format!("images/{digest}"))?;
+        mount(&lower, c"launch", c"", libc::MS_BIND, None)?;
+        mount(
+            c"none",
+            c"launch",
+            c"",
+            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | SAFE,
+            None,
+        )?;
+        std::env::set_current_dir("launch")?;
+    } else {
+        let size = CString::new(format!("size={}m,mode=700", job.scratch_mb))?;
+        mount(c"tmpfs", c"launch", c"tmpfs", SAFE, Some(&size))?;
+        for name in ["launch/upper", "launch/work", "launch/root"] {
+            fs::create_dir(name)?;
+        }
+        let overlay = CString::new(format!(
+            "lowerdir=images/{digest},upperdir=launch/upper,workdir=launch/work,userxattr"
+        ))?;
+        mount(c"overlay", c"launch/root", c"overlay", SAFE, Some(&overlay))?;
+        std::env::set_current_dir("launch/root")?;
     }
-    let overlay = CString::new(format!(
-        "lowerdir=images/{},upperdir=launch/upper,workdir=launch/work,userxattr",
-        std::str::from_utf8(sha)?
-    ))?;
-    mount(c"overlay", c"launch/root", c"overlay", SAFE, Some(&overlay))?;
-    std::env::set_current_dir("launch/root")?;
     mount(
         c"proc",
         c"proc",
@@ -112,15 +128,6 @@ fn setup_root(image: &Path, job: &Job) -> Result<()> {
         ("dev/stderr", "/proc/self/fd/2"),
     ] {
         symlink(target, link)?;
-    }
-    if job.read_only {
-        mount(
-            c"overlay",
-            c".",
-            c"overlay",
-            SAFE | libc::MS_REMOUNT | libc::MS_RDONLY,
-            None,
-        )?;
     }
     // SAFETY: Linux pivot_root(".", ".") places the old mount over the
     // new root. Detach it immediately, then reset cwd. No host chroot fallback.
@@ -384,6 +391,16 @@ pub struct Child {
     start: std::time::Instant,
 }
 impl Child {
+    /// A pollable handle for the single-threaded API and pool schedulers.
+    /// The unreaped child still owns its PID, even if it has already exited.
+    pub fn pidfd(&self) -> Result<OwnedFd> {
+        anyhow::ensure!(self.code.is_none(), "child already reaped");
+        // SAFETY: pidfd_open returns a new, close-on-exec file descriptor.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid, 0u32) } as i32;
+        check(fd).context("opening child pidfd")?;
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
     fn reap(&mut self, flags: i32) -> Result<Option<i32>> {
         if self.code.is_some() {
             return Ok(self.code);

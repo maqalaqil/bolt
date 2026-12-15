@@ -1,0 +1,97 @@
+"""Verify combined reports with small, synthetic benchmark logs."""
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+if __package__:
+    from . import native_report as report
+else:
+    import native_report as report
+
+
+def fixture(directory, names):
+    host = dict(arch="aarch64", kernel="test", cpus=4, python="3.11")
+    common = dict(complete=True, host=host, utc="2026-01-01T00:00:00Z")
+    layer = "sha256:" + "a" * 64
+    engines = {e: dict(diff_ids=[layer], version="<test>", image_id=e) for e in names}
+    matrix = dict(common, selected=names, engines=engines, levels=[1, 2], runs=2, repeats=1,
+                  api=report.API, network="none", image=report.IMAGE, workloads=report.WORKLOADS,
+                  warmups_per_worker=0, blocks=[], results=[])
+    cli = dict(common, engines={e: {"image": layer} for e in names}, commands=report.WORKLOADS,
+               options=dict(parallel=1, runs=2, warmups=0), batches=[], results={e: {} for e in names},
+               argv_after_prefix=["run", "--rm", "--network", "none", report.IMAGE])
+    for work, cmd in report.WORKLOADS.items():
+        job = dict(Image=report.IMAGE, Cmd=cmd, HostConfig={"NetworkMode": "none"})
+        api = dict(common, names=names, job=job, api=report.API, workload=work, runs=2,
+                   warmups=0, iterations=[], engines={})
+        for index, name in enumerate(names):
+            def measured(ms):
+                return dict(status="ok", raw_ms=[ms, ms], median_ms=ms, p95_ms=ms)
+            # Deliberately give each metric a different winner.
+            api["engines"][name] = dict(engines[name], **measured(index + 1))
+            api["iterations"] += [dict(engine=name, elapsed_ms=index + 1)] * 2
+            cli["results"][name][work] = measured(4 - index)
+            cli["batches"].append(dict(engine=name, workload=work, latencies_ns=[(4 - index) * 10**6] * 2))
+            for level in [1, 2]:
+                key = dict(engine=name, workload=work, level=level)
+                ns = (3 - level + abs(1 - index)) * 10**6
+                block = dict(key, repeat=0, raw_ms=[1, 1], elapsed_ns=ns)
+                matrix["blocks"].append(block)
+                matrix["results"].append(dict(key, **report.summary([block])))
+        filename = "api.json" if work == "true" else "api-shell.json"
+        (directory / filename).write_text(json.dumps(api))
+    (directory / "cli.json").write_text(json.dumps(cli))
+    (directory / "throughput.json").write_text(json.dumps(matrix))
+    (directory / "bolt.sha256").write_text("b" * 64 + "  /private/build/bolt\n")
+
+
+class TestNativeReport(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name)
+        fixture(self.path, ["bolt", "docker", "kiri"])
+
+    def test_uses_actual_winners_and_escapes_labels(self):
+        with redirect_stdout(io.StringIO()):
+            report.main([str(self.path), "--environment", "Guest <script> & friends"])
+        html = (self.path / "Bolt-benchmarks.html").read_text()
+        self.assertIn("Guest &lt;script&gt; &amp; friends", html)
+        self.assertIn("Bolt &lt;test&gt;", html)
+        self.assertNotIn("/private/build", html)
+        self.assertNotIn("<script", html)
+        self.assertIn("1.000 <small>ms</small></dd><dd>Bolt", html)
+        self.assertIn("2.000 <small>ms</small></dd><dd>Kiri Lite", html)
+        self.assertIn("2,000.0 <small>jobs/s</small></dd><dd>Docker · 2 clients", html)
+        self.assertEqual(html.count("<details>"), 6)
+
+    def test_bolt_only(self):
+        fixture(self.path, ["bolt"])
+        html = report.render(self.path, "Linux")
+        self.assertIn("Only Bolt ran in this trial", html)
+        self.assertNotIn("Kiri Lite", html)
+        self.assertNotIn("<strong>", html)
+
+    def test_rejects_mismatches_and_incomplete_samples(self):
+        for filename, corrupt in [
+                ("api.json", lambda log: log.update(complete=False)),
+                ("api-shell.json", lambda log: log["host"].update(cpus=8)),
+                ("cli.json", lambda log: log["engines"]["bolt"].update(image="unrelated")),
+                ("cli.json", lambda log: log["batches"].pop()),
+                ("throughput.json", lambda log: log["results"][0].update(jobs_per_sec=100000)),
+                ("throughput.json", lambda log: log["blocks"].pop())]:
+            path = self.path / filename
+            original = path.read_text()
+            data = json.loads(original)
+            corrupt(data)
+            path.write_text(json.dumps(data))
+            with self.subTest(filename=filename), self.assertRaises(ValueError):
+                report.render(self.path, "Linux")
+            path.write_text(original)
+
+
+if __name__ == "__main__":
+    unittest.main()

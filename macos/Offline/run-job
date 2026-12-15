@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+export BOLT_HOME=/tmp/store
+bolt import alpine:demo /alpine.tgz >/dev/null
+set -- run --rm --network none
+if [ "$(cat /tmp/mode)" = ro ]; then set -- "$@" --read-only; fi
+# Preserve trailing newlines in shell programs, including here documents.
+program=$(cat /tmp/script; printf .)
+exec bolt "$@" alpine:demo /bin/sh -ec "${program%.}"
