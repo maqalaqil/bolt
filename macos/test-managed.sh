@@ -31,9 +31,10 @@ def boot(directory):
         assert select.select([owner.stdout], [], [], 36)[0] and owner.stdout.readline() == b"READY\n"
         yield owner
     finally:
-        owner.terminate()
-        assert owner.wait(6) == 0
-        assert not (directory / "control.sock").exists()
+        if owner.poll() is None:
+            owner.terminate()
+            assert owner.wait(6) == 0
+            assert not (directory / "control.sock").exists()
 
 def call(*args, expected=0):
     result = subprocess.run([helper, "request-stdin", state], input=json.dumps(args).encode(),
@@ -91,9 +92,18 @@ with tempfile.TemporaryDirectory(prefix="bolt-managed-") as folder:
         upload(image, "trial:v1", 125)
         snapshot = call("images")
         assert ("trial:v1 sha256:" + hashlib.sha256(image.read_bytes()).hexdigest()).encode() in snapshot
-    with boot(state):
+    with boot(state) as disposable:
         assert call("images") == snapshot
         assert json.loads(call("ps", "--json")) == []
+        # Simulate abrupt VM loss immediately after the guest acknowledged
+        # a new import. Only kill the VM created for this temporary store.
+        upload(image, "trial:crash", 0)
+        disposable.kill()
+        assert disposable.wait(6) == -9
+    with boot(state):
+        restored = call("images")
+        assert b"trial:crash sha256:" in restored and b"trial:v1 sha256:" in restored
+        assert call("run", "--rm", *script, "echo recovered") == b"recovered\n"
     sentinel = root / "untouched"
     sentinel.write_bytes(b"keep me")
     other = root / "other"
@@ -102,5 +112,5 @@ with tempfile.TemporaryDirectory(prefix="bolt-managed-") as folder:
     rejected = subprocess.run([helper, "managed", other], capture_output=True, timeout=5)
     assert rejected.returncode == 125 and sentinel.read_bytes() == b"keep me"
     print("Managed VM passed first boot, foreground jobs, live logs, cancellation, identity checks, "
-          "archive transfer, restart, lock contention and data safety.")
+          "archive transfer, crash recovery, restart, lock contention and data safety.")
 PY

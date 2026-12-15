@@ -268,7 +268,9 @@ static ManagedVM *delegate;
 static VZVirtioBlockDeviceConfiguration *drive(NSURL *url, BOOL readOnly) {
     NSError *error = nil;
     VZDiskImageStorageDeviceAttachment *attachment =
-        [[VZDiskImageStorageDeviceAttachment alloc] initWithURL:url readOnly:readOnly error:&error];
+        [[VZDiskImageStorageDeviceAttachment alloc] initWithURL:url readOnly:readOnly
+            cachingMode:VZDiskImageCachingModeAutomatic synchronizationMode:VZDiskImageSynchronizationModeFull
+            error:&error];
     if (!attachment) fatal(error.localizedDescription);
     return [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:attachment];
 }

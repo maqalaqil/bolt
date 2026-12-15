@@ -36,6 +36,7 @@ extern "C" {
     fn accept4(fd: i32, address: *mut Address, size: *mut u32, flags: i32) -> i32;
     fn poll(fds: *mut Poll, count: usize, ms: i32) -> i32;
     fn kill(pid: i32, signal: i32) -> i32;
+    fn syncfs(fd: i32) -> i32;
 }
 
 fn invalid() -> io::Error {
@@ -196,11 +197,27 @@ fn request(client: &mut File) -> io::Result<u32> {
         execute(client, &["import", tag, ARCHIVE], 180)
     })();
     let _ = fs::remove_file(ARCHIVE);
+    if matches!(result, Ok(0)) {
+        flush_store()?;
+    }
     result
+}
+
+// The VM may disappear as soon as the desktop receives the final frame.
+// Drain dirty image files, tag metadata and the filesystem journal before
+// acknowledging either an import or the initial starter on a brand-new disk.
+fn flush_store() -> io::Result<()> {
+    let store = File::open("/store")?;
+    // SAFETY: store owns the descriptor until syncfs returns.
+    if unsafe { syncfs(store.as_raw_fd()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 fn main() -> io::Result<()> {
+    flush_store()?;
     const CLOEXEC: i32 = 0x80000;
     const SIZE: u32 = std::mem::size_of::<Address>() as u32;
     let address = Address {
