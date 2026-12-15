@@ -2,7 +2,7 @@
 
 Bolt supports two workflows in one Compose file format. **Batch mode** runs finite commands one at a time. **Service mode** runs independent commands concurrently under a local supervisor. Both require trusted images, commands and callers on Linux. Review build contexts, published ports and writable mounts before starting a project.
 
-When moving a Docker Compose project, start with `bolt compose config`. Check how each service uses [image defaults](#image-defaults-and-overrides). Replace service-name addresses with the private loopback ports described below. Bolt has no default bridge, restart policies or health checks. Recreate a running project with `down` followed by `up`.
+When moving a Docker Compose project, start with `bolt compose config`. Check how each service uses [image defaults](#image-defaults-and-overrides). Declare a [project bridge](networking.md) for service-name addresses. Bolt requires an explicit network policy and lacks restart policies and health checks. Recreate a running project with `down` followed by `up`.
 
 ## Try an offline batch
 
@@ -64,7 +64,7 @@ The [exec options](services.md#run-a-command-inside-a-service) work with both de
 
 A plain foreground `up` keeps the original sequential behavior for offline jobs. Each command must succeed before the next one starts. The first nonzero exit ends the batch. Configuration and launch errors return 125. There is no supervisor or control socket in this mode.
 
-Bolt selects service mode for `-d`, `--exit-code-from`, any `service_started` dependency or any service using private loopback networking. A short `depends_on: [web]` then orders startup only. Choose an explicit condition when success matters.
+Bolt selects service mode for `-d`, `--exit-code-from`, any `service_started` dependency or any service using loopback, bridge or slirp networking. A short `depends_on: [web]` then orders startup only. Choose an explicit condition when success matters.
 
 ```yaml
 depends_on:
@@ -107,7 +107,7 @@ Offline `config` cannot check image metadata. After applying defaults, `up` chec
 
 ## Supported Compose fields
 
-A document can contain `services` and optional `volumes`, up to 256 services and 1 MiB of YAML. Unsupported fields fail validation.
+A document can contain `services`, optional `volumes` and one optional project network under `networks`, up to 256 services and 1 MiB of YAML. Unsupported fields fail validation.
 
 - Each service needs a local `image` tag. See [image defaults and overrides](#image-defaults-and-overrides) for `command` and `entrypoint`. A `build` string specifies a local context relative to the Compose directory or an absolute path. Only one service may define the build for a shared tag.
 - `environment` accepts a string map or an array of explicit `NAME=VALUE` strings. Quote numbers and booleans. Use `$$` for a literal dollar sign, such as `$$RESULT` for the job's shell. Bolt does not expand host variables.
@@ -117,9 +117,11 @@ A document can contain `services` and optional `volumes`, up to 256 services and
 
 ### Networking
 
-Services are offline by default. Publishing a port, setting `network_mode: loopback` or joining a peer with `network_mode: service:web` enables the project's private loopback network. Joining a peer also brings that peer onto the network and adds a startup dependency. Publish ports on the owner. Nested peer references and sharing an explicitly isolated `network_mode: none` service are rejected.
+Services are offline by default. For separate addresses and service-name DNS, use the [bridge example](../examples/bridge.yaml) and [networking guide](networking.md). Set `internal: true` for a private project or `internal: false` to grant all bridge members outbound IPv4 through slirp4netns. Bolt accepts one bridge per project. Use `network_mode: none` to isolate individual services.
 
-**All participating services share one loopback interface and port space.** Connect to `127.0.0.1` and the service's internal port. Different peer names do not create separate networks. Assign a distinct listening port to each server. Bolt rejects duplicate host ports and publication of the same internal port by different services. There is no bridge, service-name DNS or outbound internet access. See [localhost forwarding](services.md#publish-a-local-tcp-port) for the supported syntax and limits.
+**Shared loopback** remains available for existing stacks. A port without a network selection, `network_mode: loopback` or `network_mode: service:web` enables one shared loopback interface. Joining a peer adds a startup dependency. Publish ports on the owner. Connect to `127.0.0.1` and give each server a distinct internal port. Nested peer references and sharing an isolated or bridged owner are rejected.
+
+Choose one mode for connected services. All [published TCP ports](services.md#publish-a-local-tcp-port) must use distinct host ports on IPv4 localhost.
 
 ## Troubleshooting
 

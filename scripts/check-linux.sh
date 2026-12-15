@@ -12,15 +12,17 @@ if ! unshare -Urnmpf --mount-proc true; then
     exit 1
 fi
 
-# SHA-256 values from the upstream go-containerregistry v0.22.1 release.
+# Upstream SHA-256 values for go-containerregistry v0.22.1 and slirp4netns v1.3.8.
 case $(uname -m) in
     x86_64)
+        slirp_sha=ceb1be636223078d3f7bac59ac65dc316b4d8b04291ba2781553c52b8199309a
         arch=amd64
         asset=x86_64
         digest=0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
         export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
         ;;
     aarch64)
+        slirp_sha=10e7e8e39dd0a88b6d867b3167a98b5fb84209ba5262ad4e33ba49a389ae8d05
         arch=arm64
         asset=arm64
         digest=898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110
@@ -38,7 +40,13 @@ curl -q -fsSL --proto '=https' --retry 2 --max-time 120 -o "$work/crane.tgz" \
     "https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_${asset}.tar.gz"
 (cd "$work" && printf '%s  crane.tgz\n' "$digest" | sha256sum -c -)
 tar -xzf "$work/crane.tgz" -C "$work" crane
+curl -q -fsSL --proto '=https' --retry 2 --max-time 120 -o "$work/slirp4netns" \
+    "https://github.com/rootless-containers/slirp4netns/releases/download/v1.3.8/slirp4netns-$(uname -m)"
+(cd "$work" && printf '%s  slirp4netns\n' "$slirp_sha" | sha256sum -c -)
+chmod 755 "$work/slirp4netns"
 export PATH="$work:$PATH"
+ip -Version
+slirp4netns --version
 crane version
 export BOLT_TEST_ROOTFS="$work/layer.tar"
 if command -v docker >/dev/null; then
@@ -48,7 +56,16 @@ if command -v docker >/dev/null; then
 fi
 export BOLT_TEST_DOCKER_ARCHIVE="$work/alpine.tar"
 python3 bench/mkimage.py "$work/alpine.tgz" "$BOLT_TEST_DOCKER_ARCHIVE" "$arch"
-cargo test --locked -- --include-ignored
+outbound=outbound_requires_slirp_and_excludes_host_loopback
+cargo test --locked -- --include-ignored --skip "$outbound"
+# Give the HTTP fixture a non-loopback address in a disposable outer network.
+# No access to the host's interfaces or the public internet is needed here.
+unshare -Urn sh -ec '
+    ip link set lo up
+    ip addr add 192.0.2.1/32 dev lo
+    export BOLT_TEST_OUTBOUND=192.0.2.1
+    cargo test --locked --offline --test network -- --ignored --exact "$1"
+' sh "$outbound"
 
 target="$(uname -m)-unknown-linux-musl"
 cargo build --locked --release --target "$target"
@@ -69,5 +86,7 @@ machine=$("$bolt" run --read-only alpine:demo /bin/uname -m)
 [[ $machine == "$(uname -m)" ]]
 output=$("$bolt" compose -f examples/compose.yaml up)
 [[ $output == $'prepared\nverified' ]]
+output=$("$bolt" compose -f examples/bridge.yaml up --exit-code-from client)
+[[ $output == "hello bridge" ]]
 "$bolt" pool --size 4 --parallel 2 --runs 8 alpine:demo /bin/true
 echo "Verified Bolt $version on $target."

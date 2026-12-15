@@ -10,7 +10,7 @@ Bolt targets trusted jobs and local services. The [working web stack](../example
 | Dockerfiles | Build with BuildKit and retain startup defaults across pulls, clones and snapshots | Support non-root image users with verified UID and GID mappings and correct file ownership |
 | Storage | Directory binds and persistent named volumes | Validate ownership mapping and backup and restore with a running migration workload |
 | Compose | Build, supervise and stop a worker and web server backed by persistent SQLite | Run a separate database server with service DNS, private bridge networking, health checks and graceful shutdown |
-| Networking | Share private loopback and publish TCP ports to localhost | Verify opt-in outbound routing and DNS while retaining the isolated default |
+| Networking | One project bridge, service DNS, localhost TCP publishing and opt-in outbound IPv4 | Test multiple named networks, network aliases and per-service membership without leaking routes or DNS records |
 | Resource controls | Enforce delegated cgroup v2 memory, CPU and task limits | Validate nested delegation, cancellation, crash recovery and sustained pressure |
 | Engine API | Docker CLI detached runs, exec with piped input, ps, inspect, wait, bounded logs and removal | Add TTY sessions, attach, live logs and events with client conformance tests |
 | macOS | Standalone Apple Silicon guest, session history and optional Lima connection | Test a signed and notarized download on clean Macs and qualify repeated VM launches |

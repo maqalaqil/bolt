@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0-dev.4 · Unreleased
+
+- Connect Linux services over a [private bridge](docs/networking.md) with separate IPv4 addresses, per-service ports and project DNS. The [two-service example](examples/bridge.yaml) runs offline with a local Alpine tag.
+- Enable outbound IPv4 explicitly with `--network slirp` or a Compose bridge with `internal: false`. Jobs remain offline by default. One project supports one connected network plus isolated jobs.
+- Bridged jobs require Linux 5.12 or newer, OverlayFS and iproute2. Outbound access also needs slirp4netns and TUN. The engine supplies a read-only resolver configuration and monitors network helpers through shutdown.
+
 ## 0.3.0-dev.3 · Unreleased
 
 - Run commands inside live services with `bolt exec` or `bolt compose exec`. Stream output separately from service logs, pipe input with `-i`, override variables or the working directory for one command and receive its exit code.

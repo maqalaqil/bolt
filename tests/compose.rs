@@ -536,3 +536,76 @@ fn named_job_lifecycle_and_conflicts() {
         );
     }
 }
+
+#[test]
+fn project_network_policy_is_validated_before_resolving_images() {
+    let store = Store::new();
+    let yaml = r#"
+services:
+  app:
+    image: demo
+    network_mode: bridge
+    ports: ["32001:80"]
+  db:
+    image: demo
+    network_mode: bridge
+    ports: ["32002:80"]
+  import:
+    image: demo
+    network_mode: none
+"#;
+    for mode in ["bridge", "slirp"] {
+        let valid = yaml.replace("bridge", mode);
+        let config = store.compose(&valid, &["config"], 0).stdout;
+        store.compose(&String::from_utf8(config).unwrap(), &["config"], 0);
+    }
+    for invalid in [
+        yaml.replace("32002", "32001"),
+        yaml.replace("  db:", "  APP:"),
+        yaml.replace("  db:", "  api.LocalHost:"),
+        yaml.replace("  db:", "  localhost:"),
+        yaml.replace("  db:", "  db..local:"),
+        yaml.replace("  db:", "  127.0.0.1:"),
+        yaml.replace("  db:", "  db_bad:"),
+        yaml.replacen("bridge", "loopback", 1),
+        yaml.replacen("bridge", "slirp", 1),
+        yaml.replacen("network_mode: bridge", "", 1),
+        yaml.replace("network_mode: none", "network_mode: service:app"),
+    ] {
+        store.compose(&invalid, &["config"], 125);
+    }
+    assert!(!store.0.join("store").exists());
+}
+
+#[test]
+fn named_bridge_requires_explicit_policy_and_valid_membership() {
+    let store = Store::new();
+    let project = include_str!("../examples/bridge.yaml");
+    let yaml = store.compose(project, &["config"], 0);
+    store.compose(std::str::from_utf8(&yaml.stdout).unwrap(), &["config"], 0);
+    store.compose(
+        &project.replace("internal: true", "internal: false"),
+        &["config"],
+        0,
+    );
+    let default = project
+        .replace("backend:", "default:")
+        .replace("    networks: [backend]\n", "");
+    store.compose(&default, &["config"], 0);
+    for invalid in [
+        default.replacen("    image:", "    network_mode: loopback\n    image:", 1),
+        project.replace("internal: true", "external: true"),
+        project.replace("internal: true", "internal: 'true'"),
+        project.replace("internal: true", ""),
+        project.replace("driver: bridge", "driver: host"),
+        project.replace("backend:", "other:"),
+        project.replace("backend:", "other: {internal: true}\n  backend:"),
+        project.replace("[backend]", "[backend, backend]"),
+        project.replace("[backend]", "[]"),
+        project.replace("[backend]", "[backend]\n    network_mode: none"),
+        project.replacen("networks: [backend]", "network_mode: bridge", 1),
+    ] {
+        store.compose(&invalid, &["config"], 125);
+    }
+    assert!(!store.0.join("store").exists());
+}

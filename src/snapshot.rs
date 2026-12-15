@@ -78,7 +78,12 @@ impl Drop for Temp {
     }
 }
 
-pub fn save(image: &image::Resolved, job: &crate::runtime::Job, tag: &str) -> Result<i32> {
+pub fn save(
+    image: &image::Resolved,
+    job: &crate::runtime::Job,
+    tag: &str,
+    session: &mut crate::network::Session,
+) -> Result<i32> {
     let base = image
         .root
         .parent()
@@ -88,7 +93,7 @@ pub fn save(image: &image::Resolved, job: &crate::runtime::Job, tag: &str) -> Re
     let tmp = Temp::new(base)?;
     let output = File::options().write(true).open(&tmp.0)?;
     let mut child = crate::runtime::spawn_snapshot(&image.root, job, output)?;
-    let code = child.wait()?;
+    let code = session.wait(&mut child)?;
     if code == 0 {
         let _guard = registry::lock(base, tag)?;
         available(base, tag)?;

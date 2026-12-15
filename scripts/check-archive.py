@@ -26,6 +26,8 @@ def validate(root):
             required.update({"docs/build.md", "docs/services.md", "docs/mounts.md",
                              "examples/stack/Dockerfile", "examples/stack/compose.yaml",
                              "examples/stack/counter.py", "examples/stack/check.py"})
+        if version == "0.3.0-dev.4":
+            required.update({"docs/networking.md", "examples/bridge.yaml"})
         names = set()
         with tarfile.open(path, mode="r:gz") as archive:
             for item in archive:

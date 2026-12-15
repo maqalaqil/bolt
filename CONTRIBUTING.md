@@ -13,14 +13,14 @@ cargo test --locked
 python3 -B -m unittest discover -s bench -p 'test_*.py'
 ```
 
-For the integration suite, use a disposable x86-64 or ARM64 Linux host that supports rootless user namespaces and OverlayFS. Install the matching Rust musl target, Bash, Python 3, curl, GNU coreutils, tar, gzip, binutils and util-linux. The script downloads SHA-256 pinned Alpine and crane fixtures into a temporary directory. It also smoke-tests the release binary.
+For the integration suite, use a disposable x86-64 or ARM64 Linux host that supports rootless user namespaces and OverlayFS. Install the matching Rust musl target, Bash, Python 3, curl, GNU coreutils, tar, gzip, binutils, iproute2 and util-linux. Check for bridge and veth support and unprivileged access to /dev/net/tun. The script downloads SHA-256 pinned Alpine, crane and slirp4netns fixtures into a temporary directory. It also smoke-tests the release binary.
 
 ```sh
 rustup target add "$(uname -m)-unknown-linux-musl"
 bash scripts/check-linux.sh
 ```
 
-The suite includes rootless directory mounts (Linux 5.12+), live TCP forwarding, detached service cleanup and a restart with persistent data. It uses the installed Docker CLI when available, pointed at a disposable Bolt socket. The test never contacts a Docker Engine. See the [offline BuildKit test](docs/build.md#verify-the-integration-offline) and [web stack check](examples/stack/) for optional checks with a live builder.
+The suite includes rootless directory mounts (Linux 5.12+), service DNS, TCP forwarding, outbound routing against a private HTTP fixture, detached service cleanup and a restart with persistent data. It uses the installed Docker CLI when available, pointed at a disposable Bolt socket. The test never contacts a Docker Engine. See the [offline BuildKit test](docs/build.md#verify-the-integration-offline) and [web stack check](examples/stack/) for optional checks with a live builder.
 
 To check actual memory, process and CPU limits, supply [a delegated cgroup parent](docs/limits.md) in `BOLT_TEST_CGROUP_PARENT`. Without delegation, the limit tests check that unsupported requests are refused.
 

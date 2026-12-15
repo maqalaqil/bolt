@@ -555,6 +555,7 @@ fn run<'a>(
                 }
             }
         }
+        session.check()?;
         if let Some(code) = exit {
             break code;
         }

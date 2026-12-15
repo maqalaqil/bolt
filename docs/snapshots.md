@@ -21,6 +21,8 @@ bolt run edited cat /tmp/state
 
 ## Costs and limits
 
+- Snapshot jobs cannot use mounts, `--network bridge` or `--network slirp`. This keeps project DNS configuration and external mounts out of captured images.
+
 - `bolt clone SRC DEST` publishes one metadata reference without copying image files. With `--count N`, targets are DEST-1 through DEST-N. The command checks for collisions before publishing. Each alias is atomic. A concurrent writer or an I/O failure can leave a partial batch.
 - Snapshot creation archives the merged filesystem and imports it as a new flattened image. The cost grows with the size of the filesystem. Allow disk space for both the temporary archive and extracted image. Only branch creation is metadata-only.
 - Snapshot jobs use a supervisor as PID 1. A low task limit must allow at least the supervisor and command. The supervisor waits for all descendants. Background services must shut down before capture.

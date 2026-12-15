@@ -3,6 +3,7 @@
 //! This module assumes a single-threaded caller. The raw clone is fork-like
 //! (no CLONE_VM/CLONE_FILES). Never use this launcher from a thread pool.
 mod exec;
+mod resolver;
 use anyhow::{bail, Context, Result};
 use std::{
     ffi::{CStr, CString, OsString},
@@ -79,18 +80,12 @@ fn setup_root(image: &Path, job: &Job) -> Result<()> {
     }
     let digest = std::str::from_utf8(sha)?;
     const SAFE: libc::c_ulong = libc::MS_NODEV | libc::MS_NOSUID;
-    if job.read_only {
+    let nameserver = job.network.resolver();
+    if job.read_only && nameserver.is_none() {
         // A non-recursive private bind needs no tmpfs upper, work directories
-        // or overlay superblock. Lock the mount read-only before entering it.
+        // or overlay superblock.
         let lower = CString::new(format!("images/{digest}"))?;
         mount(&lower, c"launch", c"", libc::MS_BIND, None)?;
-        mount(
-            c"none",
-            c"launch",
-            c"",
-            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | SAFE,
-            None,
-        )?;
         std::env::set_current_dir("launch")?;
     } else {
         let size = CString::new(format!("size={}m,mode=700", job.scratch_mb))?;
@@ -102,7 +97,22 @@ fn setup_root(image: &Path, job: &Job) -> Result<()> {
             "lowerdir=images/{digest},upperdir=launch/upper,workdir=launch/work,userxattr"
         ))?;
         mount(c"overlay", c"launch/root", c"overlay", SAFE, Some(&overlay))?;
+        // The job's own overlay can supply a missing resolver mount point
+        // even for a read-only image. Never create it in the shared lower.
+        if let Some(address) = nameserver {
+            resolver::install(address, &job.mounts)
+                .context("installing private /etc/resolv.conf")?;
+        }
         std::env::set_current_dir("launch/root")?;
+    }
+    if job.read_only {
+        mount(
+            c"none",
+            c".",
+            c"",
+            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | SAFE,
+            None,
+        )?;
     }
     if !job.mounts.is_empty() {
         crate::mounts::install(store, &job.mounts, job.read_only)?;
@@ -222,13 +232,13 @@ fn restrict(gate: Option<&crate::pool::Gate>, archive: Option<&fs::File>) -> Res
 fn child(
     job: &Job,
     image: &Path,
-    ids: (u32, u32),
+    identity: (u32, u32, Option<crate::network::Link>),
     archive: Option<fs::File>,
     start: std::time::Instant,
     mut gate: Option<crate::pool::Gate>,
     group: Option<&crate::limits::Group>,
 ) -> Result<i32> {
-    let (uid, gid) = ids;
+    let (uid, gid, link) = identity;
     // SAFETY: in our own new user/UTS namespaces. The hostname is passed by length.
     unsafe {
         check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0))?;
@@ -240,6 +250,9 @@ fn child(
     fs::write("/proc/self/uid_map", format!("0 {uid} 1\n")).context("map caller uid")?;
     fs::write("/proc/self/setgroups", "deny\n").context("deny setgroups")?;
     fs::write("/proc/self/gid_map", format!("0 {gid} 1\n")).context("map caller gid")?;
+    if let Some(link) = link {
+        link.configure()?;
+    }
     if let Some(group) = group {
         group.enter()?;
     }
@@ -329,12 +342,17 @@ fn process_for(job: &Job, program: &std::ffi::OsStr) -> Command {
     command
 }
 
-pub fn run(image: &crate::image::Resolved, job: &Job) -> Result<i32> {
+pub fn run(image: &crate::image::Resolved, mut job: Job) -> Result<i32> {
+    let mut session = if job.network.enabled() {
+        crate::network::Session::start([&mut job.network])?
+    } else {
+        crate::network::Session::default()
+    };
     if let Some(tag) = job.snapshot.as_deref() {
-        return crate::snapshot::save(image, job, tag);
+        return crate::snapshot::save(image, &job, tag, &mut session);
     }
-    let mut process = spawn(&image.root, job)?;
-    let code = process.wait()?;
+    let mut process = spawn(&image.root, &job)?;
+    let code = session.wait(&mut process)?;
     if job.trace {
         eprintln!("bolt: reaped {:?}", process.start.elapsed());
     }
@@ -447,6 +465,7 @@ fn launch(
         | libc::CLONE_NEWIPC
         | libc::CLONE_NEWUTS;
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let link = job.network.link()?;
     let (pid, handle) = clone_job(flags, monitored);
     if pid < 0 {
         return Err(io::Error::last_os_error())
@@ -461,15 +480,23 @@ fn launch(
                 }
             }
         }
-        let code = child(job, image, (uid, gid), archive, start, gate, group.as_ref())
-            .unwrap_or_else(|e| {
-                eprintln!("bolt: {e:#}");
-                125
-            });
+        let code = child(
+            job,
+            image,
+            (uid, gid, link),
+            archive,
+            start,
+            gate,
+            group.as_ref(),
+        )
+        .unwrap_or_else(|e| {
+            eprintln!("bolt: {e:#}");
+            125
+        });
         // SAFETY: child must never return through the parent's Rust stack.
         unsafe { libc::_exit(code) }
     }
-    Ok(Child {
+    let child = Child {
         exec_group: false,
         pid,
         handle,
@@ -477,7 +504,12 @@ fn launch(
         start,
         group,
         volumes,
-    })
+    };
+    if let Some(link) = link {
+        // On failure Child::drop terminates and reaps the waiting child.
+        link.attach(pid)?;
+    }
+    Ok(child)
 }
 
 /// An unreaped child owns its PID until the one launcher thread calls waitpid.

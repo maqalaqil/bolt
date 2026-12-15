@@ -53,7 +53,7 @@ Exec requires Linux 5.8 or newer with `pidfd_open` and `setns` enabled. Resource
 
 ## Publish a local TCP port
 
-The default `--network none` creates a network namespace with no active interface. `--network loopback` enables private loopback without publishing anything. A `-p` or `--publish` option enables loopback automatically and conflicts with an explicit `--network none`.
+The default `--network none` creates a network namespace with no active interface. `--network loopback` enables private loopback without publishing anything. A `-p` or `--publish` option selects loopback when no network was specified. It conflicts with explicit `--network none`. Choose [bridge or slirp](networking.md) for a separate service address.
 
 The following example uses the Python image from the [counter project](../examples/stack/). Run it from the repository root with [BuildKit and crane](build.md) available. It serves a single file from a temporary read-only host directory.
 
@@ -74,8 +74,8 @@ The following example uses the Python image from the [counter project](../exampl
 The command should print `Hello from Bolt`. The subshell stops the service when it exits. A successful launch confirms that the program executed. The application may still be starting, so retry a real request before sending work.
 
 - Use `HOST_PORT:CONTAINER_PORT` or `127.0.0.1:HOST_PORT:CONTAINER_PORT`, optionally ending in `/tcp`. Port numbers must be 1–65535. Choose an unused, unprivileged host port.
-- The relay listens only on the Linux host's IPv4 loopback address and connects to `127.0.0.1` inside the private network. Other local users may reach a published port. Require application authentication for sensitive endpoints. If Bolt runs inside a VM, test from that VM.
-- There is no outbound networking, host network mode, UDP forwarding or automatic bridge. Each independent `bolt run` has its own namespace. Networked services in one Compose project share a namespace.
+- The relay listens only on the Linux host's IPv4 loopback address and connects to the service address on a bridge or to `127.0.0.1` in loopback mode. Other local users may reach a published port. Require application authentication for sensitive endpoints. If Bolt runs inside a VM, test from that VM.
+- Each independent `bolt run` has its own network. Bridge members can reuse internal ports. Loopback services share a port space. Host networking and UDP publication are unsupported.
 - Each job or project can publish up to 32 ports. Its relay accepts up to 64 simultaneous forwarded connections. It allows two seconds for a backend connection and sets 120-second socket read and write timeouts. A failed connection may appear as a reset while an application starts.
 
 ## Supervision and cleanup

@@ -1,42 +1,116 @@
-//! A job or a Compose project can opt into one private loopback network.
-//! The launcher binds *only* requested host localhost listeners before unshare.
-//! New connections from the relay originate inside the new network namespace.
-use anyhow::{ensure, Context, Result};
+//! Host listeners are bound before unshare. The relay and DNS run entirely
+//! inside the private project network. Only explicit slirp uses a host helper.
+mod bridge;
+mod dns;
+use anyhow::{bail, ensure, Context, Result};
+pub use bridge::Link;
 use std::{
     collections::BTreeMap,
     fs, io,
-    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
-    os::fd::AsRawFd,
+    net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpListener, TcpStream},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::Duration,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    None,
+    Loopback,
+    Bridge,
+    Slirp,
+}
+
 #[derive(Default)]
 pub struct Mode {
-    requested: Option<bool>,
+    requested: Option<Kind>,
     ports: BTreeMap<u16, u16>,
-    joined: bool,
+    service: Option<String>,
+    address: Option<Ipv4Addr>,
 }
 
 impl Mode {
     pub fn set(&mut self, mode: &str) -> Result<()> {
         ensure!(self.requested.is_none(), "duplicate network mode");
+        let kind = match mode {
+            "none" => Kind::None,
+            "loopback" => Kind::Loopback,
+            "bridge" => Kind::Bridge,
+            "slirp" => Kind::Slirp,
+            _ => bail!("expected --network none, loopback, bridge or slirp"),
+        };
         ensure!(
-            matches!(mode, "none" | "loopback"),
-            "expected --network none or loopback"
-        );
-        ensure!(
-            mode != "none" || self.ports.is_empty(),
+            kind != Kind::None || self.ports.is_empty(),
             "cannot publish with --network none"
         );
-        self.requested = Some(mode == "loopback");
+        self.requested = Some(kind);
         Ok(())
+    }
+
+    fn kind(&self) -> Kind {
+        self.requested.unwrap_or(if self.ports.is_empty() {
+            Kind::None
+        } else {
+            Kind::Loopback
+        })
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.kind() != Kind::None
+    }
+
+    pub fn bridged(&self) -> bool {
+        matches!(self.kind(), Kind::Bridge | Kind::Slirp)
+    }
+
+    pub fn service_name(&mut self, name: &str) -> Result<()> {
+        if self.bridged() {
+            ensure!(
+                !name.eq_ignore_ascii_case("localhost")
+                    && !name.to_ascii_lowercase().ends_with(".localhost")
+                    && name.bytes().any(|b| b.is_ascii_alphabetic())
+                    && name.split('.').all(|part| (1..=63).contains(&part.len())
+                        && !part.starts_with('-')
+                        && !part.ends_with('-')
+                        && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+                "invalid or reserved DNS service name {name:?}"
+            );
+            self.service = Some(name.to_ascii_lowercase());
+        }
+        Ok(())
+    }
+
+    pub fn resolver(&self) -> Option<Ipv4Addr> {
+        self.bridged().then_some(bridge::DNS)
+    }
+
+    pub fn link(&self) -> Result<Option<Link>> {
+        if !self.bridged() {
+            return Ok(None);
+        }
+        Link::new(
+            self.address.context("private network is not initialized")?,
+            self.kind() == Kind::Slirp,
+        )
+        .map(Some)
+    }
+
+    pub fn clone_flags(&self) -> Result<i32> {
+        ensure!(
+            !self.enabled() || self.address.is_some(),
+            "private network is not initialized"
+        );
+        Ok(if self.kind() == Kind::Loopback {
+            0
+        } else {
+            libc::CLONE_NEWNET
+        })
     }
 
     pub fn publish(&mut self, spec: &str) -> Result<()> {
         ensure!(
-            self.requested != Some(false),
+            self.requested != Some(Kind::None),
             "cannot publish with --network none"
         );
         let spec = spec.strip_suffix("/tcp").unwrap_or(spec);
@@ -61,43 +135,62 @@ impl Mode {
         ensure!(self.ports.len() <= 32, "at most 32 published ports");
         Ok(())
     }
-
-    pub fn enabled(&self) -> bool {
-        self.requested == Some(true) || !self.ports.is_empty()
-    }
-
-    pub fn clone_flags(&self) -> Result<i32> {
-        if self.enabled() {
-            // Only Session::start can set joined, after successful unshare.
-            ensure!(self.joined, "private network is not initialized");
-            Ok(0)
-        } else {
-            Ok(libc::CLONE_NEWNET)
-        }
-    }
 }
 
-fn mappings<'a>(modes: impl IntoIterator<Item = &'a Mode>) -> Result<BTreeMap<u16, u16>> {
-    let mut ports = BTreeMap::new();
+#[derive(Default)]
+struct Layout {
+    kind: Option<Kind>,
+    services: BTreeMap<String, Ipv4Addr>,
+    ports: BTreeMap<u16, SocketAddrV4>,
+    addresses: Vec<Ipv4Addr>,
+}
+
+fn layout<'a>(modes: impl IntoIterator<Item = &'a Mode>) -> Result<Layout> {
+    let mut plan = Layout::default();
     let mut targets = BTreeMap::new();
-    for (idx, mode) in modes.into_iter().enumerate() {
-        for (&host, &target) in &mode.ports {
+    for mode in modes.into_iter().filter(|m| m.enabled()) {
+        let kind = mode.kind();
+        ensure!(
+            *plan.kind.get_or_insert(kind) == kind,
+            "choose one network mode for connected services (loopback, bridge or slirp)"
+        );
+        let index = plan.addresses.len();
+        let addr = if mode.bridged() {
+            // Leave infrastructure and the entire slirp DHCP range free.
+            ensure!(index < 223, "at most 223 bridged services per project");
+            let addr = Ipv4Addr::new(10, 0, 2, 32 + index as u8);
+            if let Some(name) = &mode.service {
+                ensure!(
+                    plan.services.insert(name.clone(), addr).is_none(),
+                    "duplicate DNS name {name}"
+                );
+            }
+            addr
+        } else {
+            Ipv4Addr::LOCALHOST
+        };
+        plan.addresses.push(addr);
+        for (&host, &port) in &mode.ports {
+            let target = SocketAddrV4::new(addr, port);
             ensure!(
-                *targets.entry(target).or_insert(idx) == idx,
-                "private TCP port {target} is published by more than one service"
+                *targets.entry(target).or_insert(index) == index,
+                "private TCP port {port} is published by more than one service"
             );
             ensure!(
-                ports.insert(host, target).is_none(),
+                plan.ports.insert(host, target).is_none(),
                 "duplicate published port {host}"
             );
         }
     }
-    ensure!(ports.len() <= 32, "at most 32 published ports per project");
-    Ok(ports)
+    ensure!(
+        plan.ports.len() <= 32,
+        "at most 32 published ports per project"
+    );
+    Ok(plan)
 }
 
 pub fn validate<'a>(modes: impl IntoIterator<Item = &'a Mode>) -> Result<()> {
-    mappings(modes).map(drop)
+    layout(modes).map(drop)
 }
 
 fn private_loopback() -> Result<()> {
@@ -128,51 +221,117 @@ fn private_loopback() -> Result<()> {
     Ok(())
 }
 
-pub struct Session(Option<libc::pid_t>);
+#[derive(Default)]
+pub struct Session(Vec<(libc::pid_t, &'static str)>);
 
 impl Session {
     pub fn start<'a>(modes: impl IntoIterator<Item = &'a mut Mode>) -> Result<Self> {
         let modes: Vec<_> = modes.into_iter().filter(|m| m.enabled()).collect();
-        if modes.is_empty() {
-            return Ok(Self(None));
-        }
+        let mut session = Self::default();
+        let plan = layout(modes.iter().map(|m| &**m))?;
+        let Some(kind) = plan.kind else {
+            return Ok(session);
+        };
         let mut listeners = Vec::new();
-        for (host, target) in mappings(modes.iter().map(|m| &**m))? {
+        for (host, target) in plan.ports {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, host))
                 .with_context(|| format!("binding 127.0.0.1:{host}"))?;
             listener.set_nonblocking(true)?;
             listeners.push((listener, target));
         }
+        let outbound = if kind == Kind::Slirp {
+            Some(bridge::prepare_slirp(&mut session)?)
+        } else {
+            None
+        };
         private_loopback()?;
-        for mode in modes {
-            mode.joined = true;
+        if matches!(kind, Kind::Bridge | Kind::Slirp) {
+            bridge::start(&mut session, plan.services, outbound)?;
         }
-        if listeners.is_empty() {
-            return Ok(Self(None));
+        if !listeners.is_empty() {
+            session.spawn("TCP relay", move |parent| relay(parent, listeners))?;
         }
-        // Keep the launcher single-threaded. The relay has no access to the
-        // private control channel, mount locks or other inherited handles.
+        session.check()?;
+        for (mode, address) in modes.into_iter().zip(plan.addresses) {
+            mode.address = Some(address);
+        }
+        Ok(session)
+    }
+
+    fn spawn(&mut self, name: &'static str, run: impl FnOnce(u32) -> Result<()>) -> Result<()> {
         let parent = std::process::id();
+        // SAFETY: the launcher is single threaded. Helpers never return to
+        // caller code and explicitly close unrelated descriptors before work.
         let pid = unsafe { libc::fork() };
         if pid < 0 {
-            return Err(io::Error::last_os_error()).context("starting TCP relay");
+            return Err(io::Error::last_os_error()).with_context(|| format!("starting {name}"));
         }
         if pid == 0 {
-            let result = relay(parent, listeners);
-            unsafe { libc::_exit(if result.is_ok() { 0 } else { 125 }) }
+            let code = match run(parent) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("bolt: {name}: {e:#}");
+                    125
+                }
+            };
+            unsafe { libc::_exit(code) }
         }
-        Ok(Self(Some(pid)))
+        self.0.push((pid, name));
+        Ok(())
+    }
+
+    // Unlike the service loop, a foreground launch has no periodic wakeups.
+    // Watch all direct children together so a dead helper cancels even an
+    // indefinitely blocked payload. The offline path keeps its single wait.
+    pub fn wait(&mut self, child: &mut crate::runtime::Child) -> Result<i32> {
+        if !self.0.is_empty() {
+            let mut handles = vec![child.pidfd()?];
+            for &(pid, _) in &self.0 {
+                // SAFETY: each unreaped child pins its PID until check or Drop.
+                let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0u32) } as i32;
+                if fd < 0 {
+                    return Err(io::Error::last_os_error()).context("monitoring network helper");
+                }
+                handles.push(unsafe { OwnedFd::from_raw_fd(fd) });
+            }
+            let mut fds: Vec<_> = handles
+                .iter()
+                .map(|fd| libc::pollfd {
+                    fd: fd.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
+            loop {
+                // SAFETY: all handles stay live for the duration of poll.
+                if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
+                    let e = io::Error::last_os_error();
+                    if e.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(e).context("waiting for networked job");
+                }
+                self.check()?;
+                if fds[0].revents != 0 {
+                    break;
+                }
+            }
+        }
+        child.wait()
     }
 
     pub fn check(&mut self) -> Result<()> {
-        if let Some(pid) = self.0 {
+        for (i, &(pid, name)) in self.0.iter().enumerate() {
             let got = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
             if got == pid {
-                self.0 = None;
-                anyhow::bail!("TCP relay exited early");
+                self.0.swap_remove(i);
+                bail!("{name} exited early");
             }
             if got < 0 {
-                return Err(io::Error::last_os_error()).context("checking TCP relay");
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::Interrupted {
+                    return Err(err).with_context(|| format!("checking {name}"));
+                }
             }
         }
         Ok(())
@@ -181,8 +340,8 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Some(pid) = self.0 {
-            // SAFETY: our own direct, unreaped child. It owns all relay threads.
+        for (pid, _) in self.0.drain(..).rev() {
+            // SAFETY: our own direct, unreaped child. It owns any worker threads.
             unsafe {
                 libc::kill(pid, libc::SIGKILL);
                 while libc::waitpid(pid, std::ptr::null_mut(), 0) < 0
@@ -194,6 +353,26 @@ impl Drop for Session {
     }
 }
 
+// Called only in a fresh fork. Keep descriptors in ascending order.
+fn isolate(parent: u32, keep: impl IntoIterator<Item = i32>) -> Result<()> {
+    // SAFETY: private descriptor table, before any helper threads start.
+    unsafe {
+        ensure!(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) == 0);
+        ensure!(libc::getppid() as u32 == parent);
+        let mut first = 3u32;
+        for fd in keep {
+            let fd = fd as u32;
+            ensure!(fd >= first);
+            if fd > first {
+                ensure!(libc::syscall(libc::SYS_close_range, first, fd - 1, 0u32) == 0);
+            }
+            first = fd + 1;
+        }
+        ensure!(libc::syscall(libc::SYS_close_range, first, u32::MAX, 0u32) == 0);
+    }
+    Ok(())
+}
+
 const MAX_CONNECTIONS: usize = 64;
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 struct Permit;
@@ -203,11 +382,8 @@ impl Drop for Permit {
     }
 }
 
-fn forward(mut client: TcpStream, target: u16) -> io::Result<()> {
-    let mut server = TcpStream::connect_timeout(
-        &(Ipv4Addr::LOCALHOST, target).into(),
-        Duration::from_secs(2),
-    )?;
+fn forward(mut client: TcpStream, target: SocketAddrV4) -> io::Result<()> {
+    let mut server = TcpStream::connect_timeout(&target.into(), Duration::from_secs(2))?;
     for socket in [&client, &server] {
         socket.set_read_timeout(Some(Duration::from_secs(120)))?;
         socket.set_write_timeout(Some(Duration::from_secs(120)))?;
@@ -224,23 +400,8 @@ fn forward(mut client: TcpStream, target: u16) -> io::Result<()> {
     Ok(())
 }
 
-fn relay(parent: u32, listeners: Vec<(TcpListener, u16)>) -> Result<()> {
-    // SAFETY: after fork we own a private descriptor table. Listener fds
-    // were allocated in ascending order before any fork or new threads.
-    unsafe {
-        ensure!(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) == 0);
-        ensure!(libc::getppid() as u32 == parent);
-        let mut first = 3u32;
-        for (listener, _) in &listeners {
-            let fd = listener.as_raw_fd() as u32;
-            ensure!(fd >= first);
-            if fd > first {
-                ensure!(libc::syscall(libc::SYS_close_range, first, fd - 1, 0u32) == 0);
-            }
-            first = fd + 1;
-        }
-        ensure!(libc::syscall(libc::SYS_close_range, first, u32::MAX, 0u32) == 0);
-    }
+fn relay(parent: u32, listeners: Vec<(TcpListener, SocketAddrV4)>) -> Result<()> {
+    isolate(parent, listeners.iter().map(|(l, _)| l.as_raw_fd()))?;
     let mut fds: Vec<_> = listeners
         .iter()
         .map(|(l, _)| libc::pollfd {
@@ -302,6 +463,22 @@ mod tests {
         validate([&web]).unwrap();
         other.publish("8082:80").unwrap();
         assert!(validate([&web, &other]).is_err());
+    }
+
+    #[test]
+    fn bridge_addresses_exclude_infrastructure_and_broadcast() {
+        let modes: Vec<_> = (0..224)
+            .map(|_| {
+                let mut mode = Mode::default();
+                mode.set("bridge").unwrap();
+                mode
+            })
+            .collect();
+        let plan = layout(&modes[..223]).unwrap();
+        assert_eq!(plan.addresses.first(), Some(&Ipv4Addr::new(10, 0, 2, 32)));
+        assert_eq!(plan.addresses.last(), Some(&Ipv4Addr::new(10, 0, 2, 254)));
+        assert!(validate(&modes).is_err());
+        assert!(modes[0].clone_flags().is_err());
     }
 
     #[test]

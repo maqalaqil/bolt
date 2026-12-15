@@ -163,9 +163,9 @@ fn join(
     cgroup: Option<&File>,
     handoff: &Handoff,
 ) -> Result<libc::pid_t> {
-    // The networked supervisor already lives in the project's private
+    // The supervisor and shared-loopback services live in one private
     // loopback namespace. Joining it again from a nested user namespace
-    // would require authority over the parent. Isolated jobs always join
+    // would require authority over the parent. Bridged and isolated jobs join
     // their own namespace. Never retry any subset of requested namespaces.
     let flags = libc::CLONE_NEWUSER
         | libc::CLONE_NEWNS

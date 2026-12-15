@@ -1,0 +1,73 @@
+# Connect Linux jobs and services
+
+Bolt starts jobs offline. Choose the least access your workload needs. These modes apply to the Linux CLI and [Compose](compose.md#networking). The built-in Mac guest, worker pools and Docker API jobs keep isolated networking.
+
+| Mode | Service address | Outbound IPv4 | Setup on Linux |
+| --- | --- | --- | --- |
+| `none` (default) | No active interface | No | Standard Bolt requirements |
+| `loopback` | Shared `127.0.0.1` in one project | No | Nested user namespaces |
+| `bridge` | Private address and service DNS | No default route | Nested namespaces, iproute2, bridge and veth support |
+| `slirp` | Private address and service DNS | Yes, through slirp4netns | Bridge requirements plus TUN and slirp4netns |
+
+A port mapping without a network selection enables private loopback. It never enables outbound access. Explicit `none` rejects port mappings. Use [localhost TCP publishing](services.md#publish-a-local-tcp-port) to let a Linux host client connect to one service. Avoid publishing ports used only between services.
+
+## Try the private bridge
+
+Start with a local Alpine minirootfs tagged `alpine:demo`. Run from the repository or an extracted Linux package.
+
+```sh
+ip -Version
+bolt run --read-only --network bridge alpine:demo ip route
+bolt compose -f examples/bridge.yaml config
+bolt compose -f examples/bridge.yaml up --exit-code-from client
+```
+
+The first job shows a connected route to `10.0.2.0/24` and no default route. In the [Compose example](../examples/bridge.yaml), a client fetches `http://web:8080/` from another container, prints `hello bridge` and exits. Bolt then stops the server. No host port, registry request or external DNS is needed.
+
+For your own stack, declare one bridge and list it on each participating service. This example keeps both jobs alive so you can run a lookup with `bolt compose exec -T client nslookup web`.
+
+```yaml
+networks:
+  backend:
+    driver: bridge
+    internal: true
+services:
+  web:
+    image: alpine:demo
+    networks: [backend]
+    command: [sleep, "300"]
+  client:
+    image: alpine:demo
+    networks: [backend]
+    command: [sleep, "300"]
+```
+
+Save this as `compose.yaml`, run `bolt compose up -d`, try the lookup and run `bolt compose down`. The name resolves even while a program is starting. Applications should retry until their peer is ready.
+
+- Set `internal: true` for project-only traffic. Set `internal: false` only to grant outbound access to **every member**. Bolt requires an explicit boolean. The only supported driver is `bridge`.
+- A bridge named `default` includes services that omit both `networks` and `network_mode`. Without that declaration there is no automatic bridge. An explicit `network_mode: none` keeps a service offline.
+- With no top-level networks, use `network_mode: bridge` or `network_mode: slirp` on each connected service. Use one mode across connected services. Bolt rejects mixed networks, multiple memberships, aliases, static IP settings and external networks. A service cannot set both `networks` and `network_mode`.
+- Each bridge member has its own loopback interface and TCP port space. Two services can both listen on port 8080. Listen on `0.0.0.0` or the container address to accept traffic from peers or a published port. Use different host ports for different services.
+
+## Enable outbound access
+
+Use a trusted, patched [slirp4netns](https://github.com/rootless-containers/slirp4netns) installation with sandbox and seccomp support. Bolt runs the host's `ip` and `slirp4netns` from the launcher's PATH before the workload starts. Both are separate from the image. The integration suite uses [v1.3.8](https://github.com/rootless-containers/slirp4netns/releases/tag/v1.3.8). Check that your account can access `/dev/net/tun` and that DNS works on the Linux host.
+
+```sh
+slirp4netns --version
+test -r /dev/net/tun && test -w /dev/net/tun
+bolt run --network slirp alpine:demo nslookup example.com
+bolt run --network slirp alpine:demo wget -qO- https://example.com/
+```
+
+These commands contact a public site. Substitute an approved endpoint when testing on a restricted network. For Compose, `internal: false` selects the same outbound mode. Bolt starts one helper for the project, requests its sandbox and seccomp filter and disables the helper's host-loopback mapping. Bolt leaves host interfaces, routes and firewall settings alone.
+
+**Treat outbound access as permission to reach the host's other networks.** Private LAN addresses, host services on non-loopback interfaces and cloud metadata endpoints may be reachable. DNS requests for names outside the project go through the helper to the host's resolver. Use external network policy when restrictions are required. Run only trusted workloads.
+
+## Limits and troubleshooting
+
+- Both bridged modes require Linux 5.12 or newer, rootless OverlayFS and the full iproute2 `ip` tool. The BusyBox applet in a job is fine for listing routes. The host tool must support batch mode and veth creation.
+- The project has one private IPv4 subnet, `10.0.2.0/24`. Addresses from `.32` through `.254` allow 223 members. Addresses are assigned at startup. Use service names because assignments can change. The same subnet on an outside network is unreachable from the project.
+- Project DNS listens on `10.0.2.1` over UDP and TCP. It answers A queries for declared members, including services that have yet to start or have finished. Internal mode returns NXDOMAIN for unknown names. Each DNS label must be 1–63 ASCII letters, digits or interior hyphens. A service name must contain a letter and be unique ignoring case. `localhost` and names ending in `.localhost` are reserved.
+- Bolt supplies a read-only `/etc/resolv.conf` in a disposable overlay, including for read-only jobs. Use a real `/etc` directory and a regular resolver file or leave them absent. Symlinks, overlapping mounts and `--snapshot` are rejected in both bridged modes. The image stays unchanged.
+- If a setup step fails, check `ip -Version`, kernel bridge and veth support, namespace permissions and the helper requirements above. A setup error returns 125. An unexpected helper exit stops the job or project. If internal names work but outside names fail, check the Linux host resolver first. The [helper's sandbox](https://github.com/rootless-containers/slirp4netns/blob/master/slirp4netns.1.md) needs the resolver file under `/etc` or `/run`.

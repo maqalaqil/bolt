@@ -1,0 +1,391 @@
+//! Private IPv4 service discovery. Local UDP lookups stay on the listener
+//! thread. Slow upstreams and TCP clients share a bounded set of slots.
+use anyhow::{Context, Result};
+use std::{
+    collections::BTreeMap,
+    io::{self, Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    sync::Arc,
+    thread,
+    time::Duration,
+};
+
+const MAX_QUERY: usize = 4096;
+const MAX_WORKERS: usize = 16;
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+struct Query {
+    wire: Vec<u8>,
+    name: String,
+    end: usize,
+}
+
+impl Query {
+    // One ordinary Internet question, optionally followed by one EDNS0 OPT.
+    // The first name has no earlier suffix to point at, so no compression
+    // pointers need to be followed. Keep the original spelling in the reply.
+    fn parse(packet: &[u8]) -> Option<Self> {
+        if !(12..=MAX_QUERY).contains(&packet.len())
+            || packet[2] & !1 != 0
+            || packet[3] & !0x30 != 0
+            || packet[4..10] != [0, 1, 0, 0, 0, 0]
+        {
+            return None;
+        }
+        let mut pos = 12;
+        let mut name = String::new();
+        loop {
+            let len = *packet.get(pos)? as usize;
+            pos += 1;
+            if len > 63 || pos > 12 + 255 {
+                return None;
+            }
+            if len == 0 {
+                break;
+            }
+            let label = packet.get(pos..pos + len)?;
+            if !label
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(b))
+            {
+                return None;
+            }
+            if !name.is_empty() {
+                name.push('.');
+            }
+            name.push_str(std::str::from_utf8(label).ok()?);
+            pos += len;
+        }
+        name.make_ascii_lowercase();
+        let end = pos + 4;
+        if packet.get(pos + 2..end)? != [0, 1] {
+            return None;
+        }
+        let extra = &packet[end..];
+        let valid_extra = match &packet[10..12] {
+            [0, 0] => extra.is_empty(),
+            [0, 1] => {
+                extra.len() >= 11
+                    && extra[..3] == [0, 0, 41]
+                    && extra[6] == 0
+                    && extra.len() == 11 + u16::from_be_bytes([extra[9], extra[10]]) as usize
+            }
+            _ => false,
+        };
+        if !valid_extra {
+            return None;
+        }
+        Some(Self {
+            wire: packet.to_vec(),
+            name,
+            end,
+        })
+    }
+
+    fn reply(&self, address: Option<Ipv4Addr>, code: u8, recursive: bool) -> Vec<u8> {
+        let mut out = self.wire[..self.end].to_vec();
+        // Authoritative for the local service set. Echo RD and advertise
+        // recursion only when a project explicitly requested an upstream.
+        out[2] |= if code == 2 { 0x80 } else { 0x84 };
+        out[3] = code | if recursive { 0x80 } else { 0 };
+        if let Some(ip) = address.filter(|_| out[self.end - 4..self.end - 2] == [0, 1]) {
+            out[7] = 1;
+            // Pointer to QNAME, A/IN, one-second TTL, four bytes of IPv4.
+            out.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4]);
+            out.extend_from_slice(&ip.octets());
+        }
+        if self.end < self.wire.len() {
+            out.extend_from_slice(&[0, 0, 41, 16, 0, 0, 0, 0, 0, 0, 0]);
+        }
+        out
+    }
+
+    fn local(&self, names: &BTreeMap<String, Ipv4Addr>, recursive: bool) -> Option<Vec<u8>> {
+        let ip = if self.name == "localhost" || self.name.ends_with(".localhost") {
+            Ipv4Addr::LOCALHOST
+        } else if let Some(&ip) = names.get(&self.name) {
+            ip
+        } else if recursive {
+            return None;
+        } else {
+            return Some(self.reply(None, 3, false)); // NXDOMAIN
+        };
+        Some(self.reply(Some(ip), 0, recursive))
+    }
+
+    fn forward(&self, upstream: SocketAddr, tcp: bool) -> Vec<u8> {
+        // A connected socket pins both endpoints. Also match the ID, opcode,
+        // question count, name, type and class before passing a response on.
+        let response = exchange(&self.wire, upstream, tcp);
+        match response {
+            Ok(p)
+                if p.len() >= self.end
+                    && p[..2] == self.wire[..2]
+                    && p[2] & 0xf8 == 0x80
+                    && p[4..6] == [0, 1]
+                    && p[12..self.end - 4].eq_ignore_ascii_case(&self.wire[12..self.end - 4])
+                    && p[self.end - 4..self.end] == self.wire[self.end - 4..self.end] =>
+            {
+                p
+            }
+            _ => self.reply(None, 2, true), // SERVFAIL
+        }
+    }
+}
+
+fn frame(stream: &mut TcpStream, max: usize) -> io::Result<Vec<u8>> {
+    let mut len = [0; 2];
+    stream.read_exact(&mut len)?;
+    let size = u16::from_be_bytes(len) as usize;
+    if !(12..=max).contains(&size) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut packet = vec![0; size];
+    stream.read_exact(&mut packet)?;
+    Ok(packet)
+}
+
+fn send(stream: &mut TcpStream, packet: &[u8]) -> io::Result<()> {
+    stream.write_all(&(packet.len() as u16).to_be_bytes())?;
+    stream.write_all(packet)
+}
+
+fn exchange(packet: &[u8], upstream: SocketAddr, tcp: bool) -> io::Result<Vec<u8>> {
+    if tcp {
+        let mut socket = TcpStream::connect_timeout(&upstream, TIMEOUT)?;
+        socket.set_read_timeout(Some(TIMEOUT))?;
+        socket.set_write_timeout(Some(TIMEOUT))?;
+        send(&mut socket, packet)?;
+        frame(&mut socket, u16::MAX as usize)
+    } else {
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        socket.connect(upstream)?;
+        socket.set_read_timeout(Some(TIMEOUT))?;
+        socket.set_write_timeout(Some(TIMEOUT))?;
+        socket.send(packet)?;
+        let mut response = vec![0; u16::MAX as usize];
+        let size = socket.recv(&mut response)?;
+        response.truncate(size);
+        Ok(response)
+    }
+}
+
+struct Server {
+    names: BTreeMap<String, Ipv4Addr>,
+    upstream: Option<SocketAddr>,
+    udp: UdpSocket,
+}
+
+impl Server {
+    // The listener is the only producer. Each worker holds exactly one
+    // additional Arc until it exits, including on a failed thread launch.
+    fn dispatch(self: &Arc<Self>, work: impl FnOnce(&Self) + Send + 'static) {
+        if Arc::strong_count(self) <= MAX_WORKERS {
+            let server = Arc::clone(self);
+            let _ = thread::Builder::new().spawn(move || work(&server));
+        }
+    }
+
+    fn tcp(&self, mut stream: TcpStream) -> io::Result<()> {
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(TIMEOUT))?;
+        stream.set_write_timeout(Some(TIMEOUT))?;
+        stream.set_nodelay(true)?;
+        for _ in 0..32 {
+            let Some(query) = Query::parse(&frame(&mut stream, MAX_QUERY)?) else {
+                break;
+            };
+            if let Some(reply) = query.local(&self.names, self.upstream.is_some()) {
+                send(&mut stream, &reply)?;
+            } else if let Some(upstream) = self.upstream {
+                send(&mut stream, &query.forward(upstream, true))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn transient(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionRefused
+    )
+}
+
+pub(super) fn serve(
+    address: Ipv4Addr,
+    names: BTreeMap<String, Ipv4Addr>,
+    upstream: Option<Ipv4Addr>,
+    mut ready: UnixStream,
+) -> Result<()> {
+    let udp = UdpSocket::bind((address, 53)).context("binding project DNS (UDP)")?;
+    let tcp = TcpListener::bind((address, 53)).context("binding project DNS (TCP)")?;
+    udp.set_nonblocking(true)?;
+    tcp.set_nonblocking(true)?;
+    let mut fds = [udp.as_raw_fd(), tcp.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    let server = Arc::new(Server {
+        names: names
+            .into_iter()
+            .map(|(k, v)| (k.to_ascii_lowercase(), v))
+            .collect(),
+        upstream: upstream.map(|ip| (ip, 53).into()),
+        udp,
+    });
+    ready.write_all(b"R")?;
+    drop(ready);
+    let mut packet = [0; MAX_QUERY + 1];
+    loop {
+        // SAFETY: both sockets and the two-element array live across poll.
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e.into());
+        }
+        if fds[1].revents != 0 {
+            match tcp.accept() {
+                Ok((stream, _)) => server.dispatch(move |s| {
+                    let _ = s.tcp(stream);
+                }),
+                Err(e) if transient(&e) => (),
+                Err(e) => return Err(e).context("accepting project DNS connection"),
+            }
+        }
+        if fds[0].revents != 0 {
+            let (size, client) = match server.udp.recv_from(&mut packet) {
+                Ok(pair) => pair,
+                Err(e) if transient(&e) => continue,
+                Err(e) => return Err(e).context("receiving project DNS datagram"),
+            };
+            let Some(query) = Query::parse(&packet[..size]) else {
+                continue;
+            };
+            if let Some(reply) = query.local(&server.names, server.upstream.is_some()) {
+                let _ = server.udp.send_to(&reply, client);
+            } else if let Some(upstream) = server.upstream {
+                server.dispatch(move |s| {
+                    let _ = s.udp.send_to(&query.forward(upstream, false), client);
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WEB: &[u8] = b"\x12\x34\x01\x20\0\x01\0\0\0\0\0\0\x03WeB\x03api\0\0\x01\0\x01";
+    const IP: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 10);
+
+    #[test]
+    fn local_records_preserve_question_and_never_fall_through() {
+        let names = BTreeMap::from([("web.api".to_owned(), IP)]);
+        let mut query = Query::parse(WEB).unwrap();
+        let answer = query.local(&names, true).unwrap();
+        assert_eq!(&answer[..8], &[0x12, 0x34, 0x85, 0x80, 0, 1, 0, 1]);
+        assert_eq!(&answer[12..WEB.len()], &WEB[12..]);
+        assert!(answer.ends_with(&IP.octets()));
+        assert_eq!(query.local(&BTreeMap::new(), false).unwrap()[3], 3);
+        assert!(query.local(&BTreeMap::new(), true).is_none());
+        query.name = "localhost".to_owned();
+        assert!(query
+            .local(&names, true)
+            .unwrap()
+            .ends_with(&Ipv4Addr::LOCALHOST.octets()));
+
+        let mut aaaa = WEB.to_vec();
+        aaaa[WEB.len() - 3] = 28;
+        aaaa[11] = 1;
+        aaaa.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0]);
+        let answer = Query::parse(&aaaa).unwrap().local(&names, true).unwrap();
+        assert_eq!(&answer[3..12], &[0x80, 0, 1, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(answer.len(), aaaa.len());
+    }
+
+    #[test]
+    fn rejects_truncation_compression_and_non_queries() {
+        for end in 0..WEB.len() {
+            assert!(Query::parse(&WEB[..end]).is_none());
+        }
+        for (index, value) in [
+            (2, 0x81),
+            (5, 2),
+            (11, 1),
+            (12, 0xc0),
+            (13, b'.'),
+            (WEB.len() - 1, 2),
+        ] {
+            let mut bad = WEB.to_vec();
+            bad[index] = value;
+            assert!(Query::parse(&bad).is_none());
+        }
+        let mut long = WEB[..12].to_vec();
+        for _ in 0..4 {
+            long.push(63);
+            long.extend_from_slice(&[b'a'; 63]);
+        }
+        long.extend_from_slice(&[0, 0, 1, 0, 1]);
+        assert!(Query::parse(&long).is_none());
+        assert!(Query::parse(&[0; MAX_QUERY + 1]).is_none());
+    }
+
+    #[test]
+    fn udp_forwarding_checks_the_id_and_question() {
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        udp.set_read_timeout(Some(TIMEOUT)).unwrap();
+        let peer = udp.local_addr().unwrap();
+        let worker = thread::spawn(move || {
+            for index in [None, Some(0), Some(13), Some(WEB.len() - 3)] {
+                let mut packet = [0; 512];
+                let (size, client) = udp.recv_from(&mut packet).unwrap();
+                assert_eq!(&packet[..size], WEB);
+                let mut reply = Query::parse(WEB).unwrap().reply(Some(IP), 0, true);
+                if let Some(i) = index {
+                    reply[i] ^= 1;
+                }
+                udp.send_to(&reply, client).unwrap();
+            }
+        });
+        let query = Query::parse(WEB).unwrap();
+        assert!(query.forward(peer, false).ends_with(&IP.octets()));
+        for _ in 0..3 {
+            assert_eq!(query.forward(peer, false)[3] & 15, 2);
+        }
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn tcp_accepts_multiple_framed_requests_and_bounds_lengths() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.set_read_timeout(Some(TIMEOUT)).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let worker = thread::spawn(move || {
+            let server = Server {
+                names: BTreeMap::from([("web.api".to_owned(), IP)]),
+                upstream: None,
+                udp: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+            };
+            server.tcp(stream).unwrap_err().kind()
+        });
+        for _ in 0..2 {
+            send(&mut client, WEB).unwrap();
+            assert!(frame(&mut client, MAX_QUERY)
+                .unwrap()
+                .ends_with(&IP.octets()));
+        }
+        client.write_all(&[0xff, 0xff]).unwrap();
+        assert_eq!(worker.join().unwrap(), io::ErrorKind::InvalidData);
+    }
+}

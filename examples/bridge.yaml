@@ -1,0 +1,32 @@
+# Import a local Alpine minirootfs as alpine:demo first.
+# Run with bolt compose -f examples/bridge.yaml up --exit-code-from client
+networks:
+  backend:
+    driver: bridge
+    internal: true
+services:
+  web:
+    image: alpine:demo
+    networks: [backend]
+    read_only: true
+    command:
+      - sh
+      - -ec
+      - |
+        while true; do
+          printf 'HTTP/1.0 200 OK\r\nContent-Length: 13\r\n\r\nhello bridge\n' | nc -l -p 8080 >/dev/null
+        done
+  client:
+    image: alpine:demo
+    networks: [backend]
+    depends_on: [web]
+    read_only: true
+    command:
+      - sh
+      - -ec
+      - |
+        for attempt in 1 2 3 4 5; do
+          if wget -T 2 -qO- http://web:8080/; then exit 0; fi
+          sleep 1
+        done
+        exit 1

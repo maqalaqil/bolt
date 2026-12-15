@@ -12,7 +12,7 @@
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
 
-**0.3.0-dev.3** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
+**0.3.0-dev.4** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
 
 Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
@@ -31,7 +31,7 @@ cargo build --locked --release
 bash demo.sh
 ```
 
-Use Linux with unprivileged user namespaces, PID, network, mount, IPC and UTS namespaces, procfs, tmpfs, close_range and rootless OverlayFS. The demo chooses a matching, pinned Alpine image on both supported architectures. Parallel batches need Linux process descriptors. Live exec needs Linux 5.8 or newer with pidfd-based `setns`. Resource-limited exec also requires `clone3` with `CLONE_INTO_CGROUP`. Directory mounts need Linux 5.12 or newer. Private loopback networks require nested user namespaces. Use the [operations guide](docs/operations.md) to check the host, configure resource budgets and plan rollback.
+Use Linux with unprivileged user namespaces, PID, network, mount, IPC and UTS namespaces, procfs, tmpfs, close_range and rootless OverlayFS. The demo chooses a matching, pinned Alpine image on both supported architectures. Parallel batches need Linux process descriptors. Live exec needs Linux 5.8 or newer with pidfd-based `setns`. Resource-limited exec also requires `clone3` with `CLONE_INTO_CGROUP`. Directory mounts need Linux 5.12 or newer. Connected services require nested user namespaces. [Bridge networking](docs/networking.md) also needs Linux 5.12 or newer and iproute2. Outbound access uses slirp4netns. Use the [operations guide](docs/operations.md) to check the host, configure resource budgets and plan rollback.
 
 ## Run a local web stack
 
@@ -62,11 +62,21 @@ bolt stop lab
 
 For a running Compose project, use `bolt compose exec -T SERVICE PROGRAM` in the project directory. For containers started through the Bolt socket, use [`docker exec`](docs/api.md#execute-a-command-in-a-running-container). Commands share the service’s filesystem, network and resource limits. Use fresh containers when jobs need independent state.
 
+### Connect two services
+
+With a local Alpine tag named `alpine:demo` and iproute2 on the Linux host, try the [private bridge example](examples/bridge.yaml).
+
+```sh
+bolt compose -f examples/bridge.yaml up --exit-code-from client
+```
+
+The client resolves `web` by name and prints `hello bridge`. Neither service has an outbound route or a published port. Use [network settings](docs/networking.md) to enable outbound IPv4 explicitly.
+
 ### Docker compatibility
 
 On Linux, the [Docker CLI example](docs/api.md#use-the-docker-cli) runs a detached job against a Bolt socket, checks its status, reads its logs and removes it. Use a native local image, `--network none` and `--pull never`. Built and pulled images can supply the command. Bolt's own CLI and Compose support mounts and localhost publishing separately from the API.
 
-Keep Docker for workflows that depend on bridge networking, outbound internet, service DNS, non-root image users, interactive terminals, restart policies or the full Compose and Engine APIs. Bolt accepts a strict subset and rejects unsupported settings. The Mac app runs offline jobs only in its built-in guest. Run service commands on a Linux host or inside a Linux VM.
+Keep Docker for workflows that depend on multiple networks per service, non-root image users, interactive terminals, restart policies or the full Compose and Engine APIs. Bolt accepts a strict subset and rejects unsupported settings. The Mac app runs offline jobs only in its built-in guest. Run service commands on a Linux host or inside a Linux VM.
 
 ### Run an image with its defaults
 
@@ -103,7 +113,8 @@ bolt compose -f examples/compose.yaml up
 | [Dockerfile builds](docs/build.md) | Use an existing BuildKit daemon and import a validated native image with crane. |
 | [Directory mounts](docs/mounts.md) | Share selected host directories and keep data on named volumes across runs. |
 | [Compose](docs/compose.md) | Validate batch jobs or supervise services, order dependencies, inspect output and stop the project. |
-| [Background services](docs/services.md) | Publish TCP ports on the Linux host’s IPv4 loopback address. No outbound routing. |
+| [Background services](docs/services.md) | Publish TCP ports on the Linux host’s IPv4 loopback address. |
+| [Networking](docs/networking.md) | Private per-service addresses and DNS on one Linux bridge. Optional outbound IPv4 through slirp4netns. |
 | [Resource limits](docs/limits.md) | Optional delegated cgroup v2 CPU, memory and task limits. |
 | [Mac companion](docs/macos.md) | SwiftUI front end with an offline Apple Silicon guest or a connection to an existing Lima VM. |
 
@@ -135,7 +146,7 @@ bolt run --read-only local:demo /bin/sh -ec 'test ! -e /tmp/marker'
 bolt run --trace --scratch-mb 64 local:demo /bin/true
 ```
 
-By default the CLI discards changes on exit. Use --snapshot TAG to save a successful job’s filesystem. The default network has no active interface. Enable private loopback with --network loopback or publish a local TCP port with -p 127.0.0.1:18080:8080. Bolt starts with HOME, PATH and HOSTNAME, applies image variables, then applies your explicit values. Standard input, output and error come from the caller. Use -v /absolute/directory:/workspace:ro for a host directory or -v cache:/data for a persistent volume. Mounts cannot be combined with snapshots.
+By default the CLI discards changes on exit. Use --snapshot TAG to save a successful job’s filesystem. The default network has no active interface. Enable private loopback with --network loopback or publish a local TCP port with -p 127.0.0.1:18080:8080. Bolt starts with HOME, PATH and HOSTNAME, applies image variables, then applies your explicit values. Standard input, output and error come from the caller. Use -v /absolute/directory:/workspace:ro for a host directory or -v cache:/data for a persistent volume. Mounts and bridged network modes cannot be combined with snapshots.
 
 | Outcome | Exit code |
 | --- | --- |
@@ -148,8 +159,8 @@ By default the CLI discards changes on exit. Use --snapshot TAG to save a succes
 ## What the runtime does
 
 1. Import hashes the archive, validates the required paths, extracts it once, then atomically updates the tag. File ownership is flattened to the importing user. Tags use letters, digits, underscore, period, colon and dash. Use a private local filesystem for the store.
-2. By default a fork-like Linux clone creates a new child and six namespaces. Monitored jobs request a process descriptor with clone3 and fall back to clone plus pidfd_open when necessary. A networked service joins its project’s private loopback namespace. UID 0 and GID 0 inside map to the caller outside. The job becomes PID 1, except during snapshot capture when the archive supervisor takes that role.
-3. The child makes mount propagation private. Writable jobs use OverlayFS with fresh tmpfs upper and work directories. The writable layer defaults to 128 MiB. Read-only jobs mount the image directly with a private read-only bind mount. It adds read-only procfs and selected devices.
+2. By default a fork-like Linux clone creates a new child and six namespaces. Monitored jobs request a process descriptor with clone3 and fall back to clone plus pidfd_open when necessary. Loopback services share a network namespace. Bridged services keep separate namespaces connected by virtual Ethernet interfaces. UID 0 and GID 0 inside map to the caller outside. The job becomes PID 1, except during snapshot capture when the archive supervisor takes that role.
+3. The child makes mount propagation private. Writable jobs use OverlayFS with fresh tmpfs upper and work directories. The writable layer defaults to 128 MiB. Read-only jobs use a private read-only bind mount, except when a bridge needs a disposable overlay for DNS configuration. It adds read-only procfs and selected devices.
 4. The child changes root with pivot_root, detaches the old root, clears capabilities, sets no_new_privs, closes inherited file descriptors above 2 and executes the command. The parent waits for it. The kernel releases private mounts with the namespace.
 
 The runtime uses a single-threaded parent. Do not call the raw clone path from a multithreaded server. Short jobs should avoid spawning background processes. The payload must handle its own PID 1 duties. There is no independent init process or graceful shutdown manager.

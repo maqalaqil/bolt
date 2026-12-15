@@ -111,6 +111,17 @@ fn overlap(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
+pub fn validate_resolver(mounts: &[Mount]) -> Result<()> {
+    for m in mounts {
+        ensure!(
+            !overlap(&m.target, Path::new("/etc/resolv.conf")),
+            "mount target {:?} conflicts with the private /etc/resolv.conf",
+            m.target
+        );
+    }
+    Ok(())
+}
+
 pub fn validate(mounts: &[Mount]) -> Result<()> {
     ensure!(mounts.len() <= 64, "at most 64 mounts per job");
     for (i, entry) in mounts.iter().enumerate() {
@@ -242,7 +253,7 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
 
 // Pin each component without ever following a symlink. A missing directory
 // may be created only beneath a writable overlay, never on a bind source.
-fn walk(mut dir: File, path: &Path, create: bool) -> Result<File> {
+pub(crate) fn walk(mut dir: File, path: &Path, create: bool) -> Result<File> {
     for part in path.strip_prefix("/")?.iter() {
         let name = CString::new(part.as_encoded_bytes())?;
         let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
@@ -265,7 +276,7 @@ fn walk(mut dir: File, path: &Path, create: bool) -> Result<File> {
     Ok(dir)
 }
 
-fn attach(source: File, target: File, read_only: bool) -> Result<()> {
+pub(crate) fn attach(source: File, target: File, read_only: bool) -> Result<()> {
     let flags = libc::OPEN_TREE_CLONE | libc::OPEN_TREE_CLOEXEC | libc::AT_EMPTY_PATH as u32;
     // SAFETY: every syscall uses pinned fds with an empty C pathname.
     // This makes a detached, non-recursive clone, excluding host submounts.
@@ -424,6 +435,14 @@ mod tests {
             assert!(parse_long(invalid).is_err(), "{invalid}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn resolver_conflicts_are_component_wise() -> Result<()> {
+        for target in ["/etc", "/etc/resolv.conf", "/etc/resolv.conf/data"] {
+            assert!(validate_resolver(&[parse(&format!("cache:{target}"))?]).is_err());
+        }
+        validate_resolver(&[parse("cache:/etc/resolv.conf.d")?, parse("data:/etc/ssl")?])
     }
 
     #[test]

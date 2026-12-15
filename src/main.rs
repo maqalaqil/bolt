@@ -44,7 +44,7 @@ const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
 Run options (before tag)
   -d, --detach          Run under a local supervisor, optionally --name NAME
   --rm                  Always remove scratch state on exit
-  --network MODE        none (default) or private loopback
+  --network MODE        none (default), loopback, bridge or slirp (outbound)
   -p, --publish H:C     Forward 127.0.0.1:H to private TCP port C
   -v, --volume SRC:DST[:ro|rw]  Absolute host directory or named volume
   --mount SPEC          type=bind|volume,src=...,dst=...[,readonly]
@@ -206,6 +206,10 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
                     ensure!(job.snapshot.is_none(), "cannot snapshot a job with mounts");
                     mounts::validate(&job.mounts)?;
                 }
+                if job.network.bridged() {
+                    ensure!(job.snapshot.is_none(), "cannot snapshot a bridged job");
+                    mounts::validate_resolver(&job.mounts)?;
+                }
                 return Ok((flag, job));
             }
         }
@@ -253,7 +257,7 @@ fn execute() -> Result<i32> {
             job.entrypoint = Some(vec![]);
             job.clear_cmd = true;
             root.apply(&mut job, false)?;
-            return runtime::run(&root, &job);
+            return runtime::run(&root, job);
         }
         Some("import") => {
             let tag = args
@@ -336,11 +340,7 @@ fn execute() -> Result<i32> {
                 };
                 return supervisor::start(&base, &format!("run-{name}"), vec![task], true, None);
             }
-            if job.network.enabled() {
-                let _session = network::Session::start([&mut job.network])?;
-                return runtime::run(&image, &job);
-            }
-            return runtime::run(&image, &job);
+            return runtime::run(&image, job);
         }
         Some("help" | "--help" | "-h") | None => println!("{HELP}"),
         Some(cmd) => bail!("unknown command {cmd:?}. Try bolt --help"),
@@ -377,6 +377,11 @@ mod tests {
         for s in [
             "--privileged foo",
             "--network host foo",
+            "--network bridge --snapshot capture foo",
+            "--snapshot capture --network slirp foo",
+            "--network bridge --network slirp foo",
+            "--network slirp -v conf:/etc foo",
+            "--network bridge -v conf:/etc/resolv.conf foo",
             "--network none -p 8000:80 foo",
             "-p 8000:80 --network=none foo",
             "-p 0.0.0.0:8000:80 foo",

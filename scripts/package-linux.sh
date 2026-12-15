@@ -36,7 +36,7 @@ for arch in aarch64 x86_64; do
     fi
     cp LICENSE SECURITY.md THIRD_PARTY.md demo.sh "$folder/"
     mkdir -p "$folder/docs" "$folder/examples/stack" "$folder/src/api"
-    cp examples/compose.yaml "$folder/examples/"
+    cp examples/{compose,bridge}.yaml "$folder/examples/"
     cp examples/stack/{Dockerfile,compose.yaml,counter.py,check.py,README.md} "$folder/examples/stack/"
     cp src/api/detached-defaults.json "$folder/src/api/"
     cp docs/*.md "$folder/docs/"

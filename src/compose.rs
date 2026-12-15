@@ -19,6 +19,17 @@ struct Project {
     services: BTreeMap<String, Service>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     volumes: BTreeMap<String, Option<Volume>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    networks: BTreeMap<String, Network>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Network {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    driver: Option<String>,
+    // Never infer outbound permission from a missing field.
+    internal: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -79,6 +90,8 @@ struct Service {
     read_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     network_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    networks: Option<Vec<String>>,
 }
 
 // Never substitute environment variables from the client. Compose's $$
@@ -139,6 +152,26 @@ impl Service {
         self.network_mode.as_deref()?.strip_prefix("service:")
     }
 
+    fn network<'a>(&'a self, project: &Project) -> Result<Option<&'a str>> {
+        if let Some(mode) = self.network_mode.as_deref() {
+            ensure!(
+                self.networks.is_none(),
+                "cannot combine network_mode and networks"
+            );
+            ensure!(
+                project.networks.is_empty() || !matches!(mode, "bridge" | "slirp"),
+                "use networks to join the declared project bridge"
+            );
+            return Ok(Some(mode));
+        }
+        let network = match self.networks.as_deref() {
+            Some([name]) => Some(project.networks.get(name).context("undeclared network")?),
+            Some(_) => anyhow::bail!("expected one project network"),
+            None => project.networks.get("default"),
+        };
+        Ok(network.map(|n| if n.internal { "bridge" } else { "slirp" }))
+    }
+
     fn job(
         &self,
         project: &Project,
@@ -162,20 +195,15 @@ impl Service {
         if self.peer().is_some() {
             ensure!(self.ports.is_empty(), "publish ports on the network owner");
         }
-        if let Some(mode) = &self.network_mode {
+        let mode = self.network(project)?;
+        if shared || self.peer().is_some() {
             ensure!(
-                mode == "none" || mode == "loopback" || self.peer().is_some(),
-                "unsupported network_mode"
+                !shared || matches!(mode, None | Some("loopback")),
+                "service: sharing requires a private loopback owner"
             );
-            ensure!(
-                !shared || mode != "none",
-                "a shared service cannot use network_mode none"
-            );
-        }
-        if shared || self.peer().is_some() || self.network_mode.as_deref() == Some("loopback") {
             args.push("--network=loopback".into());
-        } else if self.network_mode.as_deref() == Some("none") {
-            args.push("--network=none".into());
+        } else if let Some(mode) = mode {
+            args.push(format!("--network={mode}").into());
         }
         for port in &self.ports {
             args.extend(["--publish".into(), port.into()]);
@@ -280,6 +308,17 @@ struct Step<'a> {
 
 impl Project {
     fn plan(&self, dir: &Path, prefix: &str) -> Result<Vec<Step<'_>>> {
+        ensure!(
+            self.networks.len() <= 1,
+            "only one project network is supported"
+        );
+        for (name, definition) in &self.networks {
+            mounts::validate_name(name)?;
+            ensure!(
+                matches!(definition.driver.as_deref(), None | Some("bridge")),
+                "only the bridge driver is supported"
+            );
+        }
         for (name, definition) in &self.volumes {
             mounts::validate_name(name)?;
             if let Some(actual) = definition.as_ref().and_then(|v| v.name.as_ref()) {
@@ -342,12 +381,14 @@ impl Project {
                 deps.remove(name);
             }
             let svc = &self.services[name];
+            let mut job = svc
+                .job(self, dir, prefix, peers.contains(name))
+                .with_context(|| format!("service {name}"))?;
+            job.network.service_name(name)?;
             steps.push(Step {
                 name,
                 image: &svc.image,
-                job: svc
-                    .job(self, dir, prefix, peers.contains(name))
-                    .with_context(|| format!("service {name}"))?,
+                job,
             });
         }
         network::validate(steps.iter().map(|s| &s.job.network))?;
@@ -532,7 +573,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         }
         for step in steps {
             eprintln!("bolt: starting {}", step.name);
-            let code = runtime::run(&images[step.image], &step.job)
+            let code = runtime::run(&images[step.image], step.job)
                 .with_context(|| format!("running {}", step.name))?;
             if code != 0 {
                 eprintln!("bolt: {} exited with {code}", step.name);
