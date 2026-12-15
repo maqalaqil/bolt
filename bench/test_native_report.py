@@ -72,8 +72,29 @@ class TestNativeReport(unittest.TestCase):
         fixture(self.path, ["bolt"])
         html = report.render(self.path, "Linux")
         self.assertIn("Only Bolt ran in this trial", html)
+        self.assertNotIn("First places by metric", html)
         self.assertNotIn("Kiri Lite", html)
         self.assertNotIn("<strong>", html)
+
+    def test_matched_counts_include_ties_and_separate_throughput(self):
+        matrix, serial, rates, _, _ = report.load(self.path)
+        html = report.matched_results(serial, rates, matrix["engines"])
+        # All four concurrent latency rows are tied. Bolt wins both API
+        # medians, Kiri wins both CLI medians and Docker wins every rate.
+        self.assertEqual(html.count("<strong>6 / 8</strong>"), 6)
+        self.assertEqual(html.count("<td>4 / 8</td>"), 3)
+        self.assertEqual(html.count("<td>0 / 4</td>"), 2)
+        self.assertIn('<th class="name" scope="row">Docker</th>' + '<td>4 / 8</td>' * 3 +
+                      '<td><strong>4 / 4</strong></td>', html)
+
+    def test_tail_winner_uses_unrounded_values(self):
+        matrix, serial, rates, _, _ = report.load(self.path)
+        for row in rates["true"]:
+            if row["engine"] == "docker" and row["level"] == 2:
+                row["p99_ms"] -= .00001
+        html = report.matched_results(serial, rates, matrix["engines"])
+        self.assertEqual(html.count("<strong>6 / 8</strong>"), 4)
+        self.assertEqual(html.count("<strong>5 / 8</strong>"), 2)
 
     def test_rejects_mismatches_and_incomplete_samples(self):
         for filename, corrupt in [

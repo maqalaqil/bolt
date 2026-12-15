@@ -7,7 +7,7 @@
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-14765d"></a>
 </p>
 <p align="center">
-  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.2-rc.2/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="#linux-quick-start">Linux CLI</a> · <a href="docs/macos.md">Mac app</a> · <a href="docs/api.md">API</a> · <a href="results/0.3-dev.5/">Benchmarks</a> · <a href="docs/operations.md">Operations</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
@@ -120,16 +120,16 @@ bolt compose -f examples/compose.yaml up
 
 ## Reading performance results
 
-In the [0.2.0-rc.2 trial](results/0.2-rc.2/), all three engines ran 8,400 measured launches in total on one four-vCPU ARM64 guest. Each used the same cached Alpine image, isolated networking and RAM-backed storage. Bolt recorded the lowest median, p95 and p99 in each tested configuration and the highest throughput at each matched client count.
+In the [0.3.0-dev.5 trial](results/0.3-dev.5/), Bolt had the lowest median and p95 latency in all 12 comparisons and the highest throughput in all eight API tests at matched client counts. Kiri Lite had lower [p99 latency in five tests](results/0.3-dev.5/#slowest-jobs). Bolt led the other seven.
 
 | Measured workload | Bolt | Kiri Lite 0.3.3 | Docker 29.10.2 |
 | --- | ---: | ---: | ---: |
-| Single-client API, no-op median | **1.770 ms** | 3.546 ms | 66.972 ms |
-| Single-client API, shell check median | **1.671 ms** | 3.067 ms | 62.383 ms |
-| Four clients, no-op jobs/s | **801.3** | 277.3 | 27.9 |
-| Eight clients, shell checks/s | **836.7** | 369.9 | 34.4 |
+| Single-client API, no-op median | **1.676 ms** | 3.227 ms | 62.768 ms |
+| Single-client API, shell check median | **1.688 ms** | 3.255 ms | 60.874 ms |
+| Eight clients, no-op jobs/s | **1,118.8** | 442.1 | 57.6 |
+| Eight clients, shell checks/s | **1,018.4** | 314.7 | 47.6 |
 
-These figures time container creation through removal inside a running Linux guest. They exclude image pulls, service readiness, VM startup and the Mac interface. The engines provide different features. Other workloads ran on the host and affected timing. The [previous candidate](results/0.2-rc.1/) reached higher absolute throughput on a different run. Use a paired trial to compare releases. See the [method](docs/benchmarking.md), [older emulated trial](results/0.2-dev/) and [original results](results/README.md).
+All 8,400 jobs used fresh containers, the same cached Alpine layer, disabled networking and RAM-backed storage on one four-vCPU ARM64 Linux VM. API timing includes creation through removal. The engines provide different features and isolation controls. These measurements exclude image pulls, builds, service readiness, network I/O, VM startup and the Mac interface. See the [method](docs/benchmarking.md), [release candidate results](results/0.2-rc.2/) and [original results](results/README.md).
 
 ## Run your own job
 

@@ -52,6 +52,8 @@ A default three-engine run measures 7,200 matrix jobs plus warmups and the separ
 
 ## How to interpret a row
 
+The report counts first places separately for median, p95, p99 and throughput. Each comparison uses one workload, interface and client count. The default run compares latency across four serial tests and eight API tests with fixed client counts. The latter eight also measure throughput. Each tied leader receives a first place, using unrounded values. A single-engine run omits these rankings.
+
 Each worker checks engine identity, version and image metadata, warms its own HTTP connection, then waits for every other worker. The block clock starts when the workers are released together. Each sends create, start, wait and remove for one container at a time, taking the next available job until the block drains. The clock stops when the final removal response arrives. Only one engine is measured at a time. First position rotates across repetitions. Engines receive the same commands and tokens within a block, with external networking disabled and the image cached.
 
 - **Jobs per second** divides all successful jobs in a row by the sum of the measured block durations. The block range shows run-to-run variation.

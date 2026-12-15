@@ -129,6 +129,42 @@ def highlights(work, serial, rates):
     return f'<article><h3>{TITLES[work]}</h3><dl>{"".join(cells)}</dl></article>'
 
 
+def matched_results(serial, rates, engines):
+    """Count first places separately for each metric and matched workload."""
+    if len(engines) < 2:
+        return ""
+    single = [rows for workloads in serial.values() for rows in workloads.values()]
+    matrix = [[r for r in rows if r["level"] == level]
+              for rows in rates.values() for level in sorted({r["level"] for r in rows})]
+    latency = single + matrix
+    metrics = [("Median", "median_ms", latency, min), ("p95", "p95_ms", latency, min),
+               ("p99", "p99_ms", latency, min), ("Throughput", "jobs_per_sec", matrix, max)]
+    cells = {name: [] for name in engines}
+    for _, key, groups, best in metrics:
+        counts = dict.fromkeys(engines, 0)
+        for group in groups:
+            winner = best(row[key] for row in group)
+            for row in group:
+                if row[key] == winner:
+                    counts[row["engine"]] += 1
+        for name, count in counts.items():
+            value = f"{count} / {len(groups)}"
+            if count == max(counts.values()):
+                value = f"<strong>{value}</strong>"
+            cells[name].append(f"<td>{value}</td>")
+    headings = "".join(f'<th scope="col">{title}</th>' for title, *_ in metrics)
+    body = "".join(f'<tr><th class="name" scope="row">{LABELS[name]}</th>{"".join(columns)}</tr>'
+                   for name, columns in cells.items())
+    return f"""<section><h2>First places by metric</h2>
+<p>Engines compete on the same workload, interface and client count. Latency covers
+{len(single)} serial tests and {len(matrix)} API tests at fixed client counts.
+Only the latter contribute to throughput. Exact ties count for every leader.
+Rankings use unrounded values.</p>
+<article class="standings"><div class="scroll" tabindex="0">
+<table><thead><tr><th class="name" scope="col">Engine</th>{headings}</tr></thead>
+<tbody>{body}</tbody></table></div></article></section>"""
+
+
 def raw(rows, concurrent):
     values = []
     for row in rows:
@@ -201,6 +237,7 @@ def render(directory, environment):
 <section><h2>Lowest medians and peak throughput</h2>
 <p>{scope} Peak rate is the highest aggregate result across the tested client counts.</p>
 <div class="pair highlights">{cards}</div></section>
+{matched_results(serial, rates, engines)}
 <p class="note">Each serial row covers {n:,} jobs after {warmups} warmups. The no-op runs <code>/bin/true</code>.
 The shell job checks for a clean filesystem, writes a unique token, reads it back and verifies the value.</p>
 {comparison}
