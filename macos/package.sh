@@ -75,6 +75,11 @@ version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
     exit 1
 }
 cp LICENSE THIRD_PARTY.md "$res/"
+rustdocs="$(rustc --print sysroot)/share/doc/rust"
+[[ -s "$rustdocs/COPYRIGHT-library.html" ]] || { echo 'Install rust-docs for the toolchain notices.' >&2; exit 1; }
+mkdir -p "$res/licenses"
+cp "$rustdocs/COPYRIGHT-library.html" "$rustdocs/licenses/"{MIT,Apache-2.0}.txt \
+    licenses/musl-1.2.5.txt "$res/licenses/"
 python3 scripts/licenses.py aarch64-unknown-linux-musl > "$res/Dependencies.txt"
 sign=(--force --sign -)
 if [[ -n ${BOLT_SIGN_IDENTITY:-} ]]; then

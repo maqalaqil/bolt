@@ -32,7 +32,7 @@ The launcher is `/usr/bin/bolt-desktop`. The frozen Qt app, private engine and s
 
 When Ubuntu enforces its [AppArmor user-namespace restriction](https://documentation.ubuntu.com/release-notes/24.04/), the installer loads a profile attached to the single root-owned executable `/usr/lib/bolt-desktop/engine/bolt`. Its only additional permission is `userns,`. The installer checks ownership and write permissions on the executable and its parent directories. The profile does not apply to a user-writable archive, a separate CLI selected in Runtime or the graphical launcher. No system-wide namespace settings are changed.
 
-The profile is linked from `/etc/apparmor.d/bolt-desktop-engine`. The installer respects an administrator's existing policy or disable marker. On removal it unloads and unlinks its own policy. If a job reports `Operation not permitted`, check the path on the **Runtime** page and ask your administrator about the host's namespace policy. Do not run the app as root.
+The profile lives alongside the app at `/usr/lib/bolt-desktop/bolt-desktop-engine`. The installer verifies the same ownership and permission requirements there before linking it from `/etc/apparmor.d/bolt-desktop-engine`. The installer respects an administrator's existing policy or disable marker. On removal it unloads and unlinks its own policy. If a job reports `Operation not permitted`, check the path on the **Runtime** page and ask your administrator about the host's namespace policy. Do not run the app as root.
 
 ## Build and verify
 

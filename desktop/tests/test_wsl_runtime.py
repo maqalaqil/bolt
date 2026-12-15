@@ -95,7 +95,7 @@ class RuntimeTests(unittest.TestCase):
             return ok("6.6.1-microsoft-standard-WSL2\n" + self.token)
         if command[0] == "/usr/bin/sha256sum":
             return ok(digest(self.guest[command[1]]) + "  " + command[1])
-        if command[0] == "/usr/bin/wslpath":
+        if command[0] == "/bin/wslpath":
             return ok("/mnt/c/Bolt package/" + Path(command[-1]).name)
         if command[:3] == ["/bin/sh", "-ec", runtime.UPDATE]:
             self.assertEqual(command[4:], ["/mnt/c/Bolt package/bolt", digest(self.files["bolt"]), "700", runtime.BIN])

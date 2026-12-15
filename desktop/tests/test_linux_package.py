@@ -80,7 +80,14 @@ class LinuxPackage(unittest.TestCase):
             self.assertEqual((tree / "usr/bin/bolt-desktop").resolve(), tree / "usr/lib/bolt-desktop/Bolt")
             for script in ["postinst", "prerm"]:
                 self.assertEqual((tree / "DEBIAN" / script).stat().st_mode & 0o7777, 0o755)
-            policy = (tree / "usr/share/bolt-desktop/bolt-desktop-engine").read_text().splitlines()
+            profile = tree / "usr/lib/bolt-desktop/bolt-desktop-engine"
+            self.assertEqual(profile.stat().st_mode & 0o7777, 0o644)
+            self.assertFalse(profile.is_symlink())
+            for script in ("postinst", "prerm"):
+                hook = (tree / "DEBIAN" / script).read_text()
+                self.assertIn(f"profile=/{profile.relative_to(tree)}\n", hook)
+                self.assertNotIn("/usr/share", hook)
+            policy = profile.read_text().splitlines()
             self.assertIn("profile bolt-desktop-engine /usr/lib/bolt-desktop/engine/bolt flags=(unconfined) {", policy)
             self.assertEqual(policy[-2:], ["    userns,", "}"])
             self.assertFalse((tree / "etc").exists())

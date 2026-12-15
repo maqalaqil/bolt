@@ -142,6 +142,7 @@ class Window(QMainWindow):
                 self.go(4)
             else:
                 self.status.setText("Starting Bolt…")
+                self.runtime_button.setText("Bolt Linux")
                 QTimer.singleShot(0, self.connect_engine)
 
     def workspace(self):
@@ -394,7 +395,7 @@ class Window(QMainWindow):
             self.subtitle.setText(f"{self.progress}   ·   {time.monotonic() - self.started:.1f} s")
 
     def cancel(self):
-        if self.task:
+        if self.task and self.progress != "Setting up Windows":
             self.cancel_button.setEnabled(False)
             self.task.runner.cancel()
 
@@ -467,6 +468,8 @@ class Window(QMainWindow):
         self.image_list.addItems([f"{tag}     ·     {digest[:19]}…" for tag, digest in items.items()])
         if items:
             index = list(items).index(old) if old in items else 0
+            if not old and "alpine:demo" in items:
+                index = list(items).index("alpine:demo")
             self.image.setCurrentIndex(index)
             self.image_list.setCurrentRow(index)
         self.controls()

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Create a local drag-to-Applications image. This does not submit a build to Apple.
+set -euo pipefail
+app=${1:?Usage: bash macos/dmg.sh /absolute/path/Bolt.app /absolute/path/Bolt.dmg}
+dest=${2:?Specify an unused disk image destination}
+[[ $app = /*.app && -d $app && $dest = /*.dmg && ! -e $dest && ! -L $dest &&
+   ! -e $dest.sha256 && ! -L $dest.sha256 ]] || { echo "Expected an app and unused absolute .dmg path." >&2; exit 2; }
+codesign --verify --deep --strict "$app"
+for asset in store.seed guest.img vmlinuz initramfs; do
+    test -s "$app/Contents/Resources/$asset"
+done
+work=$(mktemp -d)
+mounted=false
+cleanup() {
+    if "$mounted"; then hdiutil detach "$work/mount" -quiet || return; fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+mkdir "$work/content" "$work/mount"
+ditto "$app" "$work/content/Bolt.app"
+ln -s /Applications "$work/content/Applications"
+hdiutil create -quiet -fs HFS+ -volname Bolt -srcfolder "$work/content" -format UDZO "$work/Bolt.dmg"
+hdiutil verify -quiet "$work/Bolt.dmg"
+hdiutil attach -readonly -nobrowse -quiet -mountpoint "$work/mount" "$work/Bolt.dmg"
+mounted=true
+codesign --verify --deep --strict "$work/mount/Bolt.app"
+test "$(readlink "$work/mount/Applications")" = /Applications
+for program in Bolt BoltGuest; do
+    cmp "$app/Contents/MacOS/$program" "$work/mount/Bolt.app/Contents/MacOS/$program"
+done
+hdiutil detach "$work/mount" -quiet
+mounted=false
+mkdir -p "$(dirname "$dest")"
+mv -n "$work/Bolt.dmg" "$dest"
+test ! -e "$work/Bolt.dmg"
+(cd "$(dirname "$dest")" && shasum -a 256 "$(basename "$dest")" > "$(basename "$dest").sha256")
+echo "Created and verified $dest"

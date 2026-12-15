@@ -4,6 +4,8 @@ The complete Apple silicon app includes the Linux engine, an Alpine image, a ker
 
 ## Start here
 
+For a local disk image, open `Bolt-macOS-arm64.dmg`, drag **Bolt** to **Applications**, then eject the disk image. A locally signed build is intended for its build machine.
+
 1. Open **Bolt.app**. The sidebar shows **Bolt Linux** and then **Ready**. If you previously chose a different runtime, open **Runtime**, select **Bolt Linux** and click **Done**.
 2. Open **Containers** and choose **Run live demo…**. Confirm the image to watch a clock print a line every second for 15 seconds. Select a row to read its logs, try **Inspect** or choose **Stop…**. This demo leaves your workspace script untouched.
 3. In **Workspace**, review the Environment script and click **Run script** or press Command-Return. The output shows the Linux architecture, user and Alpine release. Look for **Exit 0**. Try **Temporary file**, then **Clean filesystem**. A new job starts without the previous job’s temporary changes.
@@ -88,11 +90,13 @@ Use Apple Silicon, macOS 13 or later, Xcode command line tools with Swift 5.9 or
 
 ```bash
 rustup target add aarch64-unknown-linux-musl
+rustup component add rust-docs
 # If using Homebrew e2fsprogs, make its sbin directory available.
 export PATH="$(brew --prefix e2fsprogs)/sbin:$PATH"
 bash macos/package.sh "$PWD/target/Bolt.app"
 bash macos/test-offline.sh "$PWD/target/Bolt.app"
 bash macos/test-managed.sh "$PWD/target/Bolt.app"
+bash macos/dmg.sh "$PWD/target/Bolt.app" "$PWD/target/Bolt-macOS-arm64.dmg"
 ```
 
 For offline packaging, cache the Rust dependencies first. Set `BOLT_FIXTURE` to a local copy of `alpine-minirootfs-3.22.8-aarch64.tar.gz`, `BOLT_ALPINE_ISO` to `alpine-virt-3.22.8-aarch64.iso` and `BOLT_SQUASHFS_WHEEL` to `PySquashfsImage-0.9.0-py2.py3-none-any.whl`. The wheel is used only during packaging to extract matching virtual socket drivers from the ISO. The packaging script verifies all three SHA-256 digests and builds the boot files, Linux executable, SwiftUI application and virtualization helper. It signs the local build ad hoc by default. Such builds are intended for the build machine. Public binary distribution requires Developer ID signing and notarization.

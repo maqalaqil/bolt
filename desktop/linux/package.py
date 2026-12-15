@@ -95,6 +95,8 @@ def stage(app: Path, root: Path, arch: str) -> None:
     def install(source: Path, dest: str, mode: int = 0o644):
         target = root / dest
         target.parent.mkdir(parents=True, exist_ok=True)
+        if target.is_symlink() or target.exists():
+            raise ValueError(f"Bundle already contains installer path: {dest}")
         shutil.copyfile(source, target)
         target.chmod(mode)
 
@@ -104,7 +106,7 @@ def stage(app: Path, root: Path, arch: str) -> None:
     (root / "usr/bin/bolt-desktop").symlink_to("../lib/bolt-desktop/Bolt")
     install(HERE / "bolt.desktop", f"usr/share/applications/{APP_ID}.desktop")
     install(ROOT / "assets/bolt.svg", f"usr/share/icons/hicolor/scalable/apps/{APP_ID}.svg")
-    install(HERE / "bolt-desktop-engine", "usr/share/bolt-desktop/bolt-desktop-engine")
+    install(HERE / "bolt-desktop-engine", "usr/lib/bolt-desktop/bolt-desktop-engine")
     install(ROOT / "LICENSE", "usr/share/doc/bolt-desktop/copyright")
     install(ROOT / "docs/linux.md", "usr/share/doc/bolt-desktop/linux.md")
     size = sum((p.stat().st_size + 1023) // 1024 for p in root.rglob("*") if not p.is_symlink() and p.is_file())

@@ -141,6 +141,32 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(page.logs.toPlainText(), "")
             w.go(0)
 
+    def test_windows_setup_requires_separate_consent(self):
+        w = self.win
+        with patch.object(engine, "connect", side_effect=app.windows_runtime.SetupRequired(app.windows_runtime.SETUP)), \
+                patch.object(app.windows_runtime, "install_wsl", return_value="Restart Windows") as installer, \
+                patch.object(app, "dialog", return_value=False) as prompt:
+            w.connect_engine()
+            self.settle()
+            installer.assert_not_called()
+            self.assertIn("administrator", prompt.call_args.args[2])
+            self.assertEqual(w.pages.currentIndex(), 4)
+            prompt.return_value = True
+            w.connect_engine()
+            self.settle()
+            installer.assert_called_once_with(engine.APP_DIR)
+            self.assertEqual(w.connection_info.text(), "Restart Windows")
+            self.assertIsNone(w.engine)
+
+    def test_default_starter_keeps_a_user_selection_on_refresh(self):
+        w = self.win
+        items = {"a-custom": "sha256:" + "1"*64, "alpine:demo": "sha256:" + "2"*64}
+        w.connected((engine.Engine("/bin/bolt"), "bolt test", items))
+        self.assertEqual(w.image.currentText(), "alpine:demo")
+        w.image.setCurrentIndex(0)
+        w.set_images(items)
+        self.assertEqual(w.image.currentText(), "a-custom")
+
     def test_onboarding_and_script_controls(self):
         w = self.win
         self.assertFalse(w.run_button.isEnabled())

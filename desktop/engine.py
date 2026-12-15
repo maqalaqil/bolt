@@ -16,7 +16,7 @@ import time
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 MAX_SCRIPT = 16 * 1024
 MAX_OUTPUT = 256 * 1024
@@ -286,7 +286,21 @@ def wsl_prefix(distro: str) -> list[str]:
 def mapped_path(run: Runner, prefix: tuple[str, ...], path: Path) -> str:
     if not prefix:
         return str(path)
-    result = run.run([*prefix, "/usr/bin/wslpath", "-a", "-u", str(path)]).checked().rstrip("\r\n")
+    # WSL injects /bin/wslpath. Alpine keeps /bin separate from /usr/bin.
+    # The private guest uses WSL's default /mnt/<drive> automount root. Fall
+    # back only for absolute local drive paths there, never in a custom distro.
+    managed = "--user" in prefix
+    tool = "/bin/wslpath" if managed else "/usr/bin/wslpath"
+    response = run.run([*prefix, tool, "-a", "-u", str(path)])
+    if managed and response.code and not response.timed_out and not response.cancelled:
+        source = PureWindowsPath(path)
+        if (source.is_absolute() and re.fullmatch(r"[a-zA-Z]:", source.drive)
+                and ".." not in source.parts and len(source.parts) > 1):
+            result = "/mnt/" + source.drive[0].lower() + "/" + "/".join(source.parts[1:])
+        else:
+            response.checked()
+    else:
+        result = response.checked().rstrip("\r\n")
     if not result.startswith("/") or "\n" in result or "\r" in result:
         raise RuntimeError("WSL could not open this path. Try a local drive mounted inside WSL.")
     return result

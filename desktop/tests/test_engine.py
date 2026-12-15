@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import engine
@@ -137,6 +137,25 @@ class BridgeTests(unittest.TestCase):
             target, _, _ = engine.connect(q, use_bundled=True)
         self.assertEqual(target.cli, "/mnt/c/Program Files/Bolt/engine/bolt")
         self.assertIn("/usr/bin/wslpath", q.argv[1])
+
+    def test_managed_wsl_separate_bin_and_fixed_drive_fallback(self):
+        prefix = ("wsl.exe", "--distribution", "Bolt-test", "--user", "bolt", "--cd", "/home/bolt", "--exec")
+        path = Path(r"D:\Bolt files\test image.tgz")
+        mapped = "/mnt/d/Bolt files/test image.tgz"
+        successful = Queue(mapped)
+        self.assertEqual(engine.mapped_path(successful, prefix, path), mapped)
+        self.assertIn("/bin/wslpath", successful.argv[0])
+        missing = Mock()
+        missing.run.return_value = engine.Result(1, "wslpath missing")
+        self.assertEqual(engine.mapped_path(missing, prefix, path), mapped)
+        for unsafe in (r"\\files\share\file", r"D:relative.tgz", r"D:\dir\..\file"):
+            with self.assertRaises(RuntimeError):
+                engine.mapped_path(missing, prefix, Path(unsafe))
+        with self.assertRaises(RuntimeError):
+            engine.mapped_path(missing, ("wsl.exe", "--exec"), path)
+        missing.run.return_value = engine.Result(1, "", cancelled=True)
+        with self.assertRaisesRegex(RuntimeError, "cancelled"):
+            engine.mapped_path(missing, prefix, path)
 
     def test_no_duplicate_import(self):
         q = Queue(f"app {HASH}\n")

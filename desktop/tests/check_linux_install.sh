@@ -22,7 +22,7 @@ if dpkg-query -W bolt-desktop >/dev/null 2>&1; then
     echo "A pre-existing Bolt package would invalidate a fresh installation." >&2
     exit 1
 fi
-for path in "$base" /usr/bin/bolt-desktop "$desktop" "$policy" /usr/share/bolt-desktop; do
+for path in "$base" /usr/bin/bolt-desktop "$desktop" "$policy"; do
     if [[ -e $path || -L $path ]]; then echo "Already present: $path" >&2; exit 1; fi
 done
 work=$(mktemp -d)
@@ -40,7 +40,8 @@ test -r /usr/share/icons/hicolor/scalable/apps/io.github.maqalaqil.Bolt.svg
 (cd "$base/engine" && sha256sum --check SHA256SUMS)
 [[ $(sysctl_value) == "$before" ]]
 if [[ $before == 1 ]]; then
-    [[ $(readlink "$policy") == /usr/share/bolt-desktop/bolt-desktop-engine ]]
+    [[ $(readlink "$policy") == "$base/bolt-desktop-engine" ]]
+    [[ $(stat -c '%u:%g:%a' "$base/bolt-desktop-engine") == 0:0:644 ]]
     sudo grep -q '^bolt-desktop-engine ' /sys/kernel/security/apparmor/profiles
 fi
 # Leave the runner's settings, images, CLI and any credentials out of the test.

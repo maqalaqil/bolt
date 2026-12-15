@@ -112,6 +112,7 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
           rustup target add aarch64-unknown-linux-musl
+          rustup component add rust-docs
           brew list --versions e2fsprogs >/dev/null || brew install e2fsprogs
           e2fsprogs=$(brew --prefix e2fsprogs)
           export PATH="$e2fsprogs/sbin:$PATH"
@@ -120,7 +121,8 @@ jobs:
           test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/Bolt"
           test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/BoltGuest"
           resources="$RUNNER_TEMP/Bolt.app/Contents/Resources"
-          for asset in Bolt.icns guest.img vmlinuz initramfs store.seed; do test -s "$resources/$asset"; done
+          for asset in Bolt.icns guest.img vmlinuz initramfs store.seed licenses/COPYRIGHT-library.html; do test -s "$resources/$asset"; done
+          bash macos/dmg.sh "$RUNNER_TEMP/Bolt.app" "$RUNNER_TEMP/Bolt-macOS-arm64.dmg"
 
   archives:
     if: github.event_name != 'schedule'

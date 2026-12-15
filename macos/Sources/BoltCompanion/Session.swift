@@ -165,7 +165,10 @@ final class Session: ObservableObject {
 
     private func launch(instance: String, action: Action) {
         guard !busy, !terminating else { return }
-        if case .images = action {} else { clearOutput() }
+        switch action {
+        case .images: break
+        default: clearOutput()
+        }
         notice = nil
         var job: Job?
         if case let .run(image, script, readOnly) = action {
@@ -252,17 +255,28 @@ final class Session: ObservableObject {
 
     func setImages(_ text: String, preferred: String? = nil) {
         let previous = preferred ?? selection
-        tags = Lima.imageNames(in: text)
-        imageDigests = [:]
+        let names = Lima.imageNames(in: text)
+        var digests = [String: String]()
         for line in text.split(whereSeparator: \.isNewline) {
             let fields = line.split(whereSeparator: \.isWhitespace)
             if fields.count == 2, fields[1].hasPrefix("sha256:") {
-                imageDigests[String(fields[0])] = String(fields[1])
+                digests[String(fields[0])] = String(fields[1])
             }
         }
-        selection = previous.flatMap { tags.contains($0) ? $0 : nil } ??
-            (tags.contains(OfflineGuest.image) ? OfflineGuest.image : tags.first)
-        notice = tags.isEmpty ? "Open Images to import a Linux filesystem." : nil
+        let next = previous.flatMap { names.contains($0) ? $0 : nil } ??
+            (names.contains(OfflineGuest.image) ? OfflineGuest.image : names.first)
+        if let selection, next != selection || imageDigests[selection] != digests[selection] {
+            clearOutput()
+        }
+        tags = names
+        imageDigests = digests
+        selection = next
+        if names.isEmpty {
+            notice = backend == .managed ? "Open Images to import a Linux filesystem." :
+                "Import an image in the Lima VM, then refresh the list."
+        } else {
+            notice = nil
+        }
     }
 
     private func finish(_ job: Job?, outcome: Outcome, seconds: Double, text: String) {

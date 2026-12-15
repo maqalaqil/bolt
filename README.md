@@ -22,7 +22,7 @@ Open **Containers** with Command-4 on macOS or Ctrl+4 on Linux and Windows. Choo
 
 The desktop packages include a matching engine and Alpine image. On a fresh install, Bolt prepares its runtime and opens a ready-to-run workspace. Select a running container to follow logs, inspect its image and health or stop it. Desktop jobs use isolated networking. An existing engine, Docker Desktop and Lima are all optional.
 
-![Bolt Containers showing live output from the built-in Mac guest](assets/bolt-containers.png)
+![Bolt Linux showing three running containers and live logs on a Mac](assets/bolt-containers.png)
 
 | System | How jobs run | Get started |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ On Apple Silicon, [build Bolt.app](docs/macos.md#build-the-local-app) and press 
 
 [![Bolt for macOS showing the environment script, syntax highlighting and real output from an Alpine guest](assets/workspace.png)](docs/macos.md)
 
-Use **Images** to import your own ARM64 root filesystem. Under **Runtime**, you can also select **Isolated Linux** for disposable VMs or [an existing Lima instance](docs/macos.md#use-a-running-lima-instance) for an externally managed engine. Upgrades retain your previous choice.
+Use **Images** to import your own ARM64 root filesystem. Under **Runtime**, you can also select **Isolated Linux** for disposable VMs or [an existing Lima instance](docs/macos.md#optional-external-lima-instance) for an externally managed engine. Upgrades retain your previous choice.
 
 ## Linux quick start
 
