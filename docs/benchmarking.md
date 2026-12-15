@@ -142,3 +142,7 @@ Each worker checks engine identity, version and image metadata, warms its own HT
 - **Failures** stop the trial. The client attempts forced removal after a failed start or wait. An incomplete report records the error and suppresses rankings. Check the engines for leftovers after connection loss.
 
 The client uses a closed loop, so it measures performance with a fixed number of callers and no external request queue. Python scheduling and host contention can limit throughput. This test excludes image pulls, application readiness, resource consumption and network I/O. Compare matched rows on the same host. Prewarmed pool dispatch timings and older software-emulated runs cover different conditions.
+
+## MCP Code Mode
+
+The published results measure the engine. They exclude the [MCP companion](mcp.md), the JavaScript runtime and model latency.

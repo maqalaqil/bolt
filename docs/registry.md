@@ -177,3 +177,7 @@ On a Linux host configured for [non-root users](#run-as-a-non-root-user) and [br
 BOLT_TEST_USERMAP=1 BOLT_TEST_ROOTFS="$PWD/alpine.tgz" \
   cargo test --locked --test registry mapped_users_keep_archive_permissions_and_exec_identity -- --ignored
 ```
+
+## MCP Code Mode
+
+With [MCP Code Mode](mcp.md), list materialized images on every supported platform. Linux and Windows also expose offline compatibility checks, local tags and snapshots.

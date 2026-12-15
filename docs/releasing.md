@@ -31,3 +31,7 @@ The final command submits the signed application to Apple. It requires an accept
 ## Publishing
 
 Verify the exact commit, author, committer and authenticated publishing account. Publish immutable signed version tags. Mark prereleases explicitly and attach only the verified archives, checksums and matching notices. Record the exact platform and executable digest for any fresh benchmark results. For a faulty release, publish a new version and document rollback instead of reusing a tag.
+
+## MCP Code Mode
+
+The [Code Mode companion](mcp.md) is a separate source install. Run the MCP live suite before publishing CLI builds. Do not advertise a bundled server unless the package includes and tests its runtime and dependencies.

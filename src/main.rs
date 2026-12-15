@@ -26,6 +26,7 @@ use std::{
 
 const HELP: &str = "Bolt — rootless Linux containers for long-running applications and one-off jobs
   bolt import [--if-absent] <tag> <rootfs.tar|rootfs.tar.gz>
+  bolt mcp [options]         Start the optional bolt-mcp Code Mode server over stdio
   bolt images | image ls
   bolt image inspect TAG
   bolt image check TAG [TAG ...]
@@ -406,6 +407,17 @@ fn execute() -> Result<i32> {
             return registry::image_command(
                 &store()?,
                 std::iter::once(OsString::from(op)).chain(args).collect(),
+            );
+        }
+        Some("mcp") => {
+            use std::os::unix::process::CommandExt;
+            let error = std::process::Command::new("bolt-mcp")
+                .arg("--bolt")
+                .arg(env::current_exe()?)
+                .args(args)
+                .exec();
+            return Err(error).context(
+                "could not start bolt-mcp. Install the optional Code Mode companion (docs/mcp.md)",
             );
         }
         Some("serve") => {

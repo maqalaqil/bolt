@@ -105,3 +105,7 @@ Bolt retains up to 256 KiB of raw output and 1,024 consecutive runs of a single 
 Check `X-Bolt-Logs-Truncated` on the response. It is true if raw history was lost or the timestamp limits omitted requested output. Inspect’s `BoltLogsTruncated` describes raw history only. Choosing a shorter tail by itself does not mark the response truncated.
 
 The header describes the snapshot at subscription time. Each follower has a separate 264 KiB queue in addition to the batch in transit. If encoded output overflows that queue, Bolt closes the response without a final HTTP chunk. One read containing many short lines can overflow the queue once each line has a timestamp, even when the follower reads promptly. Treat an incomplete transfer as a gap in the live stream.
+
+## MCP Code Mode
+
+[MCP Code Mode](mcp.md#connect-the-linux-api-and-compose) can operate on this same socket. The companion talks to Bolt directly and does not invoke the Docker client.

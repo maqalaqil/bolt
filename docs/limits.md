@@ -33,3 +33,7 @@ cargo test --locked --test limits -- --ignored
 ```
 
 The test verifies refusal on missing delegation and ordinary directories. With BOLT_TEST_CGROUP_PARENT set, it also checks a live job's membership, all three limit files, leaf removal and whether the job can start a second process under one-task and two-task budgets.
+
+## MCP Code Mode
+
+[MCP program limits](mcp.md#limits-and-recovery) apply to agent orchestration. They do not set cgroup quotas on the containers that an agent starts.

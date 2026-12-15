@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased companion
+
+- Add [MCP Code Mode](docs/mcp.md) for local agents. Discover operations with `search` and run JavaScript workflows with `execute`. Install the companion separately from the desktop prerelease.
+
 ## 0.3.0-dev.17 · Unreleased
 
 - Run unmodified service images such as Redis, PostgreSQL, MySQL, MongoDB and ClickHouse with their default entrypoints on [hosts with delegated IDs](docs/registry.md#run-as-a-non-root-user). Select users and groups by name, add groups with `--group-add` and pick a user for `exec`. File owners survive imports, builds, snapshots and volumes.

@@ -126,3 +126,7 @@ Created, running and exited containers hold leases until their records are remov
 `POST /volumes/prune` accepts an empty body and URL-encoded `filters` such as `{"all":["true"],"label":["project=demo"],"label!":["keep"]}`. Every inclusion condition must match. A volume matching all exclusion conditions is protected. The response lists `VolumesDeleted` and reports `SpaceReclaimed` as zero because pruning deletes no data files. Each removal emits a volume `destroy` event.
 
 Invalid filters return HTTP 400 before deletion. A scan exceeding 1,024 entries fails before deletion with HTTP 500. A later storage error can interrupt the operation after some removals. If this happens, list the remaining volumes before retrying.
+
+## MCP Code Mode
+
+On Linux and Windows, [MCP Code Mode](mcp.md) can list named volumes. Creating and removing volumes requires write access. Programs cannot supply arbitrary host bind paths.

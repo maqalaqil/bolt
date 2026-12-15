@@ -107,9 +107,14 @@ jobs:
               sudo usermod "--add-sub${kind}s" "$start-$((start + 65535))" "$account"
             fi
           done
+      - name: Install locked Code Mode test dependencies
+        run: |
+          node -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
+          npm ci --prefix mcp --ignore-scripts --no-fund
       - name: Run Linux integration tests and exercise the static CLI
         env:
           BOLT_TEST_USERMAP: "1"
+          BOLT_TEST_MCP: "1"
         run: bash scripts/check-linux.sh
 
   macos:

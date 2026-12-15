@@ -85,3 +85,7 @@ The smoke check opens the interface offscreen with no job, download or WSL start
 Set `BOLT_BIN` to the absolute path of a verified Linux Bolt binary for the target CPU. Windows packages use the Linux x86-64 binary for WSL 2. Place its original `licenses` directory beside the binary. The build downloads a pinned Alpine archive, or you can supply a verified local copy with `BOLT_FIXTURE`. Run `python desktop/package.py`. It builds a directory with separate shared libraries, includes notices, tests the frozen app offscreen, then writes the archive and checksum under `target/desktop/`. Run `python desktop/linux/package.py` to make the Ubuntu installer or `pwsh -File desktop/windows/build.ps1` with Inno Setup 6 installed on Windows. Review the included `NOTICES.md` before redistribution.
 
 Before publishing, extract the archive on a clean desktop and follow the first-run steps above. Check an intentional nonzero exit, cancellation, container start and stop, and reconnecting after a missing engine. A headless test alone cannot establish support for a particular host kernel, display driver or WSL configuration.
+
+## MCP Code Mode
+
+For local agents, install the [MCP Code Mode companion](mcp.md) separately. It connects to the Linux engine or the registered Windows guest. Opening Desktop alone does not start an MCP listener.

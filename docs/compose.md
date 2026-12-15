@@ -204,3 +204,7 @@ Choose one mode for connected services. All [published TCP ports](services.md#pu
 - **The counter does not answer.** Run `bolt compose ps` and `bolt compose logs web` from the project directory. Check the host port. For a failing check, run `bolt compose exec -T web python3 /counter.py check-web` to see its error output. If the project exited, run `bolt compose up` in the foreground to see failures.
 - **The project is already running.** Inspect it with `ps` and use `down` before starting a replacement. Changes to a file or image do not restart live jobs.
 - **Data appears missing.** Check `bolt volume ls`, the store path and the Compose filename. Reuse the original project path or set the declared volume's `name` to the existing store name.
+
+## MCP Code Mode
+
+To give an agent access to one reviewed project, configure [MCP Code Mode](mcp.md#connect-the-linux-api-and-compose) with an absolute Compose file. The agent cannot supply a different file through a tool call.

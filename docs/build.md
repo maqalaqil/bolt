@@ -78,3 +78,7 @@ BOLT_TEST_BUILDKIT=1 BOLT_TEST_ROOTFS=/path/to/alpine.tar.gz \
 ```
 
 The ordinary `cargo test --locked --test build` suite exercises argument handling, helper failures, cleanup and publication using local test doubles.
+
+## MCP Code Mode
+
+Prepare images before running [MCP jobs](mcp.md). The companion does not accept arbitrary host build contexts or Dockerfile paths.

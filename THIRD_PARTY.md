@@ -2,6 +2,10 @@
 
 Bolt's own code and original artwork use the [MIT license](LICENSE). Other components retain their upstream copyrights and licenses.
 
+## Optional MCP companion
+
+The separate [MCP server](docs/mcp.md) uses the MIT-licensed Model Context Protocol TypeScript SDK, Zod and quickjs-emscripten with QuickJS in WebAssembly. The npm lockfile in `mcp/` records the dependency versions, licenses and integrity hashes. Preserve the upstream notices when redistributing a populated install. The static Rust executable does not link these packages.
+
 ## Linux executable
 
 The locked Rust dependency graph is in [Cargo.lock](Cargo.lock). Run `python3 scripts/licenses.py aarch64-unknown-linux-musl` or use the x86_64 target to generate third-party notices for a build. The executable also links the Rust standard library and the musl C runtime. See [Rust's licensing information](https://github.com/rust-lang/rust/blob/master/COPYRIGHT) and [musl's copyright notices](https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT). Distributors should include the notices for the actual toolchain and target they build.
