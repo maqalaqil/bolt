@@ -1,0 +1,379 @@
+//! Run with a native Alpine BOLT_TEST_ROOTFS and --include-ignored on Linux.
+use std::{
+    env, fs,
+    os::unix::fs::DirBuilderExt,
+    path::PathBuf,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+
+struct Store(PathBuf);
+
+impl Store {
+    fn new(case: &str) -> Self {
+        let path = env::temp_dir().join(format!("bolt-lifecycle-{case}-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path)
+    }
+
+    fn fixture(case: &str) -> Self {
+        let s = Self::new(case);
+        s.call(
+            &["import", "demo", &env::var("BOLT_TEST_ROOTFS").unwrap()],
+            0,
+        );
+        s
+    }
+
+    fn project(&self, yaml: &str) {
+        fs::write(self.0.join("compose.yaml"), yaml).unwrap();
+    }
+
+    fn cli(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bolt"));
+        cmd.current_dir(&self.0)
+            .env("BOLT_HOME", self.0.join("store"));
+        cmd
+    }
+
+    fn call(&self, args: &[&str], code: i32) -> String {
+        let out = self.cli().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn wait_for(&self, args: &[&str], text: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let out = self.call(args, 0);
+            if out.contains(text) {
+                return out;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{args:?}: expected {text:?}, got {out:?}"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        if self.0.join("compose.yaml").is_file() {
+            let _ = self.cli().args(["compose", "down"]).output();
+        } else {
+            let _ = self.cli().args(["stop", "app"]).output();
+        }
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const GATED: &str = r#"
+volumes:
+  shared: {}
+services:
+  db:
+    image: demo
+    environment: {TOKEN: inside}
+    volumes: ["shared:/state"]
+    command: [sleep, "60"]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          test "$$TOKEN" = inside || exit 2
+          if [ ! -f /tmp/tried ]; then touch /tmp/tried; exit 1; fi
+          touch /state/probed
+      interval: 50ms
+      timeout: 2s
+      retries: 3
+  client:
+    image: demo
+    volumes: ["shared:/state:ro"]
+    depends_on:
+      db: {condition: service_healthy}
+    command: [sh, -ec, 'test -f /state/probed || exit 32; touch /tmp/started; exec sleep 60']
+    healthcheck:
+      test: [CMD, /bin/sh, -ec, "test -f /tmp/started"]
+      interval: 50ms
+"#;
+
+#[test]
+fn validate_health_dependencies_and_policies_without_images() {
+    let s = Store::new("config");
+    s.project(GATED);
+    let normalized = s.call(&["compose", "config"], 0);
+    s.project(&normalized);
+    assert_eq!(
+        s.call(&["compose", "config", "--services"], 0),
+        "db\nclient\n"
+    );
+    for settings in [
+        "",
+        "healthcheck: {disable: true}",
+        "healthcheck: {test: [NONE]}",
+        "healthcheck: {test: [CMD]}",
+        "healthcheck: {test: [CMD, /bin/true], interval: 0s}",
+        "healthcheck: {test: [CMD, /bin/true], timeout: forever}",
+        "healthcheck: {test: [CMD, /bin/true], retries: 0}",
+    ] {
+        s.project(&format!(
+            "services:\n  db:\n    image: demo\n    {settings}\n  client:\n    image: demo\n    depends_on: {{db: {{condition: service_healthy}}}}"
+        ));
+        s.call(&["compose", "config"], 125);
+    }
+    for policy in ["sometimes", "always:2", "on-failure:-1", "on-failure:"] {
+        s.project(&format!(
+            "services: {{db: {{image: demo, restart: '{policy}'}}}}"
+        ));
+        s.call(&["compose", "config"], 125);
+    }
+    assert!(!s.0.join("store").exists());
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn wait_requires_health_and_gates_the_dependent_before_its_first_instruction() {
+    let s = Store::fixture("gated");
+    s.project(GATED);
+    s.call(&["compose", "up", "--wait", "--wait-timeout", "10"], 0);
+    let ps = s.call(&["compose", "ps"], 0);
+    assert_eq!(ps.matches("running (healthy)").count(), 2, "{ps}");
+    s.call(&["compose", "down"], 0);
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn failed_wait_releases_the_project_for_an_immediate_retry() {
+    let s = Store::fixture("wait");
+    let yaml = r#"
+services:
+  app:
+    image: demo
+    command: [sleep, "60"]
+    healthcheck:
+      test: "exit 3"
+      retries: 1
+      interval: 50ms
+"#;
+    for test in ["exit 3", "sleep 30"] {
+        s.project(&yaml.replace("exit 3", test));
+        s.call(&["compose", "up", "--wait", "--wait-timeout", "2"], 125);
+        s.call(&["compose", "ps"], 125);
+    }
+    s.project(&yaml.replace("exit 3", "exit 0"));
+    s.call(&["compose", "up", "--wait", "--wait-timeout", "5"], 0);
+    s.call(&["compose", "down"], 0);
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn timed_out_probe_can_recover_without_restarting_the_service_or_leaking_output() {
+    let s = Store::fixture("probe");
+    s.call(
+        &[
+            "run",
+            "-d",
+            "--name",
+            "app",
+            "--restart=on-failure:2",
+            "--health-cmd",
+            "echo probe; test -f /tmp/pass || exec sleep 30",
+            "--health-interval=50ms",
+            "--health-timeout",
+            "150ms",
+            "--health-retries",
+            "1",
+            "demo",
+            "sh",
+            "-ec",
+            "echo service; exec sleep 60",
+        ],
+        0,
+    );
+    let before = s.wait_for(&["ps"], "running (unhealthy)");
+    s.call(&["exec", "app", "touch", "/tmp/pass"], 0);
+    let after = s.wait_for(&["ps"], "running (healthy)");
+    let pid = |out: &str| -> u32 {
+        out.lines()
+            .find_map(|line| line.strip_prefix("app\t"))
+            .unwrap()
+            .split('\t')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    assert_eq!(pid(&before), pid(&after));
+    assert_eq!(s.call(&["logs", "app"], 0), "service\n");
+    s.call(&["stop", "app"], 0);
+}
+
+#[test]
+#[ignore = "requires rootless bridge support and BOLT_TEST_ROOTFS"]
+fn restart_rebuilds_scratch_and_keeps_the_volume_network_and_logs() {
+    let s = Store::fixture("restart");
+    s.project(
+        r#"
+volumes:
+  state: {}
+services:
+  peer:
+    image: demo
+    network_mode: bridge
+    volumes: ["state:/state"]
+    command: [sleep, "60"]
+  app:
+    image: demo
+    network_mode: bridge
+    restart: "on-failure:2"
+    volumes: ["state:/state"]
+    command:
+      - sh
+      - -ec
+      - |
+        if [ ! -f /state/once ]; then
+          touch /state/once /tmp/leftover
+          stage=first
+        else
+          test ! -e /tmp/leftover
+          stage=recovered
+        fi
+        echo "$$stage"
+        while true; do
+          printf 'HTTP/1.0 200 OK\r\n\r\n%s\n' "$$stage" | nc -l -p 8080 >/dev/null
+        done &
+        touch /tmp/ready
+        if [ "$$stage" = first ]; then
+          until test -e /state/exit; do sleep .05; done
+          exit 42
+        fi
+        exec sleep 60
+    healthcheck:
+      test: "test -f /tmp/ready"
+      interval: 50ms
+"#,
+    );
+    s.call(&["compose", "up", "--wait", "--wait-timeout", "10"], 0);
+    // Keep the same peer's neighbor cache warm across the replacement.
+    let fetch = || {
+        let cmd = "for i in 1 2 3 4 5; do wget -T 1 -qO- http://app:8080/ && exit 0; sleep .1; done; exit 1";
+        s.call(&["compose", "exec", "-T", "peer", "sh", "-c", cmd], 0)
+    };
+    assert_eq!(fetch(), "first\n");
+    s.call(
+        &["compose", "exec", "-T", "peer", "touch", "/state/exit"],
+        0,
+    );
+    let logs = s.wait_for(&["compose", "logs", "app"], "recovered\n");
+    assert_eq!(logs, "first\nrecovered\n");
+    assert_eq!(fetch(), "recovered\n");
+    s.call(&["compose", "down"], 0);
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn retry_budget_counts_restarts_after_the_initial_launch() {
+    let s = Store::fixture("exhausted");
+    s.project(
+        r#"
+services:
+  task:
+    image: demo
+    restart: "on-failure:2"
+    command: [sh, -ec, 'echo attempt; exit 23']
+"#,
+    );
+    assert_eq!(
+        s.call(&["compose", "up"], 23),
+        "attempt\nattempt\nattempt\n"
+    );
+    s.call(&["compose", "ps"], 125);
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn explicit_stop_during_backoff_prevents_further_restarts() {
+    let s = Store::fixture("stop");
+    s.call(
+        &[
+            "run",
+            "-d",
+            "--name",
+            "app",
+            "--restart",
+            "always",
+            "-v",
+            "state:/state",
+            "-v",
+            "empty:/data",
+            "demo",
+            "sh",
+            "-ec",
+            "echo run; while [ ! -e /state/exit ]; do sleep .05; done",
+        ],
+        0,
+    );
+    s.call(&["exec", "app", "touch", "/state/exit"], 0);
+    s.wait_for(&["logs", "app"], "run\nrun\n");
+    s.wait_for(&["ps"], "restarting");
+    // The empty volume can only be busy because of its service lease.
+    s.call(&["volume", "rm", "empty"], 125);
+    s.call(&["stop", "app"], 0);
+    assert!(!s.call(&["ps"], 0).contains("app\t"));
+    s.call(&["volume", "rm", "empty"], 0);
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn shell_probes_reap_descendants_even_when_pid_one_does_not() {
+    let s = Store::fixture("reaper");
+    // sleep never waits for adopted children. A timed-out shell and a
+    // successful shell both leave a long-running child for Bolt to clean up.
+    s.call(
+        &[
+            "run",
+            "-d",
+            "--name",
+            "app",
+            "--health-cmd",
+            "sleep 30 & if [ ! -f /tmp/pass ]; then wait; fi; exit 0",
+            "--health-interval",
+            "50ms",
+            "--health-timeout",
+            "200ms",
+            "--health-retries",
+            "2",
+            "demo",
+            "sleep",
+            "60",
+        ],
+        0,
+    );
+    s.wait_for(&["ps"], "running (unhealthy)");
+    s.call(&["exec", "app", "touch", "/tmp/pass"], 0);
+    s.wait_for(&["ps"], "running (healthy)");
+    // Exec helpers have a parent outside the service PID namespace. Only
+    // an escaped or unreaped probe descendant would have PPID 1 here.
+    let orphans = s.call(
+        &[
+            "exec",
+            "app",
+            "sh",
+            "-c",
+            r#"for f in /proc/[0-9]*/stat; do
+                   if read -r pid name state ppid rest < "$f" && [ "$ppid" = 1 ]; then
+                       echo "$pid $name $state"
+                   fi
+               done"#,
+        ],
+        0,
+    );
+    assert!(
+        orphans.is_empty(),
+        "probe descendants under PID 1: {orphans}"
+    );
+    s.call(&["stop", "app"], 0);
+}

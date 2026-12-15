@@ -42,11 +42,13 @@ Use [service controls](services.md) and [Compose](compose.md) to inspect live su
 
 Use `bolt stop NAME` for standalone detached jobs and `bolt compose down` from each project before upgrading. Both terminate immediately. Finish important writes first and verify published ports have closed. The [counter stack](../examples/stack/) includes a disposable persistence and shutdown check.
 
+For deployment checks use `bolt compose up --wait --wait-timeout 60` with an application-specific `healthcheck`. Inspect `bolt compose ps` for `unhealthy` and rising restart counts. Run the probe manually with `exec -T` to diagnose failures. Health checks consume the service’s task budget and their output goes to `/dev/null`. A failing probe alone leaves the process running. Prefer a bounded retry policy for services with side effects. See [health checks and restarts](services.md#health-checks-and-restarts).
+
 For an exec readiness check, start a long-running trusted service and run `bolt exec NAME /bin/true` if that program exists in the image. For the counter example use `bolt compose exec -T worker python3 --version`. A failed command can leave the original service healthy. If setup fails, check kernel support for pidfd-based `setns`, the service status and its remaining task budget. The [service guide](services.md#run-a-command-inside-a-service) lists the requirements.
 
 ## Upgrade and rollback
 
-Restart the daemon and service supervisors with the new executable before using exec. A client upgrade alone cannot add the feature to running supervisors.
+Restart the daemon and recreate existing services with the new executable before using interactive exec, health checks or restart policies. A client upgrade alone cannot add the feature to running supervisors.
 
 Starting with `0.3.0-dev.2`, newly built and pulled tags include the image’s startup settings. The new executable still reads old tags. Rebuild or pull from the original trusted digest to recover the defaults. Inspect the result with `bolt image inspect TAG` and review existing commands. Positional arguments now replace `CMD` and are passed to an image entrypoint. Use `--entrypoint ''` to run a complete replacement command.
 

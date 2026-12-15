@@ -1,12 +1,13 @@
-//! The client forwards bytes over private pipes. Only the control connection
-//! carries the request, its three pipe ends, and the command's exit status.
+//! Non-TTY exec uses private pipes supplied by the client. For TTY exec
+//! the supervisor creates a new terminal and sends just its master back.
 //! The supervisor never pumps application data or waits for a slow terminal.
+mod terminal;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     fs::File,
-    io::{self, Read, Write},
+    io::{self, IsTerminal, Read, Write},
     mem::size_of,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
@@ -17,9 +18,9 @@ use std::{
 };
 
 const MAX_REQUEST: usize = 64 * 1024;
-const USAGE: &str = "usage: bolt exec [-i] [-e NAME=VALUE] [-w /dir] NAME PROGRAM [args...]";
+const USAGE: &str = "usage: bolt exec [-i] [-t] [-e NAME=VALUE] [-w /dir] NAME PROGRAM [args...]";
 const COMPOSE_USAGE: &str =
-    "usage: bolt compose exec [-T] [-i] [-e NAME=VALUE] [-w /dir] SERVICE PROGRAM [args...]";
+    "usage: bolt compose exec [-T | -t] [-i] [-e NAME=VALUE] [-w /dir] SERVICE PROGRAM [args...]";
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +29,8 @@ pub struct Options {
     pub env: Vec<String>,
     pub cwd: Option<String>,
     pub interactive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tty: Option<[u16; 2]>,
 }
 
 impl Options {
@@ -40,6 +43,9 @@ impl Options {
             self.argv.len() <= 4096 && self.env.len() <= 4096,
             "too many exec arguments or variables"
         );
+        if let Some([rows, columns]) = self.tty {
+            ensure!(rows > 0 && columns > 0, "invalid terminal dimensions");
+        }
         let values = self.argv.iter().chain(&self.env).chain(&self.cwd);
         let mut bytes = 0;
         for value in values {
@@ -74,11 +80,16 @@ fn parse(args: Vec<OsString>, compose: bool) -> Result<(String, Options)> {
         .collect::<Result<Vec<_>>>()?
         .into_iter();
     let mut options = Options::default();
+    let mut no_tty = false;
     let name = loop {
         let arg = args.next().context(usage)?;
         match arg.as_str() {
             "-i" | "--interactive" => options.interactive = true,
-            "-T" | "--no-TTY" if compose => {}
+            "-t" | "--tty" | "-it" | "-ti" => {
+                options.interactive |= matches!(arg.as_str(), "-it" | "-ti");
+                options.tty = Some(terminal::dimensions());
+            }
+            "-T" | "--no-TTY" if compose => no_tty = true,
             "-e" | "--env" => options.env.push(args.next().context("missing NAME=VALUE")?),
             "-w" | "--workdir" => options.cwd = Some(args.next().context("missing workdir")?),
             _ if arg.starts_with("--env=") => options.env.push(arg[6..].into()),
@@ -88,6 +99,10 @@ fn parse(args: Vec<OsString>, compose: bool) -> Result<(String, Options)> {
             _ => break arg,
         }
     };
+    ensure!(
+        !(no_tty && options.tty.is_some()),
+        "cannot combine -t and -T"
+    );
     crate::mounts::validate_name(&name).context("invalid exec target")?;
     options.argv = args.collect();
     options.validate()?;
@@ -113,7 +128,9 @@ const SPACE: usize = unsafe { libc::CMSG_SPACE(RIGHTS_BYTES) as usize };
 #[repr(align(8))]
 struct Control([u8; SPACE]);
 
-fn send_stdio(client: &UnixStream, stdio: [File; 3]) -> Result<()> {
+fn send_fds<const N: usize>(client: &UnixStream, stdio: [File; N]) -> Result<()> {
+    ensure!(N == 1 || N == 3, "invalid exec descriptor count");
+    let bytes = size_of::<[RawFd; N]>() as u32;
     let fds = stdio.each_ref().map(AsRawFd::as_raw_fd);
     let mut marker = b'E';
     let mut control = Control([0; SPACE]);
@@ -126,26 +143,23 @@ fn send_stdio(client: &UnixStream, stdio: [File; 3]) -> Result<()> {
     unsafe {
         let mut msg: libc::msghdr = std::mem::zeroed();
         msg.msg_control = control.0.as_mut_ptr().cast();
-        msg.msg_controllen = SPACE as _;
+        msg.msg_controllen = libc::CMSG_SPACE(bytes) as _;
         msg.msg_iov = &mut data;
         msg.msg_iovlen = 1;
         let header = libc::CMSG_FIRSTHDR(&msg);
         (*header).cmsg_level = libc::SOL_SOCKET;
         (*header).cmsg_type = libc::SCM_RIGHTS;
-        (*header).cmsg_len = libc::CMSG_LEN(RIGHTS_BYTES) as _;
-        std::ptr::copy_nonoverlapping(
-            fds.as_ptr().cast(),
-            libc::CMSG_DATA(header),
-            RIGHTS_BYTES as usize,
-        );
+        (*header).cmsg_len = libc::CMSG_LEN(bytes) as _;
+        std::ptr::copy_nonoverlapping(fds.as_ptr().cast(), libc::CMSG_DATA(header), bytes as usize);
         if libc::sendmsg(client.as_raw_fd(), &msg, libc::MSG_NOSIGNAL) != 1 {
-            return Err(io::Error::last_os_error()).context("sending exec pipes");
+            return Err(io::Error::last_os_error()).context("sending exec descriptors");
         }
     }
     Ok(())
 }
 
-fn receive_stdio(client: &UnixStream) -> Result<[OwnedFd; 3]> {
+fn receive_fds<const N: usize>(client: &UnixStream) -> Result<[OwnedFd; N]> {
+    let bytes = size_of::<[RawFd; N]>() as u32;
     let mut marker = 0u8;
     let mut control = Control([0; SPACE]);
     let mut data = libc::iovec {
@@ -164,14 +178,14 @@ fn receive_stdio(client: &UnixStream) -> Result<[OwnedFd; 3]> {
         msg.msg_iovlen = 1;
         let n = libc::recvmsg(client.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC);
         if n < 0 {
-            return Err(io::Error::last_os_error()).context("receiving exec pipes");
+            return Err(io::Error::last_os_error()).context("receiving exec descriptors");
         }
         let header = libc::CMSG_FIRSTHDR(&msg);
         ensure!(
             !header.is_null()
                 && (*header).cmsg_level == libc::SOL_SOCKET
                 && (*header).cmsg_type == libc::SCM_RIGHTS,
-            "missing exec pipes"
+            "missing exec descriptors"
         );
         // cmsg_len is a u32 under musl and usize under glibc.
         #[allow(clippy::unnecessary_cast)]
@@ -189,10 +203,16 @@ fn receive_stdio(client: &UnixStream) -> Result<[OwnedFd; 3]> {
             n == 1
                 && marker == b'E'
                 && msg.msg_flags & (libc::MSG_CTRUNC | libc::MSG_TRUNC) == 0
-                && len == libc::CMSG_LEN(RIGHTS_BYTES) as usize,
-            "expected exactly three exec pipes"
+                && len == libc::CMSG_LEN(bytes) as usize,
+            "unexpected exec descriptor count"
         );
     }
+    fds.try_into()
+        .map_err(|_| anyhow::anyhow!("invalid exec descriptor count"))
+}
+
+fn receive_stdio(client: &UnixStream) -> Result<[OwnedFd; 3]> {
+    let fds = receive_fds::<3>(client)?;
     for (i, fd) in fds.iter().enumerate() {
         let raw = fd.as_raw_fd();
         let path = std::fs::read_link(format!("/proc/self/fd/{raw}"))?;
@@ -211,13 +231,54 @@ fn receive_stdio(client: &UnixStream) -> Result<[OwnedFd; 3]> {
             "exec requires private stdin, stdout and stderr pipes"
         );
     }
-    fds.try_into()
-        .map_err(|_| anyhow::anyhow!("invalid exec descriptor count"))
+    Ok(fds)
 }
 
-pub fn receive(client: &mut UnixStream) -> Result<(Options, [OwnedFd; 3])> {
+// The supervisor is the only source of terminal descriptors. Never accept
+// a caller-provided controlling terminal or pass a host file through as one.
+fn open_terminal(client: &UnixStream, [rows, cols]: [u16; 2]) -> Result<[OwnedFd; 3]> {
+    let mut master = -1;
+    let mut slave = -1;
+    let size = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: both output slots are valid and no pathname buffer is requested.
+    let rc = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            &size,
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error()).context("allocating private exec terminal");
+    }
+    // SAFETY: openpty returned two fresh descriptors. This process is single
+    // threaded. Set CLOEXEC before any future fork or executable launch.
+    let (master, slave) = unsafe { (File::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+        ensure!(fd >= 3, "expected open standard descriptors");
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error()).context("setting terminal flags");
+        }
+    }
+    let stdio = [slave.try_clone()?, slave.try_clone()?, slave];
+    send_fds(client, [master])?;
+    Ok(stdio)
+}
+
+pub fn receive(client: &mut UnixStream, tty: bool) -> Result<(Options, [OwnedFd; 3])> {
     let deadline = Instant::now() + Duration::from_millis(250);
-    let mut stdio = receive_stdio(client)?;
+    let pipes = if tty {
+        None
+    } else {
+        Some(receive_stdio(client)?)
+    };
     // Bound the complete request even if a client writes one byte at a time.
     let mut read = |mut buf: &mut [u8]| -> Result<()> {
         while !buf.is_empty() {
@@ -243,9 +304,16 @@ pub fn receive(client: &mut UnixStream) -> Result<(Options, [OwnedFd; 3])> {
     read(&mut body)?;
     let options: Options = serde_json::from_slice(&body)?;
     options.validate()?;
-    if !options.interactive {
-        stdio[0] = File::open("/dev/null")?.into();
-    }
+    let stdio = match (pipes, options.tty) {
+        (Some(mut stdio), None) => {
+            if !options.interactive {
+                stdio[0] = File::open("/dev/null")?.into();
+            }
+            stdio
+        }
+        (None, Some(size)) => open_terminal(client, size)?,
+        _ => bail!("exec terminal request does not match transport"),
+    };
     Ok((options, stdio))
 }
 
@@ -330,17 +398,26 @@ pub fn execute(base: &Path, project: Option<&str>, args: Vec<OsString>) -> Resul
         return Ok(0);
     }
     let (name, options) = parse(args, project.is_some())?;
+    let action = if options.tty.is_some() {
+        ensure!(
+            !options.interactive || io::stdin().is_terminal(),
+            "interactive TTY exec requires a terminal on stdin. Use -i for piped input"
+        );
+        if options.interactive {
+            terminal::check_foreground()?;
+        }
+        "exec-tty"
+    } else {
+        "exec"
+    };
     let body = serde_json::to_vec(&options)?;
     ensure!(body.len() <= MAX_REQUEST, "exec request exceeds 64 KiB");
     let key = project.map_or_else(|| format!("run-{name}"), str::to_owned);
-    let (stdin, mut input) = pipe()?;
-    let (out, stdout) = pipe()?;
-    let (err, stderr) = pipe()?;
     let mut client = crate::supervisor::connect(base, &key)?;
     let timeout = Some(Duration::from_secs(10));
     client.set_read_timeout(timeout)?;
     client.set_write_timeout(timeout)?;
-    writeln!(client, "exec {name}")?;
+    writeln!(client, "{action} {name}")?;
     let mut response = [0];
     client
         .read_exact(&mut response)
@@ -350,9 +427,23 @@ pub fn execute(base: &Path, project: Option<&str>, args: Vec<OsString>) -> Resul
         client.take(4096).read_to_string(&mut message)?;
         bail!("exec refused: {message}");
     }
-    send_stdio(&client, [stdin, stdout, stderr])?;
-    client.write_all(&(body.len() as u32).to_be_bytes())?;
-    client.write_all(&body)?;
+    let request = |client: &mut UnixStream| -> Result<()> {
+        client.write_all(&(body.len() as u32).to_be_bytes())?;
+        client.write_all(&body)?;
+        Ok(())
+    };
+    if options.tty.is_some() {
+        request(&mut client)?;
+        let [master] = receive_fds::<1>(&client)
+            .context("cannot allocate terminal. Check host devpts and supervisor version")?;
+        client.set_read_timeout(None)?;
+        return terminal::relay(client, File::from(master), options.interactive);
+    }
+    let (stdin, mut input) = pipe()?;
+    let (out, stdout) = pipe()?;
+    let (err, stderr) = pipe()?;
+    send_fds(&client, [stdin, stdout, stderr])?;
+    request(&mut client)?;
     client.set_read_timeout(None)?;
     if options.interactive {
         // Only the CLI has a feeder thread. The client exits on command
@@ -401,7 +492,7 @@ mod tests {
         assert_eq!(opts.cwd.as_deref(), Some("/"));
         for args in [
             &["-T", "svc", "echo"][..],
-            &["-t", "svc", "echo"],
+            &["--privileged", "svc", "echo"],
             &["-e", "HOME", "svc", "echo"],
             &["--env==bad", "svc", "echo"],
             &["-w", ".", "svc", "echo"],
@@ -412,6 +503,12 @@ mod tests {
         ] {
             assert!(options(args, false).is_err(), "{args:?}");
         }
+        for flag in ["-it", "-ti"] {
+            let opts = options(&[flag, "app", "sh"], false)?;
+            assert!(opts.interactive && opts.tty.is_some());
+        }
+        assert!(options(&["-t", "-T", "app", "sh"], true).is_err());
+        assert!(options(&["-T", "-it", "app", "sh"], true).is_err());
         assert!(options(&["svc", &"x".repeat(MAX_REQUEST + 1)], false).is_err());
         Ok(())
     }
@@ -423,10 +520,10 @@ mod tests {
         let (mut out, stdout) = pipe()?;
         let (mut err, stderr) = pipe()?;
         let body = serde_json::to_vec(&options(&["-i", "svc", "cat"], false)?)?;
-        send_stdio(&client, [stdin, stdout, stderr])?;
+        send_fds(&client, [stdin, stdout, stderr])?;
         client.write_all(&(body.len() as u32).to_be_bytes())?;
         client.write_all(&body)?;
-        let (request, fds) = receive(&mut server)?;
+        let (request, fds) = receive(&mut server, false)?;
         assert_eq!(request.argv, ["cat"]);
         for fd in &fds {
             // SAFETY: check the flags of a live, owned descriptor.
@@ -449,19 +546,41 @@ mod tests {
     }
 
     #[test]
+    fn reject_malformed_terminal_requests_before_changing_descriptors() -> Result<()> {
+        let mut opts = options(&["-t", "app", "sh"], false)?;
+        opts.tty = Some([0, 80]);
+        assert!(opts.validate().is_err());
+        let (mut client, mut server) = UnixStream::pair()?;
+        let body = serde_json::to_vec(&options(&["app", "sh"], false)?)?;
+        client.write_all(&(body.len() as u32).to_be_bytes())?;
+        client.write_all(&body)?;
+        assert!(receive(&mut server, true).is_err());
+
+        let (input, _writer) = pipe()?;
+        let copy = input.try_clone()?;
+        assert!(terminal::relay(client, input, false).is_err());
+        // SAFETY: a live duplicate observes any changes to the file status flags.
+        assert_eq!(
+            unsafe { libc::fcntl(copy.as_raw_fd(), libc::F_GETFL) } & libc::O_NONBLOCK,
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
     fn invalid_control_message_never_becomes_stdio() -> Result<()> {
         let (mut client, mut server) = UnixStream::pair()?;
         client.write_all(b"E")?;
         assert!(receive_stdio(&server).is_err());
         let (rx, tx) = pipe()?;
-        send_stdio(&client, [File::open("/dev/null")?, rx, tx])?;
+        send_fds(&client, [File::open("/dev/null")?, rx, tx])?;
         assert!(receive_stdio(&server).is_err());
         let (stdin, _) = pipe()?;
         let (_, stdout) = pipe()?;
         let (_, stderr) = pipe()?;
-        send_stdio(&client, [stdin, stdout, stderr])?;
+        send_fds(&client, [stdin, stdout, stderr])?;
         client.write_all(&u32::MAX.to_be_bytes())?;
-        assert!(receive(&mut server).is_err());
+        assert!(receive(&mut server, false).is_err());
         Ok(())
     }
 }

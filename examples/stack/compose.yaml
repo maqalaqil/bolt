@@ -7,6 +7,14 @@ services:
 
   worker:
     image: bolt-stack:local
+    restart: "on-failure:3"
+    healthcheck:
+      test: ["CMD", "python3", "/counter.py", "check-worker"]
+      interval: 2s
+      timeout: 2s
+      start_period: 5s
+      start_interval: 250ms
+      retries: 3
     command: ["worker"]
     volumes: ["data:/data"]
     depends_on:
@@ -15,11 +23,21 @@ services:
 
   web:
     image: bolt-stack:local
+    restart: "on-failure:3"
+    healthcheck:
+      test: ["CMD", "python3", "/counter.py", "check-web"]
+      interval: 2s
+      timeout: 2s
+      start_period: 5s
+      start_interval: 250ms
+      retries: 3
     volumes: ["data:/data"]
     ports: ["127.0.0.1:18080:8080"]
     depends_on:
       init:
         condition: service_completed_successfully
+      worker:
+        condition: service_healthy
 
 volumes:
   data: {}

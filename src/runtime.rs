@@ -3,6 +3,7 @@
 //! This module assumes a single-threaded caller. The raw clone is fork-like
 //! (no CLONE_VM/CLONE_FILES). Never use this launcher from a thread pool.
 mod exec;
+mod probe;
 mod resolver;
 use anyhow::{bail, Context, Result};
 use std::{
@@ -526,6 +527,12 @@ impl Child {
     pub fn pid(&self) -> libc::pid_t {
         self.pid
     }
+    /// Transfer this attempt's leases to the supervisor so a volume stays
+    /// protected during restart backoff, including the gap between children.
+    pub(crate) fn take_volume_leases(&mut self) -> Vec<fs::File> {
+        std::mem::take(&mut self.volumes)
+    }
+
     /// A pollable handle for the single-threaded API and pool schedulers.
     /// The unreaped child still owns its PID, even if it has already exited.
     pub fn pidfd(&mut self) -> Result<OwnedFd> {
@@ -574,6 +581,7 @@ impl Child {
     pub fn try_wait(&mut self) -> Result<Option<i32>> {
         self.reap(libc::WNOHANG)
     }
+
     pub fn stop(&mut self) -> Result<i32> {
         if self.code.is_none() && self.exec_group {
             // The unreaped leader pins its PID and hence the process group.
@@ -601,5 +609,47 @@ impl Drop for Child {
         if self.code.is_none() {
             let _ = self.stop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        os::unix::process::ExitStatusExt,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn probe_completion_cleans_the_group_and_preserves_the_leader_status() {
+        // Keep the leader alive until the second process has joined its
+        // group. Both are direct children so this test can reap them both.
+        let leader = Command::new("/bin/sh")
+            .args(["-c", "read line; exit 17"])
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = leader.id() as libc::pid_t;
+        let mut probe = Child {
+            exec_group: true,
+            handle: None,
+            pid,
+            code: None,
+            group: None,
+            volumes: Vec::new(),
+            start: Instant::now(),
+        };
+        let mut member = Command::new("/bin/sleep")
+            .arg("5")
+            .process_group(pid)
+            .spawn()
+            .unwrap();
+        assert_eq!(probe.try_wait().unwrap(), None);
+        drop(leader); // Close stdin. The runtime owns the wait on this PID.
+        probe::finish(&mut probe, Instant::now() + Duration::from_secs(3)).unwrap();
+        assert_eq!(probe.wait().unwrap(), 17);
+        assert_eq!(member.wait().unwrap().signal(), Some(libc::SIGKILL));
     }
 }

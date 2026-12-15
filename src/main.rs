@@ -5,6 +5,7 @@ mod build;
 mod compose;
 mod config;
 mod exec;
+mod health;
 mod image;
 mod limits;
 mod mounts;
@@ -33,16 +34,24 @@ const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
   bolt clone SOURCE NEW_TAG [--count N]
   bolt pool [--size N] [--parallel N] [--runs N] [run options] TAG [program [args...]]
-  bolt compose [-f FILE] config | build | pull | up [--build] [-d] | ps | logs | exec | down
+  bolt compose [-f FILE] config | build | pull | up [--build] [-d] [--wait] [--wait-timeout SECONDS]
+  bolt compose [-f FILE] ps | logs [SERVICE] | down
   bolt run [options] <tag> [program [args...]]
-  bolt exec [-i] [-e NAME=VALUE] [-w PATH] NAME PROGRAM [args...]
-  bolt compose [-f FILE] exec [-T] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]
+  bolt exec [-i] [-t] [-e NAME=VALUE] [-w PATH] NAME PROGRAM [args...]
+  bolt compose [-f FILE] exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]
   bolt ps | logs NAME | stop NAME    Manage detached CLI jobs
   bolt serve --socket PATH   Concurrent local lifecycle API
   bolt --version
 
 Run options (before tag)
   -d, --detach          Run under a local supervisor, optionally --name NAME
+  --restart POLICY      Detached only. no, on-failure[:N], always or unless-stopped
+  --health-cmd CMD      Detached only. Run CMD with /bin/sh -c in the service
+  --health-interval D   Delay between checks, e.g. 10s
+  --health-timeout D    Maximum time for one check
+  --health-retries N    Failed checks before marking the service unhealthy
+  --health-start-period D    Initial grace period for failures
+  --health-start-interval D  Delay between checks during the grace period
   --rm                  Always remove scratch state on exit
   --network MODE        none (default), loopback, bridge or slirp (outbound)
   -p, --publish H:C     Forward 127.0.0.1:H to private TCP port C
@@ -77,7 +86,60 @@ fn store() -> Result<PathBuf> {
 struct RunOptions {
     detach: bool,
     name: Option<String>,
+    restart: Option<supervisor::Restart>,
+    health: Option<health::Config>,
 }
+
+impl RunOptions {
+    fn policy(&mut self, key: &str, value: String) -> Result<()> {
+        if key == "--restart" {
+            ensure!(self.restart.is_none(), "duplicate --restart");
+            self.restart = Some(value.parse()?);
+            return Ok(());
+        }
+        let probe = self.health.get_or_insert_default();
+        let unique = match key {
+            "--health-cmd" => probe.test.replace(health::Test::Shell(value)).is_none(),
+            "--health-interval" => probe.interval.replace(value).is_none(),
+            "--health-timeout" => probe.timeout.replace(value).is_none(),
+            "--health-start-period" => probe.start_period.replace(value).is_none(),
+            "--health-start-interval" => probe.start_interval.replace(value).is_none(),
+            "--health-retries" => {
+                ensure!(
+                    value.bytes().all(|b| b.is_ascii_digit()),
+                    "invalid --health-retries"
+                );
+                probe
+                    .retries
+                    .replace(value.parse().context("invalid --health-retries")?)
+                    .is_none()
+            }
+            _ => bail!("unsupported option {key}"),
+        };
+        ensure!(unique, "duplicate {key}");
+        Ok(())
+    }
+
+    fn validate(&self, job: &Job) -> Result<Option<health::Check>> {
+        ensure!(
+            self.detach || self.name.is_none(),
+            "--name requires --detach"
+        );
+        ensure!(
+            self.detach || (self.restart.is_none() && self.health.is_none()),
+            "--restart and health checks require --detach"
+        );
+        ensure!(
+            !self.detach || job.snapshot.is_none(),
+            "cannot detach a snapshot"
+        );
+        match &self.health {
+            Some(config) => config.compile(|s| Ok(s.to_owned())),
+            None => Ok(None),
+        }
+    }
+}
+
 fn job_from(args: Vec<OsString>) -> Result<(String, Job)> {
     parse_job(args, None)
 }
@@ -112,6 +174,19 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
         match flag.as_str() {
             "--rm" => {}
             "-d" | "--detach" => run.as_mut().context("detach requires bolt run")?.detach = true,
+            key if key == "--restart"
+                || key.starts_with("--restart=")
+                || key.starts_with("--health-") =>
+            {
+                let opts = run
+                    .as_mut()
+                    .context("service options require bolt run -d")?;
+                let (key, raw) = match key.split_once('=') {
+                    Some((key, raw)) => (key, raw.to_owned()),
+                    None => (key, value()?),
+                };
+                opts.policy(key, raw)?;
+            }
             "--name" => {
                 let name = value()?;
                 mounts::validate_name(&name)?;
@@ -316,14 +391,7 @@ fn execute() -> Result<i32> {
         Some("run") => {
             let mut opts = RunOptions::default();
             let (tag, mut job) = parse_job(args.collect(), Some(&mut opts))?;
-            ensure!(
-                opts.detach || opts.name.is_none(),
-                "--name requires --detach"
-            );
-            ensure!(
-                !opts.detach || job.snapshot.is_none(),
-                "cannot detach a snapshot"
-            );
+            let health = opts.validate(&job)?;
             let base = store()?;
             let image = registry::resolve(&base, &tag)?;
             image.apply(&mut job, true)?;
@@ -337,8 +405,18 @@ fn execute() -> Result<i32> {
                     job,
                     completed: vec![],
                     started: vec![],
+                    healthy: vec![],
+                    health,
+                    restart: opts.restart.unwrap_or_default(),
                 };
-                return supervisor::start(&base, &format!("run-{name}"), vec![task], true, None);
+                return supervisor::start(
+                    &base,
+                    &format!("run-{name}"),
+                    vec![task],
+                    true,
+                    None,
+                    None,
+                );
             }
             return runtime::run(&image, job);
         }
@@ -364,6 +442,54 @@ mod tests {
     fn parse(s: &str) -> Result<(String, Job)> {
         job_from(s.split_whitespace().map(OsString::from).collect())
     }
+
+    fn detached(s: &str) -> Result<RunOptions> {
+        let mut opts = RunOptions::default();
+        let (_, job) = parse_job(
+            s.split_whitespace().map(OsString::from).collect(),
+            Some(&mut opts),
+        )?;
+        opts.validate(&job)?;
+        Ok(opts)
+    }
+
+    #[test]
+    fn service_flags_accept_both_forms_and_stop_at_the_tag() {
+        let opts = detached(
+            "--health-cmd=echo=$TOKEN --health-interval 1s --health-timeout=50ms \
+             --health-start-period 2s --health-start-interval=10ms --health-retries 2 \
+             --restart=on-failure:4 -d demo --restart always",
+        )
+        .unwrap();
+        assert!(opts.restart == Some("on-failure:4".parse().unwrap()));
+        assert!(matches!(
+            opts.health.unwrap().test,
+            Some(health::Test::Shell(s)) if s == "echo=$TOKEN"
+        ));
+        detached("-d --health-cmd true --restart always demo").unwrap();
+    }
+
+    #[test]
+    fn reject_missing_duplicate_or_misplaced_service_flags() {
+        for args in [
+            "--restart always demo",
+            "--health-cmd true demo",
+            "-d --restart=always --restart no demo",
+            "-d --restart=on-failure:0 demo",
+            "-d --health-interval 1s demo",
+            "-d --health-cmd true --health-cmd=false demo",
+            "-d --health-cmd true --health-timeout=1s --health-timeout 2s demo",
+            "-d --health-cmd true --health-retries=-1 demo",
+            "-d --health-cmd true --health-retries=0 demo",
+            "-d --health-cmd true --health-interval=1 demo",
+            "-d --health-cmd true --health-extra 2s demo",
+        ] {
+            assert!(detached(args).is_err(), "{args}");
+        }
+        assert!(parse("--restart always demo").is_err());
+        assert!(parse("--health-cmd true demo").is_err());
+    }
+
     #[test]
     fn stop_parsing_at_tag() {
         let (tag, job) = parse("--rm --network none -e ABC=x=y foo:1 echo --trace").unwrap();

@@ -64,6 +64,22 @@ These commands contact a public site. Substitute an approved endpoint when testi
 
 **Treat outbound access as permission to reach the host's other networks.** Private LAN addresses, host services on non-loopback interfaces and cloud metadata endpoints may be reachable. DNS requests for names outside the project go through the helper to the host's resolver. Use external network policy when restrictions are required. Run only trusted workloads.
 
+## Reuse a network for related commands
+
+When trusted steps share a workspace, start an outbound service once and use `exec` for each step. This avoids creating a new bridge, DNS server and slirp4netns process per command. The service stays online until it exits or you stop it.
+
+```sh
+(
+  set -eu
+  bolt run -d --network slirp --name workspace alpine:demo sleep 300
+  trap 'bolt stop workspace' EXIT
+  bolt exec workspace ip route
+  bolt exec workspace cat /etc/resolv.conf
+)
+```
+
+The commands share scratch files, namespace state and resource limits. Use separate `bolt run` invocations for independent environments. Each fresh outbound launch starts the network helper alongside bridge and DNS setup and waits for both before starting the job.
+
 ## Limits and troubleshooting
 
 - Both bridged modes require Linux 5.12 or newer, rootless OverlayFS and the full iproute2 `ip` tool. The BusyBox applet in a job is fine for listing routes. The host tool must support batch mode and veth creation.

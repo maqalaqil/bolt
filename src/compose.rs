@@ -1,6 +1,6 @@
 //! Validate the entire Compose document before building or resolving images.
 //! Batch jobs keep their sequential behavior. Service stacks use the supervisor.
-use crate::{build, image, job_from, mounts, network, registry, runtime, supervisor};
+use crate::{build, health, image, job_from, mounts, network, registry, runtime, supervisor};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -9,9 +9,10 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-const USAGE: &str = "bolt compose [-f FILE] config [--services] | build | pull | up [-d] [--build] [--exit-code-from SERVICE] | ps | logs [SERVICE] | exec [-T] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down";
+const USAGE: &str = "bolt compose [-f FILE] config [--services] | build | pull | up [-d] [--build] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] | ps | logs [SERVICE] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -74,6 +75,10 @@ struct Service {
     entrypoint: Option<Vec<String>>,
     #[serde(default)]
     depends_on: ListOrMap<Dependency>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    healthcheck: Option<health::Config>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restart: Option<String>,
     #[serde(default)]
     environment: ListOrMap<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -135,8 +140,8 @@ impl Service {
             ListOrMap::Map(records) => {
                 for (name, dep) in records {
                     ensure!(
-                        matches!(dep.condition.as_str(), "service_completed_successfully" | "service_started"),
-                        "dependency {name} must use service_started or service_completed_successfully"
+                        matches!(dep.condition.as_str(), "service_completed_successfully" | "service_started" | "service_healthy"),
+                        "dependency {name} must use service_started, service_healthy or service_completed_successfully"
                     );
                     deps.insert(name.as_str());
                 }
@@ -146,6 +151,17 @@ impl Service {
             deps.insert(peer);
         }
         Ok(deps)
+    }
+
+    fn requiring(&self, condition: &str) -> Vec<&str> {
+        match &self.depends_on {
+            ListOrMap::List(_) => Vec::new(),
+            ListOrMap::Map(deps) => deps
+                .iter()
+                .filter(|(_, dep)| dep.condition == condition)
+                .map(|(name, _)| name.as_str())
+                .collect(),
+        }
     }
 
     fn peer(&self) -> Option<&str> {
@@ -304,6 +320,10 @@ struct Step<'a> {
     name: &'a str,
     image: &'a str,
     job: runtime::Job,
+    healthy: Vec<&'a str>,
+    completed: Vec<&'a str>,
+    health: Option<health::Check>,
+    restart: supervisor::Restart,
 }
 
 impl Project {
@@ -371,6 +391,8 @@ impl Project {
         }
         // Kahn's algorithm, with lexical tie-breaking and bounded graph size.
         let mut steps = Vec::new();
+        let mut monitored = BTreeSet::new();
+        let mut continuous = BTreeSet::new();
         while !pending.is_empty() {
             let (&name, _) = pending
                 .iter()
@@ -381,6 +403,42 @@ impl Project {
                 deps.remove(name);
             }
             let svc = &self.services[name];
+            // The plan is topologically ordered. Validate each dependency
+            // against its compiled policy, including disabled health checks.
+            let healthy = svc.requiring("service_healthy");
+            for &dependency in &healthy {
+                ensure!(
+                    monitored.contains(dependency),
+                    "service {name} requires a health check on {dependency}"
+                );
+            }
+            let completed = svc.requiring("service_completed_successfully");
+            for &dependency in &completed {
+                ensure!(
+                    !continuous.contains(dependency),
+                    "service {name} cannot wait for completion of continuously restarting {dependency}"
+                );
+            }
+            let health = svc
+                .healthcheck
+                .as_ref()
+                .map(|config| config.compile(literal))
+                .transpose()
+                .with_context(|| format!("health check for service {name}"))?
+                .flatten();
+            let restart = svc
+                .restart
+                .as_deref()
+                .map(str::parse::<supervisor::Restart>)
+                .transpose()
+                .with_context(|| format!("restart policy for service {name}"))?
+                .unwrap_or_default();
+            if health.is_some() {
+                monitored.insert(name);
+            }
+            if restart.restarts_success() {
+                continuous.insert(name);
+            }
             let mut job = svc
                 .job(self, dir, prefix, peers.contains(name))
                 .with_context(|| format!("service {name}"))?;
@@ -389,6 +447,10 @@ impl Project {
                 name,
                 image: &svc.image,
                 job,
+                healthy,
+                completed,
+                health,
+                restart,
             });
         }
         network::validate(steps.iter().map(|s| &s.job.network))?;
@@ -396,9 +458,18 @@ impl Project {
     }
 }
 
+fn wait_timeout(seconds: &str) -> Result<Duration> {
+    let valid = "expected --wait-timeout in whole seconds from 1 to 3600";
+    ensure!(seconds.bytes().all(|b| b.is_ascii_digit()), valid);
+    let seconds: u64 = seconds.parse().context(valid)?;
+    ensure!((1..=3600).contains(&seconds), valid);
+    Ok(Duration::from_secs(seconds))
+}
+
 pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
         println!("{USAGE}\nRun finite jobs or supervise a private service stack.");
+        println!("Use up --wait to detach once services are ready. --wait-timeout sets the limit in seconds (default 120, maximum 3600) and implies --wait.");
         return Ok(0);
     }
     let mut args = args.into_iter().peekable();
@@ -431,6 +502,8 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     }
     let mut list = false;
     let mut detached = false;
+    let mut wait = false;
+    let mut timeout = None;
     let mut rebuild = false;
     let mut exit_from = None;
     let mut log_service = None;
@@ -439,6 +512,20 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
             ("config", Some("--services")) if !list => list = true,
             ("up", Some("-d" | "--detach")) if !detached => detached = true,
             ("up", Some("--build")) if !rebuild => rebuild = true,
+            ("up", Some("--wait")) if !wait => wait = true,
+            ("up", Some(key))
+                if timeout.is_none()
+                    && (key == "--wait-timeout" || key.starts_with("--wait-timeout=")) =>
+            {
+                let seconds = match key.strip_prefix("--wait-timeout=") {
+                    Some(s) => s.to_owned(),
+                    None => args
+                        .next()
+                        .and_then(|s| s.into_string().ok())
+                        .context(USAGE)?,
+                };
+                timeout = Some(wait_timeout(&seconds)?);
+            }
             ("up", Some("--exit-code-from")) if exit_from.is_none() => {
                 exit_from = Some(
                     args.next()
@@ -452,6 +539,8 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
             _ => anyhow::bail!(USAGE),
         }
     }
+    let wait = timeout.or_else(|| wait.then(|| Duration::from_secs(120)));
+    detached |= wait.is_some();
     ensure!(
         !detached || exit_from.is_none(),
         "--exit-code-from requires foreground mode"
@@ -545,18 +634,14 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         let services = detached
             || exit_from.is_some()
             || concurrent
-            || steps.iter().any(|s| s.job.network.enabled());
+            || steps.iter().any(|s| {
+                s.job.network.enabled()
+                    || s.health.is_some()
+                    || s.restart != supervisor::Restart::Never
+            });
         if services {
             let mut tasks = Vec::new();
             for s in steps {
-                let completed = match &project.services[s.name].depends_on {
-                    ListOrMap::List(_) => Vec::new(),
-                    ListOrMap::Map(m) => m
-                        .iter()
-                        .filter(|(_, dep)| dep.condition == "service_completed_successfully")
-                        .map(|(name, _)| name.as_str())
-                        .collect(),
-                };
                 let started = project.services[s.name]
                     .dependencies()?
                     .into_iter()
@@ -565,11 +650,14 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
                     name: s.name,
                     image: images[s.image].root.clone(),
                     job: s.job,
-                    completed,
+                    completed: s.completed,
                     started,
+                    healthy: s.healthy,
+                    health: s.health,
+                    restart: s.restart,
                 });
             }
-            return supervisor::start(base, &key, tasks, detached, exit_from.as_deref());
+            return supervisor::start(base, &key, tasks, detached, exit_from.as_deref(), wait);
         }
         for step in steps {
             eprintln!("bolt: starting {}", step.name);
@@ -592,4 +680,46 @@ fn fs_path(file: &Path) -> Result<PathBuf> {
         .context("missing project directory")?
         .canonicalize()?;
     Ok(dir.join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readiness_deadlines_use_bounded_whole_seconds() {
+        for (arg, seconds) in [("1", 1), ("120", 120), ("3600", 3600)] {
+            assert_eq!(wait_timeout(arg).unwrap(), Duration::from_secs(seconds));
+        }
+        for arg in [
+            "",
+            "0",
+            "-1",
+            "+4",
+            "1.5",
+            "50ms",
+            "3601",
+            "18446744073709551616",
+        ] {
+            assert!(wait_timeout(arg).is_err(), "{arg}");
+        }
+    }
+
+    #[test]
+    fn completion_dependencies_require_a_terminal_success() {
+        let plan = |policy: &str| -> Result<()> {
+            let yaml = format!(
+                "services:\n  init: {{image: demo, restart: '{policy}'}}\n  app:\n    image: demo\n    depends_on:\n      init: {{condition: service_completed_successfully}}"
+            );
+            let project: Project = yaml_serde::from_str(&yaml)?;
+            project.plan(Path::new("."), "project")?;
+            Ok(())
+        };
+        for policy in ["always", "unless-stopped"] {
+            assert!(plan(policy).is_err(), "{policy}");
+        }
+        for policy in ["no", "on-failure", "on-failure:2"] {
+            plan(policy).unwrap();
+        }
+    }
 }

@@ -95,6 +95,26 @@ impl Child {
         options: &Options,
         stdio: [OwnedFd; 3],
     ) -> Result<Self> {
+        self.spawn_command(job, options, stdio, None)
+    }
+
+    pub(crate) fn spawn_probe(
+        &self,
+        job: &Job,
+        options: &Options,
+        stdio: [OwnedFd; 3],
+        deadline: Instant,
+    ) -> Result<Self> {
+        self.spawn_command(job, options, stdio, Some(deadline))
+    }
+
+    fn spawn_command(
+        &self,
+        job: &Job,
+        options: &Options,
+        stdio: [OwnedFd; 3],
+        probe_deadline: Option<Instant>,
+    ) -> Result<Self> {
         options.validate()?;
         ensure!(self.code.is_none(), "container has exited");
         ensure!(
@@ -118,7 +138,7 @@ impl Child {
         if helper == 0 {
             let result = join(&target, job, cgroup.as_ref(), &handoff);
             let code = match result {
-                Ok(0) => payload(job, options, &stdio).unwrap_or_else(|e| {
+                Ok(0) => payload(job, options, &stdio, probe_deadline).unwrap_or_else(|e| {
                     eprintln!("bolt: exec: {e:#}");
                     125
                 }),
@@ -204,7 +224,12 @@ fn join(
     Ok(pid)
 }
 
-fn payload(job: &Job, options: &Options, stdio: &[OwnedFd; 3]) -> Result<i32> {
+fn payload(
+    job: &Job,
+    options: &Options,
+    stdio: &[OwnedFd; 3],
+    probe_deadline: Option<Instant>,
+) -> Result<i32> {
     // SAFETY: all descriptors are private to this child. Use only the
     // validated I/O endpoints and discard all launch and control handles.
     unsafe {
@@ -217,6 +242,11 @@ fn payload(job: &Job, options: &Options, stdio: &[OwnedFd; 3]) -> Result<i32> {
         // A dedicated session keeps cancellation scoped to this command
         // and its subprocesses, even when the service has a terminal.
         check(libc::setsid()).context("creating exec session")?;
+        if options.tty.is_some() {
+            // This is the supervisor's fresh slave. Zero forbids stealing
+            // another session's controlling terminal.
+            check(libc::ioctl(0, libc::TIOCSCTTY as _, 0)).context("attaching exec terminal")?;
+        }
         check(libc::chdir(c"/".as_ptr()))?;
     }
     restrict(None, None)?;
@@ -224,9 +254,15 @@ fn payload(job: &Job, options: &Options, stdio: &[OwnedFd; 3]) -> Result<i32> {
     std::env::set_current_dir(cwd).context("set working directory")?;
     let mut command = process_for(job, OsStr::new(&options.argv[0]));
     command.args(&options.argv[1..]);
+    if options.tty.is_some() && !job.env.iter().any(|(k, _)| k == "TERM") {
+        command.env("TERM", "xterm");
+    }
     for pair in &options.env {
         let (key, value) = pair.split_once('=').context("invalid exec variable")?;
         command.env(key, value);
+    }
+    if let Some(deadline) = probe_deadline {
+        return super::probe::run(command, deadline);
     }
     let e = command.exec();
     eprintln!("bolt: exec {:?}: {e}", options.argv[0]);

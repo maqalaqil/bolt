@@ -41,15 +41,46 @@ Start a job with a writable scratch layer, then use two commands to share a file
 
 The output is `probe hello` followed by `service /tmp`. The changed file lasts until the service stops. Files written to a writable bind or named volume follow the [mount’s persistence rules](mounts.md).
 
-- Put options before the name. Use `-i` or `--interactive` for piped stdin. The default is `/dev/null`. Standard output and error stream to the caller separately and do not enter `bolt logs`. There is no pseudo-terminal.
+- Put options before the name. Use `-i` or `--interactive` for piped stdin. The default is `/dev/null`. Standard output and error stream to the caller separately and do not enter `bolt logs`. For a shell with input and job control, run `bolt exec -it lab /bin/sh` from a foreground terminal while `lab` is running.
 - The command starts with the service's configured environment and working directory. Later changes internal to PID 1 stay private to that process. Repeat `-e NAME=VALUE` or `--env NAME=VALUE` to override variables, and use `-w` or `--workdir` with an existing absolute directory. Overrides last for one command.
 - Supply the executable directly. Bolt skips the image entrypoint and passes arguments literally. Invoke a shell explicitly for redirection, pipelines or expansion. The request accepts UTF-8, up to 4,096 arguments and 4,096 variables, within a 64 KiB encoded request.
 - Exit codes match `bolt run`. A launcher failure returns 125, an unexecutable file returns 126, and a missing program returns 127. A command failure leaves the service running. A supervisor accepts up to 32 concurrent exec commands.
 - Closing the client cancels its running command and initial process group. Programs that start separate sessions or background work can outlive the client. Stop the service to end every process in its PID namespace.
 
-Use `bolt compose exec -T SERVICE PROGRAM [args...]` for a [supervised Compose project](compose.md). Use [`docker exec`](api.md#execute-a-command-in-a-running-container) for a container started through the API. Choose the same control path that launched the service.
+With `-t` or `--tty`, the supervisor allocates a private Linux pseudoterminal. Standard output and error merge into one stream with terminal line discipline. Combine with `-i` for keyboard input, including control characters. Terminal resizing follows the caller, with a 24 by 80 fallback. Use `-t` alone only for commands that need no input. The host needs a mounted devpts filesystem and an accessible `/dev/ptmx`. A terminal is available for exec only. You cannot attach to PID 1.
+
+Use `bolt compose exec -it SERVICE /bin/sh` or `bolt compose exec -T SERVICE PROGRAM [args...]` for a [supervised Compose project](compose.md). Use [`docker exec`](api.md#execute-a-command-in-a-running-container) for a container started through the API. Choose the same control path that launched the service.
 
 Exec requires Linux 5.8 or newer with `pidfd_open` and `setns` enabled. Resource-limited services also require `clone3` with `CLONE_INTO_CGROUP`. An unavailable namespace or a full task budget prevents launch. The command cannot request a different user, new mounts, broader network access or extra privileges.
+
+## Health checks and restarts
+
+A detached service can check its own readiness and recover from process failures. Try this with a local Alpine tag.
+
+```sh
+bolt run -d --name worker --restart on-failure:3 \
+  --health-cmd 'test -s /tmp/ready' --health-interval 2s --health-timeout 1s \
+  alpine:demo /bin/sh -ec 'echo ready > /tmp/ready; exec sleep 120'
+bolt ps
+bolt exec worker /bin/cat /tmp/ready
+bolt stop worker
+```
+
+`bolt ps` shows `starting` until the first passing check, then `healthy`. A check runs `/bin/sh -c` inside the service with its configured environment, mounts, working directory, network and limits. Its standard streams use `/dev/null`. Allow task capacity for the probe helper, command and any subprocesses. Use short, trusted foreground commands that return zero on success. Avoid starting separate sessions or process groups that can outlive a check. A missing program, a timeout or a nonzero exit counts as a failure. Checks never overlap for one service.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `--health-interval` | `30s` | Delay before the first check and between each result and the next check outside the grace period. |
+| `--health-timeout` | `30s` | Time allowed for one check. |
+| `--health-retries` | `3` | Consecutive failures before the status becomes `unhealthy`. A success clears the count and restores `healthy`. |
+| `--health-start-period` | `0s` | Ignore failures from checks started during this grace period until a check succeeds. |
+| `--health-start-interval` | `5s` | Check more frequently during the initial grace period. |
+
+Durations use whole `h`, `m`, `s` or `ms` units, from `1ms` through `24h`, including combinations such as `1m30s`. Only the start period accepts zero. Configure checks explicitly. Image health metadata is not imported.
+
+**A failed check alone never restarts a service.** `--restart` applies after the main process has started and exited. The default `no` disables retries. `on-failure` retries nonzero exits, and `on-failure:3` allows three retries over the supervisor's lifetime. Use a positive limit. Both `always` and `unless-stopped` retry any exit while the supervisor is active. Explicit stop cancels pending retries. There is no boot-time recovery.
+
+Retries start after 100 ms, doubling up to 60 seconds. Running for at least 10 seconds resets the delay. Each attempt gets fresh scratch storage and health state. Logs, volume locks and published listeners stay with the supervisor. Existing connections can break, so clients should reconnect. Use a [named volume](mounts.md) for state that must survive a retry.
 
 ## Publish a local TCP port
 
@@ -80,7 +111,7 @@ The command should print `Hello from Bolt`. The subshell stops the service when 
 
 ## Supervision and cleanup
 
-Control uses a private Unix socket under `$BOLT_HOME/services`. Keep the store private and run as a dedicated unprivileged user. A supervisor starts each job once. There is no automatic restart, interactive terminal, attach, persistent job history or boot-time recovery. Detached standard input is `/dev/null`. Use [resource limits](limits.md) and an external time budget for long-running jobs.
+Control uses a private Unix socket under `$BOLT_HOME/services`. Keep the store private and run as a dedicated unprivileged user. The supervisor retains no job history after exit. Detached standard input is `/dev/null`. Use [resource limits](limits.md) and an external time budget for long-running jobs.
 
 Detached startup fails if setup or execution fails. The supervisor cancels a pending launch if its starter disconnects before acknowledgement. A very short job may finish before it can detach. Run such jobs in the foreground.
 

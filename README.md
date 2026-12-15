@@ -12,7 +12,7 @@
 
 Bolt is a rootless container runner written in Rust for **trusted Linux jobs and local development services**. Run a command without a daemon, prepare parallel workers for a batch, or start a web service with a persistent database. A private Unix socket supports a subset of the Docker Engine API.
 
-**0.3.0-dev.4** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
+**0.3.0-dev.5** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
 
 Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
@@ -31,7 +31,7 @@ cargo build --locked --release
 bash demo.sh
 ```
 
-Use Linux with unprivileged user namespaces, PID, network, mount, IPC and UTS namespaces, procfs, tmpfs, close_range and rootless OverlayFS. The demo chooses a matching, pinned Alpine image on both supported architectures. Parallel batches need Linux process descriptors. Live exec needs Linux 5.8 or newer with pidfd-based `setns`. Resource-limited exec also requires `clone3` with `CLONE_INTO_CGROUP`. Directory mounts need Linux 5.12 or newer. Connected services require nested user namespaces. [Bridge networking](docs/networking.md) also needs Linux 5.12 or newer and iproute2. Outbound access uses slirp4netns. Use the [operations guide](docs/operations.md) to check the host, configure resource budgets and plan rollback.
+Use Linux with unprivileged user namespaces, PID, network, mount, IPC and UTS namespaces, procfs, tmpfs, close_range and rootless OverlayFS. The demo chooses a matching, pinned Alpine image on both supported architectures. Parallel batches need Linux process descriptors. Live exec and [health checks](docs/services.md#health-checks-and-restarts) need Linux 5.8 or newer with pidfd-based `setns`. Resource-limited exec also requires `clone3` with `CLONE_INTO_CGROUP`. Directory mounts need Linux 5.12 or newer. Connected services require nested user namespaces. [Bridge networking](docs/networking.md) also needs Linux 5.12 or newer and iproute2. Outbound access uses slirp4netns. Use the [operations guide](docs/operations.md) to check the host, configure resource budgets and plan rollback.
 
 ## Run a local web stack
 
@@ -40,14 +40,14 @@ The [three-container example](examples/stack/) builds a Python image from a Dock
 ```bash
 export PATH="$PWD/target/release:$PATH"
 cd examples/stack
-bolt compose up --build -d
+bolt compose up --build --wait --wait-timeout 30
 bolt compose ps
-curl --retry 5 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:18080/
+curl -fsS http://127.0.0.1:18080/
 bolt compose logs web
 bolt compose down
 ```
 
-Run `bolt compose up -d` again to see the counter resume from the named volume. Use `bolt compose down` to stop it. See [Compose](docs/compose.md) for startup ordering and port limits. For a single background job use [`bolt run -d`](docs/services.md).
+`--wait` returns after the worker commits its first update and the web service passes an HTTP check. Both retry up to three times after a process failure. Run `bolt compose up --wait` again to see the counter resume from the named volume. Use `bolt compose down` to stop it. See [Compose](docs/compose.md) for startup ordering and port limits. For a single background job use [`bolt run -d`](docs/services.md).
 
 ### Run commands in a live service
 
@@ -60,7 +60,7 @@ bolt exec lab /bin/cat /tmp/state
 bolt stop lab
 ```
 
-For a running Compose project, use `bolt compose exec -T SERVICE PROGRAM` in the project directory. For containers started through the Bolt socket, use [`docker exec`](docs/api.md#execute-a-command-in-a-running-container). Commands share the service’s filesystem, network and resource limits. Use fresh containers when jobs need independent state.
+For an interactive shell, run `bolt exec -it lab /bin/sh` before stopping the job. Use `bolt compose exec -it worker /bin/sh` in a running Compose project or `-T` for scripts. For containers started through the Bolt socket, use [`docker exec`](docs/api.md#execute-a-command-in-a-running-container). Commands share the service’s filesystem, network and resource limits. Use fresh containers when jobs need independent state.
 
 ### Connect two services
 
@@ -76,7 +76,7 @@ The client resolves `web` by name and prints `hello bridge`. Neither service has
 
 On Linux, the [Docker CLI example](docs/api.md#use-the-docker-cli) runs a detached job against a Bolt socket, checks its status, reads its logs and removes it. Use a native local image, `--network none` and `--pull never`. Built and pulled images can supply the command. Bolt's own CLI and Compose support mounts and localhost publishing separately from the API.
 
-Keep Docker for workflows that depend on multiple networks per service, non-root image users, interactive terminals, restart policies or the full Compose and Engine APIs. Bolt accepts a strict subset and rejects unsupported settings. The Mac app runs offline jobs only in its built-in guest. Run service commands on a Linux host or inside a Linux VM.
+Keep Docker for workflows that depend on multiple networks per service, non-root image users, interactive `docker exec`, attach, or the full Compose and Engine APIs. Bolt accepts a strict subset and rejects unsupported settings. The Mac app runs offline jobs only in its built-in guest. Run service commands on a Linux host or inside a Linux VM.
 
 ### Run an image with its defaults
 

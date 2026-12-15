@@ -1,0 +1,422 @@
+//! Health probes run as exec commands inside a live service. The supervisor
+//! polls their pidfds and owns their cancellation, just as for client exec.
+use crate::{exec::Options, runtime};
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::File,
+    os::fd::{AsRawFd, OwnedFd},
+    time::{Duration, Instant},
+};
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum Test {
+    Shell(String),
+    List(Vec<String>),
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test: Option<Test>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interval: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retries: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_period: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_interval: Option<String>,
+}
+
+pub struct Check {
+    command: Options,
+    interval: Duration,
+    timeout: Duration,
+    retries: u32,
+    start_period: Duration,
+    start_interval: Duration,
+}
+
+// Parse integer components without rounding or saturating malformed input.
+fn duration(mut text: &str, allow_zero: bool) -> Result<Duration> {
+    ensure!(!text.is_empty() && text.len() <= 64, "invalid duration");
+    if allow_zero && text == "0" {
+        return Ok(Duration::ZERO);
+    }
+    let mut total = 0u64;
+    while !text.is_empty() {
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        let value = text[..digits].parse::<u64>().context("expected integer")?;
+        let (scale, rest) = [("ms", 1), ("s", 1_000), ("m", 60_000), ("h", 3_600_000)]
+            .into_iter()
+            .find_map(|(unit, scale)| text[digits..].strip_prefix(unit).map(|s| (scale, s)))
+            .context("expected h, m, s or ms")?;
+        total = value
+            .checked_mul(scale)
+            .and_then(|n| total.checked_add(n))
+            .filter(|ms| *ms <= 86_400_000)
+            .context("duration exceeds 24h")?;
+        text = rest;
+    }
+    ensure!(allow_zero || total > 0, "duration must be at least 1ms");
+    Ok(Duration::from_millis(total))
+}
+
+impl Config {
+    pub fn compile(&self, literal: impl Fn(&str) -> Result<String>) -> Result<Option<Check>> {
+        let disabled = matches!(&self.test, Some(Test::List(v)) if v == &["NONE"]);
+        if self.disable || disabled {
+            ensure!(
+                (!self.disable || self.test.is_none())
+                    && self.interval.is_none()
+                    && self.timeout.is_none()
+                    && self.retries.is_none()
+                    && self.start_period.is_none()
+                    && self.start_interval.is_none(),
+                "a disabled healthcheck cannot include other settings"
+            );
+            return Ok(None);
+        }
+        let shell = |script: &str| -> Result<Vec<String>> {
+            ensure!(!script.trim().is_empty(), "empty healthcheck shell command");
+            Ok(vec!["/bin/sh".into(), "-c".into(), literal(script)?])
+        };
+        let argv = match self.test.as_ref().context("healthcheck requires test")? {
+            Test::Shell(script) => shell(script)?,
+            Test::List(list) => match list.as_slice() {
+                [mode, args @ ..] if mode == "CMD" => {
+                    args.iter().map(|arg| literal(arg)).collect::<Result<_>>()?
+                }
+                [mode, script] if mode == "CMD-SHELL" => shell(script)?,
+                _ => bail!("expected a healthcheck command, CMD, CMD-SHELL or NONE"),
+            },
+        };
+        let command = Options {
+            argv,
+            ..Options::default()
+        };
+        command.validate().context("invalid healthcheck command")?;
+        let retries = self.retries.unwrap_or(3);
+        ensure!(retries > 0, "healthcheck retries must be positive");
+        Ok(Some(Check {
+            command,
+            interval: duration(self.interval.as_deref().unwrap_or("30s"), false)
+                .context("healthcheck interval")?,
+            timeout: duration(self.timeout.as_deref().unwrap_or("30s"), false)
+                .context("healthcheck timeout")?,
+            retries,
+            start_period: duration(self.start_period.as_deref().unwrap_or("0s"), true)
+                .context("healthcheck start_period")?,
+            start_interval: duration(self.start_interval.as_deref().unwrap_or("5s"), false)
+                .context("healthcheck start_interval")?,
+        }))
+    }
+}
+
+// The in-service reaper enforces the actual deadline. Give it a bounded
+// window to collect killed descendants without blocking the supervisor.
+const REAP_BUDGET: Duration = Duration::from_millis(250);
+
+struct Probe {
+    child: runtime::Child,
+    pidfd: Option<OwnedFd>,
+    started: Instant,
+}
+
+impl Probe {
+    fn launch(
+        check: &Check,
+        service: &runtime::Child,
+        job: &runtime::Job,
+        now: Instant,
+    ) -> Result<Self> {
+        // No inherited stdin or output pipe. A verbose probe cannot fill the
+        // service's log or wait for a reader while the supervisor is polling.
+        let null = File::options().read(true).write(true).open("/dev/null")?;
+        let stdio = [
+            null.try_clone()?.into(),
+            null.try_clone()?.into(),
+            null.into(),
+        ];
+        let mut child = service.spawn_probe(job, &check.command, stdio, now + check.timeout)?;
+        Ok(Self {
+            pidfd: child.pidfd().ok(),
+            child,
+            started: now,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Starting,
+    Healthy,
+    Unhealthy,
+}
+
+pub struct Monitor {
+    check: Check,
+    state: State,
+    failures: u32,
+    grace_end: Instant,
+    next: Instant,
+    probe: Option<Probe>,
+}
+
+impl Monitor {
+    pub fn new(check: Check) -> Self {
+        let now = Instant::now();
+        let mut monitor = Self {
+            check,
+            state: State::Starting,
+            failures: 0,
+            grace_end: now,
+            next: now,
+            probe: None,
+        };
+        monitor.reset(now);
+        monitor
+    }
+
+    pub fn stop(&mut self) {
+        // Child::drop cancels the probe's process group and reaps its leader.
+        self.probe = None;
+        self.state = State::Starting;
+        self.failures = 0;
+    }
+
+    pub fn reset(&mut self, now: Instant) {
+        self.stop();
+        self.grace_end = now + self.check.start_period;
+        self.schedule(now);
+    }
+
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    pub fn status(&self) -> &'static str {
+        match self.state {
+            State::Starting => "starting",
+            State::Healthy => "healthy",
+            State::Unhealthy => "unhealthy",
+        }
+    }
+
+    fn starting(&self, when: Instant) -> bool {
+        self.state == State::Starting && when < self.grace_end
+    }
+
+    fn schedule(&mut self, now: Instant) {
+        self.next = if self.starting(now) {
+            (now + self.check.start_interval).min(self.grace_end)
+        } else {
+            now + self.check.interval
+        };
+    }
+
+    fn record(&mut self, started: Instant, finished: Instant, success: bool) {
+        // A probe launched during grace may finish after it. Once a probe
+        // succeeds, subsequent failures count even before the grace deadline.
+        // An exit may already be queued when the supervisor wakes after a
+        // deadline. A late successful exit cannot establish readiness.
+        if success && finished < started + self.check.timeout {
+            self.failures = 0;
+            self.state = State::Healthy;
+        } else if !self.starting(started) {
+            self.failures = self.failures.saturating_add(1);
+            if self.failures >= self.check.retries {
+                self.state = State::Unhealthy;
+            }
+        }
+        self.schedule(finished);
+    }
+
+    pub fn watch(&self, fds: &mut Vec<libc::pollfd>) -> Instant {
+        let Some(probe) = &self.probe else {
+            return self.next;
+        };
+        let deadline = probe.started + self.check.timeout + REAP_BUDGET;
+        if let Some(fd) = &probe.pidfd {
+            fds.push(libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            deadline
+        } else {
+            // An exec already in flight still needs reaping if pidfd_open
+            // failed due to a transient descriptor limit.
+            deadline.min(Instant::now() + Duration::from_millis(50))
+        }
+    }
+
+    pub fn tick(
+        &mut self,
+        now: Instant,
+        service: &runtime::Child,
+        job: &runtime::Job,
+    ) -> Result<()> {
+        if let Some(probe) = &mut self.probe {
+            let success = match probe.child.try_wait()? {
+                Some(code) => code == 0,
+                None if now >= probe.started + self.check.timeout + REAP_BUDGET => {
+                    probe.child.stop()?;
+                    false
+                }
+                None => return Ok(()),
+            };
+            let started = probe.started;
+            self.probe = None;
+            self.record(started, now, success);
+        } else if now >= self.next {
+            match Probe::launch(&self.check, service, job, now) {
+                Ok(probe) => self.probe = Some(probe),
+                // A missing executable, unsupported setns or full cgroup
+                // consumes one attempt without terminating a live service.
+                Err(_) => self.record(now, now, false),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compile(text: &str) -> Result<Option<Check>> {
+        let yaml = yaml_serde::from_str(text)?;
+        let config: Config = yaml_serde::from_value(yaml)?;
+        config.compile(|s| Ok(s.replace("$$", "$")))
+    }
+
+    #[test]
+    fn commands_and_disabled_checks() {
+        let exec = compile("test: [CMD, /bin/check, 'two words', '$$literal']")
+            .unwrap()
+            .unwrap();
+        assert_eq!(exec.command.argv, ["/bin/check", "two words", "$literal"]);
+        assert_eq!(exec.interval, Duration::from_secs(30));
+        assert_eq!(exec.timeout, Duration::from_secs(30));
+        assert_eq!(exec.retries, 3);
+        assert_eq!(exec.start_period, Duration::ZERO);
+        assert_eq!(exec.start_interval, Duration::from_secs(5));
+        for text in [
+            "test: [CMD-SHELL, 'test -f $$READY']",
+            "test: 'test -f $$READY'",
+        ] {
+            let check = compile(text).unwrap().unwrap();
+            assert_eq!(check.command.argv, ["/bin/sh", "-c", "test -f $READY"]);
+        }
+        for text in ["test: [NONE]", "disable: true"] {
+            assert!(compile(text).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn invalid_checks_fail_before_startup() {
+        for text in [
+            "{}",
+            "test: []",
+            "test: [CMD]",
+            "test: [CMD, '']",
+            "test: [SHELL, x]",
+            "test: [CMD-SHELL, '  ']",
+            "test: [CMD-SHELL, a, b]",
+            "test: [NONE, a]",
+            "{disable: true, test: [CMD, x]}",
+            "{disable: true, retries: 1}",
+            "{test: [NONE], timeout: 1s}",
+            "{test: echo, retries: 0}",
+            "{test: echo, timeout: 0s}",
+            "{test: echo, extra: x}",
+            "{test: echo, start_interval: 0ms}",
+            "{test: echo, interval: 1}",
+            r#"test: [CMD, "x\0y"]"#,
+        ] {
+            assert!(compile(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn bounded_duration_components() {
+        assert_eq!(
+            duration("1m2s3ms", false).unwrap(),
+            Duration::from_millis(62_003)
+        );
+        assert_eq!(duration("24h", false).unwrap(), Duration::from_secs(86_400));
+        assert_eq!(duration("0s", true).unwrap(), Duration::ZERO);
+        for text in [
+            "",
+            "0",
+            "1",
+            " 1s",
+            "-1ms",
+            "1.5s",
+            "1m2",
+            "10ns",
+            "ms",
+            "1s５ms",
+            "24h1ms",
+            "18446744073709551615h",
+            "1s18446744073709551615ms",
+        ] {
+            assert!(duration(text, false).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn late_success_cannot_satisfy_readiness() {
+        let check = compile("{test: truecmd, retries: 1, timeout: 50ms}")
+            .unwrap()
+            .unwrap();
+        let mut monitor = Monitor::new(check);
+        let start = Instant::now();
+        monitor.reset(start);
+        monitor.record(start, start + Duration::from_millis(51), true);
+        assert_eq!(monitor.state(), State::Unhealthy);
+        let next = monitor.next;
+        monitor.record(next, next + Duration::from_millis(49), true);
+        assert_eq!(monitor.state(), State::Healthy);
+    }
+
+    #[test]
+    fn grace_is_bounded_and_success_ends_it_early() {
+        let check = compile(
+            "{test: truecmd, retries: 2, start_period: 2s, start_interval: 1s, interval: 50ms}",
+        )
+        .unwrap()
+        .unwrap();
+        let mut monitor = Monitor::new(check);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        monitor.reset(start);
+        assert_eq!(monitor.watch(&mut vec![]), at(1000));
+        monitor.record(at(1000), at(1200), false);
+        assert_eq!(monitor.watch(&mut vec![]), at(2000));
+        monitor.record(at(1999), at(2010), false);
+        assert_eq!(monitor.failures, 0);
+        monitor.record(at(2060), at(2070), false);
+        assert_eq!(monitor.state(), State::Starting);
+        monitor.record(at(2120), at(2130), false);
+        assert_eq!(monitor.status(), "unhealthy");
+        monitor.record(at(2180), at(2190), true);
+        assert_eq!(monitor.status(), "healthy");
+        monitor.reset(start);
+        assert_eq!(monitor.status(), "starting");
+        monitor.record(at(1000), at(1010), true);
+        assert_eq!(monitor.watch(&mut vec![]), at(1060));
+        monitor.record(at(1060), at(1070), false);
+        assert_eq!(monitor.status(), "healthy");
+        monitor.record(at(1120), at(1130), false);
+        assert_eq!(monitor.status(), "unhealthy");
+    }
+}

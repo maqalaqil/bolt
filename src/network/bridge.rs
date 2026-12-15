@@ -83,24 +83,28 @@ pub(super) fn start(
     names: BTreeMap<String, Ipv4Addr>,
     outbound: Option<UnixStream>,
 ) -> Result<()> {
+    // The user and network mappings are complete. Start TAP setup in
+    // parallel with the independent bridge and DNS work. The helper never
+    // configures an address or route on tap0. Both handshakes must succeed
+    // before the launcher can start any workload.
+    if let Some(mut ready) = outbound.as_ref() {
+        ready.write_all(b"S").context("starting slirp4netns")?;
+    }
     // Fix the MAC so attaching and detaching veth ports cannot invalidate
     // the DNS server's ARP entry during a project.
     ip(&format!("link add bolt0 address 02:00:00:00:02:01 type bridge\naddr add {DNS}/24 dev bolt0\nlink set bolt0 up\n"))?;
-    let upstream = if let Some(mut ready) = outbound {
-        ready.write_all(b"S").context("starting slirp4netns")?;
-        expect(ready, b'1').context(
-            "slirp4netns startup failed (check PATH, sandbox support and /dev/net/tun access)",
-        )?;
-        ip("link set tap0 master bolt0 up\n")?;
-        Some(UPSTREAM)
-    } else {
-        None
-    };
+    let upstream = outbound.as_ref().map(|_| UPSTREAM);
     let (monitor, ready) = UnixStream::pair()?;
     session.spawn("project DNS", move |parent| {
         isolate(parent, [ready.as_raw_fd()])?;
         dns::serve(DNS, names, upstream, ready)
     })?;
+    if let Some(ready) = outbound {
+        expect(ready, b'1').context(
+            "slirp4netns startup failed (check PATH, sandbox support and /dev/net/tun access)",
+        )?;
+        ip("link set tap0 master bolt0 up\n")?;
+    }
     expect(monitor, b'R').context("starting private DNS")
 }
 
@@ -127,7 +131,9 @@ impl Link {
 
     pub fn attach(mut self, pid: libc::pid_t) -> Result<()> {
         drop(self.child);
-        let name = format!("veth{}", self.address.octets()[3]);
+        // Kernel teardown of the previous namespace can lag behind waitpid.
+        // Give each attempt a distinct host-side name.
+        let name = format!("veth{pid}");
         ip(&format!("link add {name} type veth peer name eth0 netns {pid}\nlink set {name} master bolt0 up\n"))?;
         self.parent.write_all(b"R").context("releasing bridge peer")
     }
@@ -135,8 +141,11 @@ impl Link {
     pub fn configure(self) -> Result<()> {
         drop(self.parent);
         expect(self.child, b'R').context("waiting for bridge peer")?;
+        // Existing clients and the relay can retain ARP entries across a
+        // service restart. Keep each project address on the same local MAC.
+        let suffix = self.address.octets()[3];
         let mut batch = format!(
-            "link set lo up\naddr add {}/24 dev eth0\nlink set eth0 up\n",
+            "link set lo up\nlink set eth0 address 02:00:00:00:03:{suffix:02x}\naddr add {}/24 dev eth0\nlink set eth0 up\n",
             self.address
         );
         if self.outbound {

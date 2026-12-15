@@ -5,29 +5,23 @@ import socket
 import subprocess
 import tempfile
 import time
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection
 from pathlib import Path
 
 ADDRESS = ("127.0.0.1", 18080)
 
 
 def read_counter():
-    # A detached process may take a moment to start listening.
-    deadline = time.monotonic() + 10
-    while True:
-        connection = HTTPConnection(*ADDRESS, timeout=2)
-        try:
-            connection.request("GET", "/")
-            response = connection.getresponse()
-            if response.status != 200:
-                raise RuntimeError(f"Unexpected HTTP status {response.status}")
-            return json.load(response)["ticks"]
-        except (OSError, HTTPException):
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(0.2)
-        finally:
-            connection.close()
+    # --wait should make the first host request succeed without retries.
+    connection = HTTPConnection(*ADDRESS, timeout=2)
+    try:
+        connection.request("GET", "/")
+        response = connection.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"Unexpected HTTP status {response.status}")
+        return json.load(response)["ticks"]
+    finally:
+        connection.close()
 
 
 def check(store):
@@ -48,9 +42,17 @@ def check(store):
         except ConnectionRefusedError:
             pass
 
-    compose("up", "--build", "-d")
+    def verify_ready():
+        status = compose("ps", capture=True).stdout.decode()
+        print(status, end="")
+        for name in ("worker", "web"):
+            if not any(line.startswith(name + "\t") and "running (healthy)" in line
+                       for line in status.splitlines()):
+                raise RuntimeError(f"{name} is not healthy")
+
+    compose("up", "--build", "--wait", "--wait-timeout", "20")
     try:
-        compose("ps")
+        verify_ready()
         first = read_counter()
         time.sleep(2)
         second = read_counter()
@@ -72,8 +74,9 @@ def check(store):
     finally:
         stop()
 
-    compose("up", "-d")
+    compose("up", "--wait", "--wait-timeout", "20")
     try:
+        verify_ready()
         resumed = read_counter()
         if resumed < stored:
             raise RuntimeError("The counter did not survive shutdown")

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0-dev.5 · Unreleased
+
+- Start a [Compose stack](docs/compose.md) with `up --wait` and gate dependents on `service_healthy`. The [counter example](examples/stack/) checks the worker’s last committed update and a real HTTP response.
+- Set [health checks and restart policies](docs/services.md#health-checks-and-restarts) for detached Linux jobs and Compose services. Retries preserve volume locks, network addresses and bounded logs. Check health and restart counts with `ps`.
+- Start slirp4netns alongside bridge and DNS setup. Outbound networking still requires explicit opt-in.
+- Run `bolt exec -it` or `bolt compose exec -it` for a private terminal with keyboard input and window resizing. The Engine API still supports pipe-based exec only.
+
 ## 0.3.0-dev.4 · Unreleased
 
 - Connect Linux services over a [private bridge](docs/networking.md) with separate IPv4 addresses, per-service ports and project DNS. The [two-service example](examples/bridge.yaml) runs offline with a local Alpine tag.

@@ -2,7 +2,7 @@
 
 Bolt supports two workflows in one Compose file format. **Batch mode** runs finite commands one at a time. **Service mode** runs independent commands concurrently under a local supervisor. Both require trusted images, commands and callers on Linux. Review build contexts, published ports and writable mounts before starting a project.
 
-When moving a Docker Compose project, start with `bolt compose config`. Check how each service uses [image defaults](#image-defaults-and-overrides). Declare a [project bridge](networking.md) for service-name addresses. Bolt requires an explicit network policy and lacks restart policies and health checks. Recreate a running project with `down` followed by `up`.
+When moving a Docker Compose project, start with `bolt compose config`. Check how each service uses [image defaults](#image-defaults-and-overrides). Declare a [project bridge](networking.md) for service-name addresses. Review each service’s network policy, readiness checks and retry budget. Recreate a running project with `down` followed by `up`.
 
 ## Try an offline batch
 
@@ -27,10 +27,10 @@ Install [BuildKit and crane](build.md) first. The builder needs access to the pi
   set -eu
   cd examples/stack
   bolt compose config --services
-  bolt compose up --build -d
+  bolt compose up --build --wait --wait-timeout 30
   trap 'bolt compose down' EXIT
   bolt compose ps
-  curl --retry 5 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:18080/
+  curl -fsS http://127.0.0.1:18080/
   sleep 2
   curl -fsS http://127.0.0.1:18080/
   bolt compose exec -T -w /data worker /bin/ls -l counter.db
@@ -52,10 +52,11 @@ Use `bolt compose -f FILE COMMAND` or `--file FILE`. Without a path Bolt looks i
 | `pull` | Resolve each unique tag, fetching full images for [deferred aliases](registry.md). Existing local tags stay unchanged. |
 | `up` | Build missing declared images, resolve all tags and check the resulting commands before launching any service in the foreground. Add `--build` to rebuild declared images first. |
 | `up -d` | Start a supervised project in the background. `--detach` is equivalent. The command prints the project key after startup. |
+| `up --wait` | Detach after checks pass. `--wait-timeout SECONDS` implies `--wait` and accepts 1–3600 whole seconds. The default is 120. Both conflict with `--exit-code-from`. |
 | `up --exit-code-from SERVICE` | Run in the foreground and stop the stack when that service exits. A failing sibling can also end the run. Use this for integration tests. |
-| `ps` | List launched services and their status while the supervisor is active. |
+| `ps` | List pending, running, restarting and exited services with health and retry counts while the supervisor is active. |
 | `logs [SERVICE]` | Read the in-memory output tail of one or all detached services. Foreground output goes directly to the terminal. |
-| `exec [-T] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]` | Run a command inside one running service. Use `-i` for piped input. Bolt always runs without a TTY and accepts `-T` for compatibility. |
+| `exec [-T or -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]` | Run a command inside one running service. Use `-it` for an interactive terminal or `-i` for piped input. `-T` explicitly selects the default pipe mode. |
 | `down` | Stop the supervised project and release its ports and volume locks. Images and named volumes remain. |
 
 The [exec options](services.md#run-a-command-inside-a-service) work with both detached and foreground service projects. Exec uses the active supervisor’s configuration. Editing the YAML does not change running jobs. A pending service, a completed initializer or an offline sequential batch cannot accept exec commands.
@@ -64,19 +65,40 @@ The [exec options](services.md#run-a-command-inside-a-service) work with both de
 
 A plain foreground `up` keeps the original sequential behavior for offline jobs. Each command must succeed before the next one starts. The first nonzero exit ends the batch. Configuration and launch errors return 125. There is no supervisor or control socket in this mode.
 
-Bolt selects service mode for `-d`, `--exit-code-from`, any `service_started` dependency or any service using loopback, bridge or slirp networking. A short `depends_on: [web]` then orders startup only. Choose an explicit condition when success matters.
+Bolt selects service mode for `-d`, `--wait`, `--exit-code-from`, an explicit `service_started` dependency, an enabled health check or restart policy, or loopback, bridge or slirp networking. A short `depends_on: [web]` then orders startup only. Choose an explicit condition when success matters.
 
 ```yaml
 depends_on:
   init:
     condition: service_completed_successfully
   web:
-    condition: service_started
+    condition: service_healthy
 ```
 
-The dependent waits for `init` to exit successfully and for `web` to start. **Startup does not establish application readiness.** Have the client retry its first request. Bolt rejects dependency cycles, unknown dependencies and `service_healthy`.
+The dependent waits for `init` to exit successfully and for `web` to pass its check. Use `service_started` when executing the program is sufficient. A dependency gates the first launch only. A later failure or restart does not restart its dependents. Bolt rejects cycles, unknown names, `service_healthy` without an enabled check and completion dependencies on services that restart even after success.
 
-A failing service stops the supervised project. A successful one-shot job can exit while other services keep running. When all jobs finish, the supervisor exits and its logs disappear. Use foreground mode for a batch expected to finish quickly. Detached startup has a 120-second budget once supervision begins, including time spent waiting for required successful exits. Builds and image resolution happen first. See [service controls and shutdown](services.md) for log retention and stop behavior.
+### Health checks and retries
+
+Here is the web service policy from the [counter example](../examples/stack/compose.yaml).
+
+```yaml
+restart: "on-failure:3"
+healthcheck:
+  test: ["CMD", "python3", "/counter.py", "check-web"]
+  interval: 2s
+  timeout: 2s
+  start_period: 5s
+  start_interval: 250ms
+  retries: 3
+```
+
+A `CMD` list executes a program directly. A string or `["CMD-SHELL", "command"]` uses `/bin/sh -c`. Escape literal dollar signs with `$$`. To disable a check, use `disable: true` or `test: ["NONE"]` alone. See [health checks and restarts](services.md#health-checks-and-restarts) for defaults, task limits and delay rules.
+
+`up -d` waits for each service to start, including prerequisites for pending dependents. `up --wait` also requires all checked services to be healthy, all other long-running services to be running and all `service_completed_successfully` prerequisites to have exited successfully. An unhealthy required service, an unexpected final exit or a deadline failure tears down startup. The startup budget begins after builds and image resolution. Network setup and cleanup can delay the final response.
+
+Once running, an unhealthy service can recover on the next successful check. Only a process exit triggers `restart`. Choose `"no"` (default), `on-failure`, `"on-failure:N"` for a positive retry limit, `always` or `unless-stopped`. A retry replaces just that service. `--exit-code-from` observes the selected service’s first exit even if it has a retry policy.
+
+A nonzero exit with no retries left stops the project. A successful one-shot job can exit while other services keep running. When all jobs finish, the supervisor exits and its logs disappear. Use foreground mode for a batch expected to finish quickly. See [service controls and shutdown](services.md) for log retention and stop behavior.
 
 ## Image defaults and overrides
 
@@ -125,6 +147,6 @@ Choose one mode for connected services. All [published TCP ports](services.md#pu
 
 ## Troubleshooting
 
-- **The counter does not answer.** Run `bolt compose ps` and `bolt compose logs web` from the project directory. Check the host port and retry the HTTP request after Python starts listening. If the project exited, run `bolt compose up` in the foreground to see failures.
+- **The counter does not answer.** Run `bolt compose ps` and `bolt compose logs web` from the project directory. Check the host port. For a failing check, run `bolt compose exec -T web python3 /counter.py check-web` to see its error output. If the project exited, run `bolt compose up` in the foreground to see failures.
 - **The project is already running.** Inspect it with `ps` and use `down` before starting a replacement. Changes to a file or image do not restart live jobs.
 - **Data appears missing.** Check `bolt volume ls`, the store path and the Compose filename. Reuse the original project path or set the declared volume's `name` to the existing store name.

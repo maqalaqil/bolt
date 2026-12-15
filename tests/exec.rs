@@ -220,7 +220,7 @@ fn invalid_exec_and_payload_failures_leave_the_service_alive() {
         &["exec", "app", ""],
         &["exec", "unknown", "true"],
         &["exec", "../run-app", "true"],
-        &["exec", "-t", "app", "true"],
+        &["exec", "-it", "app", "true"],
         &["exec", "--privileged", "app", "true"],
         &["exec", "-e", "HOST_ONLY_SENTINEL", "app", "true"],
         &["exec", "--workdir", "relative", "app", "true"],

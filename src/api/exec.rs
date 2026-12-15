@@ -50,6 +50,7 @@ impl Create {
             env: self.env.unwrap_or_default(),
             cwd: (!self.working_dir.is_empty()).then_some(self.working_dir),
             interactive: self.attach_stdin,
+            tty: None,
         };
         options.validate()?;
         Ok(options)
