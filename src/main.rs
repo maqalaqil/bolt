@@ -44,6 +44,7 @@ const HELP: &str = "Bolt — rootless Linux containers for disposable jobs
   bolt ps | logs NAME | stop [-t SECONDS] NAME    Manage detached CLI jobs
   bolt serve --socket PATH   Concurrent local lifecycle API
     [--allow-bind DIR | --allow-bind-ro DIR]...  Share selected host directories
+    [--no-standby]          Disable advance preparation of offline jobs
   bolt --version
 
 Stop and down options
@@ -303,6 +304,7 @@ fn execute() -> Result<i32> {
         Some("--version" | "-V" | "version") => println!("bolt {}", env!("CARGO_PKG_VERSION")),
         // Private subprocess entry point for the API. Keeping a separate
         // process preserves the launcher's single-threaded clone contract.
+        Some("__mount-cleanup") if args.next().is_none() => return api::cleanup::run(),
         Some("--resolve-pending") => {
             let tag = args
                 .next()

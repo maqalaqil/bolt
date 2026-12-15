@@ -2,9 +2,15 @@
 
 The native benchmark compares complete container lifecycles on a single Linux host. It records throughput, median, p95 and p99 latency for both a no-op and a shell job that checks that the target file is absent, writes a unique token, reads it back and verifies the value.
 
+## Measuring sustained traffic
+
+From dev.12, a stream of eligible offline jobs can trigger [single-use standby workers](api.md#standby-workers-for-sustained-offline-jobs). Record the daemon options, kernel setting, limits, clients, warmups, block order and pauses. Include the setup and cleanup that overlap each timed block. Report the job rate alongside the latency percentiles because pacing may reduce throughput. A fast response to removal can precede final kernel cleanup.
+
+To compare versions, run each binary in a fresh guest with the same peer and input layer, alternate the order between pairs and keep every completed trial. Compare a 1,200-job uninterrupted block with short bursts separately. For a control on a manually managed server use `bolt serve --socket PATH --no-standby`. This leaves the burst network policy enabled. The native script runs its own default server.
+
 ## Run the full comparison
 
-Use a dedicated Linux x86-64 or arm64 test machine with the [runtime prerequisites](../README.md#quick-start), Python 3.9+, Bash, curl, gzip and GNU coreutils. Start Docker and Kiri Lite locally and install the Docker CLI. Point both socket paths at dedicated test engines. Unix sockets can be forwarded, so confirm that the daemons and client run on the same host.
+Use a dedicated Linux x86-64 or arm64 test machine with the [runtime prerequisites](../README.md#linux-quick-start), Python 3.9+, Bash, curl, gzip and GNU coreutils. Start Docker and Kiri Lite locally and install the Docker CLI. Point both socket paths at dedicated test engines. Unix sockets can be forwarded, so confirm that the daemons and client run on the same host.
 
 ```bash
 cargo build --locked --release

@@ -17,6 +17,9 @@ const REARM: Duration = Duration::from_millis(100);
 const WINDOW: Duration = Duration::from_millis(200);
 const STEP: Duration = Duration::from_millis(5);
 const DROP_COUNT: usize = 8;
+const MIN_STARTS: u8 = 64;
+const MIN_STANDBY: usize = 8;
+const MAX_STANDBY: usize = 32;
 
 #[derive(Default)]
 pub(super) struct Retirement {
@@ -26,6 +29,8 @@ pub(super) struct Retirement {
     next: Option<Instant>,
     draining: bool,
     deferred: u8,
+    starts: u8,
+    discarded: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -34,11 +39,42 @@ struct Budget {
     high_fd: usize,
 }
 
-// Use MemAvailable as an upper bound. A service in a cgroup can have
-// considerably less headroom than the host. Honor visible v2 ancestors too.
-fn available_mib() -> Option<usize> {
+// A controller may be enabled only at an ancestor. Missing controls and
+// "max" impose no limit, but a finite limit needs a readable usage counter.
+fn cgroup_free(root: &Path, groups: &str, limit: &str, current: &str) -> Option<usize> {
+    let Some(path) = groups.lines().find_map(|line| line.strip_prefix("0::")) else {
+        return Some(usize::MAX);
+    };
+    let mut dir = root.to_path_buf();
+    for segment in Path::new(path.strip_prefix('/')?).components() {
+        let Component::Normal(name) = segment else {
+            return None;
+        };
+        dir.push(name);
+    }
+    let mut free = usize::MAX;
+    loop {
+        match fs::read_to_string(dir.join(limit)) {
+            Ok(limit) if limit.trim() != "max" => {
+                let max = limit.trim().parse::<usize>().ok()?;
+                let used = fs::read_to_string(dir.join(current)).ok()?;
+                free = free.min(max.saturating_sub(used.trim().parse().ok()?));
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return None,
+            _ => {}
+        }
+        if dir == root {
+            break;
+        }
+        dir.pop();
+    }
+    Some(free)
+}
+
+// Host MemAvailable is only an upper bound for a service in a cgroup.
+fn available_mib(groups: &str) -> Option<usize> {
     let mem = fs::read_to_string("/proc/meminfo").ok()?;
-    let mut mib = mem
+    let mib = mem
         .lines()
         .find_map(|line| line.strip_prefix("MemAvailable:"))?
         .split_whitespace()
@@ -46,30 +82,13 @@ fn available_mib() -> Option<usize> {
         .parse::<usize>()
         .ok()?
         / 1024;
-    let groups = fs::read_to_string("/proc/self/cgroup").ok()?;
-    let Some(relative) = groups.lines().find_map(|line| line.strip_prefix("0::/")) else {
-        return Some(mib);
-    };
-    let mut dir = Path::new("/sys/fs/cgroup").to_path_buf();
-    for segment in Path::new(relative).components() {
-        let Component::Normal(name) = segment else {
-            return None;
-        };
-        dir.push(name);
-    }
-    while dir.starts_with("/sys/fs/cgroup") {
-        match fs::read_to_string(dir.join("memory.max")) {
-            Ok(limit) if limit.trim() != "max" => {
-                let max = limit.trim().parse::<usize>().ok()?;
-                let used = fs::read_to_string(dir.join("memory.current")).ok()?;
-                mib = mib.min(max.saturating_sub(used.trim().parse().ok()?) >> 20);
-            }
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return None,
-            _ => {}
-        }
-        dir.pop();
-    }
-    Some(mib)
+    let free = cgroup_free(
+        Path::new("/sys/fs/cgroup"),
+        groups,
+        "memory.max",
+        "memory.current",
+    )?;
+    Some(mib.min(free >> 20))
 }
 
 fn memory_cap(slots: usize, mib: usize) -> usize {
@@ -77,6 +96,92 @@ fn memory_cap(slots: usize, mib: usize) -> usize {
         0
     } else {
         slots.min(mib / 12)
+    }
+}
+
+fn standby_cap(slots: usize) -> usize {
+    if slots < MIN_STANDBY {
+        0
+    } else {
+        slots.min(MAX_STANDBY)
+    }
+}
+
+fn quota(path: &str) -> usize {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+// The resource argument is signed on musl and unsigned on glibc.
+fn soft_limit(resource: u32) -> Option<usize> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit only writes the supplied rlimit on success.
+    if unsafe { libc::getrlimit(resource as _, &mut limit) } != 0 {
+        return None;
+    }
+    Some(limit.rlim_cur as usize)
+}
+
+struct StandbyLimits {
+    files: usize,
+    open: usize,
+    nproc: usize,
+    free_pids: usize,
+    namespaces: usize,
+    free_mib: usize,
+}
+
+impl StandbyLimits {
+    fn detect() -> Option<Self> {
+        let groups = fs::read_to_string("/proc/self/cgroup").ok()?;
+        let open = fs::read_dir("/proc/self/fd")
+            .ok()?
+            .try_fold(0, |n, entry| entry.ok().map(|_| n + 1))?;
+        let namespaces = [
+            "/proc/sys/user/max_user_namespaces",
+            "/proc/sys/user/max_net_namespaces",
+            "/proc/sys/user/max_mnt_namespaces",
+            "/proc/sys/user/max_pid_namespaces",
+            "/proc/sys/user/max_uts_namespaces",
+            "/proc/sys/user/max_ipc_namespaces",
+        ]
+        .into_iter()
+        .map(quota)
+        .min()?;
+        Some(Self {
+            files: soft_limit(libc::RLIMIT_NOFILE as _)?,
+            open,
+            nproc: soft_limit(libc::RLIMIT_NPROC as _)?,
+            free_pids: cgroup_free(
+                Path::new("/sys/fs/cgroup"),
+                &groups,
+                "pids.max",
+                "pids.current",
+            )?,
+            namespaces,
+            free_mib: available_mib(&groups)?,
+        })
+    }
+
+    fn capacity(&self) -> usize {
+        // A parked child uses a socket and usually a pidfd. Leave at least
+        // 64 descriptors for API traffic and half the remaining slots free.
+        // NPROC is shared across the real UID, whose full usage may be
+        // invisible here. Limit our share and back off on clone EAGAIN.
+        let free_files = self.files.saturating_sub(self.open).saturating_sub(64);
+        standby_cap(
+            (self.files / 32)
+                .min(self.namespaces / 64)
+                .min(free_files / 4)
+                .min(self.nproc / 8)
+                .min(self.free_pids / 4)
+                .min(self.free_mib.saturating_sub(256) / 24),
+        )
     }
 }
 
@@ -102,30 +207,19 @@ impl Budget {
         {
             return Some(Self::default());
         }
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: getrlimit only writes the supplied rlimit on success.
-        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
-            return Some(Self::default());
-        }
         // A netns also keeps its owning user namespace alive. Do not
         // consume a large fraction of either per-user namespace quota.
-        let quota = |path| {
-            fs::read_to_string(path)
-                .ok()
-                .and_then(|s| s.trim().parse::<usize>().ok())
-                .unwrap_or(0)
-        };
         let mut budget = Self::from_limits(
-            limit.rlim_cur as usize,
+            soft_limit(libc::RLIMIT_NOFILE as _).unwrap_or(0),
             quota("/proc/sys/user/max_net_namespaces"),
             quota("/proc/sys/user/max_user_namespaces"),
         );
         // On LinuxKit a retained network used about 0.65 MiB of slab.
         // Allow one per 12 MiB of headroom, and skip small environments.
-        budget.count = memory_cap(budget.count, available_mib().unwrap_or(0));
+        let mib = fs::read_to_string("/proc/self/cgroup")
+            .ok()
+            .and_then(|groups| available_mib(&groups));
+        budget.count = memory_cap(budget.count, mib.unwrap_or(0));
         Some(budget)
     }
 
@@ -143,6 +237,43 @@ impl Budget {
 }
 
 impl Retirement {
+    // Called for every admission. Only the refill path probes the OS.
+    pub(super) fn standby_capacity(&self, now: Instant) -> usize {
+        if !self.draining
+            || self.discarded
+            || self.starts < MIN_STARTS
+            || self
+                .last
+                .is_none_or(|last| now.duration_since(last) >= QUIET)
+        {
+            return 0;
+        }
+        self.budget.map_or(0, |b| standby_cap(b.count / 4))
+    }
+
+    pub(super) fn refresh_standby_budget(&self) -> usize {
+        let ceiling = self.standby_capacity(Instant::now());
+        if ceiling == 0 {
+            return 0;
+        }
+        StandbyLimits::detect().map_or(0, |limits| ceiling.min(limits.capacity()))
+    }
+
+    fn record_start(&mut self, now: Instant) {
+        if self
+            .last
+            .is_none_or(|last| now.duration_since(last) >= REARM)
+            && self.held.is_empty()
+        {
+            self.draining = false;
+            self.deferred = 0;
+            self.starts = 0;
+            self.discarded = false;
+        }
+        self.starts = self.starts.saturating_add(1);
+        self.last = Some(now);
+    }
+
     pub(super) fn track(&mut self, pid: libc::pid_t) {
         if self.budget.is_none() {
             self.budget = Budget::detect(pid);
@@ -152,15 +283,7 @@ impl Retirement {
             return;
         }
         let now = Instant::now();
-        if self
-            .last
-            .is_none_or(|last| now.duration_since(last) >= REARM)
-            && self.held.is_empty()
-        {
-            self.draining = false;
-            self.deferred = 0;
-        }
-        self.last = Some(now);
+        self.record_start(now);
         if self.draining {
             return;
         }
@@ -196,10 +319,7 @@ impl Retirement {
     }
 
     pub(super) fn on_error(&mut self, err: &std::io::Error) -> bool {
-        matches!(
-            err.raw_os_error(),
-            Some(libc::EMFILE | libc::ENFILE | libc::ENOSPC | libc::EUSERS | libc::ENOMEM)
-        ) && self.discard()
+        super::standby::pressure(err) && self.discard()
     }
 
     pub(super) fn discard(&mut self) -> bool {
@@ -207,6 +327,7 @@ impl Retirement {
         self.held.clear();
         self.next = None;
         self.draining = true;
+        self.discarded = true;
         freed
     }
 
@@ -376,8 +497,135 @@ mod tests {
     }
 
     #[test]
+    fn standby_requires_sustained_activity_and_a_large_enough_pin_budget() {
+        let now = Instant::now();
+        let mut queue = Retirement {
+            budget: Some(Budget::from_limits(1024, 65536, 65536)),
+            ..Retirement::default()
+        };
+        for _ in 1..MIN_STARTS {
+            queue.record_start(now);
+        }
+        queue.draining = true;
+        assert_eq!(queue.standby_capacity(now), 0);
+        queue.record_start(now);
+        queue.draining = false;
+        assert_eq!(queue.standby_capacity(now), 0);
+        queue.draining = true;
+        assert_eq!(queue.standby_capacity(now), MAX_STANDBY);
+        assert_eq!(
+            queue.standby_capacity(now + QUIET - Duration::from_nanos(1)),
+            MAX_STANDBY
+        );
+        assert_eq!(queue.standby_capacity(now + QUIET), 0);
+        for _ in 0..=u8::MAX {
+            queue.record_start(now);
+        }
+        assert_eq!(queue.standby_capacity(now), MAX_STANDBY);
+        for (count, expected) in [(64, 16), (32, 8), (31, 0), (0, 0)] {
+            queue.budget = Some(Budget {
+                count,
+                high_fd: 1024,
+            });
+            assert_eq!(queue.standby_capacity(now), expected);
+        }
+        queue.budget = None;
+        assert_eq!(queue.standby_capacity(now), 0);
+    }
+
+    #[test]
+    fn pressure_blocks_standby_even_after_the_last_pin_was_released() {
+        let now = Instant::now();
+        let mut queue = Retirement {
+            budget: Some(Budget::from_limits(1024, 65536, 65536)),
+            starts: MIN_STARTS,
+            draining: true,
+            last: Some(now),
+            ..Retirement::default()
+        };
+        assert_eq!(queue.standby_capacity(now), MAX_STANDBY);
+        assert!(!queue.on_error(&std::io::Error::from_raw_os_error(libc::EAGAIN)));
+        assert_eq!(queue.standby_capacity(now), 0);
+        let busy = now + REARM - Duration::from_nanos(1);
+        queue.record_start(busy);
+        assert!(queue.discarded);
+        assert_eq!(queue.standby_capacity(busy), 0);
+        assert_eq!(queue.refresh_standby_budget(), 0);
+        queue.record_start(busy + REARM);
+        assert!(!queue.discarded && !queue.draining);
+        assert_eq!(queue.starts, 1);
+        assert_eq!(queue.standby_capacity(busy + REARM), 0);
+    }
+
+    #[test]
+    fn standby_reserves_room_for_foreground_work() {
+        let mut limits = StandbyLimits {
+            files: 1024,
+            open: 4,
+            nproc: 1024,
+            free_pids: usize::MAX,
+            namespaces: 65536,
+            free_mib: 2048,
+        };
+        // Make each resource the tightest bound in turn.
+        assert_eq!(limits.capacity(), MAX_STANDBY);
+        limits.free_mib = 256 + 24 * 24;
+        assert_eq!(limits.capacity(), 24);
+        limits.namespaces = 64 * 20;
+        assert_eq!(limits.capacity(), 20);
+        limits.nproc = 8 * 16;
+        assert_eq!(limits.capacity(), 16);
+        limits.free_pids = 4 * 12;
+        assert_eq!(limits.capacity(), 12);
+        limits.files = 320;
+        assert_eq!(limits.capacity(), 10);
+        limits.open = 224;
+        assert_eq!(limits.capacity(), MIN_STANDBY);
+        limits.open += 1;
+        assert_eq!(limits.capacity(), 0);
+        limits.open = 4;
+        limits.free_mib = 447;
+        assert_eq!(limits.capacity(), 0);
+        limits.free_mib = 448;
+        assert_eq!(limits.capacity(), MIN_STANDBY);
+        limits.free_pids = 31;
+        assert_eq!(limits.capacity(), 0);
+    }
+
+    #[test]
+    fn cgroup_headroom_uses_the_tightest_visible_ancestor() {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = std::env::temp_dir().join(format!("bolt-headroom-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let service = root.join("service");
+        let leaf = service.join("worker");
+        fs::create_dir_all(&leaf).unwrap();
+        let groups = "0::/service/worker\n";
+        let free = || cgroup_free(&root, groups, "pids.max", "pids.current");
+        assert_eq!(free(), Some(usize::MAX));
+        fs::write(root.join("pids.max"), "128\n").unwrap();
+        fs::write(root.join("pids.current"), "96\n").unwrap();
+        fs::write(leaf.join("pids.max"), "max\n").unwrap();
+        assert_eq!(free(), Some(32));
+        fs::write(service.join("pids.max"), "100\n").unwrap();
+        assert_eq!(free(), None);
+        fs::write(service.join("pids.current"), "90\n").unwrap();
+        assert_eq!(free(), Some(10));
+        fs::write(service.join("pids.current"), "101\n").unwrap();
+        assert_eq!(free(), Some(0));
+        fs::write(service.join("pids.current"), "invalid").unwrap();
+        assert_eq!(free(), None);
+        assert_eq!(
+            cgroup_free(&root, "0::/../outside", "pids.max", "pids.current"),
+            None
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn admission_errors_release_only_optional_references() {
         for code in [
+            libc::EAGAIN,
             libc::EMFILE,
             libc::ENFILE,
             libc::ENOSPC,

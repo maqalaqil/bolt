@@ -36,6 +36,24 @@ Both directories should belong to the runtime user and have mode 700. If a prefl
 
 Check the job's returned status even after HTTP 200. For sensitive workloads use your own log retention and redaction policy. API jobs retain individual bounded logs in memory. Collect them before removal.
 
+## Budget for standby workers
+
+During [sustained offline API traffic](api.md#standby-workers-for-sustained-offline-jobs), the daemon can hold up to 32 unused workers, including up to five still preparing. Each uses a process, private namespaces and mounts, a control socket and usually a process descriptor. Writable workers also have a fresh scratch layer. These resources count toward host and service limits even when the API has few active jobs.
+
+Allow for one cleanup helper and an extra mount namespace descriptor for each running job dispatched through a worker. After a job exits, the daemon can pass the descriptor to the helper for closing. If the helper or its queue is unavailable, the daemon closes the descriptor itself.
+
+Bolt checks capacity before starting a reserve and about every 250 ms during matching traffic. It needs room for at least eight workers. The estimate considers open descriptors, file and process limits, namespace quotas, available memory and visible cgroup v2 memory and task limits. It leaves a margin of 64 descriptors and 256 MiB, then budgets 24 MiB per worker. These estimates cannot guarantee capacity when other processes share the same limits.
+
+After 40 ms without a matching launch, the daemon schedules unused workers and the cleanup helper for shutdown. Running jobs continue. On preparation failures or resource pressure, Bolt can discard the reserve and pause preparation for one second. An ordinary launch can still fail if the host is out of resources. Kernel cleanup can outlast the idle interval.
+
+For a tight service budget or a throughput comparison, drain active jobs and restart the daemon with the following option. Keep any existing bind grants in the launch command.
+
+```bash
+bolt serve --socket "$BOLT_HOME/run/bolt.sock" --no-standby </dev/null
+```
+
+This disables standby workers and their start pacing. Short bursts can still use [deferred network cleanup](api.md#offline-network-cleanup). Compare jobs per second and p99 latency with the same image, kernel, concurrency and pauses. Include a continuous run long enough to overlap cleanup with new requests.
+
 ## Local services
 
 Use [service controls](services.md) and [Compose](compose.md) to inspect live supervisors. Check a real request after startup, since a listening relay can precede application readiness. Inspect named volumes and back up important data separately. Check [bridge and outbound requirements](networking.md) before enabling service DNS. Payload limits exclude the supervisor, TCP relay, DNS service, slirp4netns, builder and sibling services. Budget the entire user account.

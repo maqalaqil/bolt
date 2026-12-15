@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0-dev.12 · Unreleased
+
+- Prepare up to 32 single-use workers during sustained offline API loads on Linux kernels with fallback tunnels. Each worker has its own namespaces and root filesystem and runs at most one command.
+- Pace matching launches and move some mount cleanup off the API loop. This trades extra memory and potentially lower peak throughput for more predictable latency. Use [`--no-standby`](docs/operations.md#budget-for-standby-workers) to opt out.
+- Check resource limits, release idle workers and test concurrent jobs with different images, environments and filesystem permissions. Mac build 3013 includes the updated Linux engine.
+
 ## 0.3.0-dev.11 · Unreleased
 
 - Reduce Linux network cleanup stalls during short bursts of offline API jobs. Each job still gets a fresh private network. The daemon temporarily retains some network handles when it detects fallback tunnels and available resources.

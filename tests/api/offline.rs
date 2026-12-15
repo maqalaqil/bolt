@@ -34,19 +34,23 @@ fn namespace(bytes: &[u8]) -> PathBuf {
     PathBuf::from(value)
 }
 
+fn daemon_handles(server: &Server) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(format!("/proc/{}/fd", server.process.id()))
+        .unwrap()
+        .filter_map(|entry| match fs::read_link(entry.unwrap().path()) {
+            Ok(target) => Some(target),
+            // A descriptor can close between enumeration and readlink.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => panic!("reading daemon descriptor: {e}"),
+        })
+}
+
 fn wait_for_release(server: &Server, retired: &HashSet<PathBuf>) {
     // No API traffic during this check. Even a partially filled batch must
     // expire without a subsequent request to wake the server.
-    let fd_dir = format!("/proc/{}/fd", server.process.id());
     let deadline = Instant::now() + TIMEOUT;
     loop {
-        let pinned = fs::read_dir(&fd_dir).unwrap().find_map(|entry| {
-            match fs::read_link(entry.unwrap().path()) {
-                Ok(target) => retired.contains(&target).then_some(target),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(e) => panic!("reading daemon descriptor: {e}"),
-            }
-        });
+        let pinned = daemon_handles(server).find(|target| retired.contains(target));
         let Some(pinned) = pinned else { return };
         assert!(Instant::now() < deadline, "still holding {pinned:?}");
         thread::sleep(Duration::from_millis(10));
@@ -98,5 +102,194 @@ fn offline_jobs_keep_distinct_networks_and_release_them_while_idle() {
     }
     retired.extend(live);
     wait_for_release(&server, &retired);
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS, procfs and Linux user namespaces"]
+fn same_image_starts_release_idle_workers_and_pins_while_one_job_runs() {
+    const COMMAND: &str = r#"
+        test "$$" -eq 1
+        test ! -e /tmp/bolt-owner
+        echo "$1" >/tmp/bolt-owner
+        read -r owner </tmp/bolt-owner
+        echo "$owner"
+        if test "$1" = live; then exec sleep 60; fi
+        exit "$2"
+    "#;
+    for disabled in [false, true] {
+        let options: &[&str] = if disabled { &["--no-standby"] } else { &[] };
+        let mut server = Server::with_demo_options("offline-live", options);
+        let daemon = server.process.id();
+        let children =
+            || fs::read_to_string(format!("/proc/{daemon}/task/{daemon}/children")).unwrap();
+        let run = |index: usize| {
+            let token = format!("job-{index}");
+            let code = index % 17;
+            let job = server.launch(&["sh", "-ec", COMMAND, "--", &token, &code.to_string()]);
+            let exit = server.call("POST", &format!("{job}/wait"), 200);
+            assert_eq!(exit["StatusCode"], code, "{token}");
+            let [out, err] = server.logs(&job, "stdout=1&stderr=1", false);
+            assert_eq!(out, format!("{token}\n").as_bytes());
+            assert!(err.is_empty(), "{token}: {err:?}");
+            server.call("DELETE", &job, 204);
+        };
+
+        // Exercise a sustained stream with identical filesystem options.
+        // Quotas and kernel features may legitimately keep standby disabled.
+        for index in 0..208 {
+            run(index);
+        }
+        if disabled {
+            // Check immediately, before idle expiry could hide a spare.
+            assert!(children().trim().is_empty(), "unexpected standby child");
+        } else if std::env::var_os("BOLT_TEST_EXPECT_STANDBY").is_some() {
+            assert!(
+                children().split_whitespace().count() > 1,
+                "reserve did not activate"
+            );
+        }
+        let live = server.launch(&["sh", "-ec", COMMAND, "--", "live"]);
+        let mut output = server.follow(&live, "stdout=1");
+        assert_eq!(demux(&read_chunk(&mut output))[0], b"live\n");
+        drop(output);
+        let inspect = format!("{live}/json");
+        let pid = server.call("GET", &inspect, 200)["State"]["Pid"]
+            .as_u64()
+            .unwrap();
+        assert!(pid > 1);
+        for index in 208..216 {
+            run(index);
+        }
+
+        // No more requests until cleanup finishes. The user's running job
+        // owns its mount tree and does not need a second reference in Bolt.
+        let expected_child = pid.to_string();
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let remaining = children();
+            let pin = daemon_handles(&server).find(|target| {
+                let name = target.as_os_str().as_encoded_bytes();
+                name.starts_with(b"mnt:[") || name.starts_with(b"net:[")
+            });
+            if remaining.trim() == expected_child && pin.is_none() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected only job {pid}, found children {remaining:?}, pin {pin:?}, options {options:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(server.call("GET", &inspect, 200)["State"]["Pid"], pid);
+        let waiter = server.next_exit(&live);
+        server.call("DELETE", &format!("{live}?force=1"), 204);
+        let exit: Value = serde_json::from_reader(waiter).unwrap();
+        assert_eq!(exit["StatusCode"], 137);
+        server.shutdown();
+    }
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS, procfs and Linux user namespaces"]
+fn sustained_offline_starts_keep_job_inputs_separate_and_release_idle_resources() {
+    use serde_json::json;
+    use std::process::Command;
+
+    let mut server = Server::with_demo("offline-sustained");
+    // A different rootfs catches dispatch of the previous image even when
+    // the argv and environment are correct. Neither image needs a registry.
+    let status = Command::new(env!("CARGO_BIN_EXE_bolt"))
+        .env("BOLT_HOME", &server.base)
+        .args([
+            "snapshot",
+            "demo",
+            "other",
+            "sh",
+            "-ec",
+            "echo other >/etc/bolt-image",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    const CHECK: &str = r#"
+        test "$$" -eq 1
+        test ! -e /tmp/bolt-job
+        if touch /tmp/bolt-job 2>/dev/null; then mode=rw; else mode=ro; fi
+        image=demo
+        if test -e /etc/bolt-image; then read -r image </etc/bolt-image; fi
+        read -r host </proc/sys/kernel/hostname
+        if test -p /proc/self/fd/0; then
+            input=pipe
+        else
+            test -c /proc/self/fd/0
+            input=null
+        fi
+        printf '%s:%s:%s:%s:%s:%s' "$1" "$host" "$PWD" "$image" "$mode" "$input"
+        printf '%s' "$TOKEN" >&2
+        exit "$2"
+    "#;
+
+    // The close-delimited response fences the fixture's startup connection.
+    server.call("GET", "/version", 200);
+    let pid = server.process.id();
+    let fds = || fs::read_dir(format!("/proc/{pid}/fd")).unwrap().count();
+    let baseline = fds();
+    let run = |id: usize| {
+        let image = ["demo", "other"][id % 2];
+        let readonly = id & 2 != 0;
+        let mode = if readonly { "ro" } else { "rw" };
+        let cwd = ["/tmp", "/etc"][(id / 4) % 2];
+        let code = [0, 7, 23, 42, 61][id % 5];
+        // Mix jobs requiring a dedicated input pipe into ordinary launches.
+        let open = id % 17 == 0;
+        let input = if open { "pipe" } else { "null" };
+        let job = server.create_body(&json!({
+            "Image":image, "WorkingDir":cwd, "Hostname":format!("host-{id}"),
+            "Cmd":["sh","-ec",CHECK,"--",format!("arg-{id}"),code.to_string()],
+            "Env":[format!("TOKEN=value {id}")], "OpenStdin":open,
+            "HostConfig":{"NetworkMode":"none","ReadonlyRootfs":readonly}
+        }));
+        server.call("POST", &format!("{job}/start"), 204);
+        let result = server.call("POST", &format!("{job}/wait"), 200);
+        let [out, err] = server.logs(&job, "stdout=1&stderr=1", false);
+        assert_eq!(
+            result["StatusCode"],
+            code,
+            "job {id}: {}",
+            String::from_utf8_lossy(&err)
+        );
+        let expected = format!("arg-{id}:host-{id}:{cwd}:{image}:{mode}:{input}");
+        assert_eq!(out, expected.as_bytes(), "job {id}");
+        assert_eq!(err, format!("value {id}").as_bytes(), "job {id}");
+        server.call("DELETE", &job, 204);
+    };
+    thread::scope(|scope| {
+        for lane in 0..4 {
+            let run = &run;
+            scope.spawn(move || {
+                for i in 0..64 {
+                    run(lane * 64 + i);
+                }
+            });
+        }
+    });
+    assert_eq!(server.call("GET", "/containers/json?all=1", 200), json!([]));
+
+    // Idle cleanup must complete without another API request or daemon exit.
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let children = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap();
+        let count = fds();
+        if children.trim().is_empty() && count <= baseline {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "idle daemon has children {children:?} and {count} fds (baseline {baseline})"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     server.shutdown();
 }

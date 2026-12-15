@@ -1,6 +1,7 @@
 //! Small Unix-only Docker lifecycle API for trusted, local batch clients.
 //! One nonblocking HTTP/1.1 loop owns all child processes, terminal I/O,
 //! local port reservations and the in-memory container table.
+pub(crate) mod cleanup;
 mod docker;
 mod events;
 mod exec;
@@ -11,6 +12,7 @@ mod mounts;
 mod ports;
 mod retirement;
 mod signals;
+mod standby;
 mod stdio;
 mod volumes;
 use crate::{image::Resolved, job_from, registry, runtime};
@@ -63,6 +65,7 @@ struct Container {
     job: runtime::Job,
     child: Option<runtime::Child>,
     pidfd: Option<OwnedFd>,
+    mount_pin: Option<cleanup::Pin>,
     ports: Option<Box<ports::Active>>,
     exit: Exit,
     startup: Option<crate::supervisor::Startup>,
@@ -173,6 +176,7 @@ impl Container {
             self.finished = Some(finished);
             self.events.exit(status, finished);
             self.pidfd = None;
+            self.mount_pin = None;
             self.exit.set(code);
             if let Some(stop) = self.stopping.take() {
                 if stop.requested {
@@ -514,12 +518,27 @@ struct State {
     jobs: HashMap<String, Container>,
     events: events::Journal,
     retirement: retirement::Retirement,
+    standby: standby::Reserve,
     shares: mounts::Shares,
     auto_remove: Vec<(String, Exit)>,
     pulls: HashMap<String, Pull>,
     next: u64,
 }
 impl State {
+    // Relieve descriptor pressure even when a helper exited between this
+    // turn's cleanup pass and accept. Running jobs hold their own namespaces.
+    fn recover_pressure(&mut self, e: &io::Error) -> bool {
+        if !standby::pressure(e) {
+            return false;
+        }
+        let mut freed = self.retirement.discard() || self.standby.active();
+        self.standby.pause();
+        for c in self.jobs.values_mut() {
+            freed |= c.mount_pin.take().is_some();
+        }
+        freed
+    }
+
     // Only opted-in jobs need an extra reference. Avoid scanning the job
     // table for the common explicit-removal path. Waiters and log followers
     // own their copies of the terminal status and final output.
@@ -740,6 +759,7 @@ impl State {
                     job,
                     child: None,
                     pidfd: None,
+                    mount_pin: None,
                     ports: None,
                     exit: Exit::default(),
                     startup: None,
@@ -815,7 +835,16 @@ impl State {
                     // With clone + pidfd_open the second syscall can fail after
                     // spawn. A retryable start error must never run the payload.
                     let release = ports.as_ref().map(|_| gate.hold()).transpose()?;
-                    let mut child = c.logs.spawn_gated(&c.image, &c.job, Some(gate))?;
+                    let mut child = c.logs.spawn_with(|capture| {
+                        if let Some((child, pin)) =
+                            self.standby
+                                .start(&self.retirement, &c.image, &c.job, &capture, &gate)
+                        {
+                            c.mount_pin = pin;
+                            return Ok(child);
+                        }
+                        runtime::spawn_captured(&c.image, &c.job, capture, Some(gate))
+                    })?;
                     c.pidfd = if let Some(release) = release {
                         let pidfd = child.pidfd()?;
                         crate::pool::Gate::release(release)?;
@@ -830,7 +859,10 @@ impl State {
                     Ok(child) => child,
                     Err(e) => {
                         if let Some(err) = e.downcast_ref::<io::Error>() {
-                            self.retirement.on_error(err);
+                            if standby::pressure(err) {
+                                self.retirement.discard();
+                                self.standby.pause();
+                            }
                         }
                         // Release pre-start subscribers but allow a later retry.
                         std::mem::take(&mut c.exit).set(Some(125));
@@ -1021,6 +1053,7 @@ struct Client {
     waiting: Option<Pending>,
     attached: Option<exec::Attached>,
     buffered: bool,
+    ticket: Option<standby::Ticket>,
     deadline: Instant,
 }
 
@@ -1036,6 +1069,7 @@ impl Client {
             waiting: None,
             attached: None,
             buffered: false,
+            ticket: None,
             deadline: Instant::now() + IO_TIMEOUT,
         })
     }
@@ -1045,6 +1079,9 @@ impl Client {
     }
 
     fn interest(&self, timeout: &mut i32) -> i16 {
+        if self.ticket.is_some() {
+            return 0;
+        }
         if let Some(exec) = &self.attached {
             let mut events = if self.output.is_empty() {
                 0
@@ -1176,6 +1213,15 @@ impl Client {
         if events & (libc::POLLERR | libc::POLLNVAL | libc::POLLHUP) != 0 {
             return Ok(false);
         }
+        if let Some(ticket) = &self.ticket {
+            let now = Instant::now();
+            if now >= self.deadline {
+                return Ok(false);
+            }
+            if !state.standby.release(ticket, now) {
+                return Ok(true);
+            }
+        }
         if let Some(Pending::Pull(status)) = &self.waiting {
             let Some(ready) = status.get() else {
                 return Ok(true);
@@ -1299,6 +1345,36 @@ impl Client {
                         self.respond(error(503, "too many pending stops"))?;
                         return Ok(true);
                     }
+                    let captured;
+                    let target = if let Some(ticket) = self.ticket.take() {
+                        // Resolve a queued name once. A subsequent rename
+                        // must never redirect the request to a different job.
+                        captured = format!("/containers/{}/start", ticket.id);
+                        &captured
+                    } else {
+                        if state.standby.active()
+                            && r.method == "POST"
+                            && r.body.is_empty()
+                            && !r.upgrade
+                        {
+                            if let Some(name) = path
+                                .strip_prefix("/containers/")
+                                .and_then(|p| p.strip_suffix("/start"))
+                            {
+                                let id = state.expand_id(name, false);
+                                if let Some(c) = state.jobs.get(id.as_ref()) {
+                                    if let Some(ticket) =
+                                        state.standby.delay(c, &id, Instant::now())
+                                    {
+                                        self.ticket = Some(ticket);
+                                        self.buffered = true;
+                                        return Ok(true);
+                                    }
+                                }
+                            }
+                        }
+                        r.path
+                    };
                     let reply = if !allow_stream
                         && r.method == "POST"
                         && route.starts_with("/exec/")
@@ -1309,7 +1385,7 @@ impl Client {
                         return Ok(true);
                     } else {
                         state
-                            .dispatch_http(base, r.method, r.path, r.body, r.upgrade)
+                            .dispatch_http(base, r.method, target, r.body, r.upgrade)
                             .unwrap_or_else(|e| error(400, &e.to_string()))
                     };
                     // A wait, stop, exec check or failed start can also
@@ -1370,17 +1446,29 @@ extern "C" fn shutdown(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
 }
 
-fn run_loop(base: &Path, listener: &UnixListener, shares: mounts::Shares) -> Result<()> {
+fn run_loop(
+    base: &Path,
+    listener: &UnixListener,
+    shares: mounts::Shares,
+    standby: bool,
+) -> Result<()> {
     let mut state = State {
         shares,
         ..State::default()
     };
+    state.standby.disabled = !standby;
     let mut clients: Vec<Client> = Vec::new();
     let mut fds = Vec::with_capacity(MAX_CLIENTS + 4 * 64 + 1);
     while !STOP.load(Ordering::Relaxed) {
         // Bound the idle tick for timeouts and signals just before poll.
         let mut timeout = if state.pulls.is_empty() { 500 } else { 20 };
-        state.retirement.tick(Instant::now(), &mut timeout);
+        let now = Instant::now();
+        state.retirement.tick(now, &mut timeout);
+        state.standby.tick(
+            now,
+            clients.iter().filter_map(|c| c.ticket.as_ref()),
+            &mut timeout,
+        );
         fds.clear();
         fds.push(pollfd(
             listener.as_raw_fd(),
@@ -1415,6 +1503,9 @@ fn run_loop(base: &Path, listener: &UnixListener, shares: mounts::Shares) -> Res
             record.watch(&mut fds, &mut timeout);
         }
         for c in state.jobs.values_mut() {
+            if c.mount_pin.as_ref().is_some_and(cleanup::Pin::stale) {
+                c.mount_pin = None;
+            }
             if c.child.is_some() && c.exit.get().is_none() {
                 if c.stopping.is_some() {
                     c.check_stop(&mut timeout);
@@ -1429,8 +1520,17 @@ fn run_loop(base: &Path, listener: &UnixListener, shares: mounts::Shares) -> Res
                 c.logs.watch(&mut fds);
             }
         }
-        // SAFETY: the single owner keeps all descriptors open across poll.
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) } < 0 {
+        let interval = state.standby.poll_timeout(timeout);
+        // SAFETY: the single owner keeps the interval and descriptors live.
+        if unsafe {
+            libc::ppoll(
+                fds.as_mut_ptr(),
+                fds.len() as _,
+                &interval,
+                std::ptr::null(),
+            )
+        } < 0
+        {
             let e = io::Error::last_os_error();
             if retry(&e) {
                 continue;
@@ -1500,7 +1600,7 @@ fn run_loop(base: &Path, listener: &UnixListener, shares: mounts::Shares) -> Res
                     Ok((socket, _)) => clients.push(Client::new(socket)?),
                     Err(e) if retry(&e) => break,
                     Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => continue,
-                    Err(e) if state.retirement.on_error(&e) => continue,
+                    Err(e) if state.recover_pressure(&e) => continue,
                     Err(e) => return Err(e.into()),
                 }
             }
@@ -1531,11 +1631,11 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
             }
         }
     }
-    let shares = mounts::Shares::parse(base, socket, options)?;
+    let (shares, standby) = mounts::Shares::parse(base, socket, options)?;
     let (listener, bound) = crate::supervisor::private_listener(socket)?;
     let result = (|| {
         listener.set_nonblocking(true)?;
-        run_loop(base, &listener, shares)
+        run_loop(base, &listener, shares, standby)
     })();
     // Do not remove a replacement socket if the original was moved or unlinked.
     if fs::symlink_metadata(socket).is_ok_and(|m| (m.dev(), m.ino()) == (bound.dev(), bound.ino()))

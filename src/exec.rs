@@ -129,9 +129,14 @@ const SPACE: usize = unsafe { libc::CMSG_SPACE(RIGHTS_BYTES) as usize };
 struct Control([u8; SPACE]);
 
 fn send_fds<const N: usize>(client: &UnixStream, stdio: [File; N]) -> Result<()> {
+    send_fds_raw(client, stdio.each_ref().map(AsRawFd::as_raw_fd))
+}
+
+/// Send one byte and the descriptors together, without taking ownership.
+/// A successful send is the commit point for a standby worker.
+pub(crate) fn send_fds_raw<const N: usize>(client: &UnixStream, fds: [RawFd; N]) -> Result<()> {
     ensure!(N == 1 || N == 3, "invalid exec descriptor count");
     let bytes = size_of::<[RawFd; N]>() as u32;
-    let fds = stdio.each_ref().map(AsRawFd::as_raw_fd);
     let mut marker = b'E';
     let mut control = Control([0; SPACE]);
     let mut data = libc::iovec {
@@ -158,7 +163,7 @@ fn send_fds<const N: usize>(client: &UnixStream, stdio: [File; N]) -> Result<()>
     Ok(())
 }
 
-fn receive_fds<const N: usize>(client: &UnixStream) -> Result<[OwnedFd; N]> {
+pub(crate) fn receive_fds<const N: usize>(client: &UnixStream) -> Result<[OwnedFd; N]> {
     let bytes = size_of::<[RawFd; N]>() as u32;
     let mut marker = 0u8;
     let mut control = Control([0; SPACE]);

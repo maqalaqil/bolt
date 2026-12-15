@@ -227,6 +227,13 @@ impl Logs {
         job: &runtime::Job,
         gate: Option<crate::pool::Gate>,
     ) -> Result<runtime::Child> {
+        self.spawn_with(|capture| runtime::spawn_captured(image, job, capture, gate))
+    }
+
+    pub(super) fn spawn_with(
+        &mut self,
+        launch: impl FnOnce(runtime::Capture) -> Result<runtime::Child>,
+    ) -> Result<runtime::Child> {
         let reader = |file| {
             Some(Reader {
                 file,
@@ -270,7 +277,7 @@ impl Logs {
                 [reader(out), reader(err)],
             )
         };
-        let child = runtime::spawn_captured(image, job, capture, gate)?;
+        let child = launch(capture)?;
         self.readers = readers;
         if let (Some(input), Some(writer)) = (&self.input, writer) {
             input.start(writer);

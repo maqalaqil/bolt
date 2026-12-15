@@ -8,7 +8,7 @@ use std::{
     ffi::OsString,
     fs::File,
     io::{self, Read, Write},
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     path::Path,
     time::{Duration, Instant},
 };
@@ -30,6 +30,18 @@ pub struct Gate {
     ack: File,
 }
 impl Gate {
+    /// Only a gate with no release condition can travel to a standby worker.
+    pub(crate) fn immediate_ack(&self) -> Option<RawFd> {
+        self.release.is_none().then(|| self.ack.as_raw_fd())
+    }
+
+    pub(crate) fn from_immediate_ack(ack: OwnedFd) -> Self {
+        Self {
+            release: None,
+            ack: ack.into(),
+        }
+    }
+
     /// A service never waits for release. One close-on-exec pipe carries
     /// the readiness byte and any execution failure back to its supervisor.
     pub fn immediate() -> Result<(Self, File)> {

@@ -5,6 +5,7 @@
 mod exec;
 mod probe;
 mod resolver;
+pub(crate) mod standby;
 use anyhow::{bail, Context, Result};
 use std::{
     ffi::{CStr, CString, OsString},
@@ -216,30 +217,43 @@ pub(crate) fn drop_capabilities() -> Result<()> {
 
 fn restrict(gate: Option<&crate::pool::Gate>, archive: Option<&fs::File>) -> Result<()> {
     drop_capabilities()?;
+    let archive = archive.into_iter().map(|f| f.as_raw_fd() as u32);
+    close_except(archive.chain(gate.into_iter().flat_map(crate::pool::Gate::descriptors)))
+}
+
+/// Keep standard I/O and the supplied descriptors in ascending order.
+fn close_except(keep: impl IntoIterator<Item = u32>) -> Result<()> {
     // SAFETY: the cloned child has a private file descriptor table.
     unsafe {
-        // Supervised commands keep one O_CLOEXEC acknowledgement pipe.
-        // A pooled job also retains a release pipe until dispatch.
         let mut first = 3u32;
-        if let Some(archive) = archive {
-            let fd = archive.as_raw_fd() as u32;
-            if fd > 3 {
-                check(libc::syscall(libc::SYS_close_range, 3u32, fd - 1, 0u32) as i32)?;
+        for fd in keep {
+            anyhow::ensure!(fd >= first, "invalid launch descriptor");
+            if first < fd {
+                check(libc::syscall(libc::SYS_close_range, first, fd - 1, 0u32) as i32)
+                    .context("close inherited descriptors")?;
             }
             first = fd + 1;
-        }
-        if let Some(gate) = gate {
-            for keep in gate.descriptors() {
-                if first < keep {
-                    check(libc::syscall(libc::SYS_close_range, first, keep - 1, 0u32) as i32)
-                        .context("close inherited descriptors")?;
-                }
-                first = keep + 1;
-            }
         }
         check(libc::syscall(libc::SYS_close_range, first, u32::MAX, 0u32) as i32)
             .context("close inherited descriptors")?;
     }
+    Ok(())
+}
+
+fn die_with_parent() -> io::Result<()> {
+    // SAFETY: process-local setting in the disposable child.
+    check(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) })
+}
+
+fn set_hostname(name: &str) -> io::Result<()> {
+    // SAFETY: in our own UTS namespace. The hostname is passed by length.
+    check(unsafe { libc::sethostname(name.as_ptr().cast(), name.len()) })
+}
+
+fn map_identity(uid: u32, gid: u32) -> Result<()> {
+    fs::write("/proc/self/uid_map", format!("0 {uid} 1\n")).context("map caller uid")?;
+    fs::write("/proc/self/setgroups", "deny\n").context("deny setgroups")?;
+    fs::write("/proc/self/gid_map", format!("0 {gid} 1\n")).context("map caller gid")?;
     Ok(())
 }
 
@@ -249,7 +263,7 @@ fn child(
     identity: (u32, u32, Option<crate::network::Link>),
     io: JobIo,
     start: std::time::Instant,
-    mut gate: Option<crate::pool::Gate>,
+    gate: Option<crate::pool::Gate>,
     group: Option<&crate::limits::Group>,
 ) -> Result<i32> {
     let private_session = matches!(io, JobIo::Captured(_));
@@ -257,22 +271,15 @@ fn child(
         JobIo::Inherited => None,
         JobIo::Snapshot(file) => Some(file),
         JobIo::Captured(capture) => {
+            Capture::start_session()?;
             capture.install()?;
             None
         }
     };
     let (uid, gid, link) = identity;
-    // SAFETY: in our own new user/UTS namespaces. The hostname is passed by length.
-    unsafe {
-        check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0))?;
-        check(libc::sethostname(
-            job.hostname.as_ptr().cast(),
-            job.hostname.len(),
-        ))?;
-    }
-    fs::write("/proc/self/uid_map", format!("0 {uid} 1\n")).context("map caller uid")?;
-    fs::write("/proc/self/setgroups", "deny\n").context("deny setgroups")?;
-    fs::write("/proc/self/gid_map", format!("0 {gid} 1\n")).context("map caller gid")?;
+    die_with_parent()?;
+    set_hostname(&job.hostname)?;
+    map_identity(uid, gid)?;
     job.network.configure_api_loopback()?;
     if let Some(link) = link {
         link.configure()?;
@@ -284,6 +291,15 @@ fn child(
         eprintln!("bolt: namespace and id setup {:?}", start.elapsed());
     }
     setup_root(image, job, private_session)?;
+    run_payload(job, archive, start, gate)
+}
+
+fn run_payload(
+    job: &Job,
+    archive: Option<fs::File>,
+    start: std::time::Instant,
+    mut gate: Option<crate::pool::Gate>,
+) -> Result<i32> {
     if let Some(out) = archive {
         // Snapshot jobs use PID 1 to supervise the payload and archive the
         // merged filesystem only after *all* processes have exited. No host
@@ -419,11 +435,14 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
+    fn start_session() -> Result<()> {
+        // SAFETY: leave the parent session before exposing /dev/tty to a job.
+        check(unsafe { libc::setsid() }).context("creating job session")
+    }
+
     fn install(self) -> Result<()> {
-        // SAFETY: the cloned child owns its descriptor table. Always leave
-        // the parent session before /dev/tty becomes visible in the job.
+        // SAFETY: the cloned child owns its descriptor table and session.
         unsafe {
-            check(libc::setsid()).context("creating job session")?;
             if let Some(stdin) = self.stdin {
                 check(libc::dup2(stdin.as_raw_fd(), 0))?;
             }
@@ -499,6 +518,12 @@ fn clone_job(flags: i32, monitored: bool) -> (libc::pid_t, Option<OwnedFd>) {
     (pid, None)
 }
 
+const PRIVATE_NAMESPACES: i32 = libc::CLONE_NEWUSER
+    | libc::CLONE_NEWPID
+    | libc::CLONE_NEWNS
+    | libc::CLONE_NEWIPC
+    | libc::CLONE_NEWUTS;
+
 fn launch(
     image: &Path,
     job: &Job,
@@ -525,12 +550,7 @@ fn launch(
     };
     let group = job.limits.prepare()?;
     let start = std::time::Instant::now();
-    let flags = libc::CLONE_NEWUSER
-        | libc::CLONE_NEWPID
-        | libc::CLONE_NEWNS
-        | job.network.clone_flags()?
-        | libc::CLONE_NEWIPC
-        | libc::CLONE_NEWUTS;
+    let flags = PRIVATE_NAMESPACES | job.network.clone_flags()?;
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let link = job.network.link()?;
     let (pid, handle) = clone_job(flags, monitored);

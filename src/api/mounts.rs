@@ -17,13 +17,19 @@ impl Shares {
         base: &Path,
         socket: &Path,
         mut args: impl Iterator<Item = OsString>,
-    ) -> Result<Self> {
+    ) -> Result<(Self, bool)> {
+        let mut standby = true;
         let mut shares = Self::default();
         while let Some(flag) = args.next() {
             let read_only = match flag.to_str() {
+                Some("--no-standby") => {
+                    ensure!(standby, "duplicate --no-standby option");
+                    standby = false;
+                    continue;
+                }
                 Some("--allow-bind") => false,
                 Some("--allow-bind-ro") => true,
-                _ => bail!("expected --allow-bind DIR or --allow-bind-ro DIR"),
+                _ => bail!("expected --no-standby, --allow-bind DIR or --allow-bind-ro DIR"),
             };
             ensure!(shares.0.len() < 64, "at most 64 shared directories");
             let path = PathBuf::from(args.next().context("missing shared directory")?);
@@ -55,7 +61,7 @@ impl Shares {
                 mounts::bind_source(root, &store)?;
             }
         }
-        Ok(shares)
+        Ok((shares, standby))
     }
 
     pub(super) fn authorize(&self, store: &Path, entries: &[Mount]) -> Result<()> {

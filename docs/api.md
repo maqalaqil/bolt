@@ -331,13 +331,23 @@ Removing the record or stopping the daemon discards its logs. Anyone with socket
 
 ### Offline network cleanup
 
-On some kernels, every fresh network namespace contains several dormant tunnel devices. Linux may stall new jobs while it removes those devices. For bursts of `--network none` jobs, Bolt can briefly hold a file descriptor for each of two out of three networks. Linux reclaims the others normally. The daemon never enters these networks, shares them between jobs or reuses a namespace. This optimization retains no root filesystem, job process, mount, log or volume lease.
+On some kernels, every fresh network namespace contains several dormant tunnel devices. Linux may stall new jobs while it removes those devices. For bursts of `--network none` jobs, Bolt can briefly hold a file descriptor for each of two out of three networks. Linux reclaims the others normally. The daemon never enters these networks, shares them between jobs or reuses a namespace. Only network handles are retained by this policy. The separate [standby mechanism](#standby-workers-for-sustained-offline-jobs) can hold unused workers and their mount trees.
 
 - On the first offline launch, the daemon checks the job’s network interfaces. If it sees no fallback tunnels it skips retention. Publishing ports, using the standalone CLI and running services through Bolt Compose follow their existing cleanup paths.
 - The cap is 128 handles, one eighth of the soft file limit, one sixteenth of each applicable user and network namespace limit, or one per 12 MiB of available memory, whichever is smallest. The memory estimate at detection includes visible cgroup v2 limits. Below 128 MiB of headroom the daemon skips retention. This estimate does not reserve memory. On the tested ARM64 LinuxKit guest, 128 additional isolated networks used about 80 MiB of kernel slab memory. Other kernels may differ.
 - The event loop starts releasing handles after 32 ms without a new offline launch, when the cap is reached or after 200 ms from the first retained handle. It releases up to eight every 5 ms while quiet, or one per tick during active launches. The deadlines schedule the start of cleanup. Event-loop stalls and kernel reclamation can extend it.
-- While draining, new jobs use normal cleanup. Retention resumes only after draining and a 100 ms gap in offline launches. On resource errors the daemon can discard its retained handles immediately. Closing the daemon also releases them.
+- While draining, Bolt retains no new network handles. Retention resumes only after draining and a 100 ms gap in offline launches. On resource errors the daemon can discard its retained handles immediately. Closing the daemon also releases them.
 - Waiting for a job still returns its real exit status after it exits. Removing the record does not wait for the kernel to reclaim every namespace resource. For capacity planning, measure both short bursts and continuous traffic.
+
+### Standby workers for sustained offline jobs
+
+Starting with `0.3.0-dev.12`, `bolt serve` can prepare a reserve of single-use workers while a stream of offline jobs is running. This is enabled by default on kernels where Bolt detects fallback tunnels. Preparation can begin after at least 64 offline starts in the current burst, once the daemon has started draining retained network handles and the last offline start was less than 32 ms ago. It also needs [enough spare resources](operations.md#budget-for-standby-workers).
+
+The daemon prepares workers for one resolved image, read-only setting and scratch size at a time. A job must use `NetworkMode: "none"` with no mounts, per-job resource limits, open stdin or terminal. Other jobs follow the ordinary launch path with their requested settings.
+
+Each worker creates its own namespaces and root filesystem before accepting a command. It runs at most one job as PID 1. Bolt supplies that job’s arguments, environment, working directory, hostname and output pipes at dispatch. If no worker is ready or the encoded command exceeds the internal 32 KiB limit, Bolt can launch the job directly. The API body limit remains 64 KiB. Once Bolt hands off the pipes, it never retries the command. Check the exit status and logs for setup failures.
+
+While a reserve is active, matching start requests can queue in arrival order. The daemon targets one admission every 830 microseconds and allows up to two close together after a gap. A queued start stays tied to the original container ID through a rename. If another client removes the container before dispatch, the queued start returns HTTP 404. Pacing can add queue time and reduce peak throughput. Use [`--no-standby`](operations.md#budget-for-standby-workers) to disable preparation and pacing. The separate [offline network cleanup](#offline-network-cleanup) policy still applies.
 
 ## Create options
 
