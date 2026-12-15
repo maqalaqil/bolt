@@ -26,16 +26,19 @@ pub(crate) struct Worker {
     read_only: bool,
     scratch_mb: u32,
     ready: bool,
+    layer: Option<std::fs::File>,
+    expect_layer: bool,
 }
 
 fn validate(job: &Job) -> Result<()> {
     ensure!(
-        !job.network.enabled()
+        job.user.is_root()
+            && !job.network.enabled()
             && job.mounts.is_empty()
             && job.limits.settings()?.is_empty()
             && job.snapshot.is_none()
             && !job.trace,
-        "standby requires an offline job without mounts, limits, snapshots or tracing"
+        "standby requires a root container user and an offline job without mounts, limits, snapshots or tracing"
     );
     ensure!(
         !job.args.is_empty() && !job.cwd.is_empty(),
@@ -79,6 +82,8 @@ impl Worker {
             read_only: job.read_only,
             scratch_mb: job.scratch_mb,
             ready: false,
+            layer: None,
+            expect_layer: !job.read_only,
         })
     }
 
@@ -101,6 +106,21 @@ impl Worker {
     }
 
     pub(crate) fn ready(&mut self) -> io::Result<bool> {
+        if !self.ready && self.expect_layer {
+            match exec::receive_fds::<1>(&self.channel) {
+                Ok([fd]) => {
+                    self.layer = Some(fd.into());
+                    self.ready = true;
+                }
+                Err(e)
+                    if e.downcast_ref::<io::Error>()
+                        .is_some_and(|e| e.kind() == io::ErrorKind::WouldBlock) =>
+                {
+                    return Ok(false)
+                }
+                Err(e) => return Err(io::Error::other(e)),
+            }
+        }
         if !self.ready {
             let mut byte = [0];
             match self.channel.read_exact(&mut byte) {
@@ -149,6 +169,9 @@ impl Worker {
         self.child.start = Instant::now();
         exec::send_fds_raw(&self.channel, fds)?;
         // Committed. Never report failure or retry after the send.
+        if let (Some(layer), Some(root)) = (&job.restart_layer, self.layer.take()) {
+            layer.save(root);
+        }
         Ok(self.child)
     }
 }
@@ -187,8 +210,14 @@ fn serve(mut channel: UnixStream, image: &Path, template: &Job, uid: u32, gid: u
     check(unsafe { libc::unshare(REMAINING) }).context("isolating standby namespaces")?;
     super::map_identity(uid, gid)?;
     Capture::start_session()?;
-    super::setup_root(image, template, true)?;
-    channel.write_all(&[READY])?;
+    // Writable workers transfer a private root instead of the ready byte.
+    // Send only once all setup succeeds, before accepting any client command.
+    super::setup_root(image, template, true, None)?;
+    if template.read_only {
+        channel.write_all(&[READY])?;
+    } else {
+        super::layer::publish_root(&channel, c"/")?;
+    }
 
     let (args, env, cwd, hostname) = receive_command(&mut channel)?;
     ensure!(
@@ -206,7 +235,9 @@ fn serve(mut channel: UnixStream, image: &Path, template: &Job, uid: u32, gid: u
     }
     .install()?;
     let job = Job {
+        restart_layer: None,
         args,
+        user: Default::default(),
         env,
         cwd,
         hostname,
@@ -255,6 +286,8 @@ pub(crate) mod tests {
             read_only: job.read_only,
             scratch_mb: job.scratch_mb,
             ready: false,
+            layer: None,
+            expect_layer: false,
         };
         Ok((worker, peer, job))
     }

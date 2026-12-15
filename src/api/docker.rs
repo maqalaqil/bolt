@@ -23,14 +23,16 @@ pub(super) fn strip_defaults(body: &mut Value) {
     // Compose omits endpoint configuration for explicit modes, and
     // represents unset values differently from docker run. Never infer a
     // network mode or drop nonempty settings from either client.
-    let compose = body.get("NetworkingConfig").is_none()
-        && matches!(
-            body["HostConfig"]["NetworkMode"].as_str(),
-            Some("none" | "bolt-loopback")
-        )
+    // A named internal network carries a nonempty endpoint. ports::Config
+    // validates every field before the mode is resolved against this daemon.
+    let endpoint = body["NetworkingConfig"]["EndpointsConfig"]
+        .as_object()
+        .is_some_and(|e| !e.is_empty());
+    let compose = (body.get("NetworkingConfig").is_none() || endpoint)
+        && body["HostConfig"]["NetworkMode"].is_string()
         && body["HostConfig"]["LogConfig"] == json!({"Type":"","Config":null});
     if !compose
-        && (body["NetworkingConfig"] != allowed["NetworkingConfig"]
+        && ((!endpoint && body["NetworkingConfig"] != allowed["NetworkingConfig"])
             || body["HostConfig"]["LogConfig"] != allowed["HostConfig"]["LogConfig"])
     {
         return;

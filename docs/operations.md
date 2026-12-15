@@ -20,7 +20,7 @@ Both directories should belong to the runtime user and have mode 700. If a prefl
 
 1. Run the [demo](../demo.sh) in a separate temporary store with `BOLT_BIN="$(command -v bolt)" bash demo.sh` from a source checkout.
 2. Import a known-good native image by digest or verify its archive with the publisher before import. Run a read-only probe. Preload images before a burst of requests.
-3. Apply a host-level service budget and configure [per-job limits](limits.md). Verify each controller with a real job before admitting traffic. Scratch writes default to 128 MiB per writable job.
+3. Apply a host-level service budget and configure [per-job limits](limits.md). Verify each controller with a real job before admitting traffic. Scratch writes default to 128 MiB per writable job. Stopped API containers keep their writable layers in memory for restart. Remove completed jobs you no longer need. Budget for retained layers as well as running jobs.
 4. If using the [Unix API](api.md), place the socket in the private run directory. Use a supervisor that captures stdout and stderr, sets a deadline, and manages the whole process group. Run one daemon per socket.
 
 ## Signals to monitor
@@ -74,17 +74,17 @@ Older executables cannot read the new tag format. Use a separate `BOLT_HOME` for
 
 1. Keep the previous executable, source commit, checksums and original image archives. Stop new submissions, wait for active jobs, record results and delete completed records.
 2. Send SIGTERM to the supervised daemon and confirm its children and socket have gone away. SIGTERM stops remaining jobs and pulls. Jobs and API history do not survive a restart.
-3. Back up the stopped store with permissions and hard links preserved. Install the new binary under a versioned path, test in a separate store, then switch the supervisor to the tested version.
+3. Back up the stopped store, including `owners/`, with permissions and hard links preserved. Reimport older images without ownership records before using non-root users. Install the new binary under a versioned path, test in a separate store, then switch the supervisor to the tested version.
 4. Run the preflight, read-only job and API probes again. On failure, stop the new version and select the previous executable and its matching store backup. Never restore onto a live store.
 
 After an unclean shutdown, first confirm that the old process and workers are gone. Inspect any stale socket, staging directories and [cgroup leaves](limits.md) before cleanup. Preserve logs and a copy of the store for diagnosis. Reimport damaged layers from verified archives.
 
 ## What the runtime does
 
-1. Import hashes the archive, validates the required paths, extracts it once, then atomically updates the tag. File ownership is flattened to the importing user. Tags use letters, digits, underscore, period, colon and dash. Use a private local filesystem for the store.
+1. Import hashes the archive, validates the required paths, extracts it once, then atomically updates the tag. The importer owns the extracted tree. Bolt records archive ownership separately to restore it inside a [mapped user's private overlay](registry.md#run-as-a-non-root-user). Tags use letters, digits, underscore, period, colon and dash. Use a private local filesystem for the store.
 2. By default a fork-like Linux clone creates a new child and six namespaces. Monitored jobs request a process descriptor with clone3 and fall back to clone plus pidfd_open when necessary. Loopback services in one Compose project share a network namespace. Each API job has its own network namespace. Bridged services keep separate namespaces connected by virtual Ethernet interfaces. UID 0 and GID 0 inside map to the caller outside. The job becomes PID 1, except during snapshot capture when the archive supervisor takes that role.
-3. The child makes mount propagation private. Writable jobs use OverlayFS with fresh tmpfs upper and work directories. The writable layer defaults to 128 MiB. Read-only jobs use a private read-only bind mount, except when a bridge needs a disposable overlay for DNS configuration. It adds read-only procfs and selected devices.
-4. The child changes root with pivot_root, detaches the old root, clears capabilities, sets no_new_privs, closes inherited file descriptors above 2 and executes the command. The parent waits for it. The kernel releases private mounts with the namespace.
+3. The child makes mount propagation private. New writable jobs use OverlayFS with tmpfs upper and work directories. The API retains a detached copy of the mount for [restart](api.md#restart-a-container) until removal or shutdown. Each launch mounts devices, DNS files and external data separately. The writable layer defaults to 128 MiB. Read-only jobs use a private read-only bind mount, except when a bridge or user mapping needs a disposable overlay for DNS configuration or ownership. It adds read-only procfs and selected devices.
+4. The child changes root with pivot_root, detaches the old root, clears capabilities, sets no_new_privs, closes inherited file descriptors above 2 and executes the command. The parent waits for it. The kernel releases private mounts when the namespace and any retained mount handles are gone.
 
 The runtime uses a single-threaded parent. Do not call the raw clone path from a multithreaded server. For a service, keep the main application in the foreground inside the container. Use `bolt run -d` to detach the launcher. When PID 1 exits, Linux terminates remaining processes in that PID namespace. The payload must handle its own PID 1 duties. There is no independent init process. For detached CLI jobs and Compose projects, [graceful shutdown](services.md#graceful-shutdown) sends SIGTERM to running services and waits one second by default. Set `--timeout` on `bolt stop` or `bolt compose down` to choose a different deadline.
 

@@ -133,7 +133,7 @@ Both fields require arrays of strings when set. Quote numbers and booleans. Invo
 
 A root filesystem loaded with `bolt import` has no image command. Supply an executable in `command` or `entrypoint` for these tags. Bolt never supplies an implicit shell for Compose jobs.
 
-Offline `config` cannot check image metadata. After applying defaults, `up` checks that every service specifies a program and that each image supports Bolt's single user mapping. An empty command line or an unsupported image `USER` stops the project before any service starts. The runtime checks whether a program exists and can execute when it launches that service.
+Offline `config` cannot check image metadata. After applying defaults, `up` checks that every service specifies a program and that the requested user is supported. An empty command line or an unsupported effective user stops the project before any service starts. The runtime checks whether a program exists and can execute when it launches that service.
 
 ## Supported Compose fields
 
@@ -142,6 +142,7 @@ A document can contain `services`, optional `volumes` and one optional project n
 - Each service needs a local `image` tag. See [image defaults and overrides](#image-defaults-and-overrides) for `command` and `entrypoint`. A `build` string specifies a local context relative to the Compose directory or an absolute path. Only one service may define the build for a shared tag.
 - `environment` accepts a string map or an array of explicit `NAME=VALUE` strings. Quote numbers and booleans. Use `$$` for a literal dollar sign, such as `$$RESULT` for the job's shell. Bolt does not expand host variables.
 - `env_file` accepts a project-relative path or an ordered list of [environment files](#environment-files).
+- `user: "1001:1002"` overrides an image user. Non-root services require [delegated Linux IDs](registry.md#run-as-a-non-root-user). Services on the same bridge can use different IDs. An offline setup job can run alongside bridged services in the same project.
 - `working_dir` must be an absolute directory available inside the job after mounting. `hostname` and `read_only` match `bolt run`. Set `cpus`, `pids_limit` and `mem_limit` such as `64m` or `1g` with [delegated cgroup v2 controllers](limits.md).
 - Service `volumes` use short syntax, such as `["./src:/workspace:ro", "data:/data"]`. Bind sources may be absolute or start with `./`. A single `.` selects the project directory. See [mount restrictions](mounts.md).
 - Declare named volumes at the top level. With `volumes: {data: {}}`, the stored name is `compose-<hash>_data`. The hash is the first 20 hexadecimal digits of SHA-256 over the absolute Compose file path with its parent directory resolved. Moving or renaming the file changes the project key. Use `volumes: {data: {name: shared-data}}` to deliberately share a stable volume across projects or CLI jobs.

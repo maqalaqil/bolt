@@ -1,8 +1,10 @@
 //! Per-user store for trusted, flattened root filesystems. Imports publish a
 //! complete tree first and atomically change the tag last. Readers never lock.
+mod owners;
 use crate::config::Defaults;
 use anyhow::{ensure, Context, Result};
 use flate2::read::MultiGzDecoder;
+pub(crate) use owners::restore_owners;
 use sha2::{Digest, Sha256};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};
@@ -202,12 +204,13 @@ impl<R: Read> Read for HashReader<R> {
     }
 }
 
-fn unpack(mut reader: impl Read, root: &Path) -> Result<()> {
-    // Archive::unpack confines writes to the fresh destination. Leave setuid,
-    // owner IDs and extended attributes disabled for this single-UID runner.
-    tar::Archive::new(&mut reader).unpack(root)?;
+fn unpack(mut reader: impl Read, root: Option<&Path>, index: &Path) -> Result<()> {
+    owners::extract(&mut reader, root, index)?;
     // tar may finish before the gzip checksum and length have been validated.
     io::copy(&mut reader, &mut io::sink())?;
+    let Some(root) = root else {
+        return Ok(());
+    };
     for name in ["proc", "dev", "tmp", "bin"] {
         let meta = root
             .join(name)
@@ -252,7 +255,8 @@ pub(crate) fn import_in(
     let images = base.join("images");
     let tags = base.join("tags");
     let layers = base.join("layers");
-    for dir in [&images, &tags, &layers, &base.join("launch")] {
+    let owners = base.join("owners");
+    for dir in [&images, &tags, &layers, &owners, &base.join("launch")] {
         DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     }
     // Serialize writers so concurrent imports of one archive unpack it once.
@@ -265,30 +269,28 @@ pub(crate) fn import_in(
     let destination = images.join(&digest);
     let layer_ref = layers.join(&digest);
     let new_tree = !destination.try_exists()?;
-    if new_tree || !layer_ref.try_exists()? {
-        let root = stage.0.join("rootfs");
+    let owner_ref = owners.join(&digest);
+    if new_tree || !layer_ref.try_exists()? || !owner_ref.try_exists()? {
+        let index = stage.0.join("owners");
+        let dir = stage.0.join("rootfs");
+        let root = new_tree.then_some(dir.as_path());
         input.rewind()?;
         let diff = if input.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
             let mut decoded = HashReader {
                 inner: MultiGzDecoder::new(input),
                 hash: Sha256::new(),
             };
-            if new_tree {
-                unpack(&mut decoded, &root).context("importing rootfs tar")?;
-            } else {
-                io::copy(&mut decoded, &mut io::sink())?;
-            }
+            unpack(&mut decoded, root, &index).context("importing rootfs tar")?;
             format!("{:x}", decoded.hash.finalize())
         } else {
-            if new_tree {
-                unpack(input, &root).context("importing rootfs tar")?;
-            }
+            unpack(input, root, &index).context("importing rootfs tar")?;
             digest.clone()
         };
         fs::write(stage.0.join("diff"), diff)?;
         fs::rename(stage.0.join("diff"), layer_ref)?;
+        fs::rename(index, owner_ref)?;
         if new_tree {
-            fs::rename(root, &destination)?;
+            fs::rename(dir, &destination)?;
         }
     }
     ensure!(
@@ -325,6 +327,37 @@ mod tests {
         tar.append_dir_all(".", root).unwrap();
         tar.finish().unwrap();
         path
+    }
+
+    #[test]
+    fn ownership_index_cannot_follow_a_symlinked_parent() -> Result<()> {
+        let stage = Stage::new(&std::env::temp_dir())?;
+        let base = &stage.0;
+        fs::create_dir(base.join("owners"))?;
+        let root = base.join("private");
+        fs::create_dir(&root)?;
+        fs::write(base.join("outside"), "untouched")?;
+        symlink("..", root.join("redirect"))?;
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_uid(1001);
+        header.set_gid(1002);
+        header.set_mode(0o640);
+        header.set_size(1);
+        header.set_mtime(1);
+        builder.append_data(&mut header, "redirect/outside", &b"x"[..])?;
+        let data = builder.into_inner()?;
+        let index = base.join("owners/example");
+        owners::extract(&data[..], None, &index)?;
+        let error = restore_owners(base, "example", &root).unwrap_err();
+        assert!(
+            error.to_string().contains("opening image owner path"),
+            "{error:#}"
+        );
+        let len = index.metadata()?.len();
+        File::options().write(true).open(&index)?.set_len(len - 1)?;
+        assert!(restore_owners(base, "example", &root).is_err());
+        Ok(())
     }
 
     #[test]

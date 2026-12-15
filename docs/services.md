@@ -83,6 +83,30 @@ Use `bolt compose exec -it SERVICE /bin/sh` or `bolt compose exec -T SERVICE PRO
 
 Exec requires Linux 5.8 or newer with `pidfd_open` and `setns` enabled. Resource-limited services also require `clone3` with `CLONE_INTO_CGROUP`. An unavailable namespace or a full task budget prevents launch. The command cannot request a different user, new mounts, broader network access or extra privileges.
 
+## Restart a container through Docker
+
+For containers created through [Bolt’s Docker API](api.md), use the same private socket for the initial launch and later commands. This example assumes a running server and a local `alpine:demo` image. The second run reads a file written by the first.
+
+```sh
+(
+  set -eu
+  socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+  client() { docker -H "unix://$socket" "$@"; }
+  id=$(client create --pull never --network none alpine:demo \
+    sh -ec 'echo run >>/tmp/attempts; wc -l </tmp/attempts')
+  client start "$id"
+  client wait "$id"
+  client start "$id"
+  client wait "$id"
+  client logs "$id"
+  client rm "$id"
+)
+```
+
+Each wait prints the exit code. The logs show counts of `1` and `2`. A running service can use `docker -H "unix://$socket" restart -t 5 ID` to allow up to five seconds for a graceful stop before the next launch. Existing log followers and exit waiters finish with the old process. Reconnect for the next process, which has its own terminal, stdin and exec sessions. Host ports are reserved again on each launch, so check the current mapping with `docker port`.
+
+The API keeps the same ID, image, configuration, bounded logs and writable layer while the record exists. Removing the container or shutting down the server discards that layer. Keep durable data in a [named volume or authorized bind](mounts.md). A container created with `--rm` cannot restart. If Bolt cannot retain the writable layer, it rejects a restart before stopping a running job. Check important files before choosing to recreate a container.
+
 ## Health checks and restarts
 
 A detached service can check its own readiness and recover from process failures. Try this with a local Alpine tag.

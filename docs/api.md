@@ -107,18 +107,29 @@ To leave an interactive container running, press Ctrl-P followed by Ctrl-Q. Reco
 | --- | --- |
 | `POST /containers/{id}/kill?signal=USR1` | Send one signal to the container’s PID 1. The default is `SIGKILL`. For other signals, HTTP 204 confirms the request and the job can keep running. A stopped job returns 409. |
 | `POST /containers/{id}/stop?signal=TERM&t=10` | Send the requested signal, then `SIGKILL` if the job outlives the grace period. Uses the configured stop signal and timeout unless overridden by the request. A stopped job returns 304. |
+| `POST /containers/{id}/start` | Start a created or exited container. Returns 204 on launch or 409 if already running or stopping. |
+| `POST /containers/{id}/restart?signal=TERM&t=10` | Stop a running job with the same signal and deadline rules, then start it again. A created or exited container starts directly. |
 
 Bolt defaults to `SIGTERM` and a one-second grace period. Set different defaults at creation with `--stop-signal HUP --stop-timeout 3` or the `StopSignal` and `StopTimeout` fields. Inspect shows both settings in `Config`. The kill endpoint ignores these defaults.
 
-Use a Linux signal number from 1 to 31 or a case-insensitive name with an optional `SIG` prefix. Set `t` to an integer from 0 to 600 seconds on stop only. A zero timeout or an explicit `SIGKILL` forces immediate termination. Unknown, duplicate or invalid query parameters return 400 without signaling the job.
+Use a Linux signal number from 1 to 31 or a case-insensitive name with an optional `SIG` prefix. Set `t` to an integer from 0 to 600 seconds on stop or restart. A zero timeout or an explicit `SIGKILL` forces immediate termination. Unknown, duplicate or invalid query parameters return 400 without signaling the job.
 
 Stop and forced kill return 204 after the job exits and Bolt drains its final output. Other connections can continue to read logs or control jobs during shutdown. Disconnecting the caller leaves the stop deadline in place. Concurrent stops can shorten the deadline but cannot extend it. Programs running as PID 1 should install handlers for the signals they expect to receive.
+
+### Restart a container
+
+Use `docker -H "unix://$socket" start ID` after an exit or `docker -H "unix://$socket" restart -t 5 ID` while running. Both keep the container ID, name, creation time, resolved image, configuration, mounted volumes and bounded log history. The daemon retains the container’s writable layer in memory until removal or daemon shutdown. [Try a two-run example](services.md#restart-a-container-through-docker). Use a volume or authorized bind mount for durable data.
+
+- A restart request returns 204 when Bolt launches the next process. Use wait or inspect to check how that process ended. If a required host port is busy, launch fails and the previous exit status and logs remain available. An automatically assigned host port can change.
+- A running restart continues if the requesting client disconnects. Another restart during shutdown returns 409. A later accepted stop, forced kill or removal cancels the queued launch.
+- Each attempt gets fresh process namespaces, standard streams and exec sessions. Existing exit waiters and log followers finish with their original attempt. A `condition=removed` waiter stays subscribed through restarts. To attach to a repeated run, start it first and then use `docker attach`.
+- Auto-remove containers cannot restart. If a writable root is unavailable, Bolt returns 409 before signalling a running process. Check the current state before choosing to recreate the container.
 
 ## Names and list filters
 
 Use `POST /containers/create?name=report-job` or pass `--name report-job` to `docker run`. Names are case-sensitive, with 2 to 128 ASCII characters. Start with a letter or digit, then use letters, digits, dots, underscores or hyphens. Bolt reserves 12 to 64 lowercase hexadecimal characters for IDs and `bolt-` followed by 12 lowercase hexadecimal characters for generated names. Create and rename accept a single leading slash in the query value. Use the bare name in a route. Inspect and list display a leading slash.
 
-- `POST /containers/report-job/rename?name=report-done` returns 204 on success. The previous name immediately becomes available. The ID, process, hostname, logs, pending waits and existing exec records stay with the same container.
+- `POST /containers/report-job/rename?name=report-done` returns 204 on success. Internal bridge members cannot be renamed because their names are reserved for DNS. The previous name immediately becomes available. The ID, process, hostname, logs, pending waits and existing exec records stay with the same container.
 - A name stays taken after exit until removal or rename. A conflicting name returns 409. Invalid names and renaming to the same name return 400. Names live only in the current daemon. A later request by name can refer to a replacement job, so use the full ID for cleanup as in the example above.
 - The [Docker list filters](https://docs.docker.com/reference/cli/docker/container/ls/#filtering---filter) supported here are `name`, `id`, `status`, `exited`, `before`, `since`, `label`, `volume`, `ancestor`, `network`, `publish` and `expose`. Combine keys to narrow a result, except that `publish` and `expose` match either port condition. Multiple values for one key are alternatives except for `label`, where every condition must match, and `before` and `since`, which each take a single value. Filters apply before the limit. A positive limit or an explicit status includes non-running records. Without those options use `-a` to see stopped jobs.
 - To find jobs that returned 17 or 137, run `docker -H "unix://$socket" ps -a --filter exited=17 --filter exited=137`. Only completed jobs have an exit code. Running and never-started jobs do not match `exited=0`.
@@ -126,7 +137,7 @@ Use `POST /containers/create?name=report-job` or pass `--name report-job` to `do
 - Name and ID expressions match substrings. Use `^` and `$` to anchor the start and end. A dot matches one character, and `\.` matches a literal dot. For example, `--filter 'name=^/worker\.1$'` selects only `worker.1`. Bolt supports these fixed-width patterns and rejects other regex operators. Name matching checks both the bare and slash-prefixed forms. Bolt reports `created`, `running` and `exited`. The other Docker statuses match no jobs.
 - `docker -H "unix://$socket" ps -a --filter volume=cache` matches the exact name of a mounted volume. Use `--filter volume=/data` to match an exact mount destination for either a volume or a bind mount. A host source path does not select containers.
 - Use `--filter ancestor=local:demo` to select the immutable image currently referenced by a local tag, including containers started through another tag for the same image. An image ID can use 12 to 64 unique hexadecimal digits with an optional `sha256:` prefix. An exact materialized tag takes precedence, including tags beginning with `sha256:`. Bolt checks retained records and local tags without pulling an image. Flattened images have no parent layer history.
-- Use `--filter network=none`, `--filter network=bolt-loopback` or an [API network ID](networking.md#inspect-networks-with-docker) with at least 12 leading characters. Use `--filter publish=8000-8099` for live host ports or `--filter expose=80/tcp` for declared container ports, including bindings. Each port filter takes a single number or an inclusive range with an optional `/tcp` suffix.
+- Use `--filter network=none`, `--filter network=bolt-loopback`, an internal bridge name or an [API network ID](networking.md#inspect-networks-with-docker) with at least 12 leading characters. Use `--filter publish=8000-8099` for live host ports or `--filter expose=80/tcp` for declared container ports, including bindings. Each port filter takes a single number or an inclusive range with an optional `/tcp` suffix.
 - Send the URL-encoded `filters` JSON object to `GET /containers/json`. Both `{"name":["worker"],"status":["running"]}` and Docker's `{"name":{"worker":true},"status":{"running":true}}` are accepted. Use strings even for decimal exit codes, such as `{"exited":["0","17"]}`. Supply 1 to 64 values per key, with just one per creation boundary. Unknown keys or invalid expressions return 400.
 
 ### Find containers by label
@@ -149,7 +160,7 @@ Use `label=key` to check for a key, `label=key=` for an empty value and `label=k
 
 Labels remain attached to the original container through rename and exit. Inspect returns them under `Config.Labels` and list returns them under `Labels`. Bolt uses labels supplied in the create request. It does not import image labels or add labels to the process environment. Anyone with socket access can read them, including in event history after removal. Keep secrets out of labels.
 
-The list endpoint supports the project, service and config-hash label selectors used for Docker Compose discovery. The plugin can also [launch and remove offline projects](compatibility.md#run-a-docker-compose-project-offline) and [publish localhost services](compatibility.md#publish-a-web-service-with-docker-compose). Use `GET /networks` and `GET /networks/{name-or-id}` to [inspect the built-in modes](networking.md#inspect-networks-with-docker).
+The list endpoint supports the project, service and config-hash label selectors used for Docker Compose discovery. The plugin can also [launch and remove offline projects](compatibility.md#run-a-docker-compose-project-offline) and [publish localhost services](compatibility.md#publish-a-web-service-with-docker-compose). Use `GET /networks` and `GET /networks/{name-or-id}` to [inspect networks](networking.md#inspect-networks-with-docker). Compose can also create and remove [internal bridges](networking.md#share-an-internal-bridge-with-docker).
 
 ## Remove completed containers
 
@@ -157,7 +168,7 @@ Use `docker -H "unix://$socket" container prune --filter label=project=lab --fil
 
 `POST /containers/prune` accepts the same encoded `filters` object as container lists. All positive `label` conditions must match. Bolt skips records that match all supplied `label!` conditions. A single `until` value can be a whole Unix timestamp in seconds or a whole duration in seconds, minutes or hours, such as `30m`. Bolt rejects invalid filters before removing anything.
 
-Without filters, Bolt removes every record with an observed exit. Running and never-started containers, images and named volumes remain intact. The result includes the deleted IDs and zero disk bytes reclaimed because job overlays disappear on exit. Removal releases leases, notifies waiters and emits a destroy event for each deleted container.
+Without filters, Bolt removes every record with an observed exit. Running and never-started containers, images and named volumes remain intact. The result includes the deleted IDs and zero disk bytes reclaimed. Removing a record releases its in-memory writable layer. Removal releases leases, notifies waiters and emits a destroy event for each deleted container.
 
 ## Watch lifecycle events
 
@@ -173,11 +184,11 @@ docker -H "unix://$socket" events --since 5m --filter type=container \
 `GET /events` returns HTTP 200 with chunked `application/json`. Decode the HTTP chunks and read one JSON object per line. Each event includes `Type`, `Action`, `Actor.ID`, `Actor.Attributes`, `scope`, `time` in Unix seconds and `timeNano` in Unix nanoseconds.
 
 - Without time parameters you receive only new events. Setting `since` or `until` also searches the latest 256 events in this daemon. Both bounds are inclusive. Use Unix seconds with up to nine fractional digits in API requests. The Docker CLI converts relative times such as `5m`. The stream closes at `until` once matching records have drained.
-- Container actions include `create`, `start`, `rename`, `kill`, `die`, `stop` and `destroy`. Attributes preserve the name and image at the time of the event. Rename includes `oldName`, kill includes `signal` and die includes `exitCode`. A kill event records a signal request and a die event records the actual exit.
+- Container actions include `create`, `start`, `rename`, `kill`, `die`, `stop`, `restart` and `destroy`. Attributes preserve the name and image at the time of the event. Rename includes `oldName`, kill includes `signal` and die includes `exitCode`. A kill event records a signal request and a die event records the actual exit.
 - Volume actions are `create` and `destroy`. The actor ID is the volume name. Explicit and implicit creation through this daemon emit one event for each new volume. Changes from another daemon or the standalone Bolt CLI are outside the journal.
 - Use the same URL-encoded arrays or sets as [container list filters](#names-and-list-filters). `type`, `event`, `scope` and `image` use exact matches. `container` matches an ID or name prefix and `volume` matches a volume name prefix. Each of these keys accepts 1–64 alternatives of up to 128 bytes each. All supplied keys must match. Exec, network and image lifecycle events are unsupported.
 - Event `label` filters use the [same conditions](#find-containers-by-label) as container lists and check the final `Actor.Attributes`. For example, `--filter label=project=lab --filter label=service=web` requires both attributes. Container labels appear alongside lifecycle data. Bolt reserves `name`, `image`, `oldName`, `signal` and `exitCode` for actual event data. Colliding labels remain visible in inspect and list. The same filter can match `driver=local` on volume events.
-- The journal clears on restart. A reader that falls behind the retained history gets an incomplete HTTP stream. Reconnect using `since` and deduplicate records at the inclusive boundary. If records aged out, refresh your view with list and inspect.
+- The journal clears when the daemon exits. A reader that falls behind the retained history gets an incomplete HTTP stream. Reconnect using `since` and deduplicate records at the inclusive boundary. If records aged out, refresh your view with list and inspect.
 
 ## Use named volumes
 
@@ -321,7 +332,7 @@ Non-TTY output uses the same binary frames as logs. A terminal sends raw, merged
 
 A full disconnect cancels the attached exec command and its process group. Commands that create a separate session can continue until the container stops. Detached output is discarded. Exec output never enters the main container’s logs.
 
-The daemon permits 32 simultaneous exec commands and retains up to 128 exec records. A new create may evict the oldest idle record, including one that was never started. Active commands and open streams keep their records. Removing the container clears its records. When the main program exits, its PID namespace ends and remaining commands are terminated.
+The daemon permits 32 simultaneous exec commands and retains up to 128 exec records. A new create may evict the oldest idle record, including one that was never started. Active commands and open streams keep their records. Removing or relaunching the container clears its exec records. When the main program exits, its PID namespace ends and remaining commands are terminated.
 
 ## Inspect jobs and retrieve output
 
@@ -364,9 +375,9 @@ Removing the record or stopping the daemon discards its logs. Anyone with socket
 ## Scheduling and cleanup
 
 - Use a separate Unix connection per concurrent caller. Each connection supports HTTP/1.1 keep-alive and receives responses in request order. A pending wait delays subsequent requests on that connection. Other connections can start, wait on, stop or remove jobs while it waits.
-- The single-threaded launcher accepts up to 128 active connections and stores up to 64 container records. Each request has a 16 KiB header limit, a 64 KiB body limit and a 15-second read deadline. Responses have a 15-second write deadline. Up to 96 connections can wait for running jobs, deferred images, live logs, event subscriptions or attached streams. At capacity, further pending waits and streams receive HTTP 503. Stop and kill requests can use additional slots until 112 requests are pending. A job wait has no deadline. Disconnecting a wait client leaves the main job or shared pull active.
-- The server reaps finished children even when no client calls wait. Linux process descriptors notify the event loop of exits. If the kernel denies a process descriptor, the server polls that child with nonblocking waitpid. Exit codes remain available until removal. A successful wait returns HTTP 200 even for a failed job, so check `StatusCode`.
-- Each API record can run once. Starting an exited record returns 409 with guidance to recreate the container. Its exit status and logs remain available until removal. [Recreate the service](compatibility.md#publish-a-web-service-with-docker-compose) from its image and reattach its persistent storage.
+- The single-threaded launcher accepts up to 128 active connections and stores up to 64 container records. Each request has a 16 KiB header limit, a 64 KiB body limit and a 15-second read deadline. Responses have a 15-second write deadline. Up to 96 connections can wait for running jobs, deferred images, live logs, event subscriptions or attached streams. At capacity, further pending waits and streams receive HTTP 503. Stop, kill and restart requests can use additional slots until 112 requests are pending. A job wait has no deadline. Disconnecting a wait client leaves the main job or shared pull active.
+- The server reaps finished children even when no client calls wait. Linux process descriptors notify the event loop of exits. If the kernel denies a process descriptor, the server polls that child with nonblocking waitpid. The last exit code remains available until the next launch or removal. A successful wait returns HTTP 200 even for a failed job, so check `StatusCode`.
+- Use [start or restart](#restart-a-container) to run a retained container again. Remove finished records you no longer need to release their writable layers and logs.
 - Container deletion returns 409 while a job runs unless the caller supplies `?force=1`. The optional `v` boolean from `docker rm -v` leaves named volumes intact. Existing waiters still receive the final status after forced removal. Future calls for a removed ID return 404.
 - Container creation, volume creation, exec creation and exec start accept request bodies. Use `POST /containers/{id}/wait?condition=not-running` for a wait that allows connection reuse. A pending wait with no query sends headers immediately. Its JSON body uses chunked encoding on persistent connections and ends at EOF when the caller requests close. The same handshake lets a client register `?condition=next-exit` or `?condition=removed` before starting a job. The former completes on exit, the latter when the record is removed. A failed start releases next-exit waiters with status 125. Deleting a job before start also reports 125.
 - Create and image inspection wait for a deferred image in a separate process. The daemon runs up to four concurrent pulls and shares a single pull across requests for the same tag. A fifth distinct cold tag receives HTTP 503. Each pull has a five-minute deadline, including time spent waiting on a store lock. Failure or timeout returns HTTP 500. Callers can retry. Other connections can continue to inspect cached images and control jobs while a pull runs. Materialize images before a latency-sensitive batch. See [the concurrent benchmark](benchmarking.md) for a same-host comparison.
@@ -388,7 +399,7 @@ Starting with `0.3.0-dev.12`, `bolt serve` can prepare a reserve of single-use w
 
 Starting in `0.3.0-dev.16`, Bolt measures foreground launch time for eligible jobs. If two of the last eight launches take at least 760 microseconds each, Bolt can begin draining early. This requires 64 offline starts and a large enough retention budget for at least eight workers. Isolated slow launches keep the ordinary deadline. The daemon checks resource limits again before preparing workers.
 
-The daemon prepares workers for one resolved image, read-only setting and scratch size at a time. A job must use `NetworkMode: "none"` with no mounts, per-job resource limits, open stdin or terminal. Other jobs follow the ordinary launch path with their requested settings.
+The daemon prepares workers for one resolved image, read-only setting and scratch size at a time. A job must use namespace root and `NetworkMode: "none"` with no mounts, per-job resource limits, open stdin or terminal. Restoring a writable layer uses the ordinary launch path. Other jobs follow the ordinary launch path with their requested settings.
 
 Each worker creates its own namespaces and root filesystem before accepting a command. It runs at most one job as PID 1. Bolt supplies that job’s arguments, environment, working directory, hostname and output pipes at dispatch. If no worker is ready or the encoded command exceeds the internal 32 KiB limit, Bolt can launch the job directly. The API body limit remains 64 KiB. Once Bolt hands off the pipes, it never retries the command. Check the exit status and logs for setup failures.
 
@@ -415,16 +426,18 @@ Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.co
 | `ExposedPorts` | A map from `PORT/tcp` to `{}`. This alone does not publish a port. |
 | `StopSignal` | Default stop signal as a string, for example `"HUP"` or `"1"`. Defaults to `SIGTERM`. |
 | `StopTimeout` | Default grace period in whole seconds from 0 to 600. Defaults to one second. |
+| `User` | A string overrides the image user. Use [a numeric pair](registry.md#run-as-a-non-root-user) such as `"1001:1002"` or explicitly request namespace root with `"0:0"`. Exec uses the container identity. |
+| `NetworkingConfig` | For one [internal bridge](networking.md#share-an-internal-bridge-with-docker), set `EndpointsConfig` with a key matching `NetworkMode`. For example, `{"EndpointsConfig":{"lab":{"Aliases":["server"]}}}` adds a DNS alias on `lab`. |
 | `WorkingDir` | An absolute path overrides the image directory. The fallback is `/`. |
 
-Docker sends `Entrypoint: [""]` for `--entrypoint ""`. This clears both defaults and requires a command. The API also accepts `Entrypoint: []` to clear just the entrypoint and keep the image command if one is available. Bolt passes the combined argument list directly to the executable. It returns HTTP 400 if the result has no executable or if the image requests an unsupported user. The API never supplies an implicit shell.
+Docker sends `Entrypoint: [""]` for `--entrypoint ""`. This clears both defaults and requires a command. The API also accepts `Entrypoint: []` to clear just the entrypoint and keep the image command if one is available. Bolt passes the combined argument list directly to the executable. It returns HTTP 400 if the result has no executable or if the effective user is unsupported. The API never supplies an implicit shell.
 
 Container inspect shows the effective `Config.Entrypoint` and `Config.Cmd` separately. `Path` is the executable and `Args` contains the remaining arguments.
 
 | HostConfig field | Accepted value |
 | --- | --- |
-| NetworkMode | Required. Use `"none"` or `"bolt-loopback"`. |
-| PortBindings | Explicit [localhost TCP bindings](#publish-a-local-tcp-port) for `bolt-loopback` jobs. |
+| NetworkMode | Required. Use `"none"`, `"bolt-loopback"`, or the name or ID of an existing internal bridge. |
+| PortBindings | Explicit [localhost TCP bindings](#publish-a-local-tcp-port) for `bolt-loopback` or internal bridge jobs. |
 | ConsoleSize | Initial terminal size in rows and columns, for example `[30, 100]`. A nonzero size requires `Tty`. |
 | ReadonlyRootfs | Boolean, false by default. |
 | Binds, Mounts | Optional arrays of [mount specifications](#mount-options). Use strings for `Binds` and objects for `Mounts`. |

@@ -13,6 +13,7 @@ const MAX_PORTS: usize = 32;
 #[derive(Debug, Default)]
 pub(super) struct Config {
     loopback: bool,
+    project: Option<(String, Vec<String>)>,
     exposed: BTreeSet<u16>,
     requested: Vec<(u16, u16)>,
 }
@@ -29,21 +30,32 @@ fn target(key: &str) -> Result<u16> {
 impl Config {
     pub(super) fn parse(body: &Value) -> Result<Option<Box<Self>>> {
         let host = &body["HostConfig"];
-        let mode = host["NetworkMode"]
-            .as_str()
-            .context("HostConfig must specify NetworkMode none or bolt-loopback")?;
+        let mode = host["NetworkMode"].as_str().context(
+            "HostConfig must specify NetworkMode none, bolt-loopback or a named internal bridge",
+        )?;
         let loopback = mode == MODE;
-        ensure!(
-            loopback || mode == "none",
-            "HostConfig must specify NetworkMode none or bolt-loopback"
-        );
+        let project = if loopback || mode == "none" {
+            ensure!(
+                body.get("NetworkingConfig").is_none(),
+                "built-in modes have no configurable endpoints"
+            );
+            None
+        } else {
+            super::networks::validate_project(mode)
+                .context("unsupported HostConfig.NetworkMode")?;
+            Some((
+                mode.to_owned(),
+                super::networks::endpoint_aliases(body, mode)?,
+            ))
+        };
         let exposed = body.get("ExposedPorts");
         let bindings = host.get("PortBindings");
-        if !loopback && exposed.is_none() && bindings.is_none() {
+        if !loopback && project.is_none() && exposed.is_none() && bindings.is_none() {
             return Ok(None);
         }
         let mut config = Self {
             loopback,
+            project,
             ..Self::default()
         };
         if let Some(value) = exposed {
@@ -57,7 +69,10 @@ impl Config {
         }
         if let Some(value) = bindings {
             for (port, values) in value.as_object().context("expected PortBindings object")? {
-                ensure!(loopback, "port publishing requires --network bolt-loopback");
+                ensure!(
+                    loopback || config.project.is_some(),
+                    "port publishing requires a private network"
+                );
                 let target = target(port)?;
                 config.exposed.insert(target);
                 let values = values.as_array().context("expected port binding array")?;
@@ -107,6 +122,8 @@ impl Config {
     pub(super) fn configure(&self, mode: &mut network::Mode) -> Result<()> {
         if self.loopback {
             mode.enable_api_loopback()?;
+        } else if let Some((name, aliases)) = &self.project {
+            mode.request_project(name, aliases)?;
         }
         Ok(())
     }
@@ -151,11 +168,14 @@ pub(super) struct Active {
 }
 
 impl Active {
-    pub(super) fn reserve(config: Option<&Config>) -> Result<Option<Box<Self>>> {
+    pub(super) fn reserve(
+        config: Option<&Config>,
+        mode: &network::Mode,
+    ) -> Result<Option<Box<Self>>> {
         let Some(c) = config.filter(|c| !c.requested.is_empty()) else {
             return Ok(None);
         };
-        let bindings = network::bind_api_ports(&c.requested)?;
+        let bindings = network::bind_api_ports(&c.requested, mode)?;
         Ok(Some(Box::new(Self {
             assigned: bindings.assigned(),
             phase: Some(Phase::Reserved(bindings)),
@@ -183,8 +203,10 @@ impl Active {
 }
 
 impl Container {
-    pub(super) fn network_mode(&self) -> &'static str {
-        if self.options.ports.as_ref().is_some_and(|c| c.loopback) {
+    pub(super) fn network_mode(&self) -> &str {
+        if let Some(name) = self.job.network.api_network() {
+            name
+        } else if self.options.ports.as_ref().is_some_and(|c| c.loopback) {
             MODE
         } else {
             "none"

@@ -102,7 +102,7 @@ impl Container {
                     "StartedAt":timestamp(self.started), "FinishedAt":timestamp(self.finished)
                 },
                 "Config":{
-                    "Image":self.tag, "Hostname":job.hostname, "Env":env,
+                    "Image":self.tag, "User":job.user.as_str(), "Hostname":job.hostname, "Env":env,
                     "ExposedPorts":self.options.ports.as_ref().map(|p|p.exposed()),
                     "AttachStdout":self.options.attach[0], "AttachStderr":self.options.attach[1], "AttachStdin":self.options.stdio.attach,
                     "OpenStdin":self.options.stdio.open, "StdinOnce":self.options.stdio.once,
@@ -173,7 +173,11 @@ impl State {
                     || images
                         .as_ref()
                         .is_some_and(|ids| !ids.contains(&c.image_id))
-                    || !filters.matches_network(c.network_mode())
+                    || !(filters.matches_network(c.network_mode())
+                        || c.job
+                            .network
+                            .api_id()
+                            .is_some_and(|id| filters.matches_network(id)))
                     || !filters.matches_ports(c.exposed_ports(), c.assigned())
                 {
                     return None;

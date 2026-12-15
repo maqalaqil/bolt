@@ -120,6 +120,8 @@ struct Service {
     #[serde(skip_serializing_if = "Option::is_none")]
     hostname: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     mem_limit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cpus: Option<f64>,
@@ -309,7 +311,11 @@ impl Service {
         if self.read_only {
             args.push("--read-only".into());
         }
-        for (flag, field) in [("-w", &self.working_dir), ("--hostname", &self.hostname)] {
+        for (flag, field) in [
+            ("-w", &self.working_dir),
+            ("--hostname", &self.hostname),
+            ("--user", &self.user),
+        ] {
             if let Some(value) = field {
                 args.extend([flag.into(), literal(value)?.into()]);
             }

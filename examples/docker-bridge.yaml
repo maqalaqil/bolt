@@ -1,0 +1,21 @@
+services:
+  web:
+    image: local:demo
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        while true; do
+          printf 'HTTP/1.0 200 OK\r\nContent-Length: 11\r\n\r\nhello Bolt\n' | nc -l -p 8080 >/dev/null
+        done
+    networks:
+      default:
+        aliases: [server]
+    ports: ["127.0.0.1::8080"]
+  reader:
+    image: local:demo
+    command: [sleep, '300']
+    depends_on: [web]
+networks:
+  default:
+    internal: true

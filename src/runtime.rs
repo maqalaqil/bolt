@@ -3,6 +3,8 @@
 //! This module assumes a single-threaded caller. The raw clone is fork-like
 //! (no CLONE_VM/CLONE_FILES). Never use this launcher from a thread pool.
 mod exec;
+pub(crate) mod identity;
+mod layer;
 mod probe;
 mod resolver;
 pub(crate) mod standby;
@@ -21,6 +23,8 @@ use std::{
 compile_error!("This prototype only supports Linux x86-64 and aarch64");
 
 pub struct Job {
+    pub user: crate::config::User,
+    pub restart_layer: Option<layer::Layer>,
     pub args: Vec<OsString>,
     // None inherits the image entrypoint. Some([]) clears it. After
     // resolution the effective prefix is also present at the start of args.
@@ -67,7 +71,12 @@ fn mount(
     .with_context(|| format!("mount {kind:?} at {dst:?}"))
 }
 
-fn setup_root(image: &Path, job: &Job, private_session: bool) -> Result<()> {
+fn setup_root(
+    image: &Path,
+    job: &Job,
+    private_session: bool,
+    publish: Option<&std::os::unix::net::UnixStream>,
+) -> Result<()> {
     // All subsequent mount points live inside this mount namespace. Paths in
     // overlay options are relative to the store so commas in HOME are harmless.
     mount(c"none", c"/", c"", libc::MS_REC | libc::MS_PRIVATE, None)?;
@@ -83,7 +92,7 @@ fn setup_root(image: &Path, job: &Job, private_session: bool) -> Result<()> {
     let digest = std::str::from_utf8(sha)?;
     const SAFE: libc::c_ulong = libc::MS_NODEV | libc::MS_NOSUID;
     let nameserver = job.network.resolver();
-    if job.read_only && nameserver.is_none() {
+    if job.read_only && nameserver.is_none() && job.user.is_root() {
         // A non-recursive private bind needs no tmpfs upper, work directories
         // or overlay superblock.
         let lower = CString::new(format!("images/{digest}"))?;
@@ -95,10 +104,24 @@ fn setup_root(image: &Path, job: &Job, private_session: bool) -> Result<()> {
         for name in ["launch/upper", "launch/work", "launch/root"] {
             fs::create_dir(name)?;
         }
-        let overlay = CString::new(format!(
-            "lowerdir=images/{digest},upperdir=launch/upper,workdir=launch/work,userxattr"
-        ))?;
-        mount(c"overlay", c"launch/root", c"overlay", SAFE, Some(&overlay))?;
+        let restored = job
+            .restart_layer
+            .as_ref()
+            .map(layer::Layer::restore)
+            .transpose()?
+            .unwrap_or(false);
+        if !restored {
+            let overlay = CString::new(format!(
+                "lowerdir=images/{digest},upperdir=launch/upper,workdir=launch/work,userxattr"
+            ))?;
+            mount(c"overlay", c"launch/root", c"overlay", SAFE, Some(&overlay))?;
+            if !job.user.is_root() {
+                crate::image::restore_owners(store, digest, Path::new("launch/root"))?;
+            }
+        }
+        if let Some(channel) = publish {
+            layer::publish_root(channel, c"launch/root")?;
+        }
         // The job's own overlay can supply a missing resolver mount point
         // even for a read-only image. Never create it in the shared lower.
         if let Some(address) = nameserver {
@@ -169,6 +192,10 @@ fn setup_root(image: &Path, job: &Job, private_session: bool) -> Result<()> {
 }
 
 pub(crate) fn drop_capabilities() -> Result<()> {
+    restrict_identity(&crate::config::User::default())
+}
+
+fn restrict_identity(user: &crate::config::User) -> Result<()> {
     // Linux capabilities v3. Clear effective, permitted, inheritable, bounding
     // and ambient sets. SECURE_NOROOT + lock stops UID zero regaining them.
     #[repr(C)]
@@ -210,13 +237,14 @@ pub(crate) fn drop_capabilities() -> Result<()> {
                 return Err(e.into());
             }
         }
+        identity::switch(user)?;
         check(libc::syscall(libc::SYS_capset, &header, empty.as_ptr()) as i32)?;
     }
     Ok(())
 }
 
-fn restrict(gate: Option<&crate::pool::Gate>, archive: Option<&fs::File>) -> Result<()> {
-    drop_capabilities()?;
+fn restrict(gate: Option<&crate::pool::Gate>, archive: Option<&fs::File>, job: &Job) -> Result<()> {
+    restrict_identity(&job.user)?;
     let archive = archive.into_iter().map(|f| f.as_raw_fd() as u32);
     close_except(archive.chain(gate.into_iter().flat_map(crate::pool::Gate::descriptors)))
 }
@@ -266,11 +294,13 @@ fn child(
     gate: Option<crate::pool::Gate>,
     group: Option<&crate::limits::Group>,
 ) -> Result<i32> {
-    let private_session = matches!(io, JobIo::Captured(_));
+    let private_session = matches!(io, JobIo::Captured(..));
+    let mut publish = None;
     let archive = match io {
         JobIo::Inherited => None,
         JobIo::Snapshot(file) => Some(file),
-        JobIo::Captured(capture) => {
+        JobIo::Captured(capture, channel) => {
+            publish = channel;
             Capture::start_session()?;
             capture.install()?;
             None
@@ -279,7 +309,9 @@ fn child(
     let (uid, gid, link) = identity;
     die_with_parent()?;
     set_hostname(&job.hostname)?;
-    map_identity(uid, gid)?;
+    if job.user.is_root() {
+        map_identity(uid, gid)?;
+    }
     job.network.configure_api_loopback()?;
     if let Some(link) = link {
         link.configure()?;
@@ -290,7 +322,8 @@ fn child(
     if job.trace {
         eprintln!("bolt: namespace and id setup {:?}", start.elapsed());
     }
-    setup_root(image, job, private_session)?;
+    setup_root(image, job, private_session, publish.as_ref())?;
+    drop(publish);
     run_payload(job, archive, start, gate)
 }
 
@@ -304,7 +337,7 @@ fn run_payload(
         // Snapshot jobs use PID 1 to supervise the payload and archive the
         // merged filesystem only after *all* processes have exited. No host
         // directories or writable archive descriptors are given to the payload.
-        restrict(None, Some(&out))?;
+        restrict(None, Some(&out), job)?;
         unsafe {
             check(libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0))?;
         }
@@ -345,7 +378,7 @@ fn run_payload(
         }
         drop(out);
     } else {
-        restrict(gate.as_ref(), None)?;
+        restrict(gate.as_ref(), None, job)?;
     }
     std::env::set_current_dir(&job.cwd).context("set working directory")?;
     if job.trace {
@@ -376,7 +409,7 @@ fn process_for(job: &Job, program: &std::ffi::OsStr) -> Command {
             "PATH",
             "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         )
-        .env("HOME", "/root")
+        .env("HOME", if job.user.is_root() { "/root" } else { "/" })
         .env("HOSTNAME", &job.hostname)
         .envs(job.env.iter().map(|(k, v)| (k, v)));
     command
@@ -385,7 +418,7 @@ fn process_for(job: &Job, program: &std::ffi::OsStr) -> Command {
 pub fn run(image: &crate::image::Resolved, mut job: Job) -> Result<i32> {
     let mut session = if job.network.enabled() {
         let announce = job.network.needs_assignment();
-        let session = crate::network::Session::start([&mut job.network])?;
+        let session = crate::network::Session::start([&mut job])?;
         if announce {
             eprint!("{}", job.network.published(None)?);
         }
@@ -423,7 +456,7 @@ pub fn spawn_snapshot(image: &Path, job: &Job, out: fs::File) -> Result<Child> {
 enum JobIo {
     Inherited,
     Snapshot(fs::File),
-    Captured(Capture),
+    Captured(Capture, Option<std::os::unix::net::UnixStream>),
 }
 
 /// Only daemon-created pipes or the slave of a fresh private terminal.
@@ -469,7 +502,16 @@ pub fn spawn_captured(
             && capture.stderr.as_raw_fd() >= 3,
         "invalid capture descriptors"
     );
-    launch(image, job, gate, JobIo::Captured(capture), true)
+    let publish = job
+        .restart_layer
+        .as_ref()
+        .map(layer::Layer::begin)
+        .transpose()?;
+    launch(image, job, gate, JobIo::Captured(capture, publish), true).inspect_err(|_| {
+        if let Some(layer) = &job.restart_layer {
+            layer.cancel();
+        }
+    })
 }
 
 /// Atomically obtain the process handle for poll-based schedulers. Serial
@@ -552,13 +594,47 @@ fn launch(
     let start = std::time::Instant::now();
     let flags = PRIVATE_NAMESPACES | job.network.clone_flags()?;
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-    let link = job.network.link()?;
-    let (pid, handle) = clone_job(flags, monitored);
+    let owner = job.network.bridge_owner();
+    anyhow::ensure!(
+        job.user.is_root() || !matches!(io, JobIo::Snapshot(_)),
+        "non-root filesystem snapshots are unsupported"
+    );
+    let mapping = if job.user.is_root() || owner.is_some() {
+        None
+    } else {
+        Some(identity::Mapping::prepare(
+            uid,
+            gid,
+            job.network.mapped_parent,
+        )?)
+    };
+    let mut link = job.network.link()?;
+    let (pid, handle) = if let Some(owner) = owner {
+        anyhow::ensure!(
+            job.user.is_root() || job.network.supports_mapped_user(),
+            "internal bridge lacks subordinate ID mappings"
+        );
+        (
+            exec::bridge_child(owner, flags, &mut link, !job.user.is_root())?,
+            None,
+        )
+    } else {
+        clone_job(flags, monitored)
+    };
+    // The nested child maps the bridge owner's namespace-local identity.
+    let (uid, gid) = if owner.is_some() { (0, 0) } else { (uid, gid) };
     if pid < 0 {
         return Err(io::Error::last_os_error())
             .context("clone Linux namespaces (enable unprivileged user namespaces)");
     }
     if pid == 0 {
+        if let Some(mapping) = mapping {
+            if let Err(error) = mapping.wait() {
+                eprintln!("bolt: {error:#}");
+                // SAFETY: exit this uninitialized clone without unwinding.
+                unsafe { libc::_exit(125) }
+            }
+        }
         let code = child(
             job,
             image,
@@ -584,10 +660,14 @@ fn launch(
         group,
         volumes,
     };
+    if let Some(mapping) = mapping {
+        mapping.install(pid)?;
+    }
     if let Some(link) = link {
         // On failure Child::drop terminates and reaps the waiting child.
         link.attach(pid)?;
     }
+    job.network.activate()?;
     Ok(child)
 }
 

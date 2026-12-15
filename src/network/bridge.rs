@@ -78,6 +78,11 @@ pub(super) fn prepare_slirp(session: &mut Session) -> Result<UnixStream> {
     Ok(monitor)
 }
 
+pub(super) fn create() -> Result<()> {
+    // A stable MAC keeps the DNS server's ARP entry valid across restarts.
+    ip(&format!("link add bolt0 address 02:00:00:00:02:01 type bridge\naddr add {DNS}/24 dev bolt0\nlink set bolt0 up\n"))
+}
+
 pub(super) fn start(
     session: &mut Session,
     names: BTreeMap<String, Ipv4Addr>,
@@ -90,14 +95,12 @@ pub(super) fn start(
     if let Some(mut ready) = outbound.as_ref() {
         ready.write_all(b"S").context("starting slirp4netns")?;
     }
-    // Fix the MAC so attaching and detaching veth ports cannot invalidate
-    // the DNS server's ARP entry during a project.
-    ip(&format!("link add bolt0 address 02:00:00:00:02:01 type bridge\naddr add {DNS}/24 dev bolt0\nlink set bolt0 up\n"))?;
+    create()?;
     let upstream = outbound.as_ref().map(|_| UPSTREAM);
     let (monitor, ready) = UnixStream::pair()?;
     session.spawn("project DNS", move |parent| {
         isolate(parent, [ready.as_raw_fd()])?;
-        dns::serve(DNS, names, upstream, ready)
+        dns::serve(DNS, names, upstream, ready, false)
     })?;
     if let Some(ready) = outbound {
         expect(ready, b'1').context(

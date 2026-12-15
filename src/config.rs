@@ -10,6 +10,55 @@ use std::{collections::BTreeMap, ffi::OsString, path::Path};
 // JSON size also accounts for escaping, environment values and empty arguments.
 pub const MAX_CONFIG: usize = 128 * 1024;
 
+/// An empty selection inherits the image identity. An explicit root choice
+/// must stay distinguishable from that default until image resolution.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct User {
+    setting: String,
+    uid: u32,
+    gid: u32,
+}
+
+impl User {
+    pub fn parse(value: &str) -> Result<Self> {
+        let (uid, gid) = match value {
+            "" | "0" | "root" | "0:0" | "root:root" | "root:0" | "0:root" => (0, 0),
+            _ => {
+                let message = "expected numeric UID:GID, both from 1 to 65536, or root";
+                let (user, group) = value.split_once(':').context(message)?;
+                let number = |text: &str| -> Result<u32> {
+                    ensure!(
+                        (1..=5).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit()),
+                        message
+                    );
+                    let id = text.parse().context(message)?;
+                    ensure!((1..=65536).contains(&id), message);
+                    Ok(id)
+                };
+                (number(user)?, number(group)?)
+            }
+        };
+        Ok(Self {
+            setting: value.into(),
+            uid,
+            gid,
+        })
+    }
+
+    pub fn uid(&self) -> u32 {
+        self.uid
+    }
+    pub fn gid(&self) -> u32 {
+        self.gid
+    }
+    pub fn as_str(&self) -> &str {
+        &self.setting
+    }
+    pub fn is_root(&self) -> bool {
+        self.uid == 0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct Defaults {
@@ -112,17 +161,8 @@ impl Defaults {
         !self.entrypoint.is_empty() || !self.cmd.is_empty()
     }
 
-    pub(crate) fn check_user(&self) -> Result<()> {
-        // A rootless single-ID mapping cannot honor an arbitrary user. Never
-        // silently substitute namespace root for a non-root image request.
-        ensure!(
-            matches!(
-                self.user.as_str(),
-                "" | "0" | "root" | "0:0" | "root:root" | "root:0" | "0:root"
-            ),
-            "image USER is unsupported by the single-UID runtime. Use a trusted image configured for container UID and GID 0"
-        );
-        Ok(())
+    pub(crate) fn check_user(&self) -> Result<User> {
+        User::parse(&self.user).context("unsupported image USER")
     }
 }
 
@@ -131,7 +171,9 @@ impl Defaults {
 pub fn apply(config: Option<&Defaults>, job: &mut Job, allow_shell: bool) -> Result<()> {
     let overridden = job.entrypoint.is_some();
     if let Some(config) = config {
-        config.check_user()?;
+        if job.user.as_str().is_empty() {
+            job.user = config.check_user()?;
+        }
         if !overridden && !config.entrypoint.is_empty() {
             job.entrypoint = Some(config.entrypoint.iter().map(OsString::from).collect());
         }
@@ -210,6 +252,23 @@ mod tests {
     }
 
     #[test]
+    fn numeric_image_identity_is_inherited_or_explicitly_overridden() -> Result<()> {
+        let image = json!({"Cmd":["true"], "User":"1001:2002"});
+        let inherited = prepare(image.clone(), &["demo", "id"])?;
+        assert!(!inherited.user.is_root());
+        assert_eq!((inherited.user.uid(), inherited.user.gid()), (1001, 2002));
+        let explicit = prepare(image.clone(), &["-u", "1:65536", "demo"])?;
+        assert_eq!((explicit.user.uid(), explicit.user.gid()), (1, 65536));
+        assert!(prepare(image, &["--user", "root", "demo"])?.user.is_root());
+        assert!(prepare(
+            json!({"User":"nobody", "Cmd":["true"]}),
+            &["--entrypoint", "/bin/id", "demo"]
+        )
+        .is_err());
+        Ok(())
+    }
+
+    #[test]
     fn malformed_metadata_and_unmapped_users_fail_closed() {
         for bad in [
             json!({"Cmd":"echo hello"}),
@@ -226,7 +285,18 @@ mod tests {
         ] {
             assert!(Defaults::from_oci(&bad).is_err());
         }
-        for user in ["1000", "nobody", "0:5", "daemon:daemon", "-1"] {
+        for user in [
+            "1000",
+            "nobody",
+            "0:5",
+            "daemon:daemon",
+            "-1",
+            "1:0",
+            "65537:1",
+            "1:65537",
+            "1:1:1",
+            "+1:5",
+        ] {
             assert!(prepare(json!({"User":user,"Cmd":["true"]}), &["demo"]).is_err());
         }
         assert!(prepare(json!({"Cmd":null,"Entrypoint":[]}), &["demo"]).is_err());

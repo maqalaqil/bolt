@@ -378,6 +378,18 @@ impl Logs {
         }
     }
 
+    // Followers own their last queued bytes and their attempt's exit signal.
+    // A writer from a previous attempt must never reach the new process.
+    // Preserve bounded history, observations and the latest terminal size.
+    pub(super) fn reset_attempt(&mut self, config: stdio::Config) {
+        self.readers = [None, None];
+        self.subscribers.clear();
+        if let Some(input) = self.input.take() {
+            input.finish();
+        }
+        self.input = config.open.then(|| stdio::Input::new(config));
+    }
+
     pub(super) fn resize(&mut self, size: [u16; 2]) -> Result<()> {
         let reader = self.readers[0].as_ref().context("terminal is closed")?;
         crate::exec::resize_terminal(&reader.file, size)?;

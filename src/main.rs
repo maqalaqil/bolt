@@ -81,6 +81,7 @@ Run options (before tag)
   -w, --workdir PATH    Override image working directory (fallback /)
   -e, --env NAME=VALUE  Pass a single explicit variable, repeatable
   --entrypoint PATH     Replace image entrypoint and clear default arguments
+  -u, --user UID:GID    Run with mapped numeric Linux IDs or root
   --hostname NAME       Container hostname (default bolt)
   --trace               Show elapsed time for launch stages
 
@@ -160,6 +161,8 @@ fn job_from(args: Vec<OsString>) -> Result<(String, Job)> {
 }
 fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(String, Job)> {
     let mut job = Job {
+        restart_layer: None,
+        user: Default::default(),
         args: vec![],
         env: vec![],
         cwd: OsString::new(),
@@ -258,6 +261,12 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
                 job.limits.pids = Some(n)
             }
             "--read-only" => job.read_only = true,
+            "-u" | "--user" => {
+                ensure!(job.user.as_str().is_empty(), "duplicate --user");
+                let user = value()?;
+                ensure!(!user.is_empty(), "expected a user");
+                job.user = config::User::parse(&user)?;
+            }
             "--hostname" => {
                 job.hostname = value()?;
                 ensure!((1..=64).contains(&job.hostname.len()), "invalid hostname");

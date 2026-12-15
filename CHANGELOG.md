@@ -2,6 +2,10 @@
 
 ## 0.3.0-dev.17 · Unreleased
 
+- Connect Docker Compose services by name and alias on an [internal bridge](docs/networking.md#share-an-internal-bridge-with-docker). Publish TCP services on IPv4 localhost.
+- Run images, commands and Compose services as [numeric non-root users](docs/registry.md#run-as-a-non-root-user) on Linux hosts with delegated IDs.
+- [Restart an API container](docs/api.md#restart-a-container) with its existing ID, writable files and log history. Removing the record or stopping the server discards the writable layer.
+
 - Read the last N lines per service with [`bolt logs --tail N`](docs/services.md) and [`bolt compose logs --tail N`](docs/compose.md).
 - [Publish localhost services through Docker Compose](docs/compatibility.md#publish-a-web-service-with-docker-compose). Reject ambiguous duplicate labels in restored volume metadata before cleanup.
 - Start and remove [offline Docker Compose projects](docs/compatibility.md#run-a-docker-compose-project-offline) on the Bolt socket with local images, ordered startup and shared named volumes.

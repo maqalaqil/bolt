@@ -110,7 +110,12 @@ fn offline_jobs_keep_distinct_networks_and_release_them_while_idle() {
 fn same_image_starts_release_idle_workers_and_pins_while_one_job_runs() {
     const COMMAND: &str = r#"
         test "$$" -eq 1
-        test ! -e /tmp/bolt-owner
+        if test -e /tmp/bolt-owner; then
+            read -r owner </tmp/bolt-owner
+            test "$owner" = live && test "$1" = live || exit 91
+            echo restored
+            exit 42
+        fi
         echo "$1" >/tmp/bolt-owner
         read -r owner </tmp/bolt-owner
         echo "$owner"
@@ -137,17 +142,21 @@ fn same_image_starts_release_idle_workers_and_pins_while_one_job_runs() {
 
         // Exercise a sustained stream with identical filesystem options.
         // Quotas and kernel features may legitimately keep standby disabled.
+        let expect_spares = !disabled && std::env::var_os("BOLT_TEST_EXPECT_STANDBY").is_some();
+        let mut saw_spares = false;
         for index in 0..208 {
             run(index);
+            // A reserve can drain between any two requests. Observe it
+            // during the burst, independently of its final occupancy.
+            if expect_spares && !saw_spares && index >= 64 {
+                saw_spares = children().split_whitespace().count() > 1;
+            }
         }
         if disabled {
             // Check immediately, before idle expiry could hide a spare.
             assert!(children().trim().is_empty(), "unexpected standby child");
-        } else if std::env::var_os("BOLT_TEST_EXPECT_STANDBY").is_some() {
-            assert!(
-                children().split_whitespace().count() > 1,
-                "reserve did not activate"
-            );
+        } else if expect_spares {
+            assert!(saw_spares, "reserve did not activate during the burst");
         }
         let live = server.launch(&["sh", "-ec", COMMAND, "--", "live"]);
         let mut output = server.follow(&live, "stdout=1");
@@ -182,10 +191,21 @@ fn same_image_starts_release_idle_workers_and_pins_while_one_job_runs() {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(server.call("GET", &inspect, 200)["State"]["Pid"], pid);
+        // Dispatch and the ordinary launch path must preserve the same
+        // writable layer, even after idle worker cleanup.
         let waiter = server.next_exit(&live);
-        server.call("DELETE", &format!("{live}?force=1"), 204);
+        server.call("POST", &format!("{live}/restart?t=0"), 204);
         let exit: Value = serde_json::from_reader(waiter).unwrap();
         assert_eq!(exit["StatusCode"], 137);
+        assert_eq!(
+            server.call("POST", &format!("{live}/wait"), 200)["StatusCode"],
+            42
+        );
+        assert_eq!(
+            server.logs(&live, "stdout=1", false)[0],
+            b"live\nrestored\n"
+        );
+        server.call("DELETE", &live, 204);
         server.shutdown();
     }
 }

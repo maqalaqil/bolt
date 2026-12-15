@@ -15,6 +15,7 @@ mod mounts;
 mod networks;
 mod ports;
 mod prune;
+mod restart;
 mod retirement;
 mod signals;
 mod standby;
@@ -177,6 +178,7 @@ impl Container {
         if let Some(status) = code.filter(|_| self.exit.get().is_none()) {
             self.startup = None;
             self.ports = None;
+            self.job.network.deactivate();
             self.logs.drain(None);
             let finished = SystemTime::now();
             self.finished = Some(finished);
@@ -203,6 +205,7 @@ enum Pending {
     Job(Exit),
     NextExit(Exit),
     Stopped(Rc<Cell<Option<bool>>>),
+    Restarted(restart::Completion),
     Pull(PullStatus),
     Logs(logs::Follower),
     Events(Box<events::Stream>),
@@ -213,6 +216,7 @@ impl Pending {
         let ready = match self {
             Self::Job(exit) | Self::NextExit(exit) => exit.get().is_some(),
             Self::Pull(status) | Self::Stopped(status) => status.get().is_some(),
+            Self::Restarted(status) => status.get().is_some(),
             Self::Logs(stream) => return stream.wake(timeout),
             Self::Events(stream) => return stream.wake(timeout),
         };
@@ -337,6 +341,8 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "Entrypoint"
                 | "HostConfig"
                 | "ExposedPorts"
+                | "NetworkingConfig"
+                | "User"
                 | "WorkingDir"
                 | "Env"
                 | "Labels"
@@ -404,6 +410,9 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
         "NUL in create option or command"
     );
     let (tag, mut job) = job_from(argv)?;
+    if let Some(user) = obj.get("User") {
+        job.user = crate::config::User::parse(user.as_str().context("User must be a string")?)?;
+    }
     if let Some(args) = &mut entrypoint {
         // The API's [] clears only the entrypoint. A nonempty override
         // (including [""]) also discards the default command.
@@ -526,6 +535,7 @@ impl Drop for Pull {
 
 #[derive(Default)]
 struct State {
+    bridges: networks::Bridges,
     // Drop order matters. Reap every exec before waiting on namespace PID 1.
     execs: HashMap<String, exec::Record>,
     jobs: HashMap<String, Container>,
@@ -534,6 +544,7 @@ struct State {
     standby: standby::Reserve,
     shares: mounts::Shares,
     auto_remove: Vec<(String, Exit)>,
+    restarts: Vec<restart::Request>,
     pulls: HashMap<String, Pull>,
     next: u64,
 }
@@ -556,6 +567,9 @@ impl State {
     // table for the common explicit-removal path. Waiters and log followers
     // own their copies of the terminal status and final output.
     fn remove_exited(&mut self) {
+        // Dispatch accepted restarts before a subsequent client can prune
+        // or reuse a container whose previous process has just exited.
+        self.advance_restarts();
         if self.auto_remove.is_empty() {
             return;
         }
@@ -687,10 +701,7 @@ impl State {
             return self.create_exec(id, body);
         }
         if method == "POST" && path == "networks/create" {
-            return Ok(error(
-                400,
-                "Bolt cannot create Docker networks. For isolated services set network_mode to none or bolt-loopback. For shared DNS use native bolt compose with a project bridge.",
-            ));
+            return self.create_network(body, query);
         }
         ensure!(
             body.is_empty() || (method == "POST" && path == "containers/create"),
@@ -702,6 +713,9 @@ impl State {
                 return Ok(Reply::Ping {
                     head: method == "HEAD",
                 });
+            }
+            ("DELETE", p) if p.starts_with("networks/") => {
+                return self.remove_network(&p[9..], query)
             }
             ("GET", "networks") => return self.network_list(query),
             ("GET", p) if p.starts_with("networks/") => {
@@ -773,6 +787,11 @@ impl State {
                     Err(reply) => return Ok(reply),
                 };
                 image.apply(&mut job, false)?;
+                self.configure_network(&mut job.network, custom_name.as_deref())?;
+                ensure!(
+                    job.user.is_root() || job.network.supports_mapped_user(),
+                    "internal bridge lacks subordinate ID mappings, configure uidmap and recreate the network"
+                );
                 if options.stdio.terminal.is_some() && !job.env.iter().any(|(k, _)| k == "TERM") {
                     job.env.push(("TERM".into(), "xterm".into()));
                 }
@@ -781,6 +800,9 @@ impl State {
                 }
                 let created = SystemTime::now();
                 let id = self.new_id(created);
+                if !job.read_only && !options.auto_remove {
+                    job.restart_layer = Some(Default::default());
+                }
                 let c = Container {
                     events: self.events.container(
                         &id,
@@ -828,6 +850,14 @@ impl State {
             method == "GET" || matches!(action, "attach" | "resize"),
         );
         let id = id.as_ref();
+        match (method, action) {
+            ("POST", "start") => {
+                ensure!(query.is_empty(), "unsupported start query");
+                return self.start_container(id, false);
+            }
+            ("POST", "restart") => return self.restart(id, query),
+            _ => {}
+        }
         let Some(c) = self.jobs.get_mut(id) else {
             return Ok(error(404, "unknown or ambiguous container"));
         };
@@ -855,6 +885,9 @@ impl State {
                 return c.logs.attach(query, &c.exit);
             }
             ("POST", "rename") => {
+                if c.job.network.api_network().is_some() {
+                    return Ok(error(409, "cannot rename a bridged container"));
+                }
                 let name = requested_name(query)?;
                 ensure!(
                     c.custom_name.as_ref() != Some(&name),
@@ -867,79 +900,6 @@ impl State {
                 let c = self.jobs.get_mut(id).unwrap();
                 c.events.rename(&name);
                 c.custom_name = Some(name);
-            }
-            ("POST", "start") => {
-                ensure!(query.is_empty(), "unsupported start query");
-                if c.exit.get().is_some() {
-                    return Ok(error(
-                        409,
-                        "Bolt cannot restart an exited container in place. Recreate it from the image and reattach persistent storage.",
-                    ));
-                }
-                if c.child.is_some() {
-                    return Ok(error(409, "already started"));
-                }
-                let mut foreground = None;
-                let child = match crate::pool::Gate::immediate().and_then(|(mut gate, ack)| {
-                    // Reserve first so a collision can never run the user's command.
-                    let ports = ports::Active::reserve(c.options.ports.as_deref())?;
-                    // With clone + pidfd_open the second syscall can fail after
-                    // spawn. A retryable start error must never run the payload.
-                    let release = ports.as_ref().map(|_| gate.hold()).transpose()?;
-                    let mut child = c.logs.spawn_with(|capture| {
-                        if let Some((child, pin)) =
-                            self.standby
-                                .start(&self.retirement, &c.image, &c.job, &capture, &gate)
-                        {
-                            c.mount_pin = pin;
-                            return Ok(child);
-                        }
-                        if !self.standby.disabled
-                            && !capture.tty
-                            && capture.stdin.is_none()
-                            && standby::eligible(&c.job)
-                        {
-                            foreground = Some(Instant::now());
-                        }
-                        runtime::spawn_captured(&c.image, &c.job, capture, Some(gate))
-                    })?;
-                    c.pidfd = if let Some(release) = release {
-                        let pidfd = child.pidfd()?;
-                        crate::pool::Gate::release(release)?;
-                        Some(pidfd)
-                    } else {
-                        child.pidfd().ok()
-                    };
-                    c.ports = ports;
-                    c.startup = Some(crate::supervisor::Startup { ack, ready: false });
-                    Ok(child)
-                }) {
-                    Ok(child) => child,
-                    Err(e) => {
-                        if let Some(err) = e.downcast_ref::<io::Error>() {
-                            if standby::pressure(err) {
-                                self.retirement.discard();
-                                self.standby.pause();
-                            }
-                        }
-                        // Release pre-start subscribers but allow a later retry.
-                        std::mem::take(&mut c.exit).set(Some(125));
-                        c.logs = logs::Logs::new(c.options.stdio);
-                        eprintln!("bolt: starting container {id}: {e:#}");
-                        return Ok(error(500, "could not launch job, check daemon logs"));
-                    }
-                };
-                let started = SystemTime::now();
-                c.started = Some(started);
-                c.events.record("start", started);
-                if !c.job.network.enabled() {
-                    let elapsed = foreground.map(|start| start.elapsed());
-                    self.retirement.track(child.pid());
-                    if let Some(elapsed) = elapsed {
-                        self.retirement.observe_launch(elapsed);
-                    }
-                }
-                c.child = Some(child);
             }
             ("POST", "wait") => {
                 if query == "condition=removed" {
@@ -968,7 +928,14 @@ impl State {
                     None => Reply::Wait(Pending::Job(c.exit.clone())),
                 });
             }
-            ("POST", "stop" | "kill") => return c.control(action == "stop", query),
+            ("POST", "stop" | "kill") => {
+                let reply = c.control(action == "stop", query)?;
+                // A later, accepted shutdown supersedes a pending relaunch.
+                if matches!(reply, Reply::Wait(Pending::Stopped(_)) | Http(304, _)) {
+                    self.cancel_restart(id);
+                }
+                return Ok(reply);
+            }
             ("DELETE", "") => {
                 let force = if query.is_empty() {
                     false
@@ -995,6 +962,7 @@ impl State {
                 }
                 self.execs.retain(|_, r| r.owner != id);
                 c.events.record("destroy", SystemTime::now());
+                self.cancel_restart(id);
                 self.jobs.remove(id);
             }
             _ => return Ok(error(404, "unsupported operation")),
@@ -1248,6 +1216,7 @@ impl Client {
                     "HTTP/1.1 304 Not Modified\r\nConnection: {mode}\r\n\r\n"
                 )
             }
+            403 => "Forbidden",
             404 => "Not Found",
             409 => "Conflict",
             500 => "Internal Server Error",
@@ -1361,6 +1330,12 @@ impl Client {
             } else if events & libc::POLLOUT == 0 {
                 return Ok(true);
             }
+        } else if let Some(Pending::Restarted(status)) = &self.waiting {
+            let Some(outcome) = status.get() else {
+                return Ok(true);
+            };
+            self.waiting = None;
+            self.respond(outcome.reply())?;
         } else if let Some(Pending::Stopped(status)) = &self.waiting {
             let Some(done) = status.get() else {
                 return Ok(true);
@@ -1401,12 +1376,22 @@ impl Client {
                     let route = path.split('?').next().unwrap_or(path);
                     if waiters >= MAX_WITH_STOPS
                         && r.method == "POST"
-                        && (route.ends_with("/stop") || route.ends_with("/kill"))
+                        && (route.ends_with("/stop")
+                            || route.ends_with("/kill")
+                            || route.ends_with("/restart"))
                     {
                         self.close = true;
                         self.respond(error(503, "too many pending stops"))?;
                         return Ok(true);
                     }
+                    // Tickets are issued only for a first launch. Another
+                    // client may already have run this exact ID to completion.
+                    // Never reinterpret the queued request as a new attempt.
+                    let stale_start = self
+                        .ticket
+                        .as_ref()
+                        .and_then(|ticket| state.jobs.get(&ticket.id))
+                        .is_some_and(|c| c.started.is_some());
                     let captured;
                     let target = if let Some(ticket) = self.ticket.take() {
                         // Resolve a queued name once. A subsequent rename
@@ -1437,7 +1422,9 @@ impl Client {
                         }
                         r.path
                     };
-                    let reply = if !allow_stream
+                    let reply = if stale_start {
+                        error(409, "container already started while queued")
+                    } else if !allow_stream
                         && r.method == "POST"
                         && route.starts_with("/exec/")
                         && route.ends_with("/start")
@@ -1582,6 +1569,8 @@ fn run_loop(
                 c.logs.watch(&mut fds);
             }
         }
+        let first_bridge = fds.len();
+        state.watch_bridges(&mut fds);
         let interval = state.standby.poll_timeout(timeout);
         // SAFETY: the single owner keeps the interval and descriptors live.
         if unsafe {
@@ -1627,6 +1616,7 @@ fn run_loop(
                 c.logs.drain(Some(&fds));
             }
         }
+        state.check_bridges(&fds[first_bridge..])?;
         state.remove_exited();
         let mut events = fds[1..first_child].iter();
         clients.retain_mut(|c| {
@@ -1644,7 +1634,9 @@ fn run_loop(
             if was_waiting {
                 waiters -= usize::from(!keep || !c.pending());
             } else if keep && c.pending() {
-                if waiters >= MAX_WAITERS && !matches!(c.waiting, Some(Pending::Stopped(_))) {
+                if waiters >= MAX_WAITERS
+                    && !matches!(c.waiting, Some(Pending::Stopped(_) | Pending::Restarted(_)))
+                {
                     c.waiting = None;
                     // Wait and live log headers are staged, never written, on the
                     // dispatch turn. Replace it with the overload response.

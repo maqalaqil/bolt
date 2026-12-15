@@ -29,12 +29,16 @@ mod primary;
 mod prune;
 #[path = "api/relay.rs"]
 mod relay;
+#[path = "api/restart.rs"]
+mod restart;
 #[path = "api/signals.rs"]
 mod signals;
 #[path = "api/terminal.rs"]
 mod terminal;
 #[path = "common/tty.rs"]
 mod tty;
+#[path = "api/users.rs"]
+mod users;
 #[path = "api/volumes.rs"]
 mod volumes;
 

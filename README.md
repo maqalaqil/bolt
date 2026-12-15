@@ -12,7 +12,7 @@
 
 Run a web server in the background, supervise a stack with workers and persistent data, or launch a fresh container for each CI task. Bolt has a Rust CLI and desktop apps for macOS, Linux and Windows.
 
-**Can Bolt replace Docker?** For supported local workflows, yes. Bolt runs services without Docker Engine. It implements part of the Docker API and Compose specification. Check the [compatibility matrix](docs/compatibility.md) before migrating, especially for multiple networks, non-root image users or Docker Compose orchestration.
+**Can Bolt replace Docker?** For supported local workflows, yes. Bolt runs services without Docker Engine. It implements part of the Docker API and Compose specification. Check the [compatibility matrix](docs/compatibility.md) before migrating, especially for multiple networks, named users or automatic recovery after a daemon restart.
 
 **0.3.0-dev.17** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
 
@@ -104,7 +104,7 @@ Use the interface that started a container to manage it. Each has its own list o
 | `bolt compose up -d` | `bolt compose ps` | `bolt compose logs SERVICE` | `bolt compose down` |
 | Docker CLI on the Bolt socket | `docker -H "unix://$socket" ps` | `docker -H "unix://$socket" logs NAME` | `docker -H "unix://$socket" stop NAME` |
 
-The [Docker Compose plugin](docs/compatibility.md#run-a-docker-compose-project-offline) can start, inspect, log and remove offline services on the Bolt socket. It can also [publish a web service on localhost](docs/compatibility.md#publish-a-web-service-with-docker-compose). Use [Bolt Compose](docs/compose.md) for a shared bridge, service DNS and health gates. Before migrating, run [`bolt image check`](docs/registry.md#check-image-compatibility-offline) on your local tags to find unsupported image users and missing startup commands.
+The [Docker Compose plugin](docs/compatibility.md#run-a-docker-compose-project-offline) can start, inspect, log and remove offline services on the Bolt socket. It can also [publish a web service on localhost](docs/compatibility.md#publish-a-web-service-with-docker-compose). For a multi-service project, [declare an internal bridge](docs/networking.md#share-an-internal-bridge-with-docker) to enable service names and aliases. With [Linux ID mappings](docs/registry.md#run-as-a-non-root-user), each service can run as a different numeric user. [Restart a container](docs/api.md#restart-a-container) to keep its ID and writable files while the server runs. Use [Bolt Compose](docs/compose.md) for health gates and automatic retries. Before migrating, run [`bolt image check`](docs/registry.md#check-image-compatibility-offline) on your local tags to find unsupported image users and missing startup commands.
 
 ## Local API
 

@@ -39,7 +39,18 @@ pub(crate) struct Bindings {
 
 /// Each mapping is (host port, container port). Reserve every fixed host
 /// port before requesting ephemeral ones. RAII closes all on any failure.
-pub(crate) fn bind_api_ports(requests: &[(u16, u16)]) -> Result<Bindings> {
+pub(crate) fn bind_api_ports(requests: &[(u16, u16)], mode: &Mode) -> Result<Bindings> {
+    // Bind the host side only on localhost. An internal bridge forwards to
+    // eth0, preserving the privacy of listeners bound only to the job's lo.
+    let address = match mode.kind() {
+        Kind::ApiLoopback => Ipv4Addr::LOCALHOST,
+        Kind::Bridge => {
+            mode.api_endpoint()
+                .context("missing internal bridge address")?
+                .0
+        }
+        _ => anyhow::bail!("cannot publish from this network"),
+    };
     ensure!(requests.len() <= 32, "at most 32 published ports");
     let mut ports = Vec::with_capacity(requests.len());
     for &(host, target) in requests {
@@ -50,7 +61,7 @@ pub(crate) fn bind_api_ports(requests: &[(u16, u16)]) -> Result<Bindings> {
     for dynamic in [false, true] {
         for port in &mut ports {
             if (port.host == 0) == dynamic {
-                listeners.push(port.bind(Ipv4Addr::LOCALHOST)?);
+                listeners.push(port.bind(address)?);
             }
         }
     }
@@ -149,9 +160,13 @@ mod tests {
 
     #[test]
     fn bindings_are_local_bounded_and_retained_until_drop() -> Result<()> {
-        assert!(bind_api_ports(&[(0, 0)]).is_err());
-        assert!(bind_api_ports(&[(0, 80); 33]).is_err());
-        let sockets = bind_api_ports(&[(0, 8080), (0, 9090)])?;
+        let mut mode = Mode::default();
+        assert!(bind_api_ports(&[(0, 80)], &mode).is_err());
+        mode.enable_api_loopback()?;
+        let bind = |ports: &[(u16, u16)]| bind_api_ports(ports, &mode);
+        assert!(bind(&[(0, 0)]).is_err());
+        assert!(bind(&[(0, 80); 33]).is_err());
+        let sockets = bind(&[(0, 8080), (0, 9090)])?;
         let ports = sockets.assigned();
         assert_ne!(ports[0].0, ports[1].0);
         assert_eq!((ports[0].1, ports[1].1), (8080, 9090));
@@ -159,11 +174,11 @@ mod tests {
             assert_eq!(listener.local_addr()?.ip(), Ipv4Addr::LOCALHOST);
             assert_eq!(*target.ip(), Ipv4Addr::LOCALHOST);
         }
-        assert!(bind_api_ports(&[(ports[0].0, 80)]).is_err());
+        assert!(bind(&[(ports[0].0, 80)]).is_err());
         drop(sockets);
         // Even a partial bind must not leak the first listener.
-        assert!(bind_api_ports(&[(ports[0].0, 8080), (ports[0].0, 9090)]).is_err());
-        let bound = bind_api_ports(&[(0, 9090), (ports[0].0, 8080)])?;
+        assert!(bind(&[(ports[0].0, 8080), (ports[0].0, 9090)]).is_err());
+        let bound = bind(&[(0, 9090), (ports[0].0, 8080)])?;
         assert_eq!(bound.assigned()[1], ports[0]);
         Ok(())
     }

@@ -552,7 +552,7 @@ fn run<'a>(
     let control = Control::bind(base, key)?;
     let budget = wait.unwrap_or(Duration::from_secs(120));
     let deadline = Instant::now() + budget;
-    let mut session = network::Session::start(tasks.iter_mut().map(|task| &mut task.job.network))?;
+    let mut session = network::Session::start(tasks.iter_mut().map(|task| &mut task.job))?;
     let detached = notify.is_some();
     let order: Vec<_> = tasks.iter().map(|task| task.name).collect();
     // An explicit completion dependency identifies a one-shot initializer.

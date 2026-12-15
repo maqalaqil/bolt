@@ -86,6 +86,102 @@ impl Drop for Handoff {
     }
 }
 
+/// Enter one daemon-owned project before cloning a fresh set of container
+/// namespaces. The daemon never changes namespaces. The disposable helper
+/// can configure both the bridge and its descendant's private veth peer.
+pub(super) fn bridge_child(
+    owner: &OwnedFd,
+    flags: i32,
+    link: &mut Option<crate::network::Link>,
+    mapped: bool,
+) -> Result<libc::pid_t> {
+    ensure!(link.is_some(), "missing bridge mapping barrier");
+    let handoff = Handoff::new()?;
+    // SAFETY: the single-threaded runtime owns all descriptors and waits
+    // synchronously. Only the nested child returns into launch().
+    let helper = unsafe { libc::fork() };
+    check(helper).context("forking bridge launcher")?;
+    if helper == 0 {
+        let launch = || -> Result<libc::pid_t> {
+            // SAFETY: owner is a pidfd held by the selected project. Joining
+            // both namespaces is atomic and failure never falls back.
+            check(unsafe {
+                libc::setns(owner.as_raw_fd(), libc::CLONE_NEWUSER | libc::CLONE_NEWNET)
+            })
+            .context("joining internal bridge")?;
+            // SAFETY: identical private-memory clone to join(), without
+            // sharing the stack or descriptor table. The parent's PID slot
+            // stays mapped until it has waited for the helper.
+            let pid = unsafe {
+                libc::syscall(
+                    libc::SYS_clone,
+                    flags | libc::CLONE_PARENT | libc::CLONE_PARENT_SETTID | libc::SIGCHLD,
+                    0usize,
+                    handoff.pid_slot(),
+                    0usize,
+                    0usize,
+                )
+            } as libc::pid_t;
+            check(pid).context("cloning bridge container")?;
+            Ok(pid)
+        };
+        match launch() {
+            Ok(0) => return Ok(0),
+            Ok(pid) => {
+                // Only this helper is in the immediate parent user namespace.
+                // Link::attach releases PID 1 after *both* ID maps are complete.
+                if mapped {
+                    if let Err(e) = super::identity::install_nested(pid) {
+                        eprintln!("bolt: mapping internal bridge user: {e:#}");
+                        unsafe { libc::_exit(125) }
+                    }
+                }
+                if let Err(e) = link
+                    .take()
+                    .context("missing bridge peer")
+                    .and_then(|l| l.attach(pid))
+                {
+                    // The daemon already owns this child. Closing both ends
+                    // without the ready byte prevents the payload running.
+                    eprintln!("bolt: attaching internal bridge: {e:#}");
+                    unsafe { libc::_exit(125) }
+                }
+                unsafe { libc::_exit(0) }
+            }
+            Err(e) => {
+                handoff.report_error(&e);
+                unsafe { libc::_exit(125) }
+            }
+        }
+    }
+    drop(link.take());
+    let mut status = 0;
+    loop {
+        // SAFETY: only wait for the direct helper just forked above.
+        if unsafe { libc::waitpid(helper, &mut status, 0) } == helper {
+            break;
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e.into());
+        }
+    }
+    let pid = handoff
+        .result()
+        .context("launching internal bridge container")?;
+    if status != 0 {
+        // SAFETY: CLONE_PARENT made this our direct unreaped child.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            while libc::waitpid(pid, std::ptr::null_mut(), 0) < 0
+                && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+            {}
+        }
+        anyhow::bail!("could not attach container to internal bridge");
+    }
+    Ok(pid)
+}
+
 impl Child {
     /// The caller must have observed successful startup of this exact job.
     /// Neither a name lookup nor a PID supplied by a client can select it.
@@ -249,7 +345,7 @@ fn payload(
         }
         check(libc::chdir(c"/".as_ptr()))?;
     }
-    restrict(None, None)?;
+    restrict(None, None, job)?;
     let cwd = options.cwd.as_deref().map(OsStr::new).unwrap_or(&job.cwd);
     std::env::set_current_dir(cwd).context("set working directory")?;
     let mut command = process_for(job, OsStr::new(&options.argv[0]));

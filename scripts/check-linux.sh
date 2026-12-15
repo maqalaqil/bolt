@@ -92,6 +92,12 @@ if [[ -x $work/docker-compose ]]; then
     BOLT_BIN="$bolt" BOLT_FIXTURE="$work/alpine.tgz" BOLT_COMPOSE_PLUGIN="$work/docker-compose" \
         bash scripts/check-compose-discovery.sh
 fi
+if [[ ${BOLT_TEST_USERMAP:-} == 1 ]]; then
+    # Exercise nested ID mappings with the native outbound helper. The
+    # command checks identity locally and makes no external request.
+    mapped=$("$bolt" run --network slirp --user 1001:1002 alpine:demo id -u)
+    [[ $mapped == 1001 ]]
+fi
 machine=$("$bolt" run --read-only alpine:demo /bin/uname -m)
 [[ $machine == "$(uname -m)" ]]
 output=$("$bolt" compose -f examples/compose.yaml up)

@@ -6,7 +6,7 @@ use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     os::{fd::AsRawFd, unix::net::UnixStream},
-    sync::Arc,
+    sync::{Arc, RwLock},
     thread,
     time::Duration,
 };
@@ -172,12 +172,33 @@ fn exchange(packet: &[u8], upstream: SocketAddr, tcp: bool) -> io::Result<Vec<u8
 }
 
 struct Server {
-    names: BTreeMap<String, Ipv4Addr>,
+    names: RwLock<BTreeMap<String, Ipv4Addr>>,
     upstream: Option<SocketAddr>,
     udp: UdpSocket,
 }
 
 impl Server {
+    fn lookup(&self, query: &Query) -> Option<Vec<u8>> {
+        query.local(&self.names.read().unwrap(), self.upstream.is_some())
+    }
+
+    // Only the API daemon retains the other end of this stream. Replace
+    // one address atomically and acknowledge before allowing a new start.
+    fn update(&self, control: &mut UnixStream) -> Result<()> {
+        let mut len = [0u8; 2];
+        control.read_exact(&mut len)?;
+        let mut payload = vec![0; u16::from_be_bytes(len) as usize];
+        control.read_exact(&mut payload)?;
+        let (ip, entries): (Ipv4Addr, Vec<String>) = serde_json::from_slice(&payload)?;
+        {
+            let mut names = self.names.write().unwrap();
+            names.retain(|_, addr| *addr != ip);
+            names.extend(entries.into_iter().map(|name| (name, ip)));
+        }
+        control.write_all(b"R")?;
+        Ok(())
+    }
+
     // The listener is the only producer. Each worker holds exactly one
     // additional Arc until it exits, including on a failed thread launch.
     fn dispatch(self: &Arc<Self>, work: impl FnOnce(&Self) + Send + 'static) {
@@ -196,7 +217,7 @@ impl Server {
             let Some(query) = Query::parse(&frame(&mut stream, MAX_QUERY)?) else {
                 break;
             };
-            if let Some(reply) = query.local(&self.names, self.upstream.is_some()) {
+            if let Some(reply) = self.lookup(&query) {
                 send(&mut stream, &reply)?;
             } else if let Some(upstream) = self.upstream {
                 send(&mut stream, &query.forward(upstream, true))?;
@@ -222,35 +243,42 @@ pub(super) fn serve(
     names: BTreeMap<String, Ipv4Addr>,
     upstream: Option<Ipv4Addr>,
     mut ready: UnixStream,
+    dynamic: bool,
 ) -> Result<()> {
     let udp = UdpSocket::bind((address, 53)).context("binding project DNS (UDP)")?;
     let tcp = TcpListener::bind((address, 53)).context("binding project DNS (TCP)")?;
     udp.set_nonblocking(true)?;
     tcp.set_nonblocking(true)?;
-    let mut fds = [udp.as_raw_fd(), tcp.as_raw_fd()].map(|fd| libc::pollfd {
+    let control = if dynamic { ready.as_raw_fd() } else { -1 };
+    let mut fds = [udp.as_raw_fd(), tcp.as_raw_fd(), control].map(|fd| libc::pollfd {
         fd,
         events: libc::POLLIN,
         revents: 0,
     });
     let server = Arc::new(Server {
-        names: names
-            .into_iter()
-            .map(|(k, v)| (k.to_ascii_lowercase(), v))
-            .collect(),
+        names: RwLock::new(
+            names
+                .into_iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v))
+                .collect(),
+        ),
         upstream: upstream.map(|ip| (ip, 53).into()),
         udp,
     });
     ready.write_all(b"R")?;
-    drop(ready);
+    let mut control = dynamic.then_some(ready);
     let mut packet = [0; MAX_QUERY + 1];
     loop {
-        // SAFETY: both sockets and the two-element array live across poll.
+        // SAFETY: all descriptors and the array live across poll.
         if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
             let e = io::Error::last_os_error();
             if e.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
             return Err(e.into());
+        }
+        if fds[2].revents != 0 {
+            server.update(control.as_mut().unwrap())?;
         }
         if fds[1].revents != 0 {
             match tcp.accept() {
@@ -270,7 +298,7 @@ pub(super) fn serve(
             let Some(query) = Query::parse(&packet[..size]) else {
                 continue;
             };
-            if let Some(reply) = query.local(&server.names, server.upstream.is_some()) {
+            if let Some(reply) = server.lookup(&query) {
                 let _ = server.udp.send_to(&reply, client);
             } else if let Some(upstream) = server.upstream {
                 server.dispatch(move |s| {
@@ -373,7 +401,7 @@ mod tests {
         let (stream, _) = listener.accept().unwrap();
         let worker = thread::spawn(move || {
             let server = Server {
-                names: BTreeMap::from([("web.api".to_owned(), IP)]),
+                names: RwLock::new(BTreeMap::from([("web.api".to_owned(), IP)])),
                 upstream: None,
                 udp: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
             };

@@ -1,4 +1,4 @@
-//! Built-in network discovery via Bolt's private compatibility socket.
+//! Built-in discovery and private project networking on Bolt's API socket.
 use super::{docker, docker_command, read_reply, Server};
 use serde_json::{json, Value};
 
@@ -157,16 +157,372 @@ fn docker_networks_track_live_jobs_across_rename_and_exit() {
     docker(&server, &["kill", id]);
     server.call("POST", &format!("{path}/wait"), 200);
     assert_eq!(inspect()["Containers"], json!({}));
-    let denied = server.call("POST", &format!("{path}/start"), 409);
-    assert!(denied["message"].as_str().unwrap().contains("Recreate"));
     let exited = server.call("GET", &format!("{path}/json"), 200);
     assert_eq!(
         exited["NetworkSettings"]["Networks"]["bolt-loopback"]["EndpointID"],
         ""
     );
+    server.call("POST", &format!("{path}/start"), 204);
+    assert_eq!(inspect()["Containers"][id]["Name"], "renamed");
+    server.call("POST", &format!("{path}/kill"), 204);
+    server.call("POST", &format!("{path}/wait"), 200);
+    assert_eq!(inspect()["Containers"], json!({}));
     let none = server.call("GET", "/networks/none", 200);
     assert!(none["Containers"]
         .get(offline.strip_prefix("/containers/").unwrap())
         .is_some());
+    server.shutdown();
+}
+
+#[test]
+fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
+    let mut server = Server::start("net-policy");
+    for request in [
+        "{}",
+        r#"{"Name":"public","Driver":"bridge"}"#,
+        r#"{"Name":"public","Internal":false,"Internal":true}"#,
+        r#"{"Name":"public","Internal":true,"Labels":{"a":"1","a":"2"}}"#,
+    ] {
+        read_reply(server.request("POST", "/networks/create", request), 400);
+    }
+    for option in [
+        json!({"Driver":"overlay"}),
+        json!({"Internal":false}),
+        json!({"EnableIPv6":true}),
+        json!({"EnableIPv4":false}),
+        json!({"Name":"none"}),
+        json!({"Name":"bridge"}),
+        json!({"Name":"host"}),
+        json!({"Options":{"mtu":"1400"}}),
+        json!({"IPAM":{"Config":[{"Subnet":"10.0.0.0/8"}]}}),
+        json!({"ConfigOnly":true}),
+        json!({"Scope":"swarm"}),
+        json!({"Ingress":true}),
+        json!({"Labels":{"bad=key":"test"}}),
+        json!({"Unknown":null}),
+    ] {
+        let mut req = json!({"Name":"team","Internal":true});
+        req.as_object_mut()
+            .unwrap()
+            .extend(option.as_object().unwrap().clone());
+        read_reply(
+            server.request("POST", "/networks/create", &req.to_string()),
+            400,
+        );
+    }
+    let body = |ep: Value| {
+        json!({"Image":"demo","Cmd":["true"],
+        "HostConfig":{"NetworkMode":"team"},"NetworkingConfig":{"EndpointsConfig":ep}})
+    };
+    for ep in [
+        json!({"extra":{}}),
+        json!({"team":{},"extra":{}}),
+        json!({"team":{"IPAddress":"10.0.2.32"}}),
+        json!({"team":{"NetworkID":"another"}}),
+        json!({"team":{"Gateway":"10.0.2.2"}}),
+        json!({"team":{"GwPriority":1}}),
+        json!({"team":{"DriverOpts":{"com.docker.network.endpoint.sysctls":"x"}}}),
+        json!({"team":{"Aliases":[42]}}),
+        json!({"team":{"Links":["x:y"]}}),
+        json!({"team":{"IPAMConfig":{"IPv4Address":"10.0.2.50"}}}),
+    ] {
+        read_reply(
+            server.request("POST", "/containers/create", &body(ep).to_string()),
+            400,
+        );
+    }
+    for mode in [
+        "",
+        "default",
+        "host",
+        "bridge",
+        "container:other",
+        "none",
+        "bolt-loopback",
+    ] {
+        let mut conflicting = body(json!({"team":{}}));
+        conflicting["HostConfig"]["NetworkMode"] = json!(mode);
+        read_reply(
+            server.request("POST", "/containers/create", &conflicting.to_string()),
+            400,
+        );
+    }
+    server.call("DELETE", "/networks/none", 403);
+    server.call("DELETE", "/networks/team", 404);
+    assert_eq!(
+        server
+            .call("GET", "/networks", 200)
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires Docker CLI, rootless Linux bridges, iproute2 and BOLT_TEST_ROOTFS"]
+fn docker_internal_bridges_isolate_reused_names_and_addresses() {
+    let mut server = Server::with_demo("net-private");
+    if docker_command(&server, &[]).is_none() {
+        return;
+    }
+    let web = r#"while true; do printf 'HTTP/1.0 200 OK\r\n\r\n%s\n' "$1" | nc -l -p 8080 >/dev/null; done"#;
+    let client = |net: &str, script: &str| {
+        docker(
+            &server,
+            &[
+                "run",
+                "--rm",
+                "--read-only",
+                "--pull=never",
+                "--network",
+                net,
+                "demo",
+                "sh",
+                "-ec",
+                script,
+            ],
+        )
+    };
+    for net in ["red", "blue"] {
+        let result = docker(
+            &server,
+            &[
+                "network",
+                "create",
+                "--internal",
+                "--driver",
+                "bridge",
+                "--label",
+                "team=demo",
+                net,
+            ],
+        );
+        let id = result.trim();
+        assert_eq!(id.len(), 64);
+        let path = format!("/networks/{}", &id[..12]);
+        let info = server.call("GET", &path, 200);
+        assert_eq!(info["Name"], net);
+        assert_eq!(info["Internal"], true);
+        assert_eq!(info["Labels"]["team"], "demo");
+        let name = format!("{net}-server");
+        let job = docker(
+            &server,
+            &[
+                "run",
+                "-d",
+                "--read-only",
+                "--name",
+                &name,
+                "--network",
+                net,
+                "--network-alias",
+                "web",
+                "--pull=never",
+                "demo",
+                "sh",
+                "-ec",
+                web,
+                "web",
+                net,
+            ],
+        );
+        let job = job.trim();
+        let record = server.call("GET", &path, 200);
+        assert_eq!(record["Containers"][job]["IPv4Address"], "10.0.2.32/24");
+        let container = server.call("GET", &format!("/containers/{job}/json"), 200);
+        assert_eq!(
+            container["NetworkSettings"]["Networks"][net]["NetworkID"],
+            id
+        );
+        assert_eq!(
+            container["NetworkSettings"]["Networks"][net]["IPAddress"],
+            "10.0.2.32"
+        );
+        server.call("DELETE", &path, 409);
+    }
+    let names = docker(
+        &server,
+        &[
+            "network",
+            "ls",
+            "--filter",
+            "type=custom",
+            "--filter",
+            "label=team=demo",
+            "--format",
+            "{{.Name}}",
+        ],
+    );
+    let mut names = names.lines().collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, ["blue", "red"]);
+    for (net, other) in [("red", "blue"), ("blue", "red")] {
+        let script = format!(
+            r#"
+            if ip route show | grep -q '^default'; then exit 1; fi
+            grep -q '^nameserver 10.0.2.1' /etc/resolv.conf
+            nslookup -type=A {other}-server 2>&1 | grep -q NXDOMAIN
+            nslookup -type=A {net}-server | grep -Fq '10.0.2.32'
+            wget -T 2 -qO - http://web:8080/
+        "#
+        );
+        assert_eq!(client(net, &script).trim(), net);
+    }
+    for net in ["red", "blue"] {
+        let name = format!("{net}-server");
+        docker(&server, &["kill", &name]);
+        docker(&server, &["wait", &name]);
+        server.call("DELETE", &format!("/networks/{net}"), 409);
+        client(net, "nslookup -type=A web 2>&1 | grep -q NXDOMAIN");
+        docker(&server, &["rm", &name]);
+        docker(&server, &["network", "rm", net]);
+        server.call("GET", &format!("/networks/{net}"), 404);
+    }
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires rootless Linux bridges, iproute2 and BOLT_TEST_ROOTFS"]
+fn internal_bridge_dns_reservations_follow_container_lifecycle() {
+    let mut server = Server::with_demo("net-api");
+    let definition = r#"{"Name":"project","Internal":true,"Labels":{"project":"test"}}"#;
+    let create = |status| {
+        read_reply(
+            server.request("POST", "/networks/create", definition),
+            status,
+        )
+    };
+    let network = create(201);
+    create(409);
+    let id = network["Id"].as_str().unwrap();
+    let job = |alias: &str, status| {
+        let body = json!({
+            "Image":"demo","Cmd":["sleep","60"],"HostConfig":{"NetworkMode":"project","ReadonlyRootfs":true},
+            "NetworkingConfig":{"EndpointsConfig":{"project":{"Aliases":[alias]}}}
+        });
+        let response = read_reply(
+            server.request("POST", "/containers/create", &body.to_string()),
+            status,
+        );
+        format!(
+            "/containers/{}",
+            response["Id"].as_str().unwrap_or_default()
+        )
+    };
+    let check = |query: &str| {
+        let path = server.create(
+            &["sh", "-ec", query],
+            json!({"NetworkMode":"project","ReadonlyRootfs":true}),
+        );
+        server.call("POST", &format!("{path}/start"), 204);
+        assert_eq!(
+            server.call("POST", &format!("{path}/wait"), 200)["StatusCode"],
+            0,
+            "{query}"
+        );
+        server.call("DELETE", &path, 204);
+    };
+    let web = job("web", 201);
+    job("WEB", 400);
+    job("foo.localhost", 400);
+    server.call("DELETE", "/networks/project", 409);
+    check("nslookup -type=A web 2>&1 | grep -q NXDOMAIN");
+    for _ in 0..2 {
+        server.call("POST", &format!("{web}/start"), 204);
+        check("nslookup -type=A WEB | grep -Fq 10.0.2.32");
+        server.call("POST", &format!("{web}/kill"), 204);
+        server.call("POST", &format!("{web}/wait"), 200);
+        check("nslookup -type=A web 2>&1 | grep -q NXDOMAIN");
+    }
+    job("web", 400);
+    server.call("DELETE", &web, 204);
+    let replacement = job("web", 201);
+    server.call("DELETE", &replacement, 204);
+    server.call("DELETE", &format!("/networks/{id}"), 204);
+    assert_ne!(create(201)["Id"], id);
+    server.call("DELETE", &format!("/networks/{id}"), 404);
+    server.call("DELETE", "/networks/project", 204);
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires rootless Linux bridges, iproute2, pidfds and BOLT_TEST_ROOTFS"]
+fn loss_of_bridge_helper_stops_only_its_own_members() {
+    use std::{
+        fs,
+        os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    };
+    let mut server = Server::with_demo("bridge-loss");
+    let parent = server.process.id();
+    let children = || {
+        fs::read_to_string(format!("/proc/{parent}/task/{parent}/children"))
+            .unwrap()
+            .split_whitespace()
+            .map(|n| n.parse::<i32>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let create = |name: &str| {
+        read_reply(
+            server.request(
+                "POST",
+                "/networks/create",
+                &json!({"Name":name,"Internal":true}).to_string(),
+            ),
+            201,
+        );
+    };
+    create("first");
+    // Before launching jobs there is exactly one direct helper. Pin its
+    // identity and recheck parentage before signalling it through its pidfd.
+    let [helper]: [i32; 1] = children().try_into().unwrap();
+    // SAFETY: pidfd_open creates a new descriptor, owned below on success.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, helper, 0u32) } as i32;
+    assert!(fd >= 0);
+    let owner = unsafe { OwnedFd::from_raw_fd(fd) };
+    assert_eq!(children(), [helper]);
+    create("second");
+    let run = |name: &str| {
+        let path = server.create(
+            &["sh", "-ec", "echo ready; exec sleep 60"],
+            json!({"NetworkMode":name,"ReadonlyRootfs":true}),
+        );
+        server.call("POST", &format!("{path}/start"), 204);
+        // Exercise loss during execution, independently of startup timing.
+        let mut logs = server.follow(&path, "stdout=1");
+        assert_eq!(super::demux(&super::read_chunk(&mut logs))[0], b"ready\n");
+        path
+    };
+    let members = [run("first"), run("first")];
+    let other = run("second");
+    // SAFETY: only the pinned helper belonging to this test can be targeted.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            owner.as_raw_fd(),
+            libc::SIGKILL,
+            std::ptr::null::<libc::siginfo_t>(),
+            0u32,
+        )
+    };
+    assert_eq!(result, 0);
+    for member in members {
+        assert_eq!(
+            server.call("POST", &format!("{member}/wait"), 200)["StatusCode"],
+            137
+        );
+        server.call("POST", &format!("{member}/start"), 500);
+        server.call("DELETE", &member, 204);
+    }
+    assert!(!children().contains(&helper));
+    server.call("DELETE", "/networks/first", 204);
+    assert_eq!(
+        server.call("GET", &format!("{other}/json"), 200)["State"]["Running"],
+        true
+    );
+    server.call("DELETE", &format!("{other}?force=1"), 204);
+    server.call("DELETE", "/networks/second", 204);
+    assert!(children().is_empty());
     server.shutdown();
 }

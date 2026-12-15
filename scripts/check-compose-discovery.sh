@@ -37,7 +37,7 @@ cleanup() {
     fi
     rm -rf -- "$work"
     if ((status == 0)); then
-        echo "Verified Docker Compose ls, up, ps, logs, exec, run, port and down against the private Bolt socket."
+        echo "Verified Docker Compose ls, up, ps, logs, exec, run, port, bridge DNS, restart and down against the private Bolt socket."
     fi
     exit "$status"
 }
@@ -204,7 +204,7 @@ local_web() {
 local_web up -d --pull never --no-build --wait --wait-timeout 10
 check_web() {
     local address
-    address=$(local_web port web 8080)
+    address=$("$1" port web 8080)
     python3 -I - "$address" <<'PY'
 import http.client
 import sys
@@ -232,13 +232,67 @@ while True:
         client.close()
 PY
 }
-check_web
+check_web local_web
 previous=$(local_web ps --quiet web)
 [[ -n $previous ]] || fail "the web service is missing"
 local_web stop -t 1 web
 local_web up -d --force-recreate --pull never --no-build --wait --wait-timeout 10
 current=$(local_web ps --quiet web)
 [[ -n $current && $current != "$previous" ]] || fail "Compose did not recreate the service"
-check_web
+check_web local_web
 local_web down -t 1
 [[ $(inventory) == "$before" ]] || fail "localhost project changed other containers"
+
+# Use a separate project to exercise actual DNS, veth traffic, in-place
+# restarts and automatic network removal through the Compose plugin.
+cp "$repo/examples/docker-bridge.yaml" bridge.yaml
+bridge_files=(-f "$work/bridge.yaml")
+if [[ ${BOLT_TEST_USERMAP:-} == 1 ]]; then
+    cat >mapped.yaml <<'YAML'
+services:
+  web:
+    user: "1001:1002"
+  reader:
+    user: "1003:1004"
+YAML
+    bridge_files+=(-f "$work/mapped.yaml")
+fi
+bridge_project() {
+    client compose "${bridge_files[@]}" -p bolt-bridge "$@"
+}
+bridge_project up -d --pull never --no-build --wait --wait-timeout 10
+web_id=$(bridge_project ps --quiet web)
+[[ -n $web_id ]] || fail "the bridge web service is missing"
+bridge_fetch() {
+    local host=$1 attempt response
+    for ((attempt=0; attempt<20; attempt++)); do
+        if response=$(bridge_project exec -T reader wget -T 2 -qO- "http://$host:8080" </dev/null) &&
+            [[ $response == "hello Bolt" ]]; then
+            return
+        fi
+        sleep 0.1
+    done
+    fail "could not reach the web service through $host"
+}
+bridge_fetch web
+bridge_fetch server
+check_web bridge_project
+if [[ ${BOLT_TEST_USERMAP:-} == 1 ]]; then
+    [[ $(bridge_project exec -T web id -u </dev/null) == 1001 ]] || fail "wrong web UID"
+    [[ $(bridge_project exec -T reader id -g </dev/null) == 1004 ]] || fail "wrong reader GID"
+fi
+bridge_project exec -T web sh -ec 'echo retained >/tmp/marker' </dev/null
+bridge_project restart -t 1 web
+bridge_fetch server
+check_web bridge_project
+[[ $(bridge_project ps --quiet web) == "$web_id" ]] || fail "restart changed container ID"
+[[ $(bridge_project exec -T web cat /tmp/marker </dev/null) == retained ]] ||
+    fail "restart lost a writable file"
+if [[ ${BOLT_TEST_USERMAP:-} == 1 ]]; then
+    [[ $(bridge_project exec -T web stat -c %u:%g /tmp/marker </dev/null) == 1001:1002 ]] ||
+        fail "restart lost mapped ownership"
+fi
+bridge_project down -t 1
+[[ -z $(client network ls -q --filter name=bolt-bridge_default) ]] ||
+    fail "Compose down left the project bridge behind"
+[[ $(inventory) == "$before" ]] || fail "bridge project changed other containers"

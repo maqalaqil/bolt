@@ -1,6 +1,6 @@
 # Connect Linux jobs and services
 
-Bolt starts jobs offline. Choose the least access your workload needs. The modes in the table apply to the Linux CLI and [Compose](compose.md#networking). The built-in Mac guest and worker pools stay offline. The [Docker API](api.md#publish-a-local-tcp-port) accepts `none` or `bolt-loopback`. Each API job gets its own network namespace, including when it publishes a localhost port.
+Bolt starts jobs offline. Choose the least access your workload needs. The modes in the table apply to the Linux CLI and [Compose](compose.md#networking). The built-in Mac guest and worker pools stay offline. The [Docker API](api.md#publish-a-local-tcp-port) accepts `none`, `bolt-loopback` or a [named internal bridge](#share-an-internal-bridge-with-docker). Each API job gets its own network namespace, including when it publishes a localhost port.
 
 | Mode | Service address | Outbound IPv4 | Setup on Linux |
 | --- | --- | --- | --- |
@@ -10,6 +10,8 @@ Bolt starts jobs offline. Choose the least access your workload needs. The modes
 | `slirp` | Private address and service DNS | Yes, through slirp4netns | Bridge requirements plus TUN and slirp4netns |
 
 A port mapping without a network selection enables private loopback. It never enables outbound access. Explicit `none` rejects port mappings. Use [localhost TCP publishing](services.md#publish-a-local-tcp-port) to let a Linux host client connect to one service. Avoid publishing ports used only between services.
+
+Set [`user: "1001:1002"`](registry.md#run-as-a-non-root-user) on a service to run it with mapped IDs. For example, add that setting under `web` in the [native bridge example](../examples/bridge.yaml) and set `user: "1003:1004"` under `client`. The services can share DNS and still have different file permissions. Networked native projects with mapped users require pidfd namespace entry on Linux 5.8 or newer and the host mapping helpers. A setup failure stops startup before the first service runs.
 
 ## Inspect networks with Docker
 
@@ -22,17 +24,46 @@ docker -H "unix://$socket" network inspect bolt-loopback
 docker -H "unix://$socket" ps --filter network=bolt-loopback
 ```
 
-The two local networks describe API container modes. `none` uses the `null` driver and `bolt-loopback` enables private loopback. Containers listed together still have separate namespaces and cannot reach each other through loopback. Use [Bolt Compose](compose.md#networking) for a shared network.
+The two built-in modes have no shared interfaces. `none` uses the `null` driver and `bolt-loopback` enables private loopback. Containers listed under either mode cannot reach one another through loopback.
 
-`network inspect` accepts the mode name, its stable ID or at least 12 leading ID characters. Its `Containers` map shows live endpoints, updates on rename and drops entries on exit. Container inspection keeps the configured network ID before start and after exit, with an empty endpoint ID. These modes assign no peer IP, MAC address or gateway.
+`network inspect` accepts a network name, a full ID or at least 12 leading ID characters. The `Containers` map shows active endpoints. Container inspection keeps the configured network ID before start and after exit, with an empty endpoint ID. Built-in modes assign no peer IP, MAC address or gateway.
 
-`GET /networks` supports filters for `name` (substring with optional `^` and `$` anchors), `id` (prefix), `driver`, `scope`, `type` and `label`. Both modes are built-in and have no labels, so custom network and Compose project label queries return an empty list. `GET /networks/{name-or-id}` accepts `scope=local` and `verbose=true`. The API does not expose native Compose networks or host interfaces. Creating, connecting, disconnecting, removing and pruning networks through Docker remain unsupported.
+`GET /networks` supports filters for `name` (substring with optional `^` and `$` anchors), `id` (prefix), `driver`, `scope`, `type` and `label`. Use `type=custom` to find internal bridges and `type=builtin` for the two built-ins. `GET /networks/{name-or-id}` accepts `scope=local` and `verbose=true`. The API does not expose native Bolt Compose networks or host interfaces.
 
-If Docker Compose reports that Bolt cannot create a network, check every service. Omitting `network_mode` requests a default project network. Choose `none` for [offline services](compatibility.md#run-a-docker-compose-project-offline) or `bolt-loopback` for [localhost access](compatibility.md#publish-a-web-service-with-docker-compose). If services need to reach one another by name, use a [native project bridge](#try-the-private-bridge). Bolt rejects `POST /networks/create` with HTTP 400 and leaves existing networks alone.
+## Share an internal bridge with Docker
+
+Use an internal bridge when services should reach one another by name without internet access. It requires nested user and network namespaces, the full iproute2 `ip` command in the server’s PATH, and kernel bridge and veth support. Each bridge has its own Linux network namespace and DNS server. Projects can reuse names, addresses and ports without sharing traffic.
+
+For Docker Compose, set `internal: true` on the project’s default network. The [two-service example](../examples/docker-bridge.yaml) gives `web` the alias `server` and publishes its HTTP port on the Linux host’s loopback. Start the [API server](api.md#run-a-job) with a local Alpine root filesystem tagged `local:demo`, then run these commands from the repository with the Docker Compose plugin installed.
+
+```sh
+(
+  set -eu
+  socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+  compose() { docker -H "unix://$socket" compose -f examples/docker-bridge.yaml -p lab "$@"; }
+  compose up -d --pull never --no-build --wait --wait-timeout 10
+  trap 'compose down -t 1' EXIT
+  compose exec -T reader wget -qO- http://server:8080 </dev/null
+  compose exec -T reader wget -qO- http://web:8080 </dev/null
+  compose port web 8080
+  docker -H "unix://$socket" network inspect lab_default
+)
+```
+
+Both requests print `hello Bolt`. The host port can change after restart. For bridge traffic and published ports, listen on `0.0.0.0` or the container’s private address. A listener bound only to `127.0.0.1` remains private to that container.
+
+With the Docker CLI alone, use `docker network create --internal NAME`, then select that name with `docker run --network NAME` on the same Bolt socket. Add up to 32 aliases per container with `--network-alias`. Bolt registers explicit container names and aliases while their jobs run. Each address and its case-insensitive names stay reserved until the container record is removed. Remove every container on a bridge, including stopped and never-started containers, before `docker network rm NAME`.
+
+- A daemon can own up to 16 internal bridges. Each uses a separate `10.0.2.0/24` network with DNS at `10.0.2.1`. There is no default route or upstream DNS. Definitions and DNS records disappear when the server stops.
+- For [non-root services](registry.md#run-as-a-non-root-user), configure subordinate UID and GID mappings before creating the bridge. An existing root-only bridge must be recreated to pick up new mappings.
+- `POST /networks/create` requires `Internal: true` and the local bridge driver. Docker Compose’s implicit network lacks that setting. Explicitly declare an internal network, choose [offline services](compatibility.md#run-a-docker-compose-project-offline) or use [private loopback](compatibility.md#publish-a-web-service-with-docker-compose). Use [native slirp](#try-the-private-bridge) for outbound access.
+- One named network per container is supported. Bolt rejects static addresses, custom IPAM, IPv6, driver options and renaming a bridged container. Live connect, disconnect and network pruning are unavailable. If setup fails, check the server logs and the prerequisites above. Bolt never retries on the host network.
+
+If a bridge helper exits unexpectedly, Bolt stops the running containers on that bridge. Other projects keep running. Check the server log, save any needed container logs and remove the affected containers before recreating the network. For the example, use `docker compose down` and `up` with the same socket, project name and file. Removing containers discards their writable layers. Keep persistent data in [volumes](volumes.md).
 
 ## Try the private bridge
 
-Start with a local Alpine minirootfs tagged `alpine:demo`. Run from the repository or an extracted Linux package.
+For the native Bolt CLI, start with a local Alpine minirootfs tagged `alpine:demo`. Run from the repository or an extracted Linux package.
 
 ```sh
 ip -Version

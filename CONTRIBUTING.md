@@ -20,6 +20,8 @@ rustup target add "$(uname -m)-unknown-linux-musl"
 bash scripts/check-linux.sh
 ```
 
+Set `BOLT_TEST_USERMAP=1` when the test account has [subordinate UID and GID ranges and both mapping helpers](docs/registry.md#run-as-a-non-root-user). Linux CI enables these checks. They cover mapped file access, native Compose, Docker exec and two different service identities on an internal bridge across restart. Without that setting the bridge and restart checks still run with namespace root.
+
 The suite includes rootless directory mounts (Linux 5.12+), service DNS, TCP forwarding, outbound routing against a private HTTP fixture, detached service cleanup, health checks, restart backoff, persistent data and interactive exec with terminal resizing and signal handling. Terminal tests require devpts and access to `/dev/ptmx`. It uses the installed Docker CLI when available, pointed at a disposable Bolt socket. The test never contacts a Docker Engine. See the [offline BuildKit test](docs/build.md#verify-the-integration-offline) and [web stack check](examples/stack/) for optional checks with a live builder.
 
 To check actual memory, process and CPU limits, supply [a delegated cgroup parent](docs/limits.md) in `BOLT_TEST_CGROUP_PARENT`. Without delegation, the limit tests check that unsupported requests are refused.

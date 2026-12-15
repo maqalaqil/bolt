@@ -228,7 +228,12 @@ fn image_check_reports_offline_startup_blockers() {
     let digest = fs::read_to_string(tags.join("raw")).unwrap();
     for (tag, user, entrypoint, cmd) in [
         ("ready", "root:0", json!([]), json!(["hidden-command"])),
-        ("worker", "1001:900", json!(["hidden-command"]), json!([])),
+        (
+            "worker",
+            "service:900",
+            json!(["hidden-command"]),
+            json!([]),
+        ),
         ("empty", "service", json!([]), json!([])),
     ] {
         let record = json!({
@@ -262,7 +267,7 @@ fn image_check_reports_offline_startup_blockers() {
         assert!(!output.contains(secret));
     }
     let checks: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(checks[0]["user"], "1001:900");
+    assert_eq!(checks[0]["user"], "service:900");
     assert_eq!(checks[0]["has_default_command"], true);
     assert_eq!(checks[0]["issues"], json!(["unsupported_user"]));
     assert_eq!(
@@ -410,4 +415,188 @@ fn concurrent_tag_writers_publish_one_complete_reference() {
         outputs[published].stdout,
         format!("winner sha256:{expected}\n").as_bytes()
     );
+}
+
+#[test]
+#[ignore = "requires Linux user namespaces and a delegated UID/GID range"]
+fn mapped_users_keep_archive_permissions_and_exec_identity() {
+    if std::env::var("BOLT_TEST_USERMAP").as_deref() != Ok("1") {
+        return;
+    }
+    use std::{io::Read, os::unix::fs::MetadataExt};
+    let store = Store::new("mapped-user");
+    let source = fs::read(std::env::var_os("BOLT_TEST_ROOTFS").unwrap()).unwrap();
+    let input: Box<dyn Read> = if source.starts_with(&[0x1f, 0x8b]) {
+        Box::new(flate2::read::MultiGzDecoder::new(&source[..]))
+    } else {
+        Box::new(&source[..])
+    };
+    let archive = store.0.join("users.tar");
+    let mut builder = tar::Builder::new(fs::File::create(&archive).unwrap());
+    for entry in tar::Archive::new(input).entries().unwrap() {
+        let mut entry = entry.unwrap();
+        builder.append(&entry.header().clone(), &mut entry).unwrap();
+    }
+    for (name, uid, gid, mode) in [
+        ("owner-only", 1001, 1002, 0o600),
+        ("group-only", 0, 1002, 0o640),
+        ("root-only", 0, 0, 0o600),
+    ] {
+        let mut h = tar::Header::new_gnu();
+        h.set_uid(uid);
+        h.set_gid(gid);
+        h.set_mode(mode);
+        h.set_size(3);
+        h.set_mtime(1);
+        builder.append_data(&mut h, name, &b"yes"[..]).unwrap();
+    }
+    builder.finish().unwrap();
+    drop(builder);
+    let run = |args: &[&str], code: i32| {
+        let out = store.cli().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    run(&["import", "demo", archive.to_str().unwrap()], 0);
+    let project = store.0.join("mapped.yaml");
+    fs::write(
+        &project,
+        r#"services:
+  check:
+    image: demo
+    network_mode: none
+    user: "1001:1002"
+    command: [sh, -ec, 'id -u && id -g && cat /owner-only']
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&["compose", "-f", project.to_str().unwrap(), "up"], 0),
+        "1001\n1002\nyes"
+    );
+    // Both services use nested mappings, with different identities. The
+    // offline initializer also shares the project's mapped parent.
+    fs::write(
+        &project,
+        r#"networks:
+  default:
+    internal: true
+services:
+  init:
+    image: demo
+    network_mode: none
+    user: "1001:1002"
+    command: [cat, /owner-only]
+  web:
+    image: demo
+    user: "1001:1002"
+    depends_on: [init]
+    read_only: true
+    command: [sh, -ec, 'while true; do cat /owner-only | nc -l -p 8080; done']
+  client:
+    image: demo
+    user: "1003:1004"
+    depends_on: [web]
+    read_only: true
+    command:
+      - sh
+      - -ec
+      - |
+        test "$$(id -u):$$(id -g)" = 1003:1004
+        test ! -r /owner-only
+        for i in 1 2 3 4 5; do
+          if nc -w 2 web 8080 </dev/null; then exit 0; fi
+          sleep 1
+        done
+        exit 1
+"#,
+    )
+    .unwrap();
+    let output = run(
+        &[
+            "compose",
+            "-f",
+            project.to_str().unwrap(),
+            "up",
+            "--exit-code-from",
+            "client",
+        ],
+        0,
+    );
+    assert_eq!(output, "yesyes");
+    assert_eq!(
+        run(
+            &[
+                "run",
+                "--network",
+                "loopback",
+                "--user",
+                "1001:1002",
+                "demo",
+                "id",
+                "-u"
+            ],
+            0
+        ),
+        "1001\n"
+    );
+    let digest = fs::read_to_string(store.0.join("tags/demo")).unwrap();
+    let lower = store.0.join("images").join(&digest).join("owner-only");
+    let original = lower.metadata().unwrap();
+    let check = r#"
+        test "$(id -u)" = 1001
+        test "$(id -g)" = 1002
+        test "$(id -G)" = 1002
+        test "$(cat /owner-only)" = yes
+        test "$(cat /group-only)" = yes
+        test "$(stat -c %u:%g /owner-only)" = 1001:1002
+        test "$(stat -c %u:%g /root-only)" = 0:0
+        ! cat /root-only >/dev/null 2>&1 || exit 30
+        grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status
+        echo verified
+    "#;
+    assert_eq!(
+        run(&["run", "-u", "1001:1002", "demo", "sh", "-ec", check], 0),
+        "verified\n"
+    );
+    let config = serde_json::json!({
+        "version": 1, "rootfs": digest, "config": {
+            "Entrypoint": [], "Cmd": ["sh", "-ec", check],
+            "User": "1001:1002", "WorkingDir": "/", "Env": []
+        }
+    });
+    fs::write(store.0.join("tags/app"), config.to_string()).unwrap();
+    assert_eq!(run(&["run", "--read-only", "app"], 0), "verified\n");
+    run(
+        &[
+            "run",
+            "-d",
+            "--network",
+            "bridge",
+            "--name",
+            "worker",
+            "app",
+            "sleep",
+            "60",
+        ],
+        0,
+    );
+    let exec = store
+        .cli()
+        .args(["exec", "worker", "sh", "-ec", check])
+        .output()
+        .unwrap();
+    run(&["stop", "-t", "0", "worker"], 0);
+    assert!(exec.status.success(), "{exec:?}");
+    assert_eq!(exec.stdout, b"verified\n");
+    let after = lower.metadata().unwrap();
+    assert_eq!(
+        (original.uid(), original.gid(), original.mode()),
+        (after.uid(), after.gid(), after.mode())
+    );
+    assert_eq!(fs::read(&lower).unwrap(), b"yes");
+    fs::remove_file(store.0.join("owners").join(&digest)).unwrap();
+    run(&["run", "app"], 125);
+    run(&["import", "demo", archive.to_str().unwrap()], 0);
+    assert_eq!(run(&["run", "app"], 0), "verified\n");
 }

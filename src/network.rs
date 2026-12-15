@@ -3,9 +3,11 @@
 mod api;
 mod bridge;
 mod dns;
+mod project;
 use anyhow::{bail, ensure, Context, Result};
 pub(crate) use api::{bind_api_ports, Bindings};
 pub use bridge::Link;
+pub(crate) use project::Project;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -28,10 +30,12 @@ enum Kind {
 
 #[derive(Default)]
 pub struct Mode {
+    pub(crate) mapped_parent: bool,
     requested: Option<Kind>,
     ports: Vec<Port>,
     names: Vec<String>,
     address: Option<Ipv4Addr>,
+    project: Option<Box<project::Endpoint>>,
 }
 
 struct Port {
@@ -310,8 +314,18 @@ fn bring_up_loopback() -> Result<()> {
 pub struct Session(Vec<(libc::pid_t, &'static str)>);
 
 impl Session {
-    pub fn start<'a>(modes: impl IntoIterator<Item = &'a mut Mode>) -> Result<Self> {
-        let mut modes: Vec<_> = modes.into_iter().filter(|m| m.enabled()).collect();
+    pub fn start<'a>(jobs: impl IntoIterator<Item = &'a mut crate::runtime::Job>) -> Result<Self> {
+        let mut jobs: Vec<_> = jobs.into_iter().collect();
+        let mapped = jobs.iter().any(|job| !job.user.is_root())
+            && jobs.iter().any(|job| job.network.enabled());
+        for job in &mut jobs {
+            job.network.mapped_parent = mapped;
+        }
+        let mut modes: Vec<_> = jobs
+            .into_iter()
+            .map(|job| &mut job.network)
+            .filter(|m| m.enabled())
+            .collect();
         let mut session = Self::default();
         let plan = layout(modes.iter().map(|m| &**m))?;
         let Some(kind) = plan.kind else {
@@ -335,7 +349,11 @@ impl Session {
         } else {
             None
         };
-        private_loopback()?;
+        if mapped {
+            project::mapped_loopback()?;
+        } else {
+            private_loopback()?;
+        }
         if matches!(kind, Kind::Bridge | Kind::Slirp) {
             bridge::start(&mut session, plan.services, outbound)?;
         }

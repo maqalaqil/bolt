@@ -64,7 +64,7 @@ The same [image limitations](registry.md#work-offline) apply to builds and pulls
 * With no command, `bolt run TAG` runs the image's `ENTRYPOINT` and `CMD` together. Arguments after the tag replace `CMD` and keep the entrypoint.
 * `--entrypoint PROGRAM` selects another executable and clears the default arguments. Use `--entrypoint ''` with a command after the tag to clear the entrypoint entirely.
 * `-e NAME=VALUE` overrides a single image `ENV` value. `-w /path` overrides `WORKDIR`. The directory must exist in the container.
-* Bolt runs as the single mapped root user inside the container. Images that request a non-root `USER` cannot run.
+* For a non-root image, use a numeric Dockerfile setting such as `USER 1001:1002`. Verify [host ID mappings and file ownership](registry.md#run-as-a-non-root-user) before deployment. Named accounts and a nonzero UID without a GID remain unsupported.
 
 See the [three-service example](../examples/stack/) for a single Dockerfile with different Compose commands.
 

@@ -350,7 +350,12 @@ impl Reserve {
 }
 
 pub(super) fn eligible(job: &Job) -> bool {
-    !job.network.enabled()
+    job.user.is_root()
+        && !job
+            .restart_layer
+            .as_ref()
+            .is_some_and(|layer| layer.saved())
+        && !job.network.enabled()
         && job.mounts.is_empty()
         && job.snapshot.is_none()
         && !job.trace
@@ -510,13 +515,41 @@ mod tests {
         let now = Instant::now();
         state.standby.batch = Some(Batch::new(&c.image, &c.job, 8, now));
         state.standby.clock.due = Some(now + Duration::from_secs(30));
-        let (local, mut peer) = UnixStream::pair()?;
-        let mut client = Client::new(local)?;
-        peer.write_all(
-            b"POST /v1.44/containers/chosen/start HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
-        )?;
-        assert!(client.advance(&base, &mut state, libc::POLLIN, 0)?);
-        assert_eq!(client.ticket.as_ref().unwrap().id, id);
+        let queue = |state: &mut State| -> anyhow::Result<_> {
+            let (local, mut peer) = UnixStream::pair()?;
+            let mut client = Client::new(local)?;
+            peer.write_all(
+                b"POST /v1.44/containers/chosen/start HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+            )?;
+            assert!(client.advance(&base, state, libc::POLLIN, 0)?);
+            assert_eq!(client.ticket.as_ref().unwrap().id, id);
+            Ok((client, peer))
+        };
+        let (mut stale, mut old_peer) = queue(&mut state)?;
+        let (mut client, mut peer) = queue(&mut state)?;
+        // A third client wins the race. Simulate its completed launch
+        // without cloning or running a payload inside the test process.
+        let (worker, _channel, _) = crate::runtime::standby::tests::fixture()?;
+        let c = state.jobs.get_mut(id).unwrap();
+        c.child = Some(worker.retire());
+        c.started = Some(std::time::SystemTime::now());
+        c.exit.set(Some(0));
+        state.standby.clock.due = None;
+        state.standby.tick(
+            Instant::now(),
+            stale.ticket.iter().chain(client.ticket.iter()),
+            &mut 500,
+        );
+        assert!(stale.advance(&base, &mut state, 0, 0)?);
+        let mut reply = [0; 512];
+        old_peer.set_nonblocking(true)?;
+        let count = old_peer.read(&mut reply)?;
+        let reply = std::str::from_utf8(&reply[..count])?;
+        assert!(
+            reply.starts_with("HTTP/1.1 409") && reply.contains("already started while queued")
+        );
+        assert_eq!(state.jobs[id].exit.get(), Some(0));
+
         assert!(matches!(
             state.dispatch(&base, "DELETE", "/containers/chosen", &[])?,
             Http(204, _)

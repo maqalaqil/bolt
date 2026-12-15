@@ -91,7 +91,25 @@ jobs:
           test "$(uname -m)" = '${{ matrix.arch }}'
           command -v docker
           rustup target add '${{ matrix.arch }}-unknown-linux-musl'
+      - name: Prepare subordinate IDs for the disposable Linux runner
+        run: |
+          if ! test -x /usr/bin/newuidmap || ! test -x /usr/bin/newgidmap; then
+            sudo apt-get update -qq
+            sudo apt-get install -y uidmap
+          fi
+          # Allocate only if this runner lacks a sufficient range. Never
+          # overwrite a delegation or adjust user namespace security policy.
+          account=$(id -un)
+          for kind in uid gid; do
+            file=/etc/sub$kind
+            if ! awk -F: -v name="$account" '$1 == name && $3 >= 65536 { ok=1 } END { exit !ok }' "$file"; then
+              start=$(awk -F: 'BEGIN { n=100000 } $2+$3 > n { n=$2+$3 } END { printf "%.0f", n }' "$file")
+              sudo usermod "--add-sub${kind}s" "$start-$((start + 65535))" "$account"
+            fi
+          done
       - name: Run Linux integration tests and exercise the static CLI
+        env:
+          BOLT_TEST_USERMAP: "1"
         run: bash scripts/check-linux.sh
 
   macos:
