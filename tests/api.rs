@@ -41,6 +41,8 @@ mod restart;
 mod security;
 #[path = "api/signals.rs"]
 mod signals;
+#[path = "api/stored_logs.rs"]
+mod stored_logs;
 #[path = "api/terminal.rs"]
 mod terminal;
 #[path = "common/tty.rs"]
@@ -387,7 +389,8 @@ fn concurrent_wait_stop_and_remove() {
     server.call("POST", &path, 503);
     // No speculative success header may escape for a refused early wait.
     server.call("POST", &format!("{path}?condition=next-exit"), 503);
-    server.call("GET", &format!("{long}/logs?stdout=1&follow=true"), 503);
+    // Log followers have a process and a limit of their own.
+    drop(server.follow(&long, "stdout=1"));
     server.call("POST", &format!("{long}/stop?t=1"), 204);
     for waiter in waiters {
         assert_eq!(read_reply(waiter, 200)["StatusCode"], 137);
@@ -1297,13 +1300,14 @@ fn output_larger_than_a_pipe_drains_without_a_log_client() {
             0
         );
         assert_eq!(read_reply(wait, 200)["StatusCode"], 0);
-        let data = server.logs(&job, "stdout=1&stderr=1", true);
-        assert_eq!(data[stream].len(), 256 * 1024);
-        assert!(data[stream].ends_with(b"end\n"));
+        // Nothing is lost, although memory holds only a part of it.
+        let data = server.history(&job, "stdout=1&stderr=1");
+        assert_eq!(data[stream].len(), 1024 * 1024 + 4);
+        assert!(data[stream].ends_with("end\n"));
         assert!(data[1 - stream].is_empty());
         assert_eq!(
             server.call("GET", &format!("{job}/json"), 200)["BoltLogsTruncated"],
-            true
+            false
         );
     }
     server.shutdown();

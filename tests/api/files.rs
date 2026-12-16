@@ -7,10 +7,10 @@ use std::{
 };
 use tar::{Archive, Builder, EntryType, Header};
 
-struct Reply {
-    status: u16,
+pub(super) struct Reply {
+    pub(super) status: u16,
     head: String,
-    body: Vec<u8>,
+    pub(super) body: Vec<u8>,
 }
 
 fn unchunk(mut data: &[u8]) -> Vec<u8> {
@@ -28,7 +28,7 @@ fn unchunk(mut data: &[u8]) -> Vec<u8> {
     }
 }
 
-fn response(mut stream: UnixStream) -> Reply {
+pub(super) fn response(mut stream: UnixStream) -> Reply {
     let mut data = Vec::new();
     stream.read_to_end(&mut data).unwrap();
     let end = data.windows(4).position(|w| w == b"\r\n\r\n").unwrap();

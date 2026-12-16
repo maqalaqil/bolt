@@ -59,7 +59,7 @@ The report has no environment values, container or image names, logs or command 
 | Increasing disk usage | Check the store, retained images, snapshot archives and logs. There is no automatic image garbage collection. |
 | Unexpected latency | Separate import time, queueing and execution. Compare on the same CPU, image, storage, kernel and concurrency. |
 
-Check the job's returned status even after HTTP 200. For sensitive workloads use your own log retention and redaction policy. API jobs retain individual bounded logs in memory. Collect them before removal.
+Check the job's returned status even after HTTP 200. For sensitive workloads use your own log retention and redaction policy. API containers keep up to [100 MiB of logs](docker-cli.md#retention-and-delivery) each in the store. Collect them before removal.
 
 ## Budget for standby workers
 
@@ -98,7 +98,7 @@ Starting with `0.3.0-dev.2`, newly built and pulled tags include the image’s s
 Older executables cannot read the new tag format. Use a separate `BOLT_HOME` for a trial and keep a matching store backup for rollback. Preserve any newer application data separately before restoring a backup.
 
 1. Keep the previous executable, source commit, checksums and original image archives. Stop new submissions, wait for active jobs, record results and delete completed records.
-2. Send SIGTERM to the supervised daemon and confirm its children and socket have gone away. SIGTERM gives all running containers their stop timeout at the same time, ten seconds by default, and refuses new connections. A second SIGTERM kills them at once. Set the stop limit of your service manager a few seconds above the longest timeout, for example `TimeoutStopSec=30` in systemd. Pulls stop too. The next server [finds the containers again](api.md#containers-after-a-server-restart), but not their logs or events.
+2. Send SIGTERM to the supervised daemon and confirm its children and socket have gone away. SIGTERM gives all running containers their stop timeout at the same time, ten seconds by default, and refuses new connections. A second SIGTERM kills them at once. Set the stop limit of your service manager a few seconds above the longest timeout, for example `TimeoutStopSec=30` in systemd. Pulls stop too. The next server [finds the containers again](api.md#containers-after-a-server-restart) and their logs, but not their events.
 3. Back up the stopped store, including `owners/`, with permissions and hard links preserved. Reimport older images without ownership records before using non-root users. Install the new binary under a versioned path, test in a separate store, then switch the supervisor to the tested version.
 4. Run the preflight, read-only job and API probes again. On failure, stop the new version and select the previous executable and its matching store backup. Never restore onto a live store.
 

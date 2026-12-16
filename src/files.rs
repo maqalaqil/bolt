@@ -3,18 +3,19 @@
 //! client's connection. The API server never waits for a disk or a client.
 mod changes;
 pub(crate) mod http;
+pub(crate) mod logs;
 mod pack;
 mod tree;
 mod unpack;
 
-use crate::{exec, handover::Identity, mounts, runtime};
+use crate::{exec, handover::Identity, logfile, mounts, runtime};
 use anyhow::{ensure, Context, Result};
 use http::{Client, Framing};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     fs::File,
-    io::{self, BufRead, BufReader, ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     os::{fd::AsFd, unix::fs::MetadataExt, unix::net::UnixStream},
     path::{Path, PathBuf},
 };
@@ -31,6 +32,7 @@ pub(crate) enum Operation {
     Write,
     Changes,
     Export,
+    Logs,
 }
 
 /// Where the container's own files are.
@@ -73,6 +75,7 @@ pub(crate) struct Request {
     pub(crate) framing: Framing,
     /// The client waits for permission to send its body.
     pub(crate) expect: bool,
+    pub(crate) logs: Option<logs::Selection>,
 }
 
 /// An answer for the client, unlike a failure of the helper itself.
@@ -96,7 +99,7 @@ pub(crate) fn run() -> Result<i32> {
     let result = receive(&server).and_then(|(request, root, received)| {
         std::env::set_current_dir(&request.store)?;
         let mut view = View::open(&request, root)?;
-        let result = serve(&client, &request, &mut view, received);
+        let result = serve(&client, &server, &request, &mut view, received);
         // The next start has to find the files unmounted and complete.
         view.close()?;
         result
@@ -121,12 +124,17 @@ pub(crate) fn run() -> Result<i32> {
 
 fn receive(server: &UnixStream) -> Result<(Request, Option<File>, Vec<u8>)> {
     let [root] = exec::receive_fds::<1>(server)?;
-    let mut input = BufReader::new(server);
-    let mut line = String::new();
-    input.read_line(&mut line)?;
-    let request: Request = serde_json::from_str(&line).context("invalid request")?;
+    let mut input = server;
+    let mut size = [0; 4];
+    input.read_exact(&mut size)?;
+    let mut text = vec![0; u32::from_le_bytes(size) as usize];
+    input.read_exact(&mut text)?;
+    let request: Request = serde_json::from_slice(&text).context("invalid request")?;
     let mut received = Vec::new();
-    input.read_to_end(&mut received)?;
+    // The server keeps writing here while it has more output for a client.
+    if request.operation == Operation::Write {
+        input.read_to_end(&mut received)?;
+    }
     let root = (request.root == Root::Sent).then(|| root.into());
     Ok((request, root, received))
 }
@@ -139,7 +147,8 @@ struct View {
 impl View {
     fn open(request: &Request, sent: Option<File>) -> Result<Self> {
         let image = Path::new("images").join(&request.image);
-        if request.operation == Operation::Changes && request.layer.is_some() {
+        let stored = request.operation == Operation::Changes && request.layer.is_some();
+        if stored || request.operation == Operation::Logs {
             return Ok(Self {
                 tree: None,
                 mounted: false,
@@ -216,7 +225,13 @@ impl View {
 /// The inner option is an empty success.
 type Answer = Option<Option<serde_json::Value>>;
 
-fn serve(client: &Client, request: &Request, view: &mut View, received: Vec<u8>) -> Result<Answer> {
+fn serve(
+    client: &Client,
+    server: &UnixStream,
+    request: &Request,
+    view: &mut View,
+    received: Vec<u8>,
+) -> Result<Answer> {
     match request.operation {
         Operation::Changes => {
             let image = File::open(Path::new("images").join(&request.image))?;
@@ -229,6 +244,20 @@ fn serve(client: &Client, request: &Request, view: &mut View, received: Vec<u8>)
                 None => changes::changes(&image, &view.tree()?.root(), false)?,
             };
             Ok(Some(Some(serde_json::to_value(found)?)))
+        }
+        Operation::Logs => {
+            let select = request.logs.as_ref().context("missing log selection")?;
+            let kind = if select.raw { "raw" } else { "multiplexed" };
+            // The container can be removed as soon as the client has an answer.
+            let files = logfile::open_all(&select.base)?;
+            let mut out = client.stream(&format!(
+                "Content-Type: application/vnd.docker.{kind}-stream\r\nX-Bolt-Logs-Truncated: {}\r\n",
+                select.truncated
+            ))?;
+            out.flush()?;
+            logs::send(select, files, (client.connection(), server), &mut out)?;
+            http::finish(out)?;
+            Ok(None)
         }
         Operation::Export => {
             let tree = view.tree()?;

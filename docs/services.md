@@ -107,7 +107,7 @@ For containers created through [Bolt’s Docker API](api.md), use the same priva
 
 Each wait prints the exit code. The logs show counts of `1` and `2`. A running service can use `docker -H "unix://$socket" restart -t 5 ID` to allow up to five seconds for a graceful stop before the next launch. Existing log followers and exit waiters finish with the old process. Reconnect for the next process, which has its own terminal, stdin and exec sessions. Host ports are reserved again on each launch, so check the current mapping with `docker port`.
 
-The API keeps the same ID, image, configuration, bounded logs and writable layer while the record exists. Removing the container or shutting down the server discards that layer. Keep durable data in a [named volume or authorized bind](mounts.md). A container created with `--rm` cannot restart. If Bolt cannot retain the writable layer, it rejects a restart before stopping a running job. Check important files before choosing to recreate a container.
+The API keeps the same ID, image, configuration, logs and writable layer until you remove the container. Keep durable data in a [named volume or authorized bind](mounts.md). A container created with `--rm` cannot restart. If Bolt cannot retain the writable layer, it rejects a restart before stopping a running job. Check important files before choosing to recreate a container.
 
 ## Change a running service’s restart policy
 

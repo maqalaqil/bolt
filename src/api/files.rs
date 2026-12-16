@@ -17,10 +17,14 @@ use std::{
     },
     path::Path,
     process::{Child, Command, Stdio},
+    time::{Duration, Instant},
 };
 
 const MAX_HELPERS: usize = 32;
+/// They mostly sleep, so that a large project can be followed.
+const MAX_LOG_HELPERS: usize = 96;
 const REAP: i32 = 50;
+const LAST_LINES: Duration = Duration::from_millis(500);
 
 /// The rest of a request that only a helper can answer.
 pub(super) struct Body<'a> {
@@ -45,12 +49,24 @@ struct Helper {
     server: UnixStream,
     /// It has mounted the writable layer, so that nobody else may.
     mounted: bool,
+    logs: bool,
+}
+
+/// Who answers a request for logs.
+pub(super) enum Logs {
+    Server,
+    Helper,
+    Refused(Reply),
 }
 
 #[derive(Default)]
 pub(super) struct Helpers(Vec<Helper>);
 
 impl Helpers {
+    fn count(&self, logs: bool) -> usize {
+        self.0.iter().filter(|helper| helper.logs == logs).count()
+    }
+
     /// Whether a helper still prepares the files for the next start.
     pub(super) fn busy(&mut self, container: &str) -> bool {
         self.0
@@ -64,7 +80,8 @@ impl Helpers {
     /// its response without an end.
     pub(super) fn cancel(&mut self, container: &str) {
         for helper in &mut self.0 {
-            if helper.container != container {
+            // Readers of its output finish on their own.
+            if helper.container != container || helper.logs {
                 continue;
             }
             // It may have just finished.
@@ -99,6 +116,13 @@ impl Helper {
 
 impl Drop for Helpers {
     fn drop(&mut self) {
+        // Let those that read logs send the last lines. Their clients may not
+        // read them, so do not wait for long.
+        let end = Instant::now() + LAST_LINES;
+        while self.count(true) > 0 && Instant::now() < end {
+            self.tick(&mut 0);
+            std::thread::sleep(Duration::from_millis(1));
+        }
         for helper in &mut self.0 {
             let _ = helper.process.kill();
             let _ = helper.process.wait();
@@ -115,6 +139,7 @@ pub(super) fn route<'a>(method: &str, route: &'a str) -> Option<(&'a str, Operat
         ("PUT", "archive") => Operation::Write,
         ("GET", "changes") => Operation::Changes,
         ("GET", "export") => Operation::Export,
+        ("GET", "logs") => Operation::Logs,
         _ => return None,
     };
     Some((id, operation))
@@ -186,7 +211,7 @@ impl State {
             "bad parameter: path cannot be empty"
         );
         let id = self.expand_id(requested, true).into_owned();
-        if self.files.0.len() >= MAX_HELPERS {
+        if self.files.count(false) >= MAX_HELPERS {
             return Ok(Some(error(503, "too many concurrent file requests")));
         }
         let busy = self.files.busy(&id);
@@ -239,10 +264,67 @@ impl State {
             user: (!keep_user && !job.user.is_root()).then(|| job.user.as_str().to_owned()),
             framing: body.framing,
             expect: body.expect,
+            logs: None,
         };
-        let helper = start(id, client, &request, sent, body.received)?;
+        let helper = start(id, client, &request, sent, Some(body.received))?;
         self.files.0.push(Helper { mounted, ..helper });
         Ok(None)
+    }
+}
+
+impl State {
+    /// Let a helper send output that this server no longer has in memory.
+    pub(super) fn serve_stored_logs(
+        &mut self,
+        base: &Path,
+        client: &UnixStream,
+        requested: &str,
+        query: &str,
+    ) -> Result<Logs> {
+        let id = self.expand_id(requested, true).into_owned();
+        let Some(container) = self.jobs.get_mut(&id) else {
+            return Ok(Logs::Server);
+        };
+        let running = container.child.is_some() && container.exit.get().is_none();
+        let details = || {
+            let options = &container.options;
+            options
+                .log
+                .details(options.labels.map(), &container.job.env)
+        };
+        let Some(select) = container.logs.stored(query, running, details)? else {
+            return Ok(Logs::Server);
+        };
+        if self.files.count(true) >= MAX_LOG_HELPERS {
+            return Ok(Logs::Refused(error(503, "too many log readers")));
+        }
+        let follow = select.follow;
+        let request = files::Request {
+            operation: Operation::Logs,
+            store: base.to_owned(),
+            image: String::new(),
+            container: id.clone(),
+            root: Root::Image,
+            layer: None,
+            process: None,
+            read_only: true,
+            mounts: Vec::new(),
+            path: String::new(),
+            keep_kinds: false,
+            user: None,
+            framing: Framing::Length(0),
+            expect: false,
+            logs: Some(select),
+        };
+        let helper = start(id, client, &request, None, None)?;
+        if follow {
+            container.logs.follow(helper.server.try_clone()?);
+        }
+        self.files.0.push(Helper {
+            logs: true,
+            ..helper
+        });
+        Ok(Logs::Helper)
     }
 }
 
@@ -251,7 +333,7 @@ fn start(
     client: &UnixStream,
     request: &files::Request,
     root: Option<File>,
-    received: &[u8],
+    received: Option<&[u8]>,
 ) -> Result<Helper> {
     let (mut server, peer) = UnixStream::pair()?;
     let process = Command::new("/proc/self/exe")
@@ -266,6 +348,7 @@ fn start(
         process,
         server: server.try_clone()?,
         mounted: false,
+        logs: false,
     };
     // A new socket has room for far more than one request header, so that
     // none of this waits for the helper.
@@ -274,11 +357,14 @@ fn start(
         None => File::open("/dev/null")?,
     };
     let sent = exec::send_fds_raw(&server, [root.as_raw_fd()]).and_then(|()| {
-        let mut message = serde_json::to_vec(request)?;
-        message.push(b'\n');
-        message.extend_from_slice(received);
+        let text = serde_json::to_vec(request)?;
+        let mut message = (text.len() as u32).to_le_bytes().to_vec();
+        message.extend_from_slice(&text);
+        message.extend_from_slice(received.unwrap_or_default());
         server.write_all(&message)?;
-        server.shutdown(Shutdown::Write)?;
+        if received.is_some() {
+            server.shutdown(Shutdown::Write)?;
+        }
         Ok(server.set_nonblocking(true)?)
     });
     if let Err(error) = sent {

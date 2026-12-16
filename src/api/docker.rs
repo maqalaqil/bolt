@@ -325,11 +325,6 @@ mod tests {
                     "RestartPolicy",
                     json!({"Name":"always","MaximumRetryCount":0}),
                 ),
-                ("LogConfig", json!({"Type":"syslog","Config":{}})),
-                (
-                    "LogConfig",
-                    json!({"Type":"json-file","Config":{"max-size":"1m"}}),
-                ),
                 ("Devices", json!([{"PathOnHost":"/dev/fuse"}])),
                 ("MemorySwappiness", json!(30)),
                 ("MemorySwappiness", json!(0)),

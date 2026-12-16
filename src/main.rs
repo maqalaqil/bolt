@@ -15,6 +15,7 @@ mod handover;
 mod health;
 mod image;
 mod limits;
+mod logfile;
 mod mounts;
 mod network;
 mod pool;

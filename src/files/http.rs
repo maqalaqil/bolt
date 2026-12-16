@@ -87,6 +87,10 @@ impl Client {
         ))
     }
 
+    pub(super) fn connection(&self) -> &UnixStream {
+        &self.0
+    }
+
     /// Closing a connection with unread input would discard the response.
     pub(super) fn close(mut self) {
         let _ = self.0.shutdown(Shutdown::Write);
@@ -116,6 +120,7 @@ impl Write for Frames {
         Ok(data.len())
     }
 
+    // Every write already reached the socket.
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
