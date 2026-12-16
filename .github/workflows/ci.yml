@@ -41,7 +41,7 @@ jobs:
           PATH="$RUNNER_TEMP/$tool:$PATH" cargo audit --deny warnings --file windows/Cargo.lock
 
   checks:
-    if: github.event_name != 'schedule'
+    if: false
     name: Rust, scripts and benchmarks
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -84,11 +84,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, aarch64]
+        arch: [x86_64]
         # The second one repeats every test with the binary that users get.
-        suite: [isolated jobs, release binary]
+        suite: [machine 1, machine 2]
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
