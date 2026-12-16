@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { socketOperations } from './socket.js';
 
 export const name = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/);
-export const image = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/);
+export const image = z.string().regex(/^[a-zA-Z0-9[][a-zA-Z0-9_.:@/[\]-]{0,511}$/);
 const service = { name, id: z.string().regex(/^[a-f0-9]{32}$/) };
 const script = z.string().min(1).max(16384).refine(v => !v.includes('\0') && Buffer.byteLength(v) <= 16384);
 const lines = text => text.trim().split(/\r?\n/).filter(Boolean);
