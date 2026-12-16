@@ -4,7 +4,7 @@ For setup and container lifecycle commands, start with [the Docker CLI walkthrou
 
 ## Use bolt instead of the docker CLI
 
-These `bolt` commands send the same requests as their Docker counterparts to the server at `$BOLT_HOME/run/bolt.sock`. You need no Docker CLI and no `-H` option. Start [the local API](api.md#run-a-job) first.
+These `bolt` commands send the same requests as their Docker counterparts to the server at `$BOLT_HOME/run/bolt.sock`. You need no Docker CLI and no `-H` option. The [server](api.md#start-the-server) starts by itself if it is not running.
 
 | Command | Notes |
 | --- | --- |
@@ -18,7 +18,7 @@ These `bolt` commands send the same requests as their Docker counterparts to the
 | `bolt events [--since TIME] [--until TIME] [--filter KEY=VALUE]...` | Follows until you interrupt it. Times are Unix seconds. |
 | `bolt info [-f FORMAT]` | Also available as `bolt system info`. |
 
-The container commands also work after `bolt container`. With several names, each is handled in turn. A failure is printed to standard error, the others continue and the exit status is 1. Wrong usage or a server that is not running gives status 125.
+The container commands also work after `bolt container`. With several names, each is handled in turn. A failure is printed to standard error, the others continue and the exit status is 1. Wrong usage or a server that cannot start gives status 125.
 
 `--format` accepts `json` or text with `{{.Field.Name}}` and `{{json .Field}}`, for example `bolt inspect -f '{{.State.Status}}' web`. Other template functions and unknown fields are errors.
 
