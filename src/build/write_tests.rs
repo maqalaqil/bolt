@@ -1,6 +1,9 @@
 use super::{super::hashes::Hashes, super::ignore::Ignore, *};
-use std::os::unix::fs::symlink;
 use std::path::PathBuf;
+use std::{
+    fs,
+    os::unix::fs::{symlink, MetadataExt},
+};
 
 struct Dir(PathBuf);
 

@@ -155,16 +155,19 @@ fn independent_stages_run_together() {
     let Some(p) = Project::new("parallel") else {
         return;
     };
-    // Each stage waits for a connection from the other one.
+    let stage = "FROM base\nRUN cat /proc/uptime > /t; sleep 1; cat /proc/uptime >> /t\n";
     p.write(
         "Dockerfile",
-        "FROM base AS a\nRUN nc -l -p 5001 </dev/null >/a & \\\n\
-         for i in $(seq 50); do nc -w 1 127.0.0.1 5002 </dev/null && break; sleep 0.1; done; wait; test $i != 50\n\
-         FROM base AS b\nRUN nc -l -p 5002 </dev/null >/b & \\\n\
-         for i in $(seq 50); do nc -w 1 127.0.0.1 5001 </dev/null && break; sleep 0.1; done; wait; test $i != 50\n\
-         FROM base\nCOPY --from=a /a /x\nCOPY --from=b /b /y\n",
+        &format!(
+            "{}{}FROM base\nCOPY --from=a /t /a\nCOPY --from=b /t /b\n",
+            stage.replace("base", "base AS a"),
+            stage.replace("base", "base AS b"),
+        ),
     );
     ok(p.build(&[]));
+    let times = p.sh("cut -d' ' -f1 /a /b");
+    let times: Vec<f64> = times.lines().map(|line| line.parse().unwrap()).collect();
+    assert!(times[0] < times[3] && times[2] < times[1], "{times:?}");
     p.write(
         "Dockerfile",
         "FROM base AS a\nRUN sleep 30\nFROM base AS b\nRUN exit 4\n\

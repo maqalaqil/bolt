@@ -267,7 +267,8 @@ impl State {
             Kind::Cmd(words) => {
                 let args = self.command(words);
                 self.config.insert("Cmd".into(), json!(args));
-                self.shell_form(words);
+                // Windows needs this flag. Docker sets it everywhere, so images match.
+                self.config.insert("ArgsEscaped".into(), json!(true));
                 self.command_set = true;
                 format!("CMD {}", quoted(&args))
             }
@@ -519,15 +520,6 @@ impl State {
             *slot = json!({});
         }
         slot.as_object_mut().expect("just made an object")
-    }
-
-    // Windows needs this flag. Docker sets it everywhere, so images match.
-    fn shell_form(&mut self, words: &Words) {
-        if matches!(words, Words::Shell(_)) {
-            self.config.insert("ArgsEscaped".into(), json!(true));
-        } else {
-            self.config.remove("ArgsEscaped");
-        }
     }
 
     fn health(&mut self, check: &Health) -> Result<String> {

@@ -58,6 +58,8 @@ fn identify(root: &File, user: &str) -> Result<Owner> {
     // A bare number is both the user and the group.
     let full = if !user.contains(':') && user.bytes().all(|b| b.is_ascii_digit()) {
         format!("{user}:{user}")
+    } else if user.starts_with(':') {
+        format!("0{user}")
     } else {
         user.to_owned()
     };
