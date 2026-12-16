@@ -12,8 +12,14 @@ use std::{
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_JSON: u64 = 16 * 1024 * 1024;
 
+enum Target {
+    Socket(PathBuf),
+    /// The server of this store, which starts when it is needed.
+    Store(PathBuf),
+}
+
 pub(crate) struct Client {
-    path: PathBuf,
+    target: Target,
     timeout: Option<Duration>,
     // Absent before the first request and after a reply that ends the
     // connection or was not read to its end.
@@ -23,8 +29,17 @@ pub(crate) struct Client {
 impl Client {
     pub(crate) fn new(path: &Path, timeout: Option<Duration>) -> Self {
         Self {
-            path: path.to_owned(),
+            target: Target::Socket(path.to_owned()),
             timeout,
+            stream: None,
+        }
+    }
+
+    /// A client without a deadline for the server of a store.
+    pub(crate) fn of_store(base: &Path) -> Self {
+        Self {
+            target: Target::Store(base.to_owned()),
+            timeout: None,
             stream: None,
         }
     }
@@ -33,8 +48,11 @@ impl Client {
         if let Some(stream) = self.stream.take() {
             return Ok(stream);
         }
-        let stream = UnixStream::connect(&self.path)
-            .with_context(|| format!("connecting to {}", self.path.display()))?;
+        let stream = match &self.target {
+            Target::Socket(path) => UnixStream::connect(path)
+                .with_context(|| format!("connecting to {}", path.display()))?,
+            Target::Store(base) => crate::daemon::connect(base)?,
+        };
         stream.set_read_timeout(self.timeout)?;
         stream.set_write_timeout(self.timeout)?;
         Ok(BufReader::new(stream))

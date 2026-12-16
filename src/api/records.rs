@@ -103,15 +103,10 @@ impl Records {
             .mode(0o600)
             .open(containers.join("lock"))
             .context("opening the container records")?;
-        // SAFETY: a live descriptor and integer flags.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
-            let error = io::Error::last_os_error();
-            ensure!(
-                error.kind() != io::ErrorKind::WouldBlock,
-                "another server already uses {store:?}, connect to its socket or set BOLT_HOME"
-            );
-            return Err(error).context("locking the container records");
-        }
+        ensure!(
+            exclusive(&lock)?,
+            "another server already uses {store:?}, connect to its socket or set BOLT_HOME"
+        );
         Ok(Self(Some(Owner {
             store: store.to_owned(),
             _lock: lock,
@@ -162,6 +157,29 @@ impl Records {
 
     pub(super) fn remove_network(&self, id: &str) {
         self.delete(NETWORKS, id);
+    }
+}
+
+fn exclusive(lock: &File) -> Result<bool> {
+    // SAFETY: a live descriptor and integer flags.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::WouldBlock {
+        return Ok(false);
+    }
+    Err(error).context("locking the container records")
+}
+
+/// Whether some server owns the store at this moment.
+pub(crate) fn owned(store: &Path) -> Result<bool> {
+    match File::open(store.join(CONTAINERS).join("lock")) {
+        Ok(lock) => Ok(!exclusive(&lock)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        // The server explains a broken store better when it starts.
+        Err(e) if e.kind() == io::ErrorKind::NotADirectory => Ok(false),
+        Err(e) => Err(e).context("opening the container records"),
     }
 }
 

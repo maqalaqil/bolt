@@ -1,7 +1,7 @@
 //! `bolt events`: one line for each event until the stream or the reader ends.
 use super::{
     args::{Args, Opt},
-    escape, explain, filters,
+    escape, filters,
     format::{plain, Format},
     Server,
 };
@@ -36,8 +36,7 @@ pub(super) fn execute(server: &mut Server, args: Vec<String>) -> Result<i32> {
     let reply = server
         .client
         .send("GET", &format!("/v1.44/events{query}"), None)
-        .and_then(|reply| reply.success())
-        .map_err(explain)?;
+        .and_then(|reply| reply.success())?;
     let mut reader = BufReader::new(reply);
     let mut out = io::stdout().lock();
     let mut text = Vec::new();

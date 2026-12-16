@@ -88,30 +88,13 @@ impl Server {
     fn new(store: &Path) -> Self {
         // Waiting for a container has no deadline.
         Self {
-            client: Client::new(&store.join("run/bolt.sock"), None),
+            client: Client::of_store(store),
         }
     }
 
     fn call(&mut self, method: &str, target: &str, body: Option<&Value>) -> Result<Value> {
-        self.client
-            .json(method, &format!("/v1.44/{target}"), body)
-            .map_err(explain)
+        self.client.json(method, &format!("/v1.44/{target}"), body)
     }
-}
-
-/// Say how to start the server when nothing listens on its socket.
-fn explain(error: anyhow::Error) -> anyhow::Error {
-    use std::io::ErrorKind::{ConnectionRefused, NotFound};
-    let stopped = error
-        .downcast_ref::<std::io::Error>()
-        .is_some_and(|e| matches!(e.kind(), NotFound | ConnectionRefused));
-    if stopped {
-        return error.context(
-            "the Bolt server is not running. Start it with: \
-             bolt serve --socket \"${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock\"",
-        );
-    }
-    error
 }
 
 /// Escape one path segment or query value.
