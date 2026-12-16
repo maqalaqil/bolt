@@ -2,6 +2,32 @@
 
 The native benchmark compares complete container lifecycles on a single Linux host. It records throughput, median, p95 and p99 latency for both a no-op and a shell job that checks that the target file is absent, writes a unique token, reads it back and verifies the value.
 
+## Source build 5409a6d
+
+Source build [`5409a6d`](https://github.com/maqalaqil/bolt/commit/5409a6db272e59afa63ea83ff82c1bb899cde920) led **84/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Bolt led all 84 comparisons against each engine in **all six rounds**, including maximum latency for sustained single-client no-ops. The [full report](../results/5409a6d/) includes raw timings, CPU idle records and all six rounds. This build uses the [four-worker reserve](api.md#standby-workers-for-sustained-offline-jobs) for costly loopback-only launches. The dev.21 downloads predate the change.
+
+In the fixed series, the slowest of 3,600 single-client no-ops took **6.858 ms** for Bolt and **60.743 ms** for Kiri Lite. The p99 was 3.219 ms and 11.512 ms respectively.
+
+| Series | vs. Kiri Lite | vs. Docker | Bolt maximum (ms) | Kiri Lite maximum (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed 1 | 84/84 | 84/84 | 6.858 | 60.743 |
+| Fixed 2 | 84/84 | 84/84 | 3.367 | 13.994 |
+| Fixed 3 | 84/84 | 84/84 | 3.852 | 23.845 |
+| Repeat 1 | 84/84 | 84/84 | 3.397 | 23.059 |
+| Repeat 2 | 84/84 | 84/84 | 4.212 | 19.738 |
+| Repeat 3 | 84/84 | 84/84 | 3.290 | 21.212 |
+
+The fixed rounds used a fixed Ubuntu 22.04 ARM64 image. The repeat series used nine other VMs without a fixed image. Each series measured 140,400 jobs. Each row above gives the maximum in a sustained 1,200-job single-client no-op block per engine and counts wins across the complete 84-metric suite. Each maximum depends on one observation and may change between runs.
+
+In a separate paired test with 21,600 jobs per build, nine jobs exceeded 10 ms on dev.21 and one did on the source build. Median end-to-end latency fell from 2.261 to 1.296 ms. **End-to-end p99 rose from 2.943 to 3.185 ms.** These measurements include scheduling and use [separate instrumented requests](../results/5409a6d/README.md#paired-diagnostics).
+
+Run the two checks from the repository root. Adding `--strict` to the first also requires a clean sweep, including the omission checks.
+
+```sh
+python3 -B results/5409a6d/verify.py
+python3 -B results/0.3-dev.21/independent.py results/5409a6d/fixed
+```
+
 ## Published dev.21 results
 
 Bolt led **83/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2. Across the three individual rounds, Bolt led on the same **83/84** metrics against Kiri Lite and **84/84** against Docker.

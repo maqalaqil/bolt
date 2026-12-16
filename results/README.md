@@ -1,5 +1,11 @@
 # Benchmark results
 
+## Source builds
+
+[Source build 5409a6d](./5409a6d/) includes 280,800 competitive measurements on 18 fresh ARM64 VMs and 64,800 separate phase measurements on six VMs. Bolt led all 84 comparisons against each engine in **all six rounds**, including maximum latency for sustained single-client no-ops.
+
+## Published dev.21
+
 | Bolt dev.21 series | Timed jobs | What to compare |
 | --- | ---: | --- |
 | [Ubuntu ARM64, fixed image](0.3-dev.21-idle/) | 140,400 | Pooled scores, three rounds, leave-one-out checks and the [11 Kiri retests](0.3-dev.21-idle/README.md#the-11-previous-kiri-wins) |
