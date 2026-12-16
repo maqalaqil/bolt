@@ -143,6 +143,8 @@ jobs:
           plutil -lint Offline/Info.plist Offline/entitlements.plist
           clang -Wall -Wextra -Werror -fobjc-arc -framework Foundation Offline/Relay.m Tests/Helper/relay.m -o "$RUNNER_TEMP/relay"
           "$RUNNER_TEMP/relay"
+          clang -Wall -Wextra -Werror -fobjc-arc -framework Foundation Offline/Names.m Tests/Helper/names.m -o "$RUNNER_TEMP/names"
+          "$RUNNER_TEMP/names"
           swift test
           rustup target add aarch64-unknown-linux-musl
           rustup component add clippy rustfmt

@@ -1,5 +1,5 @@
 //! Stages from the kernel handing over control to the engine accepting work.
-use crate::{agent, sys};
+use crate::{agent, names, sys};
 use std::{
     fs, io,
     os::unix::{
@@ -13,6 +13,16 @@ use std::{
 
 const ENGINE_ID: u32 = 65534; // nobody, the owner of every existing store
 const CGROUP: &str = "/sys/fs/cgroup/bolt";
+/// This VM only runs containers, so it gets the limits their images expect and
+/// the engine may open low ports and ping without extra privileges.
+const SETTINGS: [(&str, &str); 6] = [
+    ("net/ipv4/ip_unprivileged_port_start", "0"),
+    ("net/ipv4/ping_group_range", "0 2147483647"),
+    ("vm/max_map_count", "262144"),
+    ("fs/inotify/max_user_watches", "1048576"),
+    ("fs/inotify/max_user_instances", "8192"),
+    ("kernel/dmesg_restrict", "1"),
+];
 const DEVICE_LIMIT: Duration = Duration::from_secs(5);
 const STARTER: &str = "alpine:demo";
 const SAFE: libc::c_ulong = libc::MS_NODEV | libc::MS_NOSUID;
@@ -81,6 +91,14 @@ fn filesystems() -> io::Result<()> {
     sys::mount("tmpfs", "/dev/shm", "tmpfs", SAFE, "mode=1777")?;
     mapping_helpers()?;
     control_groups()?;
+    sys::set_link_up("lo")?;
+    fs::write(
+        "/run/resolv.conf",
+        format!("nameserver {}\n", names::ADDRESS),
+    )?;
+    for (name, value) in SETTINGS {
+        fs::write(format!("/proc/sys/{name}"), value)?;
+    }
     // Without nosuid, so programs like su work in read-only containers. Their
     // files belong to IDs that exist only inside containers.
     sys::mount("/dev/vdb", "/store", "ext4", libc::MS_NODEV, "")?;
@@ -176,6 +194,11 @@ fn serve() -> io::Result<()> {
         };
         std::process::exit(code);
     }
+    std::thread::spawn(|| {
+        if let Err(error) = network() {
+            eprintln!("Bolt Linux network: {error}");
+        }
+    });
     loop {
         // SAFETY: a null status pointer is allowed.
         let exited = unsafe { libc::waitpid(-1, std::ptr::null_mut(), 0) };
@@ -185,6 +208,51 @@ fn serve() -> io::Result<()> {
             return Ok(());
         }
     }
+}
+
+/// Ready containers do not wait for this. A lease usually takes a few
+/// milliseconds, and modprobe loads any driver that is needed earlier.
+fn network() -> io::Result<()> {
+    let driver = Command::new("/sbin/modprobe")
+        .args(["-a", "virtio_net"])
+        .spawn();
+    driver?;
+    sys::wait_for("/sys/class/net/eth0", DEVICE_LIMIT)?;
+    sys::set_link_up("eth0")?;
+    Command::new("/sbin/udhcpc")
+        .args([
+            "-f",
+            "-S",
+            "-i",
+            "eth0",
+            "-t",
+            "20",
+            "-T",
+            "1",
+            "-A",
+            "1",
+            "-x",
+            "hostname:bolt",
+        ])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()?;
+    // Bridges, port forwarding and transparent proxies of container networks.
+    Command::new("/sbin/modprobe")
+        .args([
+            "-a",
+            "bridge",
+            "veth",
+            "tun",
+            "nft_ct",
+            "nft_nat",
+            "nft_masq",
+            "nft_tproxy",
+            "nft_queue",
+        ])
+        .spawn()?;
+    Ok(())
 }
 
 fn become_engine_user() -> io::Result<()> {
