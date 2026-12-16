@@ -8,10 +8,11 @@ last one have finished, so that nobody pays for the work of another engine.
 import glob, http.client, json, math, multiprocessing as mp, os, random, socket, statistics as st, subprocess, sys, tempfile, threading, time
 
 AUTO = os.environ.get("AUTO") == "1"
+FORCE = os.environ.get("FORCE") == "1"
 TRACE = os.environ.get("TRACE") == "1"
 OUT, ROUNDS, JOBS, PEER = sys.argv[1], *map(int, sys.argv[2:5])
 LAYER = os.environ["LAYER"]
-BODY = json.dumps({"Image": "pausedemo:latest", "Cmd": ["/bin/true"], "HostConfig": {"NetworkMode": "none", "AutoRemove": AUTO}})
+BODY = json.dumps({"Image": "pausedemo:latest", "Cmd": ["/bin/sleep", "1000"] if FORCE else ["/bin/true"], "HostConfig": {"NetworkMode": "none", "AutoRemove": AUTO}})
 
 
 class Client(http.client.HTTPConnection):
@@ -39,10 +40,11 @@ def work(path, jobs, out):
         marks = [time.monotonic()]
         client.call("POST", f"/v1.44/containers/{name}/start")
         marks.append(time.monotonic())
-        client.call("POST", f"/v1.44/containers/{name}/wait")
+        if not FORCE:
+            client.call("POST", f"/v1.44/containers/{name}/wait")
         marks.append(time.monotonic())
         if not AUTO:
-            client.call("DELETE", f"/v1.44/containers/{name}")
+            client.call("DELETE", f"/v1.44/containers/{name}" + ("?force=1" if FORCE else ""))
         end = time.monotonic()
         out.append((start, (end - start) * 1e3, [round((b - a) * 1e3, 1) for a, b in zip([start] + marks, marks + [end])]))
 
