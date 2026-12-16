@@ -26,7 +26,7 @@ bash macos/test-offline.sh "$PWD/target/Bolt.app"
 bash macos/notarize.sh "$PWD/target/Bolt.app" "$PWD/target/Bolt-macOS-arm64.zip"
 ```
 
-The final command submits the signed application to Apple. It requires an accepted result, staples the ticket and verifies Gatekeeper assessment before creating the ZIP. Test a quarantined download on a clean Mac. Check [third-party distribution obligations](../THIRD_PARTY.md) and provide the matching guest sources and notices before publishing a bundled binary. For dev.18 only, publish the ad-hoc signed disk image as an explicitly unnotarized preview alongside source and checksums. Warn users that macOS may block the app. Require Developer ID signing and notarization for a standard release.
+The final command submits the signed application to Apple. It requires an accepted result, staples the ticket and verifies Gatekeeper assessment before creating the ZIP. Test a quarantined download on a clean Mac. Check [third-party distribution obligations](../THIRD_PARTY.md) and provide the matching guest sources and notices before publishing a bundled binary. For dev.20 only, publish the ad-hoc signed disk image as an explicitly unnotarized preview alongside source and checksums. Warn users that macOS may block the app. Require Developer ID signing and notarization for a standard release.
 
 ## Publishing
 

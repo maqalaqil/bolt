@@ -1,6 +1,6 @@
 # Manage remote environments
 
-**Available in dev.19 source builds on macOS, Linux and Windows.** The dev.18 downloads predate Environments. A remote environment is a dedicated Linux account, Bolt store and private API server. Desktop connects outward over OpenSSH. There is no Bolt TCP listener, cloud relay or screen sharing. Installing Bolt grants nobody remote access.
+**Available in [dev.20](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.20) for macOS, Linux and Windows.** A remote environment is a dedicated Linux account, Bolt store and private API server. Desktop connects outward over OpenSSH. There is no Bolt TCP listener, cloud relay or screen sharing. Installing Bolt grants nobody remote access.
 
 ## Connect from Desktop
 

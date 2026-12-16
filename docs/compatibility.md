@@ -14,14 +14,14 @@ The local Containers view controls native background services in the selected ru
 
 | Task | Desktop | Where to do more |
 | --- | --- | --- |
-| Manage remote Linux hosts (dev.19) | [Environments](remote.md) lists API containers and native services over SSH. Manage API lifecycles, approved projects, images, volumes and networks within your role. | Requires a provisioned Linux gateway and private Bolt socket. Docker contexts, arbitrary Docker daemons and remote desktop sharing are unsupported. |
+| Manage remote Linux hosts (dev.20) | [Environments](remote.md) lists API containers and native services over SSH. Manage API lifecycles, approved projects, images, volumes and networks within your role. | Requires a provisioned Linux gateway and private Bolt socket. Docker contexts, arbitrary Docker daemons and remote desktop sharing are unsupported. |
 | Run an image | Set command, hostname, working directory, environment, read-only access, [user and group](registry.md#run-as-a-non-root-user) and no-new-privileges. | Linux ID mapping and host prerequisites still apply. |
 | Connect services | Choose offline, loopback, bridge or slirp on supported Linux runtimes. Publish TCP ports on Linux localhost. | Use [Compose](compose.md) for multi-service DNS and project configuration. |
 | Stop or restart | Stop a running service or [change its restart policy live](services.md#change-a-running-services-restart-policy). | Use the [Docker API](api.md#restart-a-container) for manual in-place restart of retained API jobs. |
 | Diagnose a problem | Configure health checks. Follow, search and copy recent logs. | Use [`bolt exec`](services.md) to run a command inside an existing service. |
 | Manage data and resources | Configure named volumes, Linux binds, scratch and [delegated quotas](limits.md) at launch. | Use the CLI for [volume management](mounts.md). Changing these fields requires a new container. |
 
-The [settings controls](desktop.md#container-settings) require dev.19 builds. The [managed Mac guest](macos.md#isolation-and-limits) is offline and accepts a limited set of commands. Use a separate Linux host or guest for the CLI workflows above. See [Linux and Windows](desktop.md) for runtime selection and shutdown behavior.
+The [settings controls](desktop.md#container-settings) require dev.19 or later. The [managed Mac guest](macos.md#isolation-and-limits) is offline and accepts a limited set of commands. Use a separate Linux host or guest for the CLI workflows above. See [Linux and Windows](desktop.md) for runtime selection and shutdown behavior.
 
 ## Run and inspect jobs
 

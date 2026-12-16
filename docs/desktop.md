@@ -1,6 +1,6 @@
 # Bolt Desktop for Linux and Windows
 
-In dev.19 builds, choose **Environments** to [manage a remote Linux host](remote.md). Profiles, log access and permissions are separate from local runtime settings. Connections use outbound SSH and require a host administrator to provision access.
+In dev.20 builds, choose **Environments** to [manage a remote Linux host](remote.md). Profiles, log access and permissions are separate from local runtime settings. Connections use outbound SSH and require a host administrator to provision access.
 
 Use **Containers** for long-running applications. Select a running container to inspect it, read logs or stop it. Use Scripts for short shell jobs and History for their output. The desktop opens no web server and needs no account. On Apple silicon, use the [native Mac app](https://github.com/maqalaqil/bolt/blob/master/docs/macos.md).
 
@@ -47,7 +47,7 @@ Choose **Import archive…** to add a trusted Linux root filesystem tar or gzip 
 
 ## Desktop settings
 
-These controls ship in dev.19 builds from source or CI. Open **Settings** in the Linux or Windows sidebar (Ctrl+,), or **Bolt → Settings** on a Mac (Command+,).
+Open **Settings** in the Linux or Windows sidebar (Ctrl+,), or **Bolt → Settings** on a Mac (Command+,).
 
 - **General** selects the opening page, text size and whether to keep up to 20 recent scripts and their output in memory. Disabling history clears those records. On Mac you can also choose an appearance.
 - **Container defaults** sets the initial read-only switch, temporary layer size and restart policy for new background jobs. The defaults are read-only, 128 MiB when writable and no retries. Existing jobs retain their settings.
