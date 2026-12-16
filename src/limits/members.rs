@@ -412,40 +412,6 @@ impl Group {
     fn add(&self, pid: libc::pid_t) -> io::Result<()> {
         fs::write(self.path.join("cgroup.procs"), pid.to_string())
     }
-
-    /// Stop or continue every process. Returns false if some have not stopped
-    /// yet. The kernel usually needs microseconds. A process that waits for a
-    /// device stops before it returns to its program, and the launcher must
-    /// serve other containers until then.
-    pub(crate) fn freeze(&self, frozen: bool) -> Result<bool> {
-        let value = if frozen { "1" } else { "0" };
-        fs::write(self.path.join("cgroup.freeze"), value).context("changing the cgroup state")?;
-        if !frozen {
-            return Ok(true);
-        }
-        let deadline = Instant::now() + Duration::from_millis(1);
-        while !self.frozen()? {
-            if Instant::now() >= deadline {
-                return Ok(false);
-            }
-            std::thread::sleep(Duration::from_micros(50));
-        }
-        Ok(true)
-    }
-
-    /// Whether every process has stopped.
-    pub(crate) fn frozen(&self) -> Result<bool> {
-        // Tests imitate a process that waits for a device while this file
-        // exists. Release builds do not look for it.
-        if cfg!(debug_assertions)
-            && std::env::var_os("BOLT_TEST_PAUSE_HELD")
-                .is_some_and(|file| std::path::Path::new(&file).exists())
-        {
-            return Ok(false);
-        }
-        let events = self.read("cgroup.events")?;
-        Ok(events.lines().any(|line| line == "frozen 1"))
-    }
 }
 
 #[cfg(test)]

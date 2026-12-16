@@ -1,6 +1,7 @@
 //! Optional per-job resource limits. A cgroup v2 leaf holds the job from its
 //! first instruction until the launcher reaps it. A command without limits
 //! never touches any of this.
+mod freezer;
 mod kills;
 mod maker;
 mod members;
@@ -9,6 +10,7 @@ mod parent;
 pub(crate) mod spare;
 mod systemd;
 mod ulimit;
+pub(crate) use freezer::Freezer;
 pub(crate) use members::{tree, Adoption, Stat};
 pub(crate) use options::{option, parse_host, HOST_FIELDS};
 pub(crate) use parent::{delegation, Setup};
