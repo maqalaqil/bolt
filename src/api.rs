@@ -12,6 +12,7 @@ pub(crate) mod labels;
 pub(crate) mod logs;
 mod monitor;
 pub(crate) use monitor::timestamp;
+mod connect;
 mod mounts;
 mod networks;
 mod ports;
@@ -779,6 +780,10 @@ impl State {
         if method == "POST" && path == "networks/create" {
             return self.create_network(body, query);
         }
+        if let ("POST", Some(tail)) = (method, path.strip_prefix("networks/")) {
+            ensure!(query.is_empty(), "unsupported network query");
+            return self.network_action(tail, body);
+        }
         ensure!(
             body.is_empty()
                 || (method == "POST"
@@ -954,13 +959,6 @@ impl State {
                 return c.logs.attach(query, &c.exit);
             }
             ("POST", "rename") => {
-                if c.job
-                    .network
-                    .api_network()
-                    .is_some_and(|n| n != networks::DEFAULT)
-                {
-                    return Ok(error(409, "cannot rename a container on a named network"));
-                }
                 let name = requested_name(query)?;
                 ensure!(
                     c.custom_name.as_ref() != Some(&name),
@@ -971,6 +969,7 @@ impl State {
                 }
                 // Keep the record and immutable ID used by execs and waiters.
                 let c = self.jobs.get_mut(id).unwrap();
+                networks::rename(&mut c.job.network, &name)?;
                 c.events.rename(&name);
                 c.custom_name = Some(name);
             }

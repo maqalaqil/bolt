@@ -8,10 +8,12 @@
 //! timeout as a program on the host.
 use super::{
     address::{self, check, connect, Raw},
+    bridge::RESOLVER,
     host::{self, Host},
     netlink::{self, Queue, Rule},
     packet::{self, Flow, Packet},
     stream::{self, reset, set, watch, Relay},
+    subnet::Subnet,
 };
 use anyhow::{Context, Result};
 use std::{
@@ -110,7 +112,7 @@ pub(super) struct Gateway {
 
 impl Gateway {
     /// Prepare everything in the project's namespace, then serve in a thread.
-    pub(super) fn start(address: Ipv4Addr, prefix: u8, host: Host, relay: Relay) -> Result<()> {
+    pub(super) fn start(subnet: Subnet, host: Host, relay: Relay) -> Result<()> {
         // Only diverted traffic arrives here. Containers cannot address the
         // loopback of this namespace themselves.
         let private = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
@@ -121,7 +123,8 @@ impl Gateway {
         set(&datagrams, libc::SOL_IP, libc::IP_RECVORIGDSTADDR, 1)?;
         let raw = address::socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_RAW)?;
         let queue = Queue::open(HELD).context(MODULES)?;
-        let inside = || Rule::To(address, prefix);
+        let inside = || Rule::To(subnet.gateway, subnet.prefix);
+        let resolver = || Rule::To(RESOLVER, 32);
         let tcp = || Rule::Protocol(libc::IPPROTO_TCP as u8);
         let udp = Rule::Protocol(libc::IPPROTO_UDP as u8);
         netlink::install_rules(&[
@@ -131,6 +134,7 @@ impl Gateway {
                 &[
                     &[Rule::FromBridge(false), Rule::Accept],
                     &[inside(), Rule::Accept],
+                    &[resolver(), Rule::Accept],
                     &[Rule::Opens, Rule::Hold],
                     &[Rule::Echo, Rule::Hold],
                 ],
@@ -141,6 +145,7 @@ impl Gateway {
                 &[
                     &[Rule::FromBridge(false), Rule::Accept],
                     &[inside(), Rule::Accept],
+                    &[resolver(), Rule::Accept],
                     &[Rule::Opens, Rule::Divert(address::local(&streams)?)],
                     &[tcp(), Rule::Accept],
                     &[udp, Rule::Divert(address::local(&datagrams)?)],
@@ -158,7 +163,7 @@ impl Gateway {
             watch(&poll, fd, token, libc::EPOLLIN)?;
         }
         let mut gateway = Self {
-            address,
+            address: subnet.gateway,
             host,
             relay,
             poll,

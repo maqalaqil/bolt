@@ -8,6 +8,7 @@ use super::{
     packet,
     ports::{Bound, Protocol},
     stream::{self, reset, set, watch, Relay},
+    subnet::Subnet,
 };
 use anyhow::{Context, Result};
 use std::{
@@ -39,14 +40,14 @@ struct Shared {
 /// The published ports of one network. Their thread starts with the first.
 pub(super) struct Publisher {
     relay: Relay,
-    real: bool,
+    real: Option<Subnet>,
     shared: Option<Arc<Shared>>,
 }
 
 impl Publisher {
-    /// With `real`, services see their clients' addresses. Their replies
-    /// have to return through the calling thread's network namespace.
-    pub(super) fn new(relay: Relay, real: bool) -> Self {
+    /// With `real`, services in this subnet see their clients' addresses.
+    /// Replies have to return through the calling thread's network namespace.
+    pub(super) fn new(relay: Relay, real: Option<Subnet>) -> Self {
         Self {
             relay,
             real,
@@ -91,7 +92,7 @@ impl Publisher {
 }
 
 /// Serve a fixed set of ports on the calling thread.
-pub(super) fn serve(services: Vec<(Ipv4Addr, Vec<Bound>)>, real: bool) -> Result<()> {
+pub(super) fn serve(services: Vec<(Ipv4Addr, Vec<Bound>)>, real: Option<Subnet>) -> Result<()> {
     let mut doors = Doors::new(Relay::default(), real)?;
     for (service, ports) in services {
         for port in ports {
@@ -143,10 +144,15 @@ impl Entry {
     }
 }
 
+/// True for clients whose replies return through the bridge.
+fn outside(subnet: Subnet, client: Ipv4Addr) -> bool {
+    packet::routable(client) && !subnet.contains(client)
+}
+
 struct Doors {
     shared: Arc<Shared>,
     relay: Relay,
-    real: bool,
+    real: Option<Subnet>,
     poll: OwnedFd,
     next: u64,
     entries: HashMap<u64, Entry>,
@@ -155,7 +161,7 @@ struct Doors {
 }
 
 impl Doors {
-    fn new(relay: Relay, real: bool) -> Result<Self> {
+    fn new(relay: Relay, real: Option<Subnet>) -> Result<Self> {
         bridge::raise_descriptor_limit();
         let wake = stream::signal().context("creating a publisher signal")?;
         let poll = stream::poller()?;
@@ -282,7 +288,7 @@ impl Doors {
     /// service can reply to that address through this namespace.
     fn toward(&self, kind: i32, client: IpAddr) -> io::Result<OwnedFd> {
         match client {
-            IpAddr::V4(ip) if self.real && packet::routable(ip) && !bridge::inside(ip) => {
+            IpAddr::V4(ip) if self.real.is_some_and(|subnet| outside(subnet, ip)) => {
                 transparent(kind, SocketAddrV4::new(ip, 0))
             }
             _ => address::socket(libc::AF_INET, kind, 0),
