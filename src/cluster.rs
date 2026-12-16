@@ -2,6 +2,8 @@
 //! lives in volumes, so it survives a stop. Everything here goes through the
 //! same commands that a user could type.
 mod kubeconfig;
+#[allow(dead_code)]
+mod services;
 mod settings;
 use crate::{
     cli::args::{Args, Opt},
