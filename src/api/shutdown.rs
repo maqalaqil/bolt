@@ -38,6 +38,7 @@ impl State {
             fds.clear();
             for container in self.jobs.values_mut().filter(|c| c.running()) {
                 running = true;
+                container.refresh_startup()?;
                 container.check_stop(&mut timeout);
                 container.watch = ChildWatch::register(
                     &mut fds,
