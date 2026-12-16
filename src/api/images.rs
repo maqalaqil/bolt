@@ -250,7 +250,7 @@ fn target_name(query: &str) -> Result<String> {
 }
 
 pub(super) enum Source {
-    Found(image::Resolved, Vec<String>),
+    Found(Box<image::Resolved>, Vec<String>),
     Missing,
     Ambiguous,
 }
@@ -264,7 +264,10 @@ pub(super) fn local_source(base: &Path, source: &str) -> Result<Source> {
     }
     let stored = image::stored_name(base, source)?;
     if image::present(base, "tags", &stored)? {
-        return Ok(Source::Found(image::resolve(base, source)?, vec![stored]));
+        return Ok(Source::Found(
+            Box::new(image::resolve(base, source)?),
+            vec![stored],
+        ));
     }
 
     let prefix = source.strip_prefix("sha256:").unwrap_or(source);
@@ -277,7 +280,7 @@ pub(super) fn local_source(base: &Path, source: &str) -> Result<Source> {
             let id = image.id();
             if id.starts_with(&prefix) {
                 match &mut found {
-                    Source::Missing => found = Source::Found(image, vec![name]),
+                    Source::Missing => found = Source::Found(Box::new(image), vec![name]),
                     Source::Found(first, tags) if first.id() == id => tags.push(name),
                     _ => found = Source::Ambiguous,
                 }

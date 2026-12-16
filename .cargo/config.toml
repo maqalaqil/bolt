@@ -1,0 +1,8 @@
+# The static Linux builds need no musl toolchain. The C and assembly files of
+# the ring crate use only headers that come with the compiler itself.
+# Cross-builds from Linux need clang, see scripts/package-linux.sh.
+[env]
+CC_aarch64_unknown_linux_musl = "cc"
+CC_x86_64_unknown_linux_musl = "cc"
+CFLAGS_aarch64_unknown_linux_musl = "-ffreestanding -U__musl__ -U_FORTIFY_SOURCE"
+CFLAGS_x86_64_unknown_linux_musl = "-ffreestanding -U__musl__ -U_FORTIFY_SOURCE"

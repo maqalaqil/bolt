@@ -4,7 +4,7 @@ Start with a [bug report or feature request](https://github.com/maqalaqil/bolt/i
 
 ## Linux
 
-Use Rust 1.85 or newer and an unprivileged Linux account. The first group of checks runs without a fixture.
+Use Rust 1.87 or newer and an unprivileged Linux account. The first group of checks runs without a fixture.
 
 ```sh
 cargo fmt --check

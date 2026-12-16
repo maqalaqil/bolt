@@ -192,7 +192,7 @@ fn first_import_never_follows_or_replaces_a_dangling_reference() {
 }
 
 #[test]
-#[ignore = "Set BOLT_TEST_DOCKER_ARCHIVE to the Alpine benchmark docker save tar, with crane on PATH"]
+#[ignore = "Set BOLT_TEST_DOCKER_ARCHIVE to the Alpine benchmark docker save tar"]
 fn local_save_materializes_once_for_concurrent_jobs() {
     let store = Store::new("archive");
     let path = std::env::var_os("BOLT_TEST_DOCKER_ARCHIVE").expect("set BOLT_TEST_DOCKER_ARCHIVE");

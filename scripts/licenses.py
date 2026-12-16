@@ -20,7 +20,7 @@ def notices(target):
         print(title)
         print("=" * len(title))
         print(package["license"], package.get("repository") or "", sep="\n")
-        options = ("LICENSE-MIT", "LICENSE-MIT.md", "LICENSE-BOOST", "LICENSE", "LICENSE.md")
+        options = ("LICENSE-MIT", "LICENSE-MIT.md", "LICENSE-BOOST", "LICENSE", "LICENSE.md", "LICENSE.txt")
         paths = [next((folder / name for name in options if (folder / name).is_file()), None)]
         if "Unicode-3.0" in package["license"]:
             paths.append(folder / "LICENSE-UNICODE")

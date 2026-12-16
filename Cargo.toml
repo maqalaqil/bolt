@@ -2,7 +2,7 @@
 name = "bolt"
 version = "0.3.0-dev.21"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.87"
 description = "Rootless Linux containers for long-running applications and one-off jobs"
 
 license = "MIT"
@@ -16,10 +16,14 @@ publish = false
 anyhow = "1"
 libc = "0.2"
 tar = "0.4"
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 sha2 = "0.10"
 serde_json = "1"
 httparse = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ring = "0.17"
+webpki-roots = "1"
+ruzstd = "0.9.1"
 serde = { version = "1", features = ["derive"] }
 yaml_serde = "0.10.7"
 
