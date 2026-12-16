@@ -1,0 +1,21 @@
+[package]
+name = "bolt-guest"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Init process of the Linux VM inside Bolt for macOS"
+license = "MIT"
+publish = false
+
+# Keep this crate out of the engine's dependency graph and release builds.
+[workspace]
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

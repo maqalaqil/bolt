@@ -1,4 +1,4 @@
-"""Pack the sparse ext4 template and the pinned guest's own virtio socket drivers."""
+"""Pack the sparse ext4 template for a new Linux disk."""
 import errno
 import os
 from pathlib import Path
@@ -36,21 +36,6 @@ def template(disk, destination):
                 offset += 4096
 
 
-def modules(image, dest):
-    from PySquashfsImage import SquashFsImage
-    names = {"vsock.ko", "vmw_vsock_virtio_transport_common.ko", "vmw_vsock_virtio_transport.ko"}
-    with SquashFsImage.from_file(str(image)) as fs:
-        for item in fs.root.riter():
-            if item.is_file and item.name in names and "/kernel/net/vmw_vsock/" in str(item.path):
-                (dest / item.name).write_bytes(fs.read_file(item.inode))
-                names.remove(item.name)
-    if names:
-        raise ValueError(f"Missing guest socket drivers: {names}")
-
-
 if __name__ == "__main__":
     work, resources = map(Path, sys.argv[1:])
-    # The build script verifies the exact wheel hash before importing it.
-    sys.path.insert(0, str(work / "squashfs.whl"))
-    modules(work / "boot/modloop-virt", work / "root")
     template(work / "store.img", resources / "store.seed")

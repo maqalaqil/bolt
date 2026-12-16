@@ -2,8 +2,13 @@
 # Exercise the actual signed helper, guest kernel, Alpine image and Linux CLI.
 set -euo pipefail
 app=${1:?Usage: bash macos/test-offline.sh /path/to/Bolt.app}
-codesign --verify --deep --strict "$app"
 guest="$app/Contents/MacOS/BoltGuest"
+# engine.sh builds only the signed helper, not a complete bundle.
+if [[ -e $app/Contents/Info.plist ]]; then
+    codesign --verify --deep --strict "$app"
+else
+    codesign --verify --strict "$guest"
+fi
 test -x "$guest"
 # The isolated job must see PID 1, no route and only its own loopback device.
 # shellcheck disable=SC2016

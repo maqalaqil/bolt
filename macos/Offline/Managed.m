@@ -12,7 +12,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-enum { port = 4221, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
+enum { port = 4221, readyPort = 4220, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
 static const off_t diskBytes = 4LL << 30;
 static const char *socketName = "control.sock";
 static const char *storeName = "images.ext4";
@@ -211,28 +211,26 @@ static void listenForClients(void) {
     fflush(stdout);
 }
 
-static void checkBoot(void) {
-    if (stopping) return;
-    [device connectToPort:port completionHandler:^(VZVirtioSocketConnection *conn, NSError *error) {
-        if (stopping) return;
-        if (error || !conn) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
-                           dispatch_get_main_queue(), ^{ checkBoot(); });
-            return;
-        }
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            uint32_t code;
-            NSData *ping = [NSData dataWithBytes:"@ping" length:6];
-            BOOL success = header(conn.fileDescriptor, ping, 0)
-                && transfer(conn.fileDescriptor, &code, 4, NO) && ntohl(code) == 0x80000000;
-            [conn close];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (stopping) return;
-                if (!success) fatal(@"The Linux engine did not answer its startup check.");
-                listenForClients();
-            });
-        });
-    }];
+// The guest connects once, as soon as its agent accepts requests. There is no
+// retry loop, so a start costs only the time that Linux itself needs.
+@interface ReadyListener : NSObject <VZVirtioSocketListenerDelegate>
+@end
+@implementation ReadyListener
+- (BOOL)listener:(VZVirtioSocketListener *)socket
+    shouldAcceptNewConnection:(VZVirtioSocketConnection *)connection
+               fromSocketDevice:(VZVirtioSocketDevice *)source {
+    (void)socket; (void)connection; (void)source;
+    if (!ready && !stopping) listenForClients();
+    return YES; // Releasing the connection closes it.
+}
+@end
+static ReadyListener *readyDelegate;
+
+static void awaitBoot(void) {
+    VZVirtioSocketListener *socket = [VZVirtioSocketListener new];
+    readyDelegate = [ReadyListener new];
+    socket.delegate = readyDelegate;
+    [device setSocketListener:socket forPort:readyPort];
 }
 
 static void stop(void) {
@@ -288,7 +286,10 @@ int managedMain(int argc, char **argv) {
     VZLinuxBootLoader *loader = [[VZLinuxBootLoader alloc]
         initWithKernelURL:[resources URLByAppendingPathComponent:@"vmlinuz"]];
     loader.initialRamdiskURL = [resources URLByAppendingPathComponent:@"initramfs"];
-    loader.commandLine = @"console=hvc0 panic=1 quiet rdinit=/bolt-boot fb_tunnels=initns bolt.managed";
+    BOOL debug = getenv("BOLT_GUEST_DEBUG") != NULL;
+    // Without a console the kernel skips printing thousands of boot messages.
+    loader.commandLine = debug ? @"console=hvc0 panic=1 rdinit=/init fb_tunnels=initns bolt.managed"
+                               : @"panic=1 quiet loglevel=0 rdinit=/init fb_tunnels=initns bolt.managed";
     VZVirtualMachineConfiguration *config = [VZVirtualMachineConfiguration new];
     config.bootLoader = loader;
     NSInteger cpus = argc == 5 ? [@(argv[3]) integerValue] : 2;
@@ -303,12 +304,12 @@ int managedMain(int argc, char **argv) {
                               drive([NSURL fileURLWithPath:@(storeName)], NO)];
     config.entropyDevices = @[[[VZVirtioEntropyDeviceConfiguration alloc] init]];
     config.socketDevices = @[[[VZVirtioSocketDeviceConfiguration alloc] init]];
-    VZVirtioConsoleDeviceSerialPortConfiguration *serial = [[VZVirtioConsoleDeviceSerialPortConfiguration alloc] init];
-    NSFileHandle *log = getenv("BOLT_GUEST_DEBUG") ? NSFileHandle.fileHandleWithStandardError
-                                                    : [NSFileHandle fileHandleForWritingAtPath:@"/dev/null"];
-    serial.attachment = [[VZFileHandleSerialPortAttachment alloc] initWithFileHandleForReading:nil
-                                                                         fileHandleForWriting:log];
-    config.serialPorts = @[serial];
+    if (debug) {
+        VZVirtioConsoleDeviceSerialPortConfiguration *serial = [[VZVirtioConsoleDeviceSerialPortConfiguration alloc] init];
+        serial.attachment = [[VZFileHandleSerialPortAttachment alloc]
+            initWithFileHandleForReading:nil fileHandleForWriting:NSFileHandle.fileHandleWithStandardError];
+        config.serialPorts = @[serial];
+    }
     NSError *error = nil;
     if (![config validateWithError:&error]) fatal(error.localizedDescription);
     vm = [[VZVirtualMachine alloc] initWithConfiguration:config];
@@ -322,10 +323,10 @@ int managedMain(int argc, char **argv) {
     dispatch_source_set_timer(parentWatch, DISPATCH_TIME_NOW, NSEC_PER_SEC, 100 * NSEC_PER_MSEC);
     dispatch_source_set_event_handler(parentWatch, ^{ if (owner <= 1 || getppid() != owner) stop(); });
     dispatch_resume(parentWatch);
+    device = (VZVirtioSocketDevice *)vm.socketDevices.firstObject;
+    awaitBoot();
     [vm startWithCompletionHandler:^(NSError *startError) {
         if (startError) fatal(startError.localizedDescription);
-        device = (VZVirtioSocketDevice *)vm.socketDevices.firstObject;
-        checkBoot();
     }];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30LL * NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{ if (!ready && !stopping) fatal(@"Linux did not start within 30 seconds."); });
