@@ -122,9 +122,9 @@ async () => (await bolt.containers.list())
 
 ## Repeat the benchmarks
 
-In [dev.17 testing](results/0.3-dev.17/), Bolt led **84 of 84** pooled comparisons against Docker and **81 of 84** against Kiri Lite. Kiri led three maximum-latency comparisons.
+In [dev.21 testing](results/0.3-dev.21/), Bolt led **73 of 84** pooled comparisons against Kiri Lite 0.3.3 and **84 of 84** against Docker Engine 29.10.2. Across all three rounds, Bolt consistently led on **55 of 84** metrics against Kiri Lite and **84 of 84** against Docker.
 
-The tests covered 140,400 timed jobs in nine LinuxKit guests on one Apple M4 Max. They measure container lifecycle costs. Application throughput and reliability require separate testing.
+The 140,400 timed container jobs ran in nine fresh LinuxKit guests on one busy Apple M4 Max. Host load varied. These results measure container lifecycle costs and do not predict application throughput or GPU inference speed.
 
 [Explore the results](https://boltrun.dev/benchmarks/) · [Reproduce the tests](docs/benchmarking.md) · [Raw data](results/)
 

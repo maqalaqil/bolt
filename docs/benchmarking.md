@@ -2,6 +2,23 @@
 
 The native benchmark compares complete container lifecycles on a single Linux host. It records throughput, median, p95 and p99 latency for both a no-op and a shell job that checks that the target file is absent, writes a unique token, reads it back and verifies the value.
 
+## Published dev.21 results
+
+Bolt led **73 of 84** pooled comparisons against Kiri Lite 0.3.3 and **84 of 84** against Docker Engine 29.10.2. Across all three rounds, Bolt consistently led on **55 of 84** metrics against Kiri Lite and **84 of 84** against Docker.
+
+| Bolt leads | Kiri Lite 0.3.3 | Docker Engine 29.10.2 |
+| --- | ---: | ---: |
+| Short jobs, pooled | 38/44 | 44/44 |
+| Sustained jobs, pooled | 35/40 | 40/40 |
+| In every individual round | 55/84 | 84/84 |
+| In every two-round subset | 64/84 | 84/84 |
+
+Against Kiri Lite, Bolt led all 20 pooled medians and 15 of 16 pooled throughput comparisons. The winner changed between rounds for 28 of 84 comparisons. Kiri led in all three rounds on the maximum latency for sustained four-client shell jobs. See the [variation by metric](../results/0.3-dev.21/README.md#how-much-did-the-timings-vary) and [all 11 pooled losses](../results/0.3-dev.21/README.md#pooled-ties-and-losses).
+
+These [140,400 observations](../results/0.3-dev.21/) came from the [published dev.21 ARM64 CLI](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/bolt-0.3.0-dev.21-linux-aarch64.tar.gz). Each of three rounds used fresh, separate guests for the short three-engine test and each sustained two-engine test. The [schedule](../results/0.3-dev.21/schedule.json) rotated their order. Each guest used LinuxKit 6.12.76 with its default tunnel policy, four virtual CPUs, 2 GiB RAM, tmpfs and the same cached Alpine layer with job networking off. Bolt ran rootless. Docker and Kiri Lite ran as root.
+
+The shared Apple M4 Max was busy. [Host load samples](../results/0.3-dev.21/host-load.csv) began during the first trial. A pooled lead can disappear in an individual run, particularly for the maximum, which is a single observation. The [dev.17 comparison](../results/0.3-dev.17/) used the same guest settings on a different date. The difference between series cannot isolate the impact of the code changes. [Review each round](https://boltrun.dev/benchmarks/) and run the commands below to validate the measurements.
+
 ## Measure your own machine
 
 `bolt bench` times container starts on the machine it runs on. It needs no image, network access or running server and works from a temporary store that it deletes afterwards.
@@ -120,15 +137,15 @@ The 38 API comparisons include ten rows of latency measurements and eight fixed-
 For published sustained runs, point the [offline checker](../bench/check_sustained.py) at each guest directory for a single Bolt build. These directories contain the settings and raw observations. Run this from the source checkout with Bash.
 
 ```bash
-python3 -B bench/check_sustained.py --peer kiri results/0.3-dev.17/stress/trial-*
-python3 -B bench/check_sustained.py --peer docker results/0.3-dev.17/docker-stress/trial-*
-python3 -B results/0.3-dev.17/verify.py
-python3 -B results/0.3-dev.17/independent.py
+python3 -B bench/check_sustained.py --peer kiri results/0.3-dev.21/stress/trial-*
+python3 -B bench/check_sustained.py --peer docker results/0.3-dev.21/docker-stress/trial-*
+python3 -B results/0.3-dev.21/verify.py
+python3 -B results/0.3-dev.21/independent.py
 ```
 
-The dev.17 verifier also checks the engine version and image layer recorded in each guest. It reconstructs the expected order of all measured throughput blocks and checks it against the raw records.
+The dev.21 verifier also checks the engine version and image layer recorded in each guest. It reconstructs the expected order of all measured throughput blocks and checks it against the raw records.
 
-The [independent checker](../results/0.3-dev.17/independent.py) computes medians, nearest-rank percentiles, maxima and throughput directly from the raw files. It checks 84 comparisons per peer in each of seven samples, including the pooled data, three single guests and three two-guest subsets. These are 1,176 cross-checks of the same nine guests.
+The [independent checker](../results/0.3-dev.21/independent.py) computes medians, nearest-rank percentiles, maxima and throughput directly from the raw files. It checks 84 comparisons per peer in each of seven samples, including the pooled data, three single guests and three two-guest subsets. These are 1,176 cross-checks of the same nine guests.
 
 Each block holds 1,200 consecutive jobs. The checker compares the median, p95, p99, maximum and jobs per second for each of eight workload and client combinations. It pools raw times and divides the job count by the sum of block durations. It also shows each guest separately and, from three guests onward, recalculates after omitting each guest. The subsets overlap. They measure sensitivity to one guest.
 
