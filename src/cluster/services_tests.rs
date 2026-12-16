@@ -95,7 +95,10 @@ fn a_port_that_is_taken_opens_once_it_is_free() {
     let problems: Vec<_> = services.problems().collect();
     assert_eq!(
         problems,
-        [("default/both", 80, "in use"), ("default/low", 80, "in use")]
+        [
+            ("default/both", 80, "in use"),
+            ("default/low", 80, "in use")
+        ]
     );
     assert!(services.retry().is_empty());
     services.ports.taken.clear();

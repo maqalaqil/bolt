@@ -1,6 +1,7 @@
 //! `bolt k8s`: one k3s node in a privileged background service. The cluster
 //! lives in volumes, so it survives a stop. Everything here goes through the
 //! same commands that a user could type.
+mod balancer;
 mod kubeconfig;
 #[allow(dead_code)]
 mod services;
