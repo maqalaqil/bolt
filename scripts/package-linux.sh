@@ -17,6 +17,8 @@ notices="$sysroot/share/doc/rust/COPYRIGHT-library.html"
 export CARGO_TARGET_DIR="$PWD/target/distribution"
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+# One compiler for both targets. GCC only builds for its own architecture.
+export CC_aarch64_unknown_linux_musl=clang CC_x86_64_unknown_linux_musl=clang
 # Cargo's registry and build paths can be embedded even in a stripped executable.
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build/home"$'\x1f'"--remap-path-prefix=$PWD=/bolt"
 cargo build --release --locked --target aarch64-unknown-linux-musl --target x86_64-unknown-linux-musl

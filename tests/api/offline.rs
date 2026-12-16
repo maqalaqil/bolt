@@ -263,7 +263,7 @@ fn sustained_offline_starts_keep_job_inputs_separate_and_release_idle_resources(
         let cwd = ["/tmp", "/etc"][(id / 4) % 2];
         let code = [0, 7, 23, 42, 61][id % 5];
         // Mix jobs requiring a dedicated input pipe into ordinary launches.
-        let open = id % 17 == 0;
+        let open = id.is_multiple_of(17);
         let input = if open { "pipe" } else { "null" };
         let job = server.create_body(&json!({
             "Image":image, "WorkingDir":cwd, "Hostname":format!("host-{id}"),

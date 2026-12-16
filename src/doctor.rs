@@ -74,12 +74,6 @@ pub(crate) fn checks(store: &Path) -> Vec<Check> {
     checks.extend([ids(), storage(store), container(), limits()]);
     checks.extend([bridge(), outbound()]);
     checks.extend([
-        program(
-            "registry",
-            "crane",
-            "pulls images from registries",
-            "docs/registry.md",
-        ),
         program("build", "buildctl", "builds Dockerfiles", "docs/build.md"),
         server(store),
     ]);

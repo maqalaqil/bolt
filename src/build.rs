@@ -193,5 +193,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         archive.to_str().context("expected UTF-8 store path")?
     );
     build.export(&scratch.0, &archive)?;
-    registry::execute(&store, vec![source.into(), build.tag.into()])
+    let code = registry::execute(&store, vec![source.into(), build.tag.into()])?;
+    image::stream::settle()?;
+    Ok(code)
 }

@@ -50,7 +50,7 @@ If you’re upgrading from dev.18 or earlier, stop containers, Compose projects 
 
 ## Linux quick start
 
-Use a regular account on x86-64 or ARM64 Linux with [user namespaces and OverlayFS](docs/operations.md#preflight). Install stable Rust and [crane](docs/registry.md) for image pulls.
+Use a regular account on x86-64 or ARM64 Linux with [user namespaces and OverlayFS](docs/operations.md#preflight). Build with stable Rust. The example [pulls Alpine](docs/registry.md) from Docker Hub.
 
 ```bash
 git clone https://github.com/maqalaqil/bolt.git
