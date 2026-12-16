@@ -81,10 +81,19 @@ with tempfile.TemporaryDirectory() as tmp:
     prompt = 'Once upon a time'
     expected = json.loads(run(a,'generate',prompt=prompt))['text']
     assert 'Lily' in expected
+    # Change an unused legacy rotary table byte in a temporary copy. This
+    # forces a real network transfer even though the sample is preinstalled.
+    fixtures = Path(__file__).resolve().parents[1] / 'internal/builtin'
+    checkpoint = root / 'transfer.bin'
+    weights = bytearray((fixtures / 'stories260K.bin').read_bytes())
+    weights[-4] ^= 1
+    checkpoint.write_bytes(weights)
+    transfer = run(b, 'import', str(checkpoint), str(fixtures / 'tok512.bin'))
+    assert transfer not in json.loads(run(a, 'models'))['ids']
     run(b,'grant','client','127.0.0.1:9443',client,'status')
     log = root/'worker.log'
     with log.open('wb') as stream:
-        proc = subprocess.Popen([binary,'serve','--listen','127.0.0.1:0','--share','stories'],
+        proc = subprocess.Popen([binary,'serve','--listen','127.0.0.1:0','--share','stories,'+transfer],
                                 stderr=stream,env=dict(os.environ,BOLT_MESH_HOME=str(b)))
         try:
             for _ in range(300):
@@ -97,7 +106,10 @@ with tempfile.TemporaryDirectory() as tmp:
             run(a,'grant','worker',address,server)
             assert json.loads(run(a,'status'))[0]['online']
             run(a,'generate','--on','worker',prompt=prompt,expect=1)
+            run(a, 'pull', 'worker', transfer, expect=1)
             run(b,'grant','client','127.0.0.1:9443',client,'status,infer,shard,cache')
+            assert run(a, 'pull', 'worker', transfer) == transfer
+            assert json.loads(run(a, 'generate', '--model', transfer, prompt=prompt))['text'] == expected
             for mode in ('--on','--split'):
                 result=json.loads(run(a,'generate',mode,'worker',prompt=prompt))
                 assert result['text']==expected and 'worker' in result['worker']
@@ -109,6 +121,7 @@ with tempfile.TemporaryDirectory() as tmp:
             run(b,'revoke','client')
             run(a,'generate','--on','worker',prompt=prompt,expect=1)
             assert not json.loads(run(a,'status'))[0]['online']
+            assert json.loads(run(a, 'generate', '--model', transfer, prompt=prompt))['text'] == expected
         finally:
             proc.terminate()
             proc.wait(timeout=12)
