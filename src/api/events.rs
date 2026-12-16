@@ -124,13 +124,13 @@ impl Journal {
         history.next += 1;
     }
 
+    /// Describe a container without reporting that it was created.
     pub(super) fn container(
         &self,
         id: &str,
         name: Option<&str>,
         image: &str,
         labels: labels::Labels,
-        created: SystemTime,
     ) -> Publisher {
         let actor = Rc::new(Actor::Container {
             id: id.into(),
@@ -138,7 +138,6 @@ impl Journal {
             image: image.into(),
             labels,
         });
-        self.append(actor.clone(), "create", Detail::None, created);
         Publisher {
             journal: self.clone(),
             actor,
@@ -429,13 +428,8 @@ mod tests {
     fn nanosecond_ranges_are_inclusive_and_exact() -> Result<()> {
         let db = Journal::default();
         let at = UNIX_EPOCH + Duration::new(1_790_000_000, 1);
-        let job = db.container(
-            "1234567890abcdef",
-            None,
-            "demo",
-            labels::Labels::default(),
-            at,
-        );
+        let job = db.container("1234567890abcdef", None, "demo", labels::Labels::default());
+        job.record("create", at);
         job.record("start", at + Duration::from_nanos(1));
         let replay = listen(
             &db,
@@ -459,7 +453,8 @@ mod tests {
             "exitCode":"0","signal":"1"
         }});
         let labels = labels::Labels::parse(&serde_json::to_vec(&body)?, &body)?;
-        let mut job = db.container("id", Some("before"), "demo", labels.clone(), UNIX_EPOCH);
+        let mut job = db.container("id", Some("before"), "demo", labels.clone());
+        job.record("create", UNIX_EPOCH);
         job.rename("after");
         job.signal(9);
         job.exit(137, SystemTime::now());
