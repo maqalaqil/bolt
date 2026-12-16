@@ -68,6 +68,7 @@ Use the same options and `BOLT_HOME` for subsequent control commands.
 | `pull [SERVICE...]` | Resolve each unique tag, fetching full images for [deferred aliases](registry.md). Existing local tags stay unchanged. |
 | `up` | Build missing declared images, resolve all tags and check the resulting commands before launching any service in the foreground. Add `--build` to rebuild declared images first. |
 | `up SERVICE...` | Start only the named services and everything in their `depends_on`. A named service needs no active profile, but its dependencies do. Add `--no-deps` to leave the dependencies out. A running project must be stopped before `up` can start other services. |
+| `env [ls \| set NAME[=VALUE]... \| rm NAME...]` | Keep [variables](#variables) for this project. |
 | `up -d` | Start a supervised project in the background. `--detach` is equivalent. The command prints the project key after startup. |
 | `up --wait` | Detach after checks pass. `--wait-timeout SECONDS` implies `--wait` and accepts 1–3600 whole seconds. The default is 120. Both conflict with `--exit-code-from`. |
 | `up --exit-code-from SERVICE` | Run in the foreground and stop the stack when that service exits. A failing sibling can also end the run. Use this for integration tests. |
@@ -184,6 +185,17 @@ Bolt replaces variables in values, not in keys. They come from the environment o
 | `$$` | A literal dollar sign, such as `$$RESULT` for a variable of the container's shell. |
 
 `text` can contain further references.
+
+Bolt can also keep variables for one project, so you need not repeat them or write a file. Every later `bolt compose` command on that project uses them. A variable of your shell wins over a kept one, and a kept one wins over `.env` and `--env-file`.
+
+```sh
+bolt compose env set TAG=1.4 REGION=eu
+bolt compose env set API_KEY   # takes the value from your shell
+bolt compose env               # prints the names
+bolt compose env rm TAG
+```
+
+`bolt compose env ls --json` also prints the values. They are plain text in a file under `BOLT_HOME` that only your account can read, so use another place for secrets that need encryption. They stay after `down`. `bolt compose env rm --all` removes them. They cannot change the project name or set `COMPOSE_` variables. Running services keep their values until you start the project again.
 
 ### Several files
 

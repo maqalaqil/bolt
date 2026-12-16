@@ -8,6 +8,7 @@ use super::{
     forms,
     schema::{self, Scope},
     template::Missing,
+    variables,
 };
 use anyhow::{ensure, Context, Result};
 use std::{
@@ -47,6 +48,9 @@ pub(super) struct Source {
     pub files: Vec<PathBuf>,
     pub dir: PathBuf,
     pub variables: Variables,
+    /// The variables without those that Bolt keeps for the project, which
+    /// cannot change its name. `None` if it keeps none.
+    unstored: Option<Variables>,
 }
 
 pub(super) struct Loaded {
@@ -123,7 +127,7 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 }
 
 impl Source {
-    pub fn locate(options: &Options) -> Result<Self> {
+    pub fn locate(base: &Path, options: &Options) -> Result<Self> {
         let mut variables: Variables = env::vars_os()
             .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
             .collect();
@@ -180,13 +184,23 @@ impl Source {
                     .flatten(),
             );
         }
-        let variables = with_env_files(&variables, &env_files, required, &missing)?;
-        missing.warn();
-        Ok(Self {
+        let mut source = Self {
             files,
             dir,
-            variables,
-        })
+            variables: with_env_files(&variables, &env_files, required, &missing)?,
+            unstored: None,
+        };
+        if let Some(mut stored) = variables::of_project(base, || source.name(options))? {
+            // The shell wins, and environment files can refer to both.
+            stored.append(&mut variables);
+            let again = Missing::default();
+            let all = with_env_files(&stored, &env_files, required, &again)?;
+            source.unstored = Some(std::mem::replace(&mut source.variables, all));
+            again.warn();
+        } else {
+            missing.warn();
+        }
+        Ok(source)
     }
 
     pub fn lookup(&self, name: &str) -> Option<String> {
@@ -224,19 +238,21 @@ impl Source {
         self.name(&Options::default())
     }
 
+    fn naming(&self, name: &str) -> Option<String> {
+        let variables = self.unstored.as_ref().unwrap_or(&self.variables);
+        variables.get(name).cloned()
+    }
+
     fn chosen_name(&self, options: &Options) -> Result<Option<String>> {
         let Some(name) = options
             .name
             .clone()
-            .or_else(|| self.lookup("COMPOSE_PROJECT_NAME"))
+            .or_else(|| self.naming("COMPOSE_PROJECT_NAME"))
             .filter(|name| !name.is_empty())
         else {
             return Ok(None);
         };
-        ensure!(
-            clean_name(&name) == name,
-            "invalid project name {name:?}. Use lowercase letters, digits, dashes and underscores, starting with a letter or digit"
-        );
+        check_name(&name)?;
         Ok(Some(name))
     }
 
@@ -253,7 +269,7 @@ impl Source {
             }
             Some(value) => super::template::expand(
                 value.as_str().context("name: expected text")?,
-                &|name| self.lookup(name),
+                &|name| self.naming(name),
                 &Missing::default(),
             )
             .context("name")?,
@@ -324,6 +340,14 @@ impl Source {
             explicit_start,
         })
     }
+}
+
+pub(super) fn check_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.is_empty() && clean_name(name) == name,
+        "invalid project name {name:?}. Use lowercase letters, digits, dashes and underscores, starting with a letter or digit"
+    );
+    Ok(())
 }
 
 /// Reduce a name to the characters Docker allows in project names.
