@@ -67,7 +67,7 @@ impl Cluster {
             .args(args)
             .env("BOLT_HOME", self.0.join("store"))
             .env("HOME", &self.0)
-            .env_remove("KUBECONFIG")
+            .env("KUBECONFIG", self.0.join("kube/config"))
             .env_remove("BOLT_CGROUP_PARENT");
         command
     }
@@ -92,7 +92,7 @@ impl Cluster {
     }
 
     fn kubeconfig(&self) -> String {
-        fs::read_to_string(self.0.join(".kube/config")).unwrap()
+        fs::read_to_string(self.0.join("kube/config")).unwrap()
     }
 }
 
@@ -176,7 +176,7 @@ fn a_cluster_survives_a_stop_and_leaves_nothing_after_delete() {
         config.contains(&format!("https://127.0.0.1:{port}")),
         "{config}"
     );
-    assert!(config.contains("current-context: bolt"), "{config}");
+    assert!(!config.contains("current-context"), "{config}");
     assert!(cluster
         .refused(&["k8s", "start"])
         .contains("running already"));
@@ -184,12 +184,16 @@ fn a_cluster_survives_a_stop_and_leaves_nothing_after_delete() {
     cluster.call(&["k8s", "stop"], 0);
     assert_eq!(cluster.call(&["k8s", "status"], 1).stdout, b"stopped\n");
     // The options of the first start still apply.
-    cluster.call(&["k8s", "start"], 0);
+    cluster.call(&["k8s", "start", "--use"], 0);
+    let config = cluster.kubeconfig();
+    assert!(config.contains("current-context: bolt"), "{config}");
     assert_eq!(cluster.text(&["k8s", "status"]), ready);
     assert_eq!(cluster.node_file("arguments"), started);
 
     assert!(cluster.refused(&["k8s", "delete"]).contains("--force"));
-    cluster.call(&["k8s", "delete", "--force"], 0);
+    let deleted = cluster.call(&["k8s", "delete", "--force"], 0);
+    let notice = String::from_utf8(deleted.stderr).unwrap();
+    assert!(notice.contains("no current context"), "{notice}");
     assert_eq!(cluster.text(&["volume", "ls"]), "");
     assert_eq!(cluster.text(&["ps", "--json"]).trim(), "[]");
     assert!(!cluster.kubeconfig().contains("bolt"));
