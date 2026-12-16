@@ -1,5 +1,6 @@
-//! Another engine that Bolt reads from. This type can only send GET requests,
-//! so an import has no way to change the engine or to start anything there.
+//! Another engine that Bolt reads from. This type can read, and create and
+//! remove a helper container. It has no call that starts a container or that
+//! changes an image or a volume.
 use crate::client::{Client, Reply};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
@@ -84,6 +85,26 @@ impl Source {
         self.client
             .json("GET", target, None)
             .with_context(|| format!("reading {target} from {}", self.name))
+    }
+
+    /// Create a container without starting it and return its ID.
+    pub(super) fn create(&mut self, body: &Value) -> Result<String> {
+        let reply = self
+            .client
+            .json("POST", "/containers/create", Some(body))
+            .context("creating a helper container")?;
+        let id = reply["Id"].as_str().context("the engine sent no ID")?;
+        ensure!(
+            !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "the engine sent an invalid ID"
+        );
+        Ok(id.to_owned())
+    }
+
+    /// Remove a container that `create` returned.
+    pub(super) fn remove(&mut self, id: &str) -> Result<()> {
+        let target = format!("/containers/{id}");
+        self.client.json("DELETE", &target, None).map(drop)
     }
 
     /// Read a reply as a stream.

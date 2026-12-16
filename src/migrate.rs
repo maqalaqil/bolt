@@ -1,13 +1,14 @@
-//! `bolt import --from ENGINE`: copy images from another engine into the
-//! store. The engine is only read, and an image that Bolt already has under
-//! the same name stays unless the user asks to replace it.
+//! `bolt import --from ENGINE`: copy images and volumes from another engine
+//! into the store. Nothing that the engine has is changed, and a name that
+//! Bolt already has stays unless the user asks to replace the image.
 mod source;
+mod volumes;
 use crate::{
     cli::{
         args::{Args, Opt},
         escape,
     },
-    image,
+    image, mounts,
 };
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -19,7 +20,8 @@ use std::{
 };
 
 const USAGE: &str =
-    "usage: bolt import --from docker|orbstack|kiri|SOCKET [--image NAME]... [--replace] [--dry-run]";
+    "usage: bolt import --from docker|orbstack|kiri|SOCKET [--image NAME]... [--replace] \
+                     [--volumes | --volume NAME...] [--dry-run]";
 
 /// Tell this form from `bolt import TAG ARCHIVE`.
 pub fn selected(first: &OsString) -> bool {
@@ -101,24 +103,47 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
         Opt::value("--from", None),
         Opt::value("--image", None),
         Opt::flag("--replace", None),
+        Opt::flag("--volumes", None),
+        Opt::value("--volume", None),
         Opt::flag("--dry-run", None),
     ];
     let args = Args::parse(args, USAGE, &known)?;
     args.names(0, 0)?;
-    let wanted: Vec<_> = args.all("--image").map(str::to_owned).collect();
+    let list = |name| -> Vec<String> { args.all(name).map(str::to_owned).collect() };
+    let (images, volumes) = (list("--image"), list("--volume"));
+    let dry_run = args.has("--dry-run");
     let mut source = Source::open(args.get("--from").context(USAGE)?)?;
+    let mut failed = 0;
+    // Someone who only names volumes does not want every image.
+    if volumes.is_empty() || !images.is_empty() {
+        failed += copy_images(store, &mut source, &images, args.has("--replace"), dry_run)?;
+    }
+    if args.has("--volumes") || !volumes.is_empty() {
+        failed += copy_volumes(store, &mut source, &volumes, dry_run)?;
+    }
+    Ok(i32::from(failed > 0))
+}
+
+/// Returns how many images could not be copied.
+fn copy_images(
+    store: &Path,
+    source: &mut Source,
+    wanted: &[String],
+    replace: bool,
+    dry_run: bool,
+) -> Result<usize> {
     let listed = source.json("/images/json")?;
     let present = |name: &str| image::resolve(store, name).is_ok();
-    let images = plan(&listed, &wanted, present, args.has("--replace"))?;
+    let images = plan(&listed, wanted, present, replace)?;
     let mut failed = 0;
     for image in &images {
         let name = &image.name;
         match image.step {
             Step::Keep => println!("{name}  kept, Bolt already has this name"),
-            Step::Copy if args.has("--dry-run") => {
+            Step::Copy if dry_run => {
                 println!("{name}  would copy, {}", megabytes(image.size));
             }
-            Step::Copy => match copy(store, &mut source, name) {
+            Step::Copy => match copy(store, source, name) {
                 Ok(id) => println!("{name}  copied, sha256:{id}"),
                 Err(e) => {
                     // One damaged image must not stop the others.
@@ -131,7 +156,38 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
     if images.is_empty() {
         println!("{} has no tagged images", source.name);
     }
-    Ok(i32::from(failed > 0))
+    Ok(failed)
+}
+
+/// Returns how many volumes could not be copied.
+fn copy_volumes(
+    store: &Path,
+    source: &mut Source,
+    wanted: &[String],
+    dry_run: bool,
+) -> Result<usize> {
+    let names = volumes::plan(&source.json("/volumes")?, wanted)?;
+    let present = match store.join("volumes").exists() {
+        true => mounts::volume_names(store, usize::MAX)?,
+        false => Vec::new(),
+    };
+    let mut failed = 0;
+    for name in &names {
+        if present.contains(name) {
+            println!("volume {name}  kept, Bolt already has this name");
+        } else if dry_run {
+            println!("volume {name}  would copy");
+        } else if let Err(e) = volumes::copy(store, source, name) {
+            eprintln!("bolt: volume {name}: {e:#}");
+            failed += 1;
+        } else {
+            println!("volume {name}  copied");
+        }
+    }
+    if names.is_empty() {
+        println!("{} has no named volumes", source.name);
+    }
+    Ok(failed)
 }
 
 fn copy(store: &Path, source: &mut Source, name: &str) -> Result<String> {
