@@ -6,7 +6,15 @@ use serde_json::{json, Value};
 fn network_discovery_is_bounded_and_never_exposes_host_networks() {
     let mut server = Server::start("networks");
     let rows = server.call("GET", "/v1.44/networks", 200);
-    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    let bridge = server.call("GET", "/networks/bridge", 200);
+    assert_eq!(bridge, rows[0]);
+    assert_eq!(
+        (&bridge["Name"], &bridge["Driver"]),
+        (&json!("bridge"), &json!("bridge"))
+    );
+    assert_eq!(bridge["Internal"], false);
+    let rows = json!([rows[1], rows[2]]);
     assert_eq!(rows[0]["Name"], "none");
     assert_eq!(rows[0]["Driver"], "null");
     assert_eq!(rows[1]["Name"], "bolt-loopback");
@@ -64,15 +72,6 @@ fn network_discovery_is_bounded_and_never_exposes_host_networks() {
         server.call("GET", &format!("/networks?filters={filter}"), 400);
     }
     read_reply(server.request("GET", "/networks", "{}"), 400);
-    let denied = read_reply(
-        server.request(
-            "POST",
-            "/v1.44/networks/create",
-            r#"{"Name":"lab_default"}"#,
-        ),
-        400,
-    );
-    assert!(denied["message"].as_str().unwrap().contains("network_mode"));
     server.call("GET", "/networks/lab_default", 404);
     server.call("GET", "/networks/host", 404);
     server.call("GET", "/networks/none?scope=swarm", 404);
@@ -99,7 +98,7 @@ fn docker_networks_track_live_jobs_across_rename_and_exit() {
     );
     let mut names = names.lines().collect::<Vec<_>>();
     names.sort_unstable();
-    assert_eq!(names, ["bolt-loopback", "none"]);
+    assert_eq!(names, ["bolt-loopback", "bridge", "none"]);
     assert!(docker(
         &server,
         &[
@@ -179,7 +178,6 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
     let mut server = Server::start("net-policy");
     for request in [
         "{}",
-        r#"{"Name":"public","Driver":"bridge"}"#,
         r#"{"Name":"public","Internal":false,"Internal":true}"#,
         r#"{"Name":"public","Internal":true,"Labels":{"a":"1","a":"2"}}"#,
     ] {
@@ -187,7 +185,6 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
     }
     for option in [
         json!({"Driver":"overlay"}),
-        json!({"Internal":false}),
         json!({"EnableIPv6":true}),
         json!({"EnableIPv4":false}),
         json!({"Name":"none"}),
@@ -248,6 +245,7 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
         );
     }
     server.call("DELETE", "/networks/none", 403);
+    server.call("DELETE", "/networks/bridge", 403);
     server.call("DELETE", "/networks/team", 404);
     assert_eq!(
         server
@@ -255,13 +253,13 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        3
     );
     server.shutdown();
 }
 
 #[test]
-#[ignore = "requires Docker CLI, rootless Linux bridges, iproute2 and BOLT_TEST_ROOTFS"]
+#[ignore = "requires Docker CLI, rootless Linux bridges and BOLT_TEST_ROOTFS"]
 fn docker_internal_bridges_isolate_reused_names_and_addresses() {
     let mut server = Server::with_demo("net-private");
     if docker_command(&server, &[]).is_none() {
@@ -384,7 +382,7 @@ fn docker_internal_bridges_isolate_reused_names_and_addresses() {
 }
 
 #[test]
-#[ignore = "requires rootless Linux bridges, iproute2 and BOLT_TEST_ROOTFS"]
+#[ignore = "requires rootless Linux bridges and BOLT_TEST_ROOTFS"]
 fn internal_bridge_dns_reservations_follow_container_lifecycle() {
     let mut server = Server::with_demo("net-api");
     let definition = r#"{"Name":"project","Internal":true,"Labels":{"project":"test"}}"#;
@@ -448,7 +446,7 @@ fn internal_bridge_dns_reservations_follow_container_lifecycle() {
 }
 
 #[test]
-#[ignore = "requires rootless Linux bridges, iproute2, pidfds and BOLT_TEST_ROOTFS"]
+#[ignore = "requires rootless Linux bridges, pidfds and BOLT_TEST_ROOTFS"]
 fn loss_of_bridge_helper_stops_only_its_own_members() {
     use std::{
         fs,

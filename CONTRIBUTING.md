@@ -19,7 +19,7 @@ python3 -B -m unittest discover -s bench -p 'test_*.py'
 BOLT_FUZZ_SEED=1000000 BOLT_FUZZ_ROUNDS=200000 cargo test --release fuzz
 ```
 
-For the integration suite, use a disposable x86-64 or ARM64 Linux host that supports rootless user namespaces and OverlayFS. Install the matching Rust musl target, Bash, Python 3, curl, GNU coreutils, tar, gzip, binutils, iproute2 and util-linux. Check for bridge and veth support and unprivileged access to /dev/net/tun. The script downloads SHA-256 pinned Alpine, crane and slirp4netns fixtures into a temporary directory. It also smoke-tests the release binary.
+For the integration suite, use a disposable x86-64 or ARM64 Linux host that supports rootless user namespaces and OverlayFS. Install the matching Rust musl target, Bash, Python 3, curl, GNU coreutils, tar, gzip, binutils, iproute2 and util-linux. Check for bridge, veth and [nf_tables](docs/networking.md#enable-outbound-access) support. The script downloads SHA-256 pinned Alpine and crane fixtures into a temporary directory. It also smoke-tests the release binary.
 
 ```sh
 rustup target add "$(uname -m)-unknown-linux-musl"

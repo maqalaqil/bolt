@@ -40,15 +40,11 @@ pub(crate) struct Bindings {
 /// Each mapping is (host port, container port). Reserve every fixed host
 /// port before requesting ephemeral ones. RAII closes all on any failure.
 pub(crate) fn bind_api_ports(requests: &[(u16, u16)], mode: &Mode) -> Result<Bindings> {
-    // Bind the host side only on localhost. An internal bridge forwards to
+    // Bind the host side only on localhost. A bridge forwards to
     // eth0, preserving the privacy of listeners bound only to the job's lo.
     let address = match mode.kind() {
         Kind::ApiLoopback => Ipv4Addr::LOCALHOST,
-        Kind::Bridge => {
-            mode.api_endpoint()
-                .context("missing internal bridge address")?
-                .0
-        }
+        Kind::Bridge | Kind::Outbound => mode.api_endpoint().context("missing bridge address")?.0,
         _ => anyhow::bail!("cannot publish from this network"),
     };
     ensure!(requests.len() <= 32, "at most 32 published ports");
