@@ -2,6 +2,7 @@
 //! reap. Only the child, inside its private mount namespace, attaches them.
 use crate::api::labels;
 use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read},
@@ -32,7 +33,7 @@ pub(crate) use spec::without_effect;
 pub use spec::{parse, parse_cli, parse_long, parse_tmpfs};
 pub(crate) use tmpfs::Tmpfs;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mount {
     source: String,
     target: PathBuf,
@@ -108,8 +109,13 @@ impl Mount {
         self.bind.engine = true;
     }
 
+    pub(crate) fn pinned(&self) -> bool {
+        self.bind.pinned
+    }
+
+    /// Only once. The data of a container is gone if its folder is.
     pub(crate) fn creates_source(&self) -> bool {
-        self.bind.create
+        self.bind.create && !self.bind.pinned
     }
 
     /// Whether mounts of the host have to reach this one.

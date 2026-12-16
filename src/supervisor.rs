@@ -269,6 +269,10 @@ pub(crate) struct Startup {
     pub(crate) ready: bool,
     /// Told when this attempt has started or failed, whichever comes first.
     pub(crate) waiter: Option<Rc<Cell<Option<bool>>>>,
+    /// The launcher waits for files that an earlier server still holds.
+    pub(crate) waits: bool,
+    /// By now, people can notice that wait.
+    pub(crate) noticeable: bool,
 }
 
 impl Drop for Startup {
@@ -279,6 +283,16 @@ impl Drop for Startup {
     }
 }
 impl Startup {
+    pub(crate) fn new(ack: File) -> Self {
+        Self {
+            ack,
+            ready: false,
+            waiter: None,
+            waits: false,
+            noticeable: false,
+        }
+    }
+
     pub(crate) fn executed(&mut self) -> Result<bool> {
         let mut byte = [0];
         loop {
@@ -288,6 +302,10 @@ impl Startup {
                     return Ok(true);
                 }
                 Ok(_) if byte[0] == b'R' && !self.ready => self.ready = true,
+                Ok(_) if byte[0] == b'W' && !self.ready => {
+                    self.noticeable = self.waits;
+                    self.waits = true;
+                }
                 Ok(_) => anyhow::bail!("service could not execute its command"),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),

@@ -249,12 +249,22 @@ fn containers_never_see_the_use_of_earlier_ones() {
         read_reply(request, 200);
     };
     let home = |job: &str| cgroup(server.first_process(job)).unwrap();
+    // Files in /dev/shm count as memory. The writable layer of a kept
+    // container is on disk.
+    let shm_job = |script: &str| {
+        let job = server.create(
+            &["/bin/sh", "-c", script],
+            json!({"NetworkMode":"none", "ShmSize":128 << 20}),
+        );
+        server.call("POST", &format!("{job}/start"), 204);
+        job
+    };
     let mut seen = std::collections::BTreeSet::new();
     for _ in 0..3 {
         // Use as much as possible, get limits and end while paused.
-        let script = "head -c 24m /dev/zero >/tmp/big; i=0; \
+        let script = "head -c 24m /dev/zero >/dev/shm/big; i=0; \
             while [ $i -lt 40 ]; do sleep 300 & i=$((i+1)); done; while :; do :; done";
-        let busy = server.launch(&["/bin/sh", "-c", script]);
+        let busy = shm_job(script);
         let used = home(&busy);
         let deadline = Instant::now() + 4 * TIMEOUT;
         while counter(&used, "cpu.stat", "usage_usec") < 300_000
@@ -270,8 +280,8 @@ fn containers_never_see_the_use_of_earlier_ones() {
         );
         server.call("POST", &format!("{busy}/pause"), 204);
         // The kernel kills this one for its memory.
-        let script = "sleep 1; head -c 64m /dev/zero >/tmp/big; sleep 300";
-        let hungry = server.launch(&["/bin/sh", "-c", script]);
+        let script = "sleep 1; head -c 64m /dev/zero >/dev/shm/big; sleep 300";
+        let hungry = shm_job(script);
         let killed = home(&hungry);
         change(&hungry, r#"{"Memory":16777216,"MemorySwap":16777216}"#);
         // If that was its first process, the cgroup is gone as well.

@@ -17,6 +17,7 @@ fn relay_handle(server: &Server, payload: u32) -> OwnedFd {
         fs::read_to_string(format!("/proc/{parent}/task/{parent}/children"))
             .expect("Linux procfs child enumeration")
             .split_whitespace()
+            .filter(|pid| !super::server_helper(pid))
             .map(|word| word.parse::<u32>().unwrap())
             .collect::<Vec<_>>()
     };

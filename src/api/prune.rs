@@ -75,33 +75,36 @@ impl State {
         let now = SystemTime::now();
         let cutoff = filters.cutoff(now)?;
         let mut deleted = Vec::new();
-        self.jobs.retain(|id, c| {
+        for (id, c) in &self.jobs {
             // A created record can already have a queued start or attach.
             // Only a reaped child has a final status and can be reclaimed.
             let Some(code) = c.exit.get() else {
-                return true;
+                continue;
             };
             let labels = c.options.labels.map();
             if cutoff.is_some_and(|at| c.created > at)
                 || !filters.label.matches(labels)
                 || (!filters.exclude.is_empty() && filters.exclude.matches(labels))
             {
-                return true;
+                continue;
             }
             if let Some(removed) = &c.removed {
                 removed.set(Some(code));
             }
             c.events.record("destroy", now);
             deleted.push(id.clone());
-            false
-        });
+        }
+        for id in &deleted {
+            if let Some(container) = self.jobs.remove(id) {
+                self.discard(id, container);
+            }
+        }
         if !deleted.is_empty() {
             self.execs.retain(|_, r| self.jobs.contains_key(&r.owner));
             self.auto_remove
                 .retain(|(id, _)| self.jobs.contains_key(id));
         }
-        // Writable layers are ephemeral. Pruning frees in-memory metadata and
-        // logs, and releases leases, but reclaims no persistent layer bytes.
+        // Counting the bytes would mean reading every deleted directory.
         Ok(Http(
             200,
             json!({"ContainersDeleted":deleted,"SpaceReclaimed":0}),
