@@ -2,7 +2,7 @@
 
 Use `bolt compose up -d` for long-running applications. Check the project with `bolt compose ps` and stop it with `bolt compose down`. **Batch mode** runs finite commands one at a time. **Service mode** runs independent commands concurrently under a local supervisor. Both require trusted images, commands and callers on Linux. Review build contexts, published ports and writable mounts before starting a project.
 
-When moving a Docker Compose project, start with `bolt compose config`. Check how each service uses [image defaults](#image-defaults-and-overrides). Declare a [project bridge](networking.md) for service-name addresses. Review each service’s network policy, readiness checks and retry budget. Recreate a running project with `down` followed by `up`.
+When moving a Docker Compose project, start with `bolt compose config`. It reads the same file format as Docker Compose and warns about anything that `bolt compose up` [cannot run yet](#settings-that-bolt-cannot-run-yet). Check how each service uses [image defaults](#image-defaults-and-overrides). Declare a [project bridge](networking.md) for service-name addresses. Review each service’s network policy, readiness checks and retry budget. Recreate a running project with `down` followed by `up`.
 
 ## Try an offline batch
 
@@ -42,15 +42,28 @@ The second response should show a larger `ticks` value. The exec command lists t
 
 ## Choose a command
 
-Use `bolt compose -f FILE COMMAND` or `--file FILE`. Without a path Bolt looks in the working directory for `compose.yaml`, `compose.yml`, `docker-compose.yaml` and `docker-compose.yml`, in that order. Use the same file and `BOLT_HOME` for subsequent control commands.
+Without options, Bolt looks for `compose.yaml`, `compose.yml`, `docker-compose.yaml` and `docker-compose.yml`, in that order, in the working directory and then in each parent directory. These options go before the command, as in `bolt compose -p demo up`.
+
+| Option | Behavior |
+| --- | --- |
+| `-f FILE` or `--file FILE` | Use this Compose file. Bolt reads one file per project. |
+| `-p NAME` or `--project-name NAME` | Set the [project name](#project-name). |
+| `--env-file FILE` | Read [variables](#variables) from this file instead of `.env`. Repeat the option for more files. Later files win. |
+| `--profile NAME` | Also enable services with this [profile](#profiles). Repeat the option for more profiles. |
+| `--project-directory DIR` | Resolve relative paths and find `.env` in this directory instead of the one that contains the Compose file. |
+
+Use the same options and `BOLT_HOME` for subsequent control commands.
 
 | Command | Behavior |
 | --- | --- |
-| `config` | Validate the document offline and print normalized YAML, including inline environment values and `env_file` paths. Values from those files stay out of the output. Host permissions, images and available ports are checked later. |
+| `config` | Validate the project offline and print it with every short form written out, including inline environment values and `env_file` paths. Values from those files stay out of the output. A warning on stderr names the first setting that `up` would refuse. Host permissions, images and available ports are checked later. |
+| `config --format json` | Print JSON instead of YAML. |
+| `config --no-interpolate` | Leave `${NAME}` references as written. |
 | `config --services` | Print the dependency order with lexical tie-breaking. Concurrent jobs may finish in a different order. |
-| `config --images` | Print one local image tag per service in the same order as `--services`. Shared tags appear once for each service using them. |
-| `config --volumes` | Print the declared volume keys in alphabetical order, including unused declarations. An explicit `name` or a generated project prefix does not change the output. |
-| `config --quiet` or `config -q` | Validate without printing the project. Success returns 0. Errors go to stderr and return 125. |
+| `config --images` | Print one image name per service in the same order as `--services`. Shared names appear once for each service using them. |
+| `config --volumes` or `config --networks` | Print the declared keys in alphabetical order, including unused declarations. An explicit `name` or a generated project prefix does not change the output. |
+| `config --profiles` | Print every profile named in the file. |
+| `config --quiet` or `config -q` | Validate without printing the project. A valid project returns 0, even if `up` cannot run it yet. Errors go to stderr and return 125. |
 | `build` | Build each declared local context and import its image under the specified tag. |
 | `pull` | Resolve each unique tag, fetching full images for [deferred aliases](registry.md). Existing local tags stay unchanged. |
 | `up` | Build missing declared images, resolve all tags and check the resulting commands before launching any service in the foreground. Add `--build` to rebuild declared images first. |
@@ -65,7 +78,7 @@ Use `bolt compose -f FILE COMMAND` or `--file FILE`. Without a path Bolt looks i
 
 `bolt compose logs --tail 20` prints up to 20 retained lines **per service**, grouped under service names. Add a service name to read just its output without a heading. The [log retention and line limits](services.md#supervision-and-cleanup) match `bolt logs`. Zero still checks the target and prints nothing, including headings.
 
-Choose at most one `config` flag. Every mode validates the entire project, including referenced environment files, before producing output. Use `bolt compose config -q` in CI to avoid printing inline environment values. Validation runs without fetching or building images or creating volumes.
+Choose at most one of the list options and `--quiet`. Every mode validates the entire project, including referenced environment files, before producing output. Use `bolt compose config -q` in CI to avoid printing inline environment values. Validation runs without fetching or building images or creating volumes.
 
 The [exec options](services.md#run-a-command-inside-a-service) work with both detached and foreground service projects. Exec uses the active supervisor’s configuration. Editing the YAML does not change running jobs. A pending service, a completed initializer or an offline sequential batch cannot accept exec commands.
 
@@ -129,24 +142,68 @@ services:
 - `worker` runs `python3 -u /counter.py worker`. A command array replaces `CMD`. An empty array removes the default arguments and runs the entrypoint alone.
 - `version` runs `python3 --version`. Setting `entrypoint` to any array discards the image's `CMD`. An empty array also removes the entrypoint, so supply an executable in `command`.
 
-Both fields require arrays of strings when set. Quote numbers and booleans. Invoke a shell explicitly for shell syntax, for example `entrypoint: [/bin/sh, -c]` with `command: ['echo "$$HOME"']`. Service `environment` values override matching image variables. An explicit `working_dir` replaces the image working directory.
+Both fields accept an array or one string. Bolt splits a string into words with shell quoting rules, as in `command: serve --title "My site"`, and starts no shell. A shell operator such as `&&` or `|` cuts the string there, as in Docker Compose, and Bolt warns about it. Quote numbers and booleans in an array. Invoke a shell explicitly for shell syntax, for example `entrypoint: [/bin/sh, -c]` with `command: ['echo "$$HOME"']`. Service `environment` values override matching image variables. An explicit `working_dir` replaces the image working directory.
 
 A root filesystem loaded with `bolt import` has no image command. Supply an executable in `command` or `entrypoint` for these tags. Bolt never supplies an implicit shell for Compose jobs.
 
 Offline `config` cannot check image metadata. After applying defaults, `up` checks that every service specifies a program and that the requested user is supported. An empty command line or an unsupported effective user stops the project before any service starts. The runtime checks whether a program exists and can execute when it launches that service.
 
-## Supported Compose fields
+## Compose file format
 
-A document can contain `services`, optional `volumes` and one optional project network under `networks`, up to 256 services and 1 MiB of YAML. Unsupported fields fail validation.
+`bolt compose config` accepts the [Compose file format](https://docs.docker.com/reference/compose-file/): short and long syntax for ports, volumes, builds and other fields, YAML anchors and `<<` merges, `x-` extensions, numbers and booleans as environment values, and durations and sizes in every Docker unit. An unknown field is an error. The old `version` field has no effect and prints a warning.
 
-- Each service needs a local `image` tag. See [image defaults and overrides](#image-defaults-and-overrides) for `command` and `entrypoint`. A `build` string specifies a local context relative to the Compose directory or an absolute path. Only one service may define the build for a shared tag.
-- `environment` accepts a string map or an array of explicit `NAME=VALUE` strings. Quote numbers and booleans. Use `$$` for a literal dollar sign, such as `$$RESULT` for the job's shell. Bolt does not expand host variables.
-- `env_file` accepts a project-relative path or an ordered list of [environment files](#environment-files).
-- `cap_add`, `cap_drop`, `privileged` and `security_opt: [no-new-privileges]` [change capabilities](registry.md#change-capabilities) of one service. `security_opt: [seccomp:FILE]` selects a [system call filter](security-options.md#system-call-filter).
+A project can have up to 256 services. Each YAML file can be up to 1 MiB.
+
+Bolt differs from Docker Compose in these cases.
+
+- `include`, `extends`, several files and several YAML documents in one file are unsupported.
+- `config` leaves values from `env_file` out of its output. Docker Compose prints them.
+- An unquoted value with leading zeros, such as `CODE: 0440`, stays `0440`. Docker Compose reads it as an octal number and passes `288`.
+- A one-letter volume name, as in `a:/data`, is a named volume. Docker Compose reads it as a Windows drive.
+
+### Project name
+
+The name comes from the first of these that is set: `-p`, the `COMPOSE_PROJECT_NAME` variable, the `name` field, and the name of the project directory. Bolt changes the last two to lowercase and drops characters other than letters, digits, `-` and `_`. A name from `-p` or the variable must already have that form.
+
+Commands such as `ps` and `down` find a running project by this name. Two projects in directories with the same name therefore need different names. A named volume is stored as `NAME_KEY`, such as `demo_data`.
+
+Earlier versions identified a project by the path of its Compose file and stored volumes as `compose-<hash>_KEY`. Run `down` with the old version before upgrading. Bolt keeps using an old volume when it exists and the new name does not.
+
+### Variables
+
+Bolt replaces variables in values, not in keys. They come from the environment of the `bolt` command and then from `.env` in the project directory. If you run a command from a directory below the project, a `.env` there wins over the project’s. Use `--env-file` to read other files instead.
+
+| Form | Result |
+| --- | --- |
+| `$NAME` or `${NAME}` | The value. An unset variable gives an empty string and a warning. |
+| `${NAME:-text}` or `${NAME-text}` | `text` if the variable is unset. With the colon, also if it is empty. |
+| `${NAME:?text}` or `${NAME?text}` | Stop with `text` as the error in the same cases. |
+| `${NAME:+text}` or `${NAME+text}` | `text` if the variable is set. With the colon, it must also have a value. |
+| `$$` | A literal dollar sign, such as `$$RESULT` for a variable of the container's shell. |
+
+`text` can contain further references.
+
+### Profiles
+
+A service with `profiles: [debug]` is inactive until you enable the profile with `--profile debug` or `COMPOSE_PROFILES=debug`. Separate several names in the variable with commas. `*` enables every profile. A service cannot depend on an inactive one unless the dependency has `required: false`.
+
+### Service settings
+
+- Each service needs an `image`, a `build`, or both. A service with only `build` gets the image name `PROJECT-SERVICE`. See [image defaults and overrides](#image-defaults-and-overrides) for `command` and `entrypoint`.
+- `build` takes a local directory, or a mapping with `context`, `dockerfile`, `args`, `target`, `no_cache` and `pull`. Services can share one image name if their builds are identical.
+- `environment` accepts a map or a list of `NAME=VALUE`. A name without a value takes it from your [variables](#variables). If it is unset there, the container does not get it, not even from an `env_file`.
+- `env_file` accepts a path or an ordered list of [environment files](#environment-files).
+- `cap_add`, `cap_drop`, `privileged` and `security_opt: [no-new-privileges]` [change capabilities](registry.md#change-capabilities) of one service. `security_opt: [seccomp:FILE]` selects a [system call filter](security-options.md#system-call-filter). A relative path starts at the project directory.
 - `user` overrides an image user with a name or number, such as `postgres` or `"1001:1002"`. `group_add` lists extra groups. Both require [delegated Linux IDs](registry.md#run-as-a-non-root-user). Services on the same bridge can use different IDs. An offline setup job can run alongside bridged services in the same project.
-- `working_dir` must be an absolute directory available inside the job after mounting. `hostname` and `read_only` match `bolt run`. Set `cpus`, `pids_limit` and `mem_limit` such as `64m` or `1g` with [delegated cgroup v2 controllers](limits.md).
-- Service `volumes` use short syntax, such as `["./src:/workspace:ro", "data:/data"]`. Bind sources may be absolute or start with `./`. A single `.` selects the project directory. See [mount restrictions](mounts.md).
-- Declare named volumes at the top level. With `volumes: {data: {}}`, the stored name is `compose-<hash>_data`. The hash is the first 20 hexadecimal digits of SHA-256 over the absolute Compose file path with its parent directory resolved. Moving or renaming the file changes the project key. Use `volumes: {data: {name: shared-data}}` to deliberately share a stable volume across projects or CLI jobs.
+- `working_dir` must be an absolute directory available inside the job after mounting. `hostname` and `read_only` match `bolt run`. Set `cpus`, `pids_limit` and `mem_limit`, or `deploy.resources.limits`, with [delegated cgroup v2 controllers](limits.md). A memory limit must be a whole number of MiB.
+- `volumes` accepts bind mounts and named volumes in short and long syntax, such as `["./src:/workspace:ro", "data:/data"]`. `up` creates a missing source directory of a short bind mount. A source that starts with `~` is in your home directory. See [mount restrictions](mounts.md).
+- Declare named volumes at the top level. Use `volumes: {data: {name: shared-data}}` to deliberately share a stable volume across projects or CLI jobs.
+
+### Settings that Bolt cannot run yet
+
+`up` checks the whole project first. It refuses a setting that it cannot provide, names it, and changes nothing. Examples are `secrets`, `configs`, `devices`, `ulimits`, `tmpfs`, `extra_hosts`, `init`, `tty`, more than one replica, and anonymous volumes.
+
+Settings without an effect in Bolt print a warning and the project runs. These are `annotations`, `attach`, `container_name`, `develop`, `expose`, `labels`, `logging`, `mem_reservation`, `pull_policy`, `stop_grace_period`, and the `deploy` settings for a cluster. Check `stop_grace_period` in particular. Pass the time to [`down -t`](services.md#graceful-shutdown) instead.
 
 ### External volumes
 
@@ -164,7 +221,7 @@ volumes:
     name: shared-data
 ```
 
-This example looks up `shared-data` in Bolt’s local volume store. If you omit `name`, Bolt looks up `data` with no project prefix. `config --volumes` still prints the declaration key, `data`. Only `name` can accompany `external: true`. Aliases for the same stored volume must agree on whether it is external.
+This example looks up `shared-data` in Bolt’s local volume store. If you omit `name`, Bolt looks up `data` with no project prefix. `config --volumes` still prints the declaration key, `data`. A `driver`, its options and `labels` cannot accompany `external: true`. Aliases for the same stored volume must agree on whether it is external.
 
 `up` checks every referenced external volume before building images or starting any job. A missing volume fails startup. A service retry also requires the volume to exist. `config`, `build` and `pull` leave the volume store alone. `down` preserves data and [volume labels](mounts.md#volume-labels). Use `:ro` to prevent writes from a service. External ownership alone allows writes.
 
@@ -185,9 +242,9 @@ services:
       LOG_LEVEL: info
 ```
 
-Write one explicit `NAME=VALUE` assignment per line in UTF-8. Names use letters, digits and underscores and cannot start with a digit. Blank lines and lines starting with `#` are ignored. Use whitespace before an inline `#` comment. Single quotes preserve dollar signs literally. Double quotes support `\n`, `\r`, `\t`, `\"` and `\\`. Use `$$` for a literal dollar in double-quoted and unquoted values. In `raw` mode everything after `=` stays literal, including quotes, spaces, dollar signs and inline comments. Bolt does not source a shell, interpolate host variables or load a project `.env` automatically.
+Write one `NAME=VALUE` assignment per line in UTF-8, optionally after `export`. A line with only a name takes the value from your [variables](#variables). Blank lines and lines starting with `#` are ignored. Use whitespace before an inline `#` comment. Unquoted and double-quoted values can refer to variables, including earlier ones in the same file. Single quotes keep dollar signs literal. Quoted values can span lines. Double quotes support escapes such as `\n` and `\"`. In `raw` mode everything after `=` stays literal, including quotes, spaces, dollar signs and inline comments. `.env` and `--env-file` use the same format. Bolt does not source a shell.
 
-Paths must name regular files inside the Compose file’s directory tree. Absolute paths, `..` components and symlinks are rejected. `required: false` allows a missing file. Unreadable and malformed files still stop validation before a build or job starts. Each service can read up to 32 files totaling 128 KiB and set up to 4,096 distinct variables from them. The project limit is 1 MiB of file reads, counting repeated references. `config` validates these files and prints their paths. Keep credentials out of inline `environment` values, which appear in `config` output.
+Paths are relative to the project directory and can lead outside it. They must name regular files. `required: false` allows a missing file. Unreadable and malformed files still stop validation before a build or job starts. Each service can read up to 32 files totaling 128 KiB and set up to 4,096 distinct variables from them. The project limit is 1 MiB of file reads, counting repeated references. `config` validates these files and prints their paths. Keep credentials out of inline `environment` values, which appear in `config` output.
 
 ### Networking
 
@@ -203,7 +260,7 @@ Choose one mode for connected services. All [published TCP ports](services.md#pu
 
 - **The counter does not answer.** Run `bolt compose ps` and `bolt compose logs web` from the project directory. Check the host port. For a failing check, run `bolt compose exec -T web python3 /counter.py check-web` to see its error output. If the project exited, run `bolt compose up` in the foreground to see failures.
 - **The project is already running.** Inspect it with `ps` and use `down` before starting a replacement. Changes to a file or image do not restart live jobs.
-- **Data appears missing.** Check `bolt volume ls`, the store path and the Compose filename. Reuse the original project path or set the declared volume's `name` to the existing store name.
+- **Data appears missing.** Check `bolt volume ls`, the store path and the [project name](#project-name). Reuse the original name with `-p` or set the declared volume's `name` to the existing store name.
 
 ## MCP Code Mode
 

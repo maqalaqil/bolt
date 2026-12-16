@@ -41,7 +41,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
   bolt clone SOURCE NEW_TAG [--count N]
   bolt pool [--size N] [--parallel N] [--runs N] [run options] TAG [program [args...]]
-  bolt compose [-f FILE] config [--services | --images | --volumes | --quiet | -q] | build | pull | up [--build] [-d] [--wait] [--wait-timeout SECONDS]
+  bolt compose [-f FILE] [-p NAME] [--env-file FILE] [--profile NAME] config [--services | --images | --volumes | --networks | --profiles | --quiet | -q] [--format yaml|json] | build | pull | up [--build] [-d] [--wait] [--wait-timeout SECONDS]
   bolt compose [-f FILE] ps | logs [--tail N] [SERVICE] | down [-t SECONDS]
   bolt run [options] <tag> [program [args...]]
   bolt exec [-i] [-t] [-e NAME=VALUE] [-w PATH] NAME PROGRAM [args...]

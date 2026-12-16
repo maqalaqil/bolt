@@ -42,7 +42,13 @@ pub struct Task<'a> {
     pub restart: Restart,
 }
 
-pub fn project_key(file: &Path) -> String {
+/// Compose project names are lowercase and contain no separators or dots.
+pub fn project_key(name: &str) -> String {
+    format!("compose-{name}")
+}
+
+/// The volume prefix of releases that identified a project by its file.
+pub fn path_key(file: &Path) -> String {
     format!(
         "compose-{:.20}",
         format!("{:x}", Sha256::digest(file.as_os_str().as_bytes()))
