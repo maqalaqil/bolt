@@ -364,11 +364,47 @@ impl Lane {
 }
 
 struct Pair {
+    total: u64,
+    seen: (u64, Instant, bool),
     sockets: [OwnedFd; 2],
     lanes: [Lane; 2],
 }
 
 impl Pair {
+    /// Diagnosis only: what this thread believes next to what the kernel says.
+    fn report(&mut self) {
+        if self.seen.0 != self.total {
+            if self.seen.2 {
+                eprintln!("MOVING again after {:?}", self.seen.1.elapsed());
+            }
+            self.seen = (self.total, Instant::now(), false);
+        } else if !self.seen.2 && self.total > 100_000 && self.seen.1.elapsed().as_secs() >= 3 {
+            self.seen.2 = true;
+            let mut text = format!("STALL pid={} total={}", std::process::id(), self.total);
+            for (side, lane) in self.lanes.iter().enumerate() {
+                let fd = self.sockets[side].as_raw_fd();
+                let mut poll = libc::pollfd {
+                    fd,
+                    events: 0x2015,
+                    revents: 0,
+                };
+                let (mut queued, mut unsent) = (0i32, 0i32);
+                // SAFETY: live descriptors and integers.
+                unsafe {
+                    libc::poll(&mut poll, 1, 0);
+                    libc::ioctl(fd, libc::FIONREAD as _, &mut queued);
+                    libc::ioctl(fd, libc::TIOCOUTQ as _, &mut unsent);
+                }
+                text += &format!(
+                    "\n  side {side} fd {fd}: kernel revents={:#x} in={queued} out={unsent} | lane from here: readable={} writable={} ended={} closed={} bulk={} streak={} copied={} piped={:?}",
+                    poll.revents, lane.readable, lane.writable, lane.ended, lane.closed, lane.bulk, lane.streak,
+                    lane.copied.len(), lane.piped.as_ref().map(|p| p.1)
+                );
+            }
+            eprintln!("{text}");
+        }
+    }
+
     fn ready(&mut self, side: usize, events: i32) {
         let failed = libc::EPOLLHUP | libc::EPOLLERR;
         if events & (libc::EPOLLIN | libc::EPOLLRDHUP | failed) != 0 {
@@ -387,6 +423,7 @@ impl Pair {
             let mut moved = 0;
             while let Step::Moved(size) = lane.step(from, to, scratch)? {
                 moved += size;
+                self.total += size as u64;
                 if moved >= TURN {
                     again = true;
                     break;
@@ -413,7 +450,7 @@ fn attend(poll: &OwnedFd, events: &mut [libc::epoll_event], eager: &mut bool) ->
         thread::yield_now();
     }
     let start = Instant::now();
-    let count = wait(poll, events, -1)?;
+    let count = wait(poll, events, 1000)?;
     *eager = start.elapsed() < PATIENCE;
     Ok(count)
 }
@@ -436,6 +473,7 @@ impl Worker {
                 wait(&self.poll, &mut events, 0)?
             };
             let mut turn = std::mem::take(&mut busy);
+            pairs.iter_mut().flatten().for_each(Pair::report);
             let mut arrivals = false;
             for event in &events[..count] {
                 let token = event.u64;
@@ -496,6 +534,8 @@ impl Worker {
                     pairs[index] = Some(Pair {
                         sockets,
                         lanes: Default::default(),
+                        total: 0,
+                        seen: (0, Instant::now(), false),
                     });
                 }
             }
