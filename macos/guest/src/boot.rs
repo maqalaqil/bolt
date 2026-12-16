@@ -206,6 +206,7 @@ fn serve() -> io::Result<()> {
             eprintln!("Bolt Linux network: {error}");
         }
     });
+    std::thread::spawn(clock);
     loop {
         // SAFETY: a null status pointer is allowed.
         let exited = unsafe { libc::waitpid(-1, std::ptr::null_mut(), 0) };
@@ -260,6 +261,25 @@ fn network() -> io::Result<()> {
         ])
         .spawn()?;
     Ok(())
+}
+
+/// The Mac sends its time in nanoseconds after either side has slept. Only init
+/// may set the clock. The guest agent has no such right.
+fn clock() {
+    const PORT: u32 = 4225;
+    let Ok(listener) = sys::listen(PORT) else {
+        return;
+    };
+    loop {
+        let Ok(Some(mut mac)) = sys::accept(&listener) else {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        let mut time = [0u8; 8];
+        if std::io::Read::read_exact(&mut mac, &mut time).is_ok() {
+            let _ = sys::set_clock(u64::from_be_bytes(time));
+        }
+    }
 }
 
 fn become_engine_user() -> io::Result<()> {

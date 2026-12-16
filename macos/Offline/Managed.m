@@ -18,7 +18,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-enum { readyPort = 4220, port = 4221, dockerPort = 4222, namePort = 4227, changePort = 4224, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
+enum { readyPort = 4220, port = 4221, dockerPort = 4222, namePort = 4227, changePort = 4224, clockPort = 4225, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
 static const off_t diskBytes = 4LL << 30;
 static const double diskSeconds = 10;
 static const rlim_t openFiles = 65536;
@@ -34,6 +34,19 @@ static BOOL stopping, ready;
 static pid_t owner;
 static int stateLock;
 static CFAbsoluteTime launched, bootTime;
+// Linux sleeps after a minute without clients, containers or open ports. Its
+// memory goes to a file, so that only this small process remains.
+static const char *memoryName = "memory.state";
+static enum { awake, goingToSleep, asleep, waking } rest;
+static int busy; // Relays and port claims, changed only on the main queue.
+static CFAbsoluteTime lastUse;
+static long lastWake;
+static double idleSeconds = 60;
+static NSMutableArray<void (^)(void)> *whenAwake;
+static void wake(void);
+static id delegate;
+static void sendChanges(void);
+static void awaitBoot(void);
 
 static void fatal(NSString *message) __attribute__((noreturn));
 static void fatal(NSString *message) {
@@ -184,17 +197,29 @@ static void accepting(size_t index, void (^handler)(int client)) {
     dispatch_resume(listeners[index]);
 }
 
+static void release(void) {
+    --busy;
+    lastUse = CFAbsoluteTimeGetCurrent();
+}
+
 // Closing the user-side pipe (including on Cancel) closes its individual VZ
 // connection. No command is replayed on failure.
 static void forward(int client, uint32_t destination) {
+    lastUse = CFAbsoluteTimeGetCurrent();
+    if (rest != awake) {
+        [whenAwake addObject:^{ forward(client, destination); }];
+        wake();
+        return;
+    }
+    ++busy;
     [device connectToPort:destination completionHandler:^(VZVirtioSocketConnection *conn, NSError *error) {
-        if (error || !conn || stopping) { close(client); return; }
+        if (error || !conn || stopping) { close(client); release(); return; }
         // A relay blocks its thread for the life of the connection. Dispatch
         // caps its pool at 64, which open event streams would use up.
         NSThread *thread = [[NSThread alloc] initWithBlock:^{
             joinStreams(client, conn.fileDescriptor);
-            [conn close];
             close(client);
+            dispatch_async(dispatch_get_main_queue(), ^{ [conn close]; release(); });
         }];
         thread.stackSize = 64 * 1024;
         thread.qualityOfService = NSQualityOfServiceUserInitiated;
@@ -203,30 +228,159 @@ static void forward(int client, uint32_t destination) {
 }
 
 static NSDictionary *status(void) {
-    return @{@"state": stopping ? @"stopping" : ready ? @"running" : @"starting",
+    return @{@"state": stopping ? @"stopping" : !ready ? @"starting" : rest == awake ? @"running" : @"sleeping",
+             @"wakeMilliseconds": @(lastWake),
              @"pid": @(getpid()), @"bootMilliseconds": @((long)((bootTime - launched) * 1000)),
-             @"rosetta": @(rosettaReady()), @"cpus": @(vm ? vmConfiguration.CPUCount : 0),
-             @"memoryBytes": @(vm ? vmConfiguration.memorySize : 0)};
+             @"rosetta": @(rosettaReady()), @"cpus": @(vmConfiguration ? vmConfiguration.CPUCount : 0),
+             @"memoryBytes": @(vmConfiguration ? vmConfiguration.memorySize : 0)};
 }
 
 // One connection carries all file changes: a length, then paths that each end
 // with a zero byte. A guest that falls behind loses events, not this process.
+static VZVirtioSocketConnection *changes;
+static int waitingChanges;
 static void sendChanges(void) {
     [device connectToPort:changePort completionHandler:^(VZVirtioSocketConnection *conn, NSError *error) {
+        if (!error) changes = conn;
+    }];
+}
+
+static void startWatching(void) {
+    dispatch_queue_t queue = dispatch_queue_create("changes", DISPATCH_QUEUE_SERIAL);
+    watchShares(^(NSData *paths) {
+        VZVirtioSocketConnection *conn = changes;
+        // Nothing runs in a sleeping guest, so nothing there can be watching.
+        if (stopping || rest != awake || !conn || waitingChanges > 64) return;
+        ++waitingChanges;
+        dispatch_async(queue, ^{
+            uint32_t size = htonl((uint32_t)paths.length);
+            (void)(transfer(conn.fileDescriptor, &size, sizeof size, YES)
+                && transfer(conn.fileDescriptor, (void *)paths.bytes, paths.length, YES));
+            dispatch_async(dispatch_get_main_queue(), ^{ --waitingChanges; });
+        });
+    });
+}
+
+// Linux keeps its own clock, which stands still while it or the Mac sleeps.
+static void setClock(void) {
+    [device connectToPort:clockPort completionHandler:^(VZVirtioSocketConnection *conn, NSError *error) {
         if (error || !conn) return;
-        dispatch_queue_t queue = dispatch_queue_create("changes", DISPATCH_QUEUE_SERIAL);
-        __block int waiting = 0;
-        watchShares(^(NSData *paths) {
-            if (stopping || waiting > 64) return;
-            ++waiting;
-            dispatch_async(queue, ^{
-                uint32_t size = htonl((uint32_t)paths.length);
-                (void)(transfer(conn.fileDescriptor, &size, sizeof size, YES)
-                    && transfer(conn.fileDescriptor, (void *)paths.bytes, paths.length, YES));
-                dispatch_async(dispatch_get_main_queue(), ^{ --waiting; });
+        struct timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+        uint64_t nanoseconds = CFSwapInt64HostToBig((uint64_t)now.tv_sec * NSEC_PER_SEC + (uint64_t)now.tv_nsec);
+        (void)!write(conn.fileDescriptor, &nanoseconds, sizeof nanoseconds);
+        [conn close];
+    }];
+}
+
+static void awakeAgain(void) {
+    rest = awake;
+    lastUse = CFAbsoluteTimeGetCurrent();
+    NSArray *waiting = whenAwake;
+    whenAwake = [NSMutableArray array];
+    for (void (^action)(void) in waiting) action();
+}
+
+static void sleepNow(void) {
+    if (@available(macOS 14.0, *)) {
+        NSURL *file = [NSURL fileURLWithPath:@(memoryName)];
+        rest = goingToSleep;
+        [vm pauseWithCompletionHandler:^(NSError *error) {
+            if (error) { awakeAgain(); return; }
+            [vm saveMachineStateToURL:file completionHandler:^(NSError *saveError) {
+                if (saveError) {
+                    // For example a full disk. Continue, and try much later.
+                    fprintf(stderr, "Bolt Linux: cannot sleep: %s\n", saveError.localizedDescription.UTF8String);
+                    unlink(memoryName);
+                    idleSeconds = 3600;
+                    [vm resumeWithCompletionHandler:^(NSError *resumeError) {
+                        if (resumeError) fatal(resumeError.localizedDescription);
+                        awakeAgain();
+                    }];
+                    return;
+                }
+                // Releasing the paused VM returns its memory to the Mac.
+                vm.delegate = nil;
+                changes = nil;
+                device = nil;
+                vm = nil;
+                rest = asleep;
+                if (whenAwake.count || stopping) wake();
+            }];
+        }];
+    }
+}
+
+static void wake(void) {
+    if (rest != asleep) return;
+    if (@available(macOS 14.0, *)) {
+        CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
+        rest = waking;
+        vm = [[VZVirtualMachine alloc] initWithConfiguration:vmConfiguration];
+        vm.delegate = (id<VZVirtualMachineDelegate>)delegate;
+        device = (VZVirtioSocketDevice *)vm.socketDevices.firstObject;
+        awaitBoot();
+        [vm restoreMachineStateFromURL:[NSURL fileURLWithPath:@(memoryName)] completionHandler:^(NSError *error) {
+            unlink(memoryName);
+            if (error) fatal([@"Linux could not wake up: " stringByAppendingString:error.localizedDescription]);
+            [vm resumeWithCompletionHandler:^(NSError *resumeError) {
+                if (resumeError) fatal(resumeError.localizedDescription);
+                setClock();
+                sendChanges();
+                lastWake = (long)((CFAbsoluteTimeGetCurrent() - start) * 1000);
+                awakeAgain();
+            }];
+        }];
+    }
+}
+
+// The guest writes its files to disk and answers 0 if nothing runs in it.
+static void sleepIfUnused(void) {
+    if (rest != awake || !ready || stopping || busy || CFAbsoluteTimeGetCurrent() - lastUse < idleSeconds) return;
+    ++busy;
+    [device connectToPort:port completionHandler:^(VZVirtioSocketConnection *conn, NSError *error) {
+        if (error || !conn) { release(); return; }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            uint32_t reply = 0;
+            BOOL unused = header(conn.fileDescriptor, [NSData dataWithBytes:"@idle" length:6], 0)
+                && transfer(conn.fileDescriptor, &reply, sizeof reply, NO) && ntohl(reply) == 0x80000000;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [conn close];
+                BOOL alone = busy == 1;
+                if (!unused) lastUse = CFAbsoluteTimeGetCurrent();
+                --busy;
+                if (unused && alone && !stopping) sleepNow();
             });
         });
     }];
+}
+
+static void watchIdleness(void) {
+    unlink(memoryName); // Left over from a crash. The disk is newer.
+    NSError *error = nil;
+    if (@available(macOS 14.0, *)) {
+        if (![vmConfiguration validateSaveRestoreSupportWithError:&error]) idleSeconds = INFINITY;
+    } else {
+        idleSeconds = INFINITY;
+    }
+    const char *chosen = getenv("BOLT_ENGINE_IDLE");
+    if (chosen && idleSeconds < INFINITY) {
+        idleSeconds = strtod(chosen, NULL);
+        if (!(idleSeconds > 0)) idleSeconds = INFINITY;
+    }
+    static dispatch_source_t timer;
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    double period = MIN(MAX(idleSeconds / 10, 0.5), 5);
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, (uint64_t)(period * NSEC_PER_SEC), NSEC_PER_SEC / 2);
+    __block double offset = 0;
+    dispatch_source_set_event_handler(timer, ^{
+        // The uptime clock stops while the Mac sleeps. A jump means a wake-up.
+        double current = CFAbsoluteTimeGetCurrent() - clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
+        if (offset && fabs(current - offset) > 1 && ready && rest == awake) setClock();
+        offset = current;
+        sleepIfUnused();
+    });
+    dispatch_resume(timer);
 }
 
 static void listenForClients(void) {
@@ -235,7 +389,10 @@ static void listenForClients(void) {
     ready = YES;
     accepting(0, ^(int client) { forward(client, port); });
     accepting(1, ^(int client) { forward(client, dockerPort); });
+    lastUse = bootTime;
     sendChanges();
+    startWatching();
+    watchIdleness();
     puts("READY");
     fflush(stdout);
 }
@@ -286,6 +443,13 @@ static void awaitBoot(void) {
 
 static void stop(void) {
     if (stopping) return;
+    if (rest == goingToSleep || rest == asleep || rest == waking) {
+        // Wake Linux for a clean shutdown of its filesystem.
+        cleanSockets();
+        [whenAwake addObject:^{ stop(); }];
+        wake();
+        return;
+    }
     stopping = YES;
     cleanSockets();
     if (device) {
@@ -312,7 +476,6 @@ static void stop(void) {
 }
 @end
 
-static ManagedVM *delegate;
 static VZVirtioBlockDeviceConfiguration *drive(NSURL *url, BOOL readOnly) {
     NSError *error = nil;
     VZDiskImageStorageDeviceAttachment *attachment =
@@ -375,6 +538,7 @@ int managedMain(int argc, char **argv) {
     NSURL *resources = [[[[NSURL fileURLWithPath:@(argv[0])] URLByDeletingLastPathComponent]
                          URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"Resources"];
     privateDirectory(argv[2]);
+    whenAwake = [NSMutableArray array];
     if (strcmp(argv[1], "managed")) return request(argc, argv);
     // A detached engine keeps running without the desktop app.
     BOOL detached = !strcmp(argv[argc - 1], "--detached");

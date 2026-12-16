@@ -227,6 +227,15 @@ pub fn set_modified(path: &std::ffi::CStr, seconds: i64, nanoseconds: i64) -> io
     .map(drop)
 }
 
+pub fn set_clock(nanoseconds: u64) -> io::Result<()> {
+    let time = libc::timespec {
+        tv_sec: (nanoseconds / 1_000_000_000) as libc::time_t,
+        tv_nsec: (nanoseconds % 1_000_000_000) as libc::c_long,
+    };
+    // SAFETY: the time lives for the duration of the call.
+    check(unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &time) }).map(drop)
+}
+
 pub fn set_link_up(name: &str) -> io::Result<()> {
     // SAFETY: the request is zeroed and the name is shorter than its field.
     unsafe {

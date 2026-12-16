@@ -212,8 +212,9 @@ fn receive(mut mac: File, folders: &[String]) -> io::Result<()> {
 pub fn watch(listener: File) {
     std::thread::spawn(move || loop {
         match sys::accept(&listener) {
+            // After a sleep the Mac opens a new connection.
             Ok(Some(mac)) => {
-                let _ = receive(mac, SHARED.get().map_or(&[], Vec::as_slice));
+                std::thread::spawn(move || receive(mac, SHARED.get().map_or(&[], Vec::as_slice)));
             }
             Ok(None) => {}
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
