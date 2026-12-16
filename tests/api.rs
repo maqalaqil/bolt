@@ -545,24 +545,13 @@ impl Server {
 
 impl Server {
     fn exec_create(&self, owner: &str, options: Value) -> String {
-        // Container start returns before the child completes namespace setup.
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            let mut response = String::new();
-            self.request("POST", &format!("{owner}/exec"), &options.to_string())
-                .read_to_string(&mut response)
-                .unwrap();
-            if response.starts_with("HTTP/1.1 201 ") {
-                let body: Value =
-                    serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
-                return format!("/exec/{}", body["Id"].as_str().unwrap());
-            }
-            assert!(
-                response.starts_with("HTTP/1.1 409 ") && Instant::now() < deadline,
-                "{response}"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        let mut response = String::new();
+        self.request("POST", &format!("{owner}/exec"), &options.to_string())
+            .read_to_string(&mut response)
+            .unwrap();
+        assert!(response.starts_with("HTTP/1.1 201 "), "{response}");
+        let body: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        format!("/exec/{}", body["Id"].as_str().unwrap())
     }
 
     fn exec_start(&self, id: &str) -> UnixStream {
