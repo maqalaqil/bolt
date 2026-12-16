@@ -53,7 +53,7 @@ export function socketOperations(add, socket, { name, image }) {
   const id = { id: z.string().regex(/^[a-f0-9]{64}$/) };
   const cmd = z.array(z.string().max(8192).refine(v => !v.includes('\0'))).min(1).max(128);
   const item = a => '/containers/' + a.id;
-  const timeout = z.int().min(0).max(10).default(1);
+  const timeout = z.int().min(0).max(10).default(10);
   const call = (key, grant, doc, fields, route) => add('api.' + key, grant, doc, fields, async (args, signal) => {
     const version = await http(socket, signal, 'GET', '/version');
     if (!version.BoltVersion || version.Platform?.Name !== 'Bolt') throw new Error('Expected a Bolt API socket');

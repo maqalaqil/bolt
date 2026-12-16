@@ -112,7 +112,7 @@ To leave an interactive container running, press Ctrl-P followed by Ctrl-Q. Reco
 | `POST /containers/{id}/start` | Start a created or exited container. Returns 204 on launch or 409 if already running or stopping. |
 | `POST /containers/{id}/restart?signal=TERM&t=10` | Stop a running job with the same signal and deadline rules, then start it again. A created or exited container starts directly. |
 
-Bolt defaults to `SIGTERM` and a one-second grace period. Set different defaults at creation with `--stop-signal HUP --stop-timeout 3` or the `StopSignal` and `StopTimeout` fields. Inspect shows both settings in `Config`. The kill endpoint ignores these defaults.
+Bolt defaults to `SIGTERM` and a ten-second grace period, as in Docker. A container that exits on the signal stops at once. Set different defaults at creation with `--stop-signal HUP --stop-timeout 3` or the `StopSignal` and `StopTimeout` fields. Inspect shows both settings in `Config`. The kill endpoint ignores these defaults.
 
 Use a Linux signal number from 1 to 31 or a case-insensitive name with an optional `SIG` prefix. Set `t` to an integer from 0 to 600 seconds on stop or restart. A zero timeout or an explicit `SIGKILL` forces immediate termination. Unknown, duplicate or invalid query parameters return 400 without signaling the job.
 
@@ -429,7 +429,7 @@ Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.co
 | `Tty` | Set to true for a private terminal. Bolt supplies `TERM=xterm` if the image and request leave it unset. Defaults to false. |
 | `ExposedPorts` | A map from `PORT/tcp` to `{}`. This alone does not publish a port. |
 | `StopSignal` | Default stop signal as a string, for example `"HUP"` or `"1"`. Defaults to `SIGTERM`. |
-| `StopTimeout` | Default grace period in whole seconds from 0 to 600. Defaults to one second. |
+| `StopTimeout` | Default grace period in whole seconds from 0 to 600. Defaults to ten seconds. |
 | `User` | A string overrides the image user. Use [a name or number](registry.md#run-as-a-non-root-user) such as `"postgres"` or `"1001:1002"`. Exec uses the container identity unless its own `User` selects another. |
 | `NetworkingConfig` | For one [internal bridge](networking.md#share-an-internal-bridge-with-docker), set `EndpointsConfig` with a key matching `NetworkMode`. For example, `{"EndpointsConfig":{"lab":{"Aliases":["server"]}}}` adds a DNS alias on `lab`. |
 | `WorkingDir` | An absolute path overrides the image directory. The fallback is `/`. |
