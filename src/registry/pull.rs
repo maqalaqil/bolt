@@ -29,7 +29,7 @@ use std::{
 };
 
 const PARALLEL: usize = 6;
-const ATTEMPTS: u32 = 6;
+pub(super) const ATTEMPTS: u32 = 6;
 const MAX_CONFIG: usize = 16 * 1024 * 1024;
 const MAX_LAYERS: usize = 512;
 
@@ -39,7 +39,7 @@ pub(crate) trait Progress: Sync {
     fn message(&self, text: &str);
     /// A layer, by the short form of its digest, reached a new state.
     fn layer(&self, id: &str, state: &str);
-    fn bytes(&self, id: &str, done: u64, total: u64);
+    fn bytes(&self, id: &str, state: &str, done: u64, total: u64);
     /// Nobody waits for the result any more.
     fn cancelled(&self) -> bool {
         false
@@ -262,7 +262,8 @@ impl Fetcher<'_> {
             hasher.update(&buffer[..count]);
             *at += count as u64;
             download.update(|s| s.written = *at);
-            self.progress.bytes(layer.short(), *at, layer.size);
+            self.progress
+                .bytes(layer.short(), "Downloading", *at, layer.size);
         }
         // Read the end marker, so that the connection can be used again.
         ensure!(

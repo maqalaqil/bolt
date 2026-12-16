@@ -12,6 +12,7 @@
 - Use Docker clients on the Mac through a [private socket](docs/macos.md#use-docker-tools-on-the-mac). `bolt engine start`, `stop`, `restart` and `status --json` control Linux without the app. `bolt context create` adds an optional Docker context and never selects it. Containers in the Mac VM now have their own users and resource limits.
 - Pull images without crane. `bolt pull`, `docker pull` and the first run of a missing image [download directly](docs/registry.md), with parallel layers, resumed downloads, Docker's credentials, mirrors, proxies and private certificates.
 - Images share [equal layers](docs/registry.md#check-image-compatibility-offline) on disk, and their layers extract in parallel. Images from earlier versions keep working unchanged.
+- Push images with `bolt push`, save credentials with `bolt login` and find images with `bolt search`. Docker clients can [do the same](docs/registry.md#push-an-image) through the API.
 
 ## 0.3.0-dev.20 · Prerelease
 

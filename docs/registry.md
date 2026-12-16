@@ -51,6 +51,38 @@ Credentials go only to the registry and to the token server that it names, never
 
 Mirrors serve Docker Hub images only and are asked in order before Docker Hub itself. `certificates` adds trusted roots for all registries. For one registry, put `*.crt`, `client.cert` and `client.key` files in `~/.config/bolt/certs.d/HOST:PORT/` or `/etc/docker/certs.d/HOST:PORT/`.
 
+## Log in
+
+```sh
+bolt login registry.example:5000
+bolt login -u ci --password-stdin registry.example:5000 < token.txt
+bolt logout registry.example:5000
+```
+
+Without a registry the command means Docker Hub. Bolt asks the registry to accept the credentials before it saves them. They go to the credential helper that `~/.docker/config.json` names, or into that file with access for your user only. Docker reads the same file, so one login serves both. `--password` works as in Docker, with a warning, because other users can read it in the process list.
+
+## Push an image
+
+```sh
+bolt pull alpine:3.22.8
+bolt tag alpine:3.22.8 registry.example:5000/base/alpine:3.22.8
+bolt push registry.example:5000/base/alpine:3.22.8
+```
+
+The image arrives with its original manifest, so its digest stays the same. Bolt sends only layers that the registry does not have, five at a time. The last line of output is the image with its digest.
+
+Bolt can push images that it pulled from a registry. Loaded, imported and built images are refused for now. A push covers one tag and the platform that is stored.
+
+## Search Docker Hub
+
+```sh
+bolt search --limit 5 --filter is-official=true nginx
+```
+
+Filters are `is-official` and `stars`. Other registries offer no search.
+
+Docker clients use the same functions: `docker push`, `docker login` and `docker search` work through the [API](api.md).
+
 ## Defer a download
 
 ```sh

@@ -5,10 +5,13 @@ use super::{
     http::{Body, Client, Response, Url},
 };
 use anyhow::{ensure, Context, Result};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
-    env, fs, io,
+    env,
+    fs::{self, DirBuilder, File},
+    io,
     io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::PathBuf,
     process::{Command, Stdio},
 };
@@ -142,11 +145,7 @@ pub(crate) fn run_helper(name: &str, action: &str, input: &str) -> Result<Vec<u8
 /// Find saved credentials for a registry host, or None to stay anonymous.
 pub(crate) fn lookup(registry: &str) -> Result<Option<Credentials>> {
     let config = read_config()?;
-    let key = if registry == "docker.io" {
-        HUB
-    } else {
-        registry
-    };
+    let key = key(registry);
     if let Some(name) = helper(&config, key) {
         return match run_helper(name, "get", key) {
             Ok(bytes) => {
@@ -173,11 +172,6 @@ pub(crate) fn lookup(registry: &str) -> Result<Option<Credentials>> {
     let Some(entries) = config["auths"].as_object() else {
         return Ok(None);
     };
-    // Old clients saved full addresses as keys.
-    let host = |key: &str| {
-        let key = key.split_once("://").map_or(key, |(_, rest)| rest);
-        key.split('/').next().unwrap_or_default().to_owned()
-    };
     let entry = entries.get(key).or_else(|| {
         entries
             .iter()
@@ -185,6 +179,97 @@ pub(crate) fn lookup(registry: &str) -> Result<Option<Credentials>> {
             .map(|(_, entry)| entry)
     });
     entry.map_or(Ok(None), Credentials::from_json)
+}
+
+fn key(registry: &str) -> &str {
+    if registry == "docker.io" {
+        HUB
+    } else {
+        registry
+    }
+}
+
+/// Replace the configuration in one step. Only its owner may read it.
+fn write_config(config: &Value) -> Result<PathBuf> {
+    let path = config_path()?;
+    let directory = path.parent().context("invalid configuration path")?;
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    // Keep a link that points to a synchronized folder or a repository.
+    let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    let temporary = target.with_extension(format!("json.bolt-{}", std::process::id()));
+    let result = (|| -> Result<()> {
+        let mut file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        file.write_all(&serde_json::to_vec_pretty(config)?)?;
+        file.sync_all()?;
+        fs::rename(&temporary, &target)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result.with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
+}
+
+/// Keep credentials. Returns the file if they went there unencrypted.
+pub(crate) fn save(registry: &str, user: &str, password: &str) -> Result<Option<PathBuf>> {
+    let mut config = read_config()?;
+    let key = key(registry);
+    if let Some(name) = helper(&config, key) {
+        let entry = json!({"ServerURL": key, "Username": user, "Secret": password});
+        run_helper(name, "store", &entry.to_string())?;
+        return Ok(None);
+    }
+    if config.is_null() {
+        config = json!({});
+    }
+    let root = config
+        .as_object_mut()
+        .context("Docker's configuration is not a JSON object")?;
+    let entries = root
+        .entry("auths")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("auths in Docker's configuration is not a JSON object")?;
+    let encoded = base64::encode(format!("{user}:{password}").as_bytes());
+    entries.insert(key.to_owned(), json!({"auth": encoded}));
+    write_config(&config).map(Some)
+}
+
+/// Forget credentials. Returns false if there were none.
+pub(crate) fn erase(registry: &str) -> Result<bool> {
+    let mut config = read_config()?;
+    let key = key(registry);
+    let mut found = false;
+    if let Some(name) = helper(&config, key) {
+        // Helpers do not agree on what erasing a missing entry means.
+        if run_helper(name, "get", key).is_ok() {
+            run_helper(name, "erase", key)?;
+            found = true;
+        }
+    }
+    if let Some(entries) = config["auths"].as_object_mut() {
+        let before = entries.len();
+        entries.retain(|saved, _| host(saved) != host(key));
+        if entries.len() != before {
+            found = true;
+            write_config(&config)?;
+        }
+    }
+    Ok(found)
+}
+
+/// Old clients saved full addresses as keys.
+fn host(key: &str) -> &str {
+    let key = key.split_once("://").map_or(key, |(_, rest)| rest);
+    key.split('/').next().unwrap_or_default()
 }
 
 /// One WWW-Authenticate challenge.
@@ -236,7 +321,7 @@ impl Challenge {
     }
 }
 
-fn escape(text: &str) -> String {
+pub(super) fn escape(text: &str) -> String {
     let mut escaped = String::new();
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
@@ -350,7 +435,6 @@ fn token(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn challenges_keep_commas_and_escapes_inside_quotes() {
