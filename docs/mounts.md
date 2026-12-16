@@ -113,10 +113,37 @@ Bolt creates a missing volume at launch, including for a read-only mount. A late
 | --- | --- |
 | `bolt volume create NAME` | Create a private directory or reuse the existing one. |
 | `bolt volume ls` | Print one name per line, in lexical order. |
-| `bolt volume inspect NAME` | Print a JSON array with the name, labels, local driver, scope and absolute mountpoint. |
+| `bolt volume inspect NAME` | Print a JSON array with the name, labels, local driver and its options, scope and absolute mountpoint. |
 | `bolt volume rm [-f] NAME...` | Delete volumes **with all of their data**. Refuse a volume that a Bolt job or container is using. `-f` ignores missing names. |
 
 Data lives under `$BOLT_HOME/volumes/NAME`. The default store is `$HOME/.local/share/bolt`. Writes bypass the scratch-layer size limit. Monitor free space, stop writers before backup and coordinate concurrent writers at the application level. `--rm` only discards the job's scratch state. Volumes survive job failure and Compose shutdown.
+
+## Show a host folder as a volume
+
+Compose files and scripts often give a folder a volume name with the options of Docker's local driver. Bolt accepts them in `volume create`, in `--mount` as `volume-opt=KEY=VALUE` and through the API.
+
+```sh
+mkdir -p "$HOME/project-data"
+bolt volume create -o type=none -o o=bind -o device="$HOME/project-data" project-data
+bolt run -v project-data:/data local:demo ls -l /data
+```
+
+- The folder must exist when a job starts, and its path must be absolute. An empty folder [receives the image's files](#start-a-volume-with-files-from-the-image), as in Docker, unless it is mounted read-only. Use `volume-nocopy` to leave it empty.
+- `o` accepts `bind`, `rbind`, `ro` and `rw`. `nosuid` and `nodev` are always in effect. With `ro` no container can write, whatever its own mount says.
+- It has the limits of a bind mount. An API server needs a [grant for the folder](api.md#share-a-host-directory), checked again for every container.
+- `volume rm` and `volume prune` delete the name only. **The folder and its files stay.** Creating a volume that exists keeps its options.
+
+### NFS
+
+Linux lets only a host administrator mount NFS, so Bolt cannot connect to a server by itself. It uses an export that the host has mounted already, for example through `/etc/fstab`. The usual options then work unchanged.
+
+```sh
+bolt volume create -o type=nfs -o o=addr=192.0.2.10,rw,nfsvers=4 -o device=:/export/media media
+```
+
+Bolt looks for a mount of that server and path, or of a folder above it, each time a job starts. Without one the job fails and names the export to mount. The server must be written as in the host's mount, or by the address it uses. Protocol settings such as `nfsvers`, `soft` or `timeo` are accepted, but the host's mount decides them. `ro` applies to the container.
+
+Volumes of `type=tmpfs` are refused. Use [`--tmpfs`](#keep-files-in-memory) for files in memory. `size` would need a disk quota and is refused too.
 
 ## Volume labels
 
@@ -161,7 +188,7 @@ Back up both `$BOLT_HOME/volumes/` and `$BOLT_HOME/volume-labels/` together. The
 
 If a label file is malformed or repeats a key, Bolt refuses to inspect, remove or prune that volume. Stop clients writing to the store and restore the matching label file from a trusted backup. Check the result with `bolt volume inspect NAME` before retrying cleanup. Deleting the label file would remove any protection provided by label filters.
 
-Only the local driver without driver options is supported. Remove an unused volume with `docker --host "$socket" volume rm demo-cache` or `bolt volume rm demo-cache`. **Both delete its data and labels without asking.** A failed removal of a busy volume preserves everything, even with `--force`. Stopped containers can still hold a volume until they are removed.
+Only the local driver is supported, with the options for [host folders](#show-a-host-folder-as-a-volume). Remove an unused volume with `docker --host "$socket" volume rm demo-cache` or `bolt volume rm demo-cache`. **Both delete its data and labels without asking.** A failed removal of a busy volume preserves everything, even with `--force`. Stopped containers can still hold a volume until they are removed.
 
 A removed volume first moves to `$BOLT_HOME/volume-trash/` in one step, which frees its name at once. Its files are then deleted from there. The API answers a removal without waiting for that. If the deletion is interrupted, the next `bolt serve` completes it. A running server logs the path of files that it could not delete and tries again, first after a second and later every five minutes. Links in a volume are deleted and never followed.
 

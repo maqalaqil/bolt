@@ -106,6 +106,16 @@ impl Shares {
     /// Replace each source by its real path and check that one.
     pub(super) fn authorize(&self, store: &Path, entries: &mut [Mount]) -> Result<()> {
         for entry in entries {
+            if entry.volume_name().is_some() {
+                // A volume can show a folder, which needs a grant as well.
+                let mut folder = mounts::driver::describe(store, entry)?;
+                if let Some(folder) = &mut folder {
+                    self.authorize(store, std::slice::from_mut(folder))
+                        .with_context(|| format!("using volume {:?}", entry.source()))?;
+                }
+                entry.approve(store, folder)?;
+                continue;
+            }
             let Some(written) = entry.bind() else {
                 continue;
             };
@@ -143,15 +153,20 @@ impl Shares {
     }
 }
 
-fn local_driver(value: &Value) -> Result<()> {
+fn local_driver(value: &Value) -> Result<mounts::VolumeLabels> {
+    let mut options = mounts::VolumeLabels::new();
     for (key, value) in value.as_object().context("expected DriverConfig object")? {
         match key.as_str() {
             "Name" if value == "local" || value == "" => {}
-            "Options" if value.as_object().is_some_and(|v| v.is_empty()) => {}
+            "Options" if value.is_null() => {}
+            "Options" => {
+                options = serde_json::from_value(value.clone())
+                    .context("expected string volume options")?;
+            }
             _ => bail!("unsupported volume driver option {key:?}"),
         }
     }
-    Ok(())
+    Ok(options)
 }
 
 fn structured(value: &Value) -> Result<Mount> {
@@ -173,6 +188,7 @@ fn structured(value: &Value) -> Result<Mount> {
     let (mut size, mut mode) = (None, None);
     let (mut bind, mut recursion, mut readonly_forced) = (BindOptions::default(), "enabled", false);
     let (mut labels, mut subpath) = (mounts::VolumeLabels::new(), None);
+    let mut options = mounts::VolumeLabels::new();
     for (key, value) in object {
         match key.as_str() {
             "Type" | "Source" | "Target" => {}
@@ -207,7 +223,7 @@ fn structured(value: &Value) -> Result<Mount> {
                         "NoCopy" => {
                             nocopy = value.as_bool().context("NoCopy must be boolean")?;
                         }
-                        "DriverConfig" => local_driver(value)?,
+                        "DriverConfig" => options = local_driver(value)?,
                         "Subpath" if value == "" => {}
                         "Subpath" => {
                             subpath = Some(value.as_str().context("Subpath must be a string")?);
@@ -252,7 +268,7 @@ fn structured(value: &Value) -> Result<Mount> {
         bind.recursion(recursion, read_only)?;
         return Ok(mount.with_bind(bind));
     }
-    let mount = mount.with_labels(labels)?;
+    let mount = mount.with_labels(labels)?.with_options(options)?;
     let mount = match subpath {
         Some(path) => mount.with_subpath(path)?,
         None => mount,

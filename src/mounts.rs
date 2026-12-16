@@ -5,7 +5,7 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{
     ffi::OsString,
     fs::{self, DirBuilder, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read},
     os::{
         fd::AsRawFd,
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -17,12 +17,15 @@ use std::{
 mod attach;
 mod bind;
 mod copy;
+pub(crate) mod driver;
 mod fill;
+mod metadata;
 mod spec;
 mod tmpfs;
 pub(crate) mod trash;
 pub(crate) use attach::{attach, install, present, walk};
 pub(crate) use bind::{locate, source as bind_source, Options as BindOptions};
+use metadata::Kind;
 use spec::clean_path;
 pub(crate) use spec::without_effect;
 pub use spec::{parse, parse_cli, parse_long, parse_tmpfs};
@@ -43,8 +46,11 @@ pub struct Mount {
     bind: BindOptions,
     /// Mount only this part of the volume, relative to it.
     subpath: Option<PathBuf>,
-    /// Labels for a volume that does not exist yet.
+    /// Labels and driver options for a volume that does not exist yet.
     labels: VolumeLabels,
+    options: VolumeLabels,
+    /// The API server's decision about the folder behind a volume.
+    approved: Option<Box<driver::Approved>>,
 }
 
 impl Mount {
@@ -59,6 +65,18 @@ impl Mount {
     pub(crate) fn with_labels(self, labels: VolumeLabels) -> Result<Self> {
         labels::validate(&labels)?;
         Ok(Self { labels, ..self })
+    }
+
+    pub(crate) fn with_options(self, options: VolumeLabels) -> Result<Self> {
+        labels::validate(&options).context("invalid volume options")?;
+        driver::validate(&options)?;
+        Ok(Self { options, ..self })
+    }
+
+    /// What the volume gets if this mount creates it.
+    pub(crate) fn with_declared(self, declared: &Declared) -> Result<Self> {
+        self.with_labels(declared.labels.clone())?
+            .with_options(declared.options.clone())
     }
 
     pub(crate) fn with_subpath(self, path: &str) -> Result<Self> {
@@ -182,6 +200,8 @@ pub(crate) fn new(source: &str, target: &str, read_only: bool) -> Result<Mount> 
         bind: BindOptions::default(),
         subpath: None,
         labels: VolumeLabels::new(),
+        options: VolumeLabels::new(),
+        approved: None,
     })
 }
 
@@ -287,51 +307,6 @@ fn private_dir(path: &Path, create: bool) -> io::Result<bool> {
 
 pub(crate) type VolumeLabels = std::collections::BTreeMap<String, String>;
 
-// Never put metadata inside a mounted directory. The volume owner can write
-// its contents, and an empty data directory must remain removable with rmdir.
-fn labels_path(store: &Path, name: &str, create: bool) -> Result<Option<PathBuf>> {
-    let dir = store.join("volume-labels");
-    match private_dir(&dir, create) {
-        Ok(_) => Ok(Some(dir.join(name))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound && !create => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
-fn read_labels(store: &Path, name: &str) -> Result<VolumeLabels> {
-    let Some(path) = labels_path(store, name, false)? else {
-        return Ok(VolumeLabels::new());
-    };
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(VolumeLabels::new()),
-        Err(e) => return Err(e.into()),
-    };
-    let metadata = file.metadata()?;
-    ensure!(
-        metadata.is_file() && metadata.nlink() == 1,
-        "invalid volume labels file"
-    );
-    let mut bytes = Vec::new();
-    file.take(8193).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 8192, "oversized volume labels");
-    labels::from_stored(&bytes)
-}
-
-fn forget_labels(store: &Path, name: &str) -> Result<()> {
-    if let Some(path) = labels_path(store, name, false)? {
-        match fs::remove_file(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            result => result?,
-        }
-    }
-    Ok(())
-}
-
 // Serialize publication and removal across the CLI and all daemons. This
 // lock is never held for the life of a job, nor when opening an existing
 // volume for use. A holder needs it for a moment, so wait for that, but never
@@ -356,7 +331,14 @@ fn lock_volume_root(root: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn create_volume(store: &Path, name: &str, labels: &VolumeLabels) -> Result<bool> {
+/// What a new volume starts with.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Declared {
+    pub(crate) labels: VolumeLabels,
+    pub(crate) options: VolumeLabels,
+}
+
+fn create_volume(store: &Path, name: &str, declared: &Declared) -> Result<bool> {
     let root = store.join("volumes");
     let path = root.join(name);
     let exists = || match private_dir(&path, false) {
@@ -373,18 +355,10 @@ fn create_volume(store: &Path, name: &str, labels: &VolumeLabels) -> Result<bool
     }
     // A crash between preparing metadata and publishing the directory, or
     // between removal and cleanup, can leave an orphan. Never inherit it.
-    forget_labels(store, name)?;
+    metadata::forget(store, name)?;
     let publish = || -> Result<()> {
-        if !labels.is_empty() {
-            let file = labels_path(store, name, true)?.context("missing volume label directory")?;
-            let mut output = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(file)?;
-            output.write_all(&serde_json::to_vec(labels)?)?;
-            output.sync_all()?;
-        }
+        Kind::Labels.write(store, name, &declared.labels)?;
+        Kind::Options.write(store, name, &declared.options)?;
         // Container users other than root need to enter it. The private
         // directory around all volumes keeps other host users out.
         DirBuilder::new().mode(0o755).create(&path)?;
@@ -392,7 +366,7 @@ fn create_volume(store: &Path, name: &str, labels: &VolumeLabels) -> Result<bool
         Ok(())
     };
     if let Err(e) = publish() {
-        let _ = forget_labels(store, name);
+        let _ = metadata::forget(store, name);
         return Err(e);
     }
     Ok(true)
@@ -401,10 +375,10 @@ fn create_volume(store: &Path, name: &str, labels: &VolumeLabels) -> Result<bool
 fn volume(
     store: &Path,
     name: &str,
-    labels: Option<&VolumeLabels>,
+    declared: Option<&Declared>,
     exclusive: bool,
 ) -> Result<(File, bool)> {
-    let create = labels.is_some();
+    let create = declared.is_some();
     validate_name(name)?;
     let root = store.join("volumes");
     if create {
@@ -415,8 +389,8 @@ fn volume(
     }
     private_dir(&root, create)?;
     let path = root.join(name);
-    let created = match labels {
-        Some(labels) => create_volume(store, name, labels)?,
+    let created = match declared {
+        Some(declared) => create_volume(store, name, declared)?,
         None => false,
     };
     private_dir(&path, false).with_context(|| format!("opening volume {name:?}"))?;
@@ -499,7 +473,11 @@ pub(crate) fn hold_volumes_with(
             .into_iter()
             .chain(entry.labels.clone())
             .collect();
-        let (lease, created) = volume(store, name, Some(&labels), false)?;
+        let declared = Declared {
+            labels,
+            options: entry.options.clone(),
+        };
+        let (lease, created) = volume(store, name, Some(&declared), false)?;
         if created {
             on_create(name);
         }
@@ -549,7 +527,7 @@ pub(crate) struct VolumeInfo {
 pub(crate) fn volume_info(
     store: &Path,
     name: &str,
-    create: Option<&VolumeLabels>,
+    create: Option<&Declared>,
 ) -> Result<(VolumeInfo, bool)> {
     let (_lease, created) = volume(store, name, create, false)?;
     let path = store.join("volumes").join(name).canonicalize()?;
@@ -562,8 +540,8 @@ pub(crate) fn volume_info(
                 .to_str()
                 .context("expected a UTF-8 store path")?
                 .to_owned(),
-            labels: read_labels(store, name)?,
-            options: VolumeLabels::new(),
+            labels: Kind::Labels.read(store, name)?,
+            options: Kind::Options.read(store, name)?,
         },
         created,
     ))
@@ -603,7 +581,7 @@ pub(crate) fn remove_volume_if(
     let _guard = lock_volume_root(&store.join("volumes"))?;
     // Read and match the current labels under both locks. Another client
     // may have replaced a volume by the same name since enumeration.
-    if !selected(&read_labels(store, name)?) {
+    if !selected(&Kind::Labels.read(store, name)?) {
         return Ok(None);
     }
     let removed = match fs::remove_dir(store.join("volumes").join(name)) {
@@ -614,19 +592,17 @@ pub(crate) fn remove_volume_if(
         Err(e) => return Err(e.into()),
     };
     // The volume is gone. `create_volume` never inherits what is left here.
-    if let Err(error) = forget_labels(store, name) {
+    if let Err(error) = metadata::forget(store, name) {
         eprintln!("bolt: deleting the labels of the removed volume {name:?}: {error:#}");
     }
     Ok(Some(removed))
 }
 
-const VOLUME_USAGE: &str = "usage: bolt volume create [--label KEY[=VALUE]]... NAME | ls [--filter label=KEY[=VALUE]]... | inspect NAME | rm [-f] NAME...";
+const VOLUME_USAGE: &str = "usage: bolt volume create [--label KEY[=VALUE]]... [-o KEY=VALUE]... NAME | ls [--filter label=KEY[=VALUE]]... | inspect NAME | rm [-f] NAME...";
 
 fn volume_options<'a>(
     args: &[&'a str],
-    long: &str,
-    short: &str,
-    mut apply: impl FnMut(&str) -> Result<()>,
+    mut apply: impl FnMut(&str, &str) -> Result<()>,
 ) -> Result<Option<&'a str>> {
     let mut name = None;
     let mut args = args.iter().copied();
@@ -638,8 +614,7 @@ fn volume_options<'a>(
         let (flag, inline) = arg
             .split_once('=')
             .map_or((arg, None), |(k, v)| (k, Some(v)));
-        ensure!(flag == long || flag == short, VOLUME_USAGE);
-        apply(inline.or_else(|| args.next()).context(VOLUME_USAGE)?)?;
+        apply(flag, inline.or_else(|| args.next()).context(VOLUME_USAGE)?)?;
     }
     Ok(name)
 }
@@ -682,7 +657,8 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
     match args.as_slice() {
         ["ls", options @ ..] => {
             let mut filter = labels::Filter::default();
-            let name = volume_options(options, "--filter", "-f", |value| {
+            let name = volume_options(options, |flag, value| {
+                ensure!(matches!(flag, "-f" | "--filter"), VOLUME_USAGE);
                 filter.push(
                     value
                         .strip_prefix("label=")
@@ -705,18 +681,29 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
             }
         }
         ["create", options @ ..] => {
-            let mut labels = VolumeLabels::new();
-            let name = volume_options(options, "--label", "-l", |pair| {
+            let mut declared = Declared::default();
+            let name = volume_options(options, |flag, pair| {
                 let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                let map = match flag {
+                    "-l" | "--label" => &mut declared.labels,
+                    "-o" | "--opt" => &mut declared.options,
+                    "-d" | "--driver" => {
+                        ensure!(pair == "local", "only the local volume driver is supported");
+                        return Ok(());
+                    }
+                    _ => bail!(VOLUME_USAGE),
+                };
                 ensure!(
-                    labels.insert(key.to_owned(), value.to_owned()).is_none(),
-                    "duplicate volume label"
+                    map.insert(key.to_owned(), value.to_owned()).is_none(),
+                    "duplicate volume label or option {key:?}"
                 );
                 Ok(())
             })?
             .context(VOLUME_USAGE)?;
-            labels::validate(&labels)?;
-            volume(store, name, Some(&labels), false)?;
+            labels::validate(&declared.labels)?;
+            labels::validate(&declared.options).context("invalid volume options")?;
+            driver::validate(&declared.options)?;
+            volume(store, name, Some(&declared), false)?;
             println!("{name}");
         }
         ["inspect", name] => {
@@ -765,7 +752,7 @@ mod tests {
         }
         assert!(hold_external(&store, entries.iter()).is_err());
         assert!(!store.join("volumes").exists());
-        volume(&store, "input", Some(&VolumeLabels::new()), false)?;
+        volume(&store, "input", Some(&Declared::default()), false)?;
         let startup = hold_external(&store, entries.iter())?;
         assert_eq!(startup.len(), 1);
         let job = hold_volumes(&store, &entries)?;
@@ -783,9 +770,9 @@ mod tests {
     fn creating_a_volume_waits_for_another_creation_but_not_forever() -> Result<()> {
         let store = std::env::temp_dir().join(format!("bolt-busy-{}", std::process::id()));
         fs::create_dir(&store)?;
-        volume(&store, "first", Some(&VolumeLabels::new()), false)?;
+        volume(&store, "first", Some(&Declared::default()), false)?;
         let held = lock_volume_root(&store.join("volumes"))?;
-        let create = |name| volume(&store, name, Some(&VolumeLabels::new()), false).map(drop);
+        let create = |name| volume(&store, name, Some(&Declared::default()), false).map(drop);
         std::thread::scope(|scope| {
             let second = scope.spawn(|| create("second"));
             std::thread::sleep(Duration::from_millis(50));

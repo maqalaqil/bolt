@@ -1,6 +1,6 @@
 //! Attach directories and single files inside the job's private mount
 //! namespace. Every path is pinned by a descriptor before it is used.
-use super::{bind, Mount};
+use super::{bind, driver, Mount};
 use anyhow::{ensure, Context, Result};
 use std::{
     ffi::{CStr, CString, OsStr},
@@ -260,25 +260,34 @@ fn fill_volumes(store: &Path, mounts: &[Mount]) -> Result<()> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e).with_context(|| format!("opening {:?}", m.target)),
         };
-        let volume = walk(File::open(store)?, &Path::new("/volumes").join(name), false)?;
+        let volume = match driver::open(store, m)? {
+            // A folder that the container may not change stays as it is.
+            Some((_, _, folder)) if folder.read_only => continue,
+            Some((source, _, _)) => source,
+            None => walk(File::open(store)?, &Path::new("/volumes").join(name), false)?,
+        };
         super::fill::populate(&volume, image.as_ref())
             .with_context(|| format!("preparing volume {name:?}"))?;
     }
     Ok(())
 }
 
-fn open_volume(store: &Path, m: &Mount) -> Result<File> {
-    let volume = walk(
-        File::open(store)?,
-        &Path::new("/volumes").join(&m.source),
-        false,
-    )?;
+/// The volume's directory, or the folder of the host behind it.
+fn open_volume(store: &Path, m: &Mount) -> Result<(File, Option<(PathBuf, Mount)>)> {
+    let (volume, folder) = match driver::open(store, m)? {
+        Some((source, path, folder)) => (source, Some((path, folder))),
+        None => {
+            let path = Path::new("/volumes").join(&m.source);
+            (walk(File::open(store)?, &path, false)?, None)
+        }
+    };
     let Some(path) = &m.subpath else {
-        return Ok(volume);
+        return Ok((volume, folder));
     };
     // Containers write to the volume, so its links must not lead outside.
-    open_in_root(&volume, &CString::new(path.as_os_str().as_bytes())?)
-        .with_context(|| format!("opening {path:?} in volume {:?}", m.source))
+    let part = open_in_root(&volume, &CString::new(path.as_os_str().as_bytes())?)
+        .with_context(|| format!("opening {path:?} in volume {:?}", m.source))?;
+    Ok((part, folder))
 }
 
 /// `fresh` is false when a container continues with its own files.
@@ -311,9 +320,12 @@ pub fn install(store: &Path, mounts: &[Mount], fresh: bool) -> Result<()> {
             let (target, _) = target(source.metadata()?.is_dir())?;
             bind::attach(&source, &target, m, &path, &store)
         } else {
-            let source = open_volume(&store, m)?;
+            let (source, folder) = open_volume(&store, m)?;
             let (target, _) = target(source.metadata()?.is_dir())?;
-            attach(source, target, m.read_only)
+            match folder {
+                Some((path, folder)) => bind::attach(&source, &target, &folder, &path, &store),
+                None => attach(source, target, m.read_only),
+            }
         }
         .with_context(|| format!("mounting {:?} at {:?}", m.source, m.target))?;
     }
