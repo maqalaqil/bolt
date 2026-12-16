@@ -13,7 +13,7 @@ use std::{
     io,
     io::Write,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -190,16 +190,21 @@ fn key(registry: &str) -> &str {
     }
 }
 
-/// Replace the configuration in one step. Only its owner may read it.
 fn write_config(config: &Value) -> Result<PathBuf> {
     let path = config_path()?;
+    write_private(&path, &serde_json::to_vec_pretty(config)?)?;
+    Ok(path)
+}
+
+/// Replace a settings file in one step. Only its owner may read it.
+pub(super) fn write_private(path: &Path, content: &[u8]) -> Result<()> {
     let directory = path.parent().context("invalid configuration path")?;
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(directory)?;
     // Keep a link that points to a synchronized folder or a repository.
-    let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let temporary = target.with_extension(format!("json.bolt-{}", std::process::id()));
     let result = (|| -> Result<()> {
         let mut file = File::options()
@@ -207,7 +212,7 @@ fn write_config(config: &Value) -> Result<PathBuf> {
             .create_new(true)
             .mode(0o600)
             .open(&temporary)?;
-        file.write_all(&serde_json::to_vec_pretty(config)?)?;
+        file.write_all(content)?;
         file.sync_all()?;
         fs::rename(&temporary, &target)?;
         Ok(())
@@ -215,8 +220,7 @@ fn write_config(config: &Value) -> Result<PathBuf> {
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    result.with_context(|| format!("writing {}", path.display()))?;
-    Ok(path)
+    result.with_context(|| format!("writing {}", path.display()))
 }
 
 /// Keep credentials. Returns the file if they went there unencrypted.

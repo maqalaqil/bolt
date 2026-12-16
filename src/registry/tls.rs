@@ -35,6 +35,16 @@ fn add(roots: &mut RootCertStore, path: &Path) -> Result<usize> {
     Ok(roots.add_parsable_certificates(certificates(path)?).0)
 }
 
+/// Whether a file holds a certificate that can be trusted.
+pub(super) fn check(path: &Path) -> Result<()> {
+    ensure!(
+        add(&mut RootCertStore::empty(), path)? > 0,
+        "no usable certificates in {}",
+        path.display()
+    );
+    Ok(())
+}
+
 fn system() -> Result<RootCertStore> {
     let mut roots = RootCertStore::empty();
     if let Some(file) = env::var_os("SSL_CERT_FILE").filter(|v| !v.is_empty()) {

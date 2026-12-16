@@ -2,6 +2,7 @@
 //! A deferred reference is intentionally separate from a materialized tag.
 mod auth;
 pub(crate) mod base64;
+pub(crate) mod configure;
 pub(crate) use auth::Credentials;
 pub(crate) mod client;
 pub(crate) mod http;

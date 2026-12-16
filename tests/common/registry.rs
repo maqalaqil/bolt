@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     fs,
     io::{BufRead, BufReader, Read, Write},
-    net::{TcpListener, TcpStream},
+    net::TcpListener,
     os::unix::net::UnixStream,
     path::PathBuf,
     process::{Command, Output, Stdio},
@@ -46,7 +46,11 @@ impl Store {
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("DOCKER_CONFIG")
             .env_remove("http_proxy")
-            .env_remove("HTTP_PROXY");
+            .env_remove("HTTP_PROXY")
+            .env_remove("https_proxy")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("no_proxy")
+            .env_remove("NO_PROXY");
         command
     }
 
@@ -179,7 +183,8 @@ impl Registry {
         registry
     }
 
-    fn serve(&self, stream: TcpStream) -> Option<()> {
+    /// Answer requests until the client closes the connection.
+    pub fn serve(&self, stream: impl Read + Write) -> Option<()> {
         let mut stream = BufReader::new(stream);
         loop {
             let mut head = String::new();

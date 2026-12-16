@@ -173,6 +173,20 @@ pub(crate) fn read_file(directory: &Path) -> Result<File> {
     serde_json::from_str(&text).with_context(|| format!("invalid settings in {}", path.display()))
 }
 
+/// Proxy variables of this process, lower case first as in curl.
+pub(super) fn environment() -> Proxies {
+    let variable = |names: [&str; 2]| {
+        names
+            .iter()
+            .find_map(|name| env::var(name).ok().filter(|v| !v.trim().is_empty()))
+    };
+    Proxies {
+        http_proxy: variable(["http_proxy", "HTTP_PROXY"]),
+        https_proxy: variable(["https_proxy", "HTTPS_PROXY"]),
+        no_proxy: variable(["no_proxy", "NO_PROXY"]),
+    }
+}
+
 impl Settings {
     pub fn load() -> Result<Self> {
         let directory = directory();
@@ -183,16 +197,7 @@ impl Settings {
         let mut settings = Self::from_file(&file)?;
         settings.directory = directory;
         if file.proxies.is_none() {
-            let variable = |names: [&str; 2]| {
-                names
-                    .iter()
-                    .find_map(|name| env::var(name).ok().filter(|v| !v.trim().is_empty()))
-            };
-            settings.set_proxies(&Proxies {
-                http_proxy: variable(["http_proxy", "HTTP_PROXY"]),
-                https_proxy: variable(["https_proxy", "HTTPS_PROXY"]),
-                no_proxy: variable(["no_proxy", "NO_PROXY"]),
-            })?;
+            settings.set_proxies(&environment())?;
         }
         Ok(settings)
     }

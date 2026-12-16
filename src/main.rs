@@ -61,6 +61,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt push IMAGE
   bolt search [--limit N] [--filter KEY=VALUE]... TERM
   bolt login [-u USER] [--password-stdin] [REGISTRY] | logout [REGISTRY]
+  bolt registry ls | add insecure|mirror|certificate VALUE | rm insecure|mirror|certificate VALUE
+  bolt proxy status | set [--http URL] [--https URL] [--no-proxy LIST] [URL] | import | system | off
   bolt load [-i FILE]        Load images from a docker save or OCI archive
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
   bolt clone SOURCE NEW_TAG [--count N]
@@ -498,6 +500,8 @@ fn execute() -> Result<i32> {
         Some("push") => return registry::push(&store()?, args.collect()),
         Some("search") => return registry::search::command(&args.collect::<Vec<_>>()),
         Some("login") => return registry::login::login(args.collect()),
+        Some("registry") => return registry::configure::registry(&args.collect::<Vec<_>>()),
+        Some("proxy") => return registry::configure::proxy(&args.collect::<Vec<_>>()),
         Some("logout") => return registry::login::logout(args.collect()),
         Some("pull") => return registry::execute(&store()?, args.collect()),
         Some("compose") => return compose::execute(&store()?, args.collect()),

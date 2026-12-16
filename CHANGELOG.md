@@ -37,6 +37,7 @@
 - Connect a container to [several networks](docs/networking.md#join-several-networks), also while it runs, with `docker network connect` and `disconnect`. Each API network now has its own subnet, and containers can share an alias.
 - Push images with `bolt push`, save credentials with `bolt login` and find images with `bolt search`. Docker clients can [do the same](docs/registry.md#push-an-image) through the API.
 - Remove images with [`bolt rmi` and `bolt image prune`](docs/registry.md#remove-images-and-free-disk-space), move them as archives with `bolt save` and `bolt load`, and see their steps and disk space with `bolt history` and `bolt system df`. Docker clients can do the same, list image dates and sizes, and move existing tags.
+- Change registry mirrors, insecure registries, company certificates and the proxy with [`bolt registry` and `bolt proxy`](docs/registry.md#connections).
 
 ## 0.3.0-dev.23 · Prerelease
 

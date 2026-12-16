@@ -49,7 +49,18 @@ Docker 29 repeats manifest and layer requests a few times without a pause and ig
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | HTTP and HTTPS proxies, with optional `user:password@`. Registries on this machine are always reached directly. |
 | Registries on `localhost` or a loopback address | HTTPS with any certificate, then plain HTTP, as in Docker |
 
-`~/.config/bolt/daemon.json` accepts these keys of Docker's file with the same name. Bolt reads it on every pull. An unknown key is an error.
+```sh
+bolt registry add insecure registry.lan:5000
+bolt registry add mirror https://mirror.example
+bolt registry add certificate company.pem
+bolt registry ls
+bolt proxy set --no-proxy registry.lan,.corp.example http://proxy.lan:3128
+bolt proxy status
+```
+
+`bolt registry rm` takes the same kinds and values. `bolt proxy set` with one address uses it for HTTP and HTTPS, and `--http` or `--https` set only one. `bolt proxy import` copies the default proxy of Docker's client configuration, `off` ignores the proxy variables, and `system` goes back to them. `status` hides passwords. These settings cover image transfers only, not the network of containers.
+
+The commands edit `~/.config/bolt/daemon.json`, which only you can read. It accepts these keys of Docker's file with the same name. Bolt reads it on every pull and push. An unknown key is an error.
 
 ```json
 {
