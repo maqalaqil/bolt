@@ -3,7 +3,7 @@
 use super::{
     error, ports, runtime, standby, ChildWatch, Container, Exit, Http, Pending, Reply, State,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::Value;
 use std::{
     cell::Cell,
@@ -123,6 +123,18 @@ impl State {
             if let Some(denied) = c.restart_denial() {
                 return Ok(denied);
             }
+        }
+        // Only a container that needs a cgroup waits until systemd has made
+        // room for it. Nothing has changed yet when the request comes back.
+        let delegated = if c.job.limits.controlled() {
+            match self.cgroups.advance() {
+                Ok(Some(when)) => return Ok(Reply::Wait(Pending::Later(when))),
+                result => result.map(drop),
+            }
+        } else {
+            Ok(())
+        };
+        if repeated {
             // A prepared exec must never cross into another PID namespace.
             // The old child and its immutable exit stay visible if a port,
             // limit or other resource cannot be reacquired on this attempt.
@@ -131,6 +143,7 @@ impl State {
         }
         let mut foreground = None;
         let child = match crate::pool::Gate::immediate().and_then(|(mut gate, ack)| {
+            delegated.context(crate::limits::Refused)?;
             // Reserve first so a collision can never run the user's command.
             let ports = ports::Active::reserve(c.options.ports.as_deref(), &c.job.network)?;
             // The relay's pidfd and bridge DNS activation can fail after

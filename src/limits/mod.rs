@@ -6,7 +6,7 @@ mod parent;
 mod systemd;
 mod ulimit;
 pub(crate) use options::{option, parse_host, HOST_FIELDS};
-pub(crate) use parent::delegation;
+pub(crate) use parent::{delegation, Setup};
 pub(crate) use ulimit::Ulimit;
 
 use anyhow::{ensure, Context, Result};

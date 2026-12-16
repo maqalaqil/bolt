@@ -222,6 +222,8 @@ enum Pending {
     /// Handle the retained request again once this has a value.
     Replay(PullStatus),
     Report(purge::Report),
+    /// Handle the retained request again at this time.
+    Later(Instant),
     Logs(logs::Follower),
     Events(Box<events::Stream>),
 }
@@ -240,6 +242,12 @@ impl Pending {
             Self::Report(report) => report.borrow().is_some(),
             Self::Logs(stream) => return stream.wake(timeout),
             Self::Events(stream) => return stream.wake(timeout),
+            Self::Later(when) => {
+                let left = when.saturating_duration_since(Instant::now());
+                let ms = left.as_nanos().div_ceil(1_000_000) as i32;
+                *timeout = (*timeout).min(ms);
+                return;
+            }
         };
         if ready {
             *timeout = 0;
@@ -607,6 +615,7 @@ struct State {
     shares: mounts::Shares,
     auto_remove: Vec<(String, Exit)>,
     restarts: Vec<restart::Request>,
+    cgroups: crate::limits::Setup,
     pulls: HashMap<String, Pull>,
     transfers: transfer::Transfers,
     purges: purge::Purges,
@@ -1347,7 +1356,8 @@ impl Client {
         events: i16,
         waiters: usize,
     ) -> io::Result<bool> {
-        let allow_stream = waiters < MAX_WAITERS;
+        // A request that is handled again already counts as a waiter.
+        let allow_stream = waiters < MAX_WAITERS + usize::from(self.waiting.is_some());
         let mut gone = libc::POLLERR | libc::POLLNVAL | libc::POLLHUP;
         if self.refused.is_some() && self.output.is_empty() {
             // Both sides have finished sending, but there can be input left.
@@ -1377,6 +1387,14 @@ impl Client {
             }
             // Replay the retained frame against the newly published tag.
             // Neither create nor inspect has taken effect at this point.
+            self.buffered = true;
+            self.deadline = Instant::now() + IO_TIMEOUT;
+        }
+        if let Some(Pending::Later(when)) = &self.waiting {
+            if Instant::now() < *when {
+                return Ok(true);
+            }
+            self.waiting = None;
             self.buffered = true;
             self.deadline = Instant::now() + IO_TIMEOUT;
         }
@@ -1573,7 +1591,7 @@ impl Client {
                     // observe an exit. Free the name before the next request.
                     state.remove_exited(base);
                     self.close = r.close;
-                    if !matches!(reply, Reply::Wait(Pending::Replay(_))) {
+                    if !matches!(reply, Reply::Wait(Pending::Replay(_) | Pending::Later(_))) {
                         self.input.drain(..r.consumed);
                         self.buffered = !self.input.is_empty();
                     }
@@ -1717,7 +1735,17 @@ fn run_loop(
         }
         let first_bridge = fds.len();
         state.watch_bridges(&mut fds);
-        let interval = state.standby.poll_timeout(timeout);
+        let mut wait = state.standby.poll_timeout(timeout);
+        for client in &clients {
+            // Some of these are due in less than a millisecond.
+            if let Some(Pending::Later(when)) = &client.waiting {
+                wait = wait.min(when.saturating_duration_since(Instant::now()));
+            }
+        }
+        let interval = libc::timespec {
+            tv_sec: wait.as_secs() as _,
+            tv_nsec: wait.subsec_nanos() as _,
+        };
         // SAFETY: the single owner keeps the interval and descriptors live.
         if unsafe {
             libc::ppoll(

@@ -3,8 +3,11 @@
 //! already delegated cgroup v2 subtree.
 use std::{
     env, fs,
-    io::{BufRead, BufReader, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt},
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::{
+        fs::{DirBuilderExt, MetadataExt},
+        net::UnixListener,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread,
@@ -81,6 +84,107 @@ fn eventually(mut ready: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "timed out");
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// A systemd user manager that accepts connections and never answers fully.
+/// Returns the runtime directory that leads to it.
+fn hung_manager(store: &Store, trickle: bool) -> PathBuf {
+    let runtime = store.0.join("runtime");
+    fs::create_dir_all(runtime.join("systemd")).unwrap();
+    let listener = UnixListener::bind(runtime.join("systemd/private")).unwrap();
+    thread::spawn(move || {
+        let mut clients: Vec<_> = Vec::new();
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            if trickle {
+                // Each byte comes in time, but the answer never does.
+                thread::spawn(move || {
+                    while client.write_all(b"\n").is_ok() {
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                });
+            } else {
+                clients.push(client);
+            }
+        }
+    });
+    runtime
+}
+
+#[test]
+#[ignore = "set BOLT_TEST_ROOTFS"]
+fn a_hung_systemd_ends_the_command_in_time() {
+    for trickle in [false, true] {
+        let store = Store::new(if trickle { "trickle" } else { "silent" });
+        let began = Instant::now();
+        let out = store
+            .bolt()
+            .env("XDG_RUNTIME_DIR", hung_manager(&store, trickle))
+            .args(["run", "--memory=64m", "limit", "/bin/echo", "unexpected"])
+            .output()
+            .unwrap();
+        let took = began.elapsed();
+        assert_eq!(out.status.code(), Some(125), "{out:?}");
+        assert!(out.stdout.is_empty(), "unexpected job execution");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("within 5 seconds"), "{error}");
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+}
+
+#[test]
+#[ignore = "set BOLT_TEST_ROOTFS"]
+fn a_hung_systemd_holds_up_no_other_service() {
+    let store = Store::new("hung");
+    fs::write(
+        store.0.join("compose.yaml"),
+        r#"
+name: hung
+services:
+  plain:
+    image: limit
+    network_mode: none
+    command: [sleep, "300"]
+  limited:
+    image: limit
+    network_mode: none
+    command: [sleep, "300"]
+    mem_limit: 64m
+"#,
+    )
+    .unwrap();
+    let compose = |args: &[&str]| {
+        let mut command = store.bolt();
+        command.current_dir(&store.0).arg("compose").args(args);
+        command
+    };
+    let mut up = compose(&["up", "-d"])
+        .env("XDG_RUNTIME_DIR", hung_manager(&store, false))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let entered = || {
+        let exec = compose(&["exec", "-T", "plain", "echo", "entered"]).output();
+        exec.unwrap().stdout == b"entered\n"
+    };
+    eventually(entered);
+    let began = Instant::now();
+    for _ in 0..10 {
+        assert!(entered());
+    }
+    let took = began.elapsed();
+    // The other service was still waiting for systemd.
+    assert!(up.try_wait().unwrap().is_none(), "{took:?}");
+    println!("10 commands during the wait: {took:?}");
+    let mut error = String::new();
+    up.stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut error)
+        .unwrap();
+    assert!(!up.wait().unwrap().success());
+    assert!(error.contains("starting service limited"), "{error}");
+    assert!(error.contains("within 5 seconds"), "{error}");
 }
 
 /// Start a job that prints one line and then waits for input.

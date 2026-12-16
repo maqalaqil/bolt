@@ -84,3 +84,64 @@ fn limits_apply_and_appear_in_inspect() {
     assert!(message.contains("BOLT_CGROUP_PARENT"), "{message}");
     server.shutdown();
 }
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn a_hung_systemd_holds_up_only_limited_containers() {
+    // This manager accepts connections and never answers.
+    let runtime = env::temp_dir().join(format!("bolt-hung-systemd-{}", std::process::id()));
+    fs::create_dir_all(runtime.join("systemd")).unwrap();
+    let manager = runtime.join("systemd/private");
+    let silent = std::os::unix::net::UnixListener::bind(&manager).unwrap();
+    let environment = [("XDG_RUNTIME_DIR", runtime.to_str().unwrap())];
+    let mut server = Server::start_with("hung-systemd", &[], &environment).import_demo();
+    let host = json!({"NetworkMode":"none", "Memory":64 << 20});
+    let limited: Vec<_> = (0..3)
+        .map(|_| server.create(&["/bin/sleep", "300"], host.clone()))
+        .collect();
+    let began = Instant::now();
+    let mut waiting = Vec::new();
+    for job in &limited {
+        waiting.push(server.request("POST", &format!("{job}/start"), ""));
+        // The later ones join the first one's request.
+        thread::sleep(Duration::from_millis(200));
+    }
+    let mut slowest = Duration::ZERO;
+    for _ in 0..10 {
+        let one = Instant::now();
+        server.call("GET", "/containers/json", 200);
+        let other = server.launch(&["/bin/true"]);
+        server.call("POST", &format!("{other}/wait"), 200);
+        slowest = slowest.max(one.elapsed());
+    }
+    let others = began.elapsed();
+    println!("10 other containers during the wait: {others:?}, slowest {slowest:?}");
+    // All of that happened before systemd's time was up.
+    for stream in &waiting {
+        stream.set_nonblocking(true).unwrap();
+        let error = (&*stream).read(&mut [0; 1]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{others:?}");
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(2 * TIMEOUT)).unwrap();
+    }
+    for stream in waiting {
+        let reply = read_reply(stream, 500);
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains("within 5 seconds"), "{message}");
+    }
+    let took = began.elapsed();
+    assert!(took >= Duration::from_secs(5), "{took:?}");
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    let state = server.call("GET", &format!("{}/json", limited[0]), 200);
+    assert_eq!(state["State"]["Running"], false);
+
+    // A failure is not final. A later start asks again.
+    drop(silent);
+    fs::remove_file(&manager).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    let reply = server.call("POST", &format!("{}/start", limited[0]), 500);
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("no systemd user session"), "{message}");
+    server.shutdown();
+    fs::remove_dir_all(&runtime).unwrap();
+}

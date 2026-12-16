@@ -52,6 +52,8 @@ Bolt looks for a place to create cgroups when the first limited job starts, in t
 2. The cgroup of its own service, if the service manager delegated it. For systemd, set `Delegate=yes` in the unit.
 3. A new scope from the account's systemd user session. The Bolt process moves into that scope, which systemd removes when Bolt exits. If you run `bolt serve` from a unit of your own, prefer `Delegate=yes` so that it stays in its unit.
 
+Bolt asks for that scope when the first container needs it. If systemd does not finish within five seconds, that container fails to start with an error that says so. Containers without limits, and all other requests to `bolt serve` or a Compose project, never wait for systemd. A later start asks again.
+
 Logged-in users on systemd distributions have a user session. For an account that runs without a login, enable one:
 
 ```bash

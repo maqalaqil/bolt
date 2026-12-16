@@ -1,5 +1,5 @@
 //! Find or obtain the cgroup in which this launcher may create children.
-use super::systemd;
+use super::systemd::{self, Scope};
 use anyhow::{ensure, Context, Result};
 use std::{
     env, fs, io,
@@ -7,7 +7,7 @@ use std::{
     os::{fd::AsRawFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
     sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const ROOT: &str = "/sys/fs/cgroup";
@@ -108,47 +108,121 @@ fn inherited() -> Result<Option<(PathBuf, bool)>> {
         .map(|parent| (parent.to_owned(), true)))
 }
 
-fn obtain() -> Result<PathBuf> {
-    check_filesystem(
-        &fs::File::open(ROOT).context("opening /sys/fs/cgroup")?,
-        ROOT,
-    )?;
-    let unit = match inherited()? {
-        Some((parent, true)) => return Ok(parent),
-        Some((current, false)) => current,
-        None => {
-            // A process ID alone could repeat while an old unit still exists.
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_micros();
-            systemd::delegate(&format!("bolt-{}-{now:x}.scope", std::process::id()))?;
-            Path::new(ROOT).join(own_cgroup()?)
-        }
+enum Found {
+    Ready(PathBuf),
+    /// Nothing yet, but systemd can create it.
+    Ask(Scope),
+}
+
+fn find() -> Result<Found> {
+    if let Some(path) = env::var_os(OVERRIDE) {
+        let path = PathBuf::from(path);
+        ensure!(path.is_absolute(), "{OVERRIDE} must be absolute");
+        let dir = fs::File::open(&path)
+            .with_context(|| format!("opening {OVERRIDE} {}", path.display()))?;
+        check_filesystem(&dir, OVERRIDE)?;
+        return Ok(Found::Ready(path));
+    }
+    let delegated = || {
+        check_filesystem(
+            &fs::File::open(ROOT).context("opening /sys/fs/cgroup")?,
+            ROOT,
+        )?;
+        Ok(match inherited()? {
+            Some((parent, true)) => Found::Ready(parent),
+            Some((current, false)) => {
+                subdivide(&current)?;
+                Found::Ready(current)
+            }
+            None => {
+                // A process ID alone could repeat while an old unit exists.
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_micros();
+                let unit = format!("bolt-{}-{now:x}.scope", std::process::id());
+                Found::Ask(Scope::new(unit))
+            }
+        })
     };
+    explained(delegated())
+}
+
+fn explained<T>(result: Result<T>) -> Result<T> {
+    result.context("resource limits need a delegated cgroup, see docs/limits.md#set-up-a-host")
+}
+
+/// Use the unit that systemd has just moved this process into.
+fn enter() -> Result<PathBuf> {
+    let unit = Path::new(ROOT).join(own_cgroup()?);
     subdivide(&unit)?;
     Ok(unit)
 }
 
-/// The parent for new cgroups. The first call may move this process.
+static PARENT: OnceLock<PathBuf> = OnceLock::new();
+
+/// The parent for new cgroups. The first call may move this process, and it
+/// waits for systemd. A server uses Setup first.
 pub(super) fn path() -> Result<&'static Path> {
-    static PARENT: OnceLock<PathBuf> = OnceLock::new();
     if let Some(path) = PARENT.get() {
         return Ok(path);
     }
-    let path = match env::var_os(OVERRIDE) {
-        Some(path) => {
-            let path = PathBuf::from(path);
-            ensure!(path.is_absolute(), "{OVERRIDE} must be absolute");
-            let dir = fs::File::open(&path)
-                .with_context(|| format!("opening {OVERRIDE} {}", path.display()))?;
-            check_filesystem(&dir, OVERRIDE)?;
-            path
-        }
-        None => obtain()
-            .context("resource limits need a delegated cgroup, see docs/limits.md#set-up-a-host")?,
+    let path = match find()? {
+        Found::Ready(path) => path,
+        Found::Ask(scope) => explained(scope.finish().and_then(|()| enter()))?,
     };
     Ok(PARENT.get_or_init(|| path))
+}
+
+/// Requests that waited together all get the same answer. Anything later
+/// asks systemd again.
+const SHARED: Duration = Duration::from_millis(100);
+
+/// Obtains the parent in steps, so that a server can serve everybody else
+/// while systemd works, or does not answer.
+#[derive(Default)]
+pub(crate) struct Setup {
+    scope: Option<Scope>,
+    failed: Option<(Instant, String)>,
+}
+
+impl Setup {
+    /// Returns when to call again, or nothing once cgroups can be created.
+    pub(crate) fn advance(&mut self) -> Result<Option<Instant>> {
+        if PARENT.get().is_some() {
+            return Ok(None);
+        }
+        if let Some((when, reason)) = &self.failed {
+            ensure!(when.elapsed() >= SHARED, "{reason}");
+            self.failed = None;
+        }
+        let scope = match &mut self.scope {
+            Some(scope) => scope,
+            None => match find()? {
+                Found::Ready(path) => {
+                    PARENT.get_or_init(|| path);
+                    return Ok(None);
+                }
+                Found::Ask(scope) => self.scope.insert(scope),
+            },
+        };
+        let result = match scope.advance() {
+            Ok(false) => return Ok(Some(Instant::now() + scope.pause())),
+            Ok(true) => enter(),
+            Err(e) => Err(e),
+        };
+        self.scope = None;
+        match explained(result) {
+            Ok(path) => {
+                PARENT.get_or_init(|| path);
+                Ok(None)
+            }
+            Err(e) => {
+                self.failed = Some((Instant::now(), format!("{e:#}")));
+                Err(e)
+            }
+        }
+    }
 }
 
 /// Which controllers would be usable, without moving or creating anything.
