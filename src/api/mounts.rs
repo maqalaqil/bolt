@@ -120,14 +120,14 @@ impl Shares {
             // Validate before fetching images or acquiring any volume leases.
             // The runtime walks the path again using O_NOFOLLOW at mount time.
             let Some(reason) = refused else {
-                if entry.open_bind(&store).is_err() {
+                if entry.open(&store).is_err() {
                     // The owner allows whatever is at this path now.
                     entry.expect_anything();
-                    entry.open_bind(&store)?;
+                    entry.open(&store)?;
                 }
                 continue;
             };
-            let source = entry.open_bind(&store)?;
+            let source = entry.open(&store)?;
             if entry.expected().is_none() {
                 let identity = Identity::of(&source)?;
                 ensure!(self.shown.contains(&identity), "{reason}");

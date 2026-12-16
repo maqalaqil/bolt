@@ -5,6 +5,7 @@
 pub(crate) mod accounts;
 pub(crate) mod capabilities;
 mod exec;
+mod files;
 mod hosts;
 pub(crate) mod identity;
 pub(crate) mod layer;
@@ -17,6 +18,7 @@ pub(crate) mod standby;
 mod terminal;
 use accounts::Account;
 use anyhow::{bail, Context, Result};
+pub(crate) use files::{account_ids, join_files, mount_files, unmount_files};
 pub(crate) use privileges::drop_capabilities;
 use std::{
     ffi::{CStr, CString, OsString},
@@ -204,19 +206,7 @@ fn setup_root(
             .transpose()?
             .unwrap_or(false);
         if !restored {
-            let overlay = CString::new(format!(
-                "lowerdir=images/{digest},upperdir={layer}/upper,workdir={layer}/work,userxattr"
-            ))?;
-            // The merged root directory takes its attributes from the upper.
-            let lower = fs::metadata(format!("images/{digest}"))?;
-            // Restarting keeps changes that the container made to it.
-            let used = || Path::new(&format!("{layer}/work/work")).exists();
-            if lower.mode() & 0o777 != 0o755 && !used() {
-                fs::set_permissions(
-                    format!("{layer}/upper"),
-                    fs::Permissions::from_mode(lower.mode() & 0o777),
-                )?;
-            }
+            let overlay = overlay(digest, layer)?;
             let attach = |options: &CStr| {
                 let target = c"launch/root";
                 mount(c"overlay", target, c"overlay", image_flags, Some(options))
@@ -723,6 +713,23 @@ fn clone_waiting(flags: i32, job: impl FnOnce() -> i32) -> Result<libc::pid_t> {
 
 const PRIVATE_NAMESPACES: i32 =
     libc::CLONE_NEWPID | libc::CLONE_NEWNS | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS;
+
+/// Prepare a writable layer and return its OverlayFS options.
+fn overlay(digest: &str, layer: &str) -> Result<CString> {
+    // The merged root directory takes its attributes from the upper.
+    let lower = fs::metadata(format!("images/{digest}"))?;
+    // Restarting keeps changes that the container made to it.
+    let used = || Path::new(&format!("{layer}/work/work")).exists();
+    if lower.mode() & 0o777 != 0o755 && !used() {
+        fs::set_permissions(
+            format!("{layer}/upper"),
+            fs::Permissions::from_mode(lower.mode() & 0o777),
+        )?;
+    }
+    Ok(CString::new(format!(
+        "lowerdir=images/{digest},upperdir={layer}/upper,workdir={layer}/work,userxattr"
+    ))?)
+}
 
 /// A restarted container continues with the layer it already has.
 fn writable_layer(image: &Path, job: &Job) -> Result<Option<Rc<scratch::Directory>>> {

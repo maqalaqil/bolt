@@ -89,6 +89,27 @@ impl Layer {
         Some(self.scratch.borrow().as_ref()?.name()?.to_owned())
     }
 
+    /// Create the files of a container that has never run.
+    pub(crate) fn prepare(&self, store: &Path) -> Result<()> {
+        self.hold(Some(Rc::new(Directory::retained(store)?)));
+        Ok(())
+    }
+
+    /// The path of the files within the store, if they are on disk.
+    pub(crate) fn relative(&self) -> Option<String> {
+        Some(self.scratch.borrow().as_ref()?.relative()?.to_owned())
+    }
+
+    /// The mount that the next start continues with.
+    pub(crate) fn root(&self) -> Result<Option<File>> {
+        Ok(self
+            .root
+            .borrow()
+            .as_ref()
+            .map(File::try_clone)
+            .transpose()?)
+    }
+
     /// Give up the files. Whoever receives them has to delete them.
     pub(crate) fn discard(&self) -> Option<Discarded> {
         // The mount can still be waiting in the channel of the last start.

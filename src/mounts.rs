@@ -37,15 +37,9 @@ impl Mount {
         self.expected = None;
     }
 
-    /// Open a host path for this mount, if it is the one that was shared.
-    pub(crate) fn open_bind(&self, store: &Path) -> Result<File> {
-        let path = Path::new(&self.source);
-        let file = bind_source(path, store)?;
-        ensure!(
-            self.expected.is_none_or(|known| Identity::of(&file).is_ok_and(|found| found == known)),
-            "{path:?} was replaced since the container was created. Create the container again, or share the directory with: bolt bind allow DIR"
-        );
-        Ok(file)
+    /// Open what this mounts. The store must be a canonical path.
+    pub(crate) fn open(&self, store: &Path) -> Result<File> {
+        open_source(&self.source, self.expected, store)
     }
 
     pub(crate) fn volume_name(&self) -> Option<&str> {
@@ -693,21 +687,30 @@ pub(crate) fn bind_source(path: &Path, store: &Path) -> Result<File> {
     Ok(source)
 }
 
+/// Open what a container mounts, a named volume or a directory of the host.
+/// Refuse a directory that is not the one that was shared.
+pub(crate) fn open_source(source: &str, expected: Option<Identity>, store: &Path) -> Result<File> {
+    if !source.starts_with('/') {
+        let volume = Path::new("/volumes").join(source);
+        return walk(File::open(store)?, &volume, false);
+    }
+    let file = bind_source(Path::new(source), store)?;
+    if let Some(expected) = expected {
+        ensure!(
+            Identity::of(&file)? == expected,
+            "{source:?} was replaced since the container was created. Create the container again, or allow the directory with: bolt bind allow DIR"
+        );
+    }
+    Ok(file)
+}
+
 pub fn install(store: &Path, mounts: &[Mount], read_only_root: bool) -> Result<()> {
     if mounts.is_empty() {
         return Ok(());
     }
     let store = store.canonicalize()?;
     for m in mounts {
-        let source = if m.source.starts_with('/') {
-            m.open_bind(&store)?
-        } else {
-            walk(
-                File::open(&store)?,
-                &Path::new("/volumes").join(&m.source),
-                false,
-            )?
-        };
+        let source = m.open(&store)?;
         let target = walk(File::open(".")?, &m.target, !read_only_root).with_context(|| {
             format!(
                 "opening mount target {:?} (read-only roots need an existing directory)",

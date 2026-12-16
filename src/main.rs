@@ -10,6 +10,7 @@ mod config;
 mod daemon;
 mod doctor;
 mod exec;
+mod files;
 mod handover;
 mod health;
 mod image;
@@ -376,6 +377,7 @@ fn execute() -> Result<i32> {
         }
         Some("unshare") => return runtime::identity::unshare(&store()?, args),
         Some("__mount-cleanup") if args.next().is_none() => return api::cleanup::run(),
+        Some(files::COMMAND) if args.next().is_none() => return files::run(),
         Some(api::reclaim::COMMAND) if args.next().is_none() => return api::reclaim::run(),
         Some("--resolve-pending") => {
             let tag = args

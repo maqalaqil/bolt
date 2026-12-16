@@ -7,6 +7,8 @@ mod docker_flow;
 mod durable;
 #[path = "api/events.rs"]
 mod events;
+#[path = "api/files.rs"]
+mod files;
 #[path = "api/filters.rs"]
 mod filters;
 #[path = "api/image_list.rs"]
