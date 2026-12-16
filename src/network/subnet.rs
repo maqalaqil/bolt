@@ -1,6 +1,11 @@
 //! Address ranges of private networks.
+use super::wide::Wide;
 use anyhow::{ensure, Context, Result};
-use std::{collections::BTreeMap, fmt, fs, net::Ipv4Addr};
+use std::{
+    collections::BTreeMap,
+    fmt, fs,
+    net::{Ipv4Addr, Ipv6Addr},
+};
 
 /// An IPv4 range and the address of the bridge in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +80,8 @@ pub(crate) struct Addresses {
     pub(crate) reserved: BTreeMap<String, Ipv4Addr>,
     /// Only a subnet that was chosen on purpose can have fixed addresses.
     pub(crate) chosen: bool,
+    /// The same members can also have IPv6 addresses.
+    pub(crate) wide: Option<Wide>,
 }
 
 impl Addresses {
@@ -84,7 +91,22 @@ impl Addresses {
             pool: None,
             reserved: BTreeMap::new(),
             chosen: false,
+            wide: None,
         }
+    }
+
+    pub(crate) fn with(self, wide: Option<Wide>) -> Self {
+        Self { wide, ..self }
+    }
+
+    /// The free IPv6 address that belongs to this one.
+    pub(crate) fn wide_for(
+        &self,
+        ip: Ipv4Addr,
+        taken: impl Fn(Ipv6Addr) -> bool,
+    ) -> Option<Ipv6Addr> {
+        let place = u32::from(ip) - self.subnet.range().network;
+        self.wide?.free(place, taken)
     }
 
     pub(crate) fn chosen(
@@ -123,6 +145,7 @@ impl Addresses {
             pool,
             reserved,
             chosen: true,
+            wide: None,
         })
     }
 

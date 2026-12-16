@@ -1,7 +1,7 @@
 //! Read the options of `docker network create`. Each one is either followed
 //! or refused by name.
 use super::{filters::UniqueMap, labels, networks};
-use crate::network::{Addresses, Plan, Range};
+use crate::network::{Addresses, Plan, Range, Wide};
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -51,7 +51,7 @@ struct Pool {
     #[serde(rename = "Gateway")]
     gateway: String,
     #[serde(rename = "AuxiliaryAddresses", alias = "AuxAddress")]
-    auxiliary: Option<BTreeMap<String, Ipv4Addr>>,
+    auxiliary: Option<BTreeMap<String, IpAddr>>,
     /// Docker reports usage here. Clients can send an inspection back.
     #[serde(rename = "Status")]
     _status: Value,
@@ -168,15 +168,24 @@ impl Pool {
             );
             return Ok(None);
         }
-        ensure!(
-            !self.subnet.contains(':'),
-            "IPv6 subnets are not supported yet"
-        );
+        let auxiliary = auxiliary.into_iter().map(|(name, ip)| match ip {
+            IpAddr::V4(ip) => Ok((name, ip)),
+            IpAddr::V6(_) => bail!("no matching subnet for a gateway or auxiliary address"),
+        });
+        let auxiliary = auxiliary.collect::<Result<_>>()?;
         let range = Range::parse(&self.subnet)?;
         let pool = (!self.range.is_empty()).then(|| Range::parse(&self.range));
         let gateway = (!self.gateway.is_empty()).then(|| self.gateway.parse());
         let gateway = gateway.transpose().context("invalid gateway address")?;
         Addresses::chosen(range, pool.transpose()?, gateway, auxiliary).map(Some)
+    }
+
+    fn wide(self) -> Result<Wide> {
+        ensure!(
+            self.range.is_empty() && self.auxiliary.is_none_or(|map| map.is_empty()),
+            "IP ranges and auxiliary addresses are supported for IPv4 subnets only"
+        );
+        Wide::parse(&self.subnet, &self.gateway)
     }
 }
 
@@ -198,8 +207,8 @@ impl Create {
             "only local networks with the bridge driver are supported"
         );
         ensure!(
-            request.ipv6 != Some(true) && request.ipv4 != Some(false),
-            "only IPv4 networks are supported"
+            request.ipv4 != Some(false),
+            "networks without IPv4 are not supported"
         );
         Ok(request)
     }
@@ -209,15 +218,28 @@ impl Create {
         Options::parse(given.into_iter().collect(), self.internal)
     }
 
-    pub(super) fn addresses(&mut self) -> Result<Option<Addresses>> {
+    /// The chosen IPv4 subnet, and the IPv6 one, chosen or not.
+    pub(super) fn addresses(&mut self) -> Result<(Option<Addresses>, Option<Wide>)> {
         let ipam = self.ipam.take().unwrap_or_default();
         ensure!(
             matches!(ipam.driver.as_str(), "" | "default") && networks::empty(&ipam.options),
             "only the default IPAM driver without options is supported"
         );
-        let mut pools = ipam.config.unwrap_or_default();
-        ensure!(pools.len() <= 1, "at most one IPv4 subnet per network");
-        pools.pop().map_or(Ok(None), Pool::addresses)
+        let pools = ipam.config.unwrap_or_default();
+        let (mut wide, mut pools): (Vec<_>, Vec<_>) = pools
+            .into_iter()
+            .partition(|pool| pool.subnet.contains(':'));
+        ensure!(
+            pools.len() <= 1 && wide.len() <= 1,
+            "at most one subnet of each address family per network"
+        );
+        let wide = match (self.ipv6 == Some(true), wide.pop()) {
+            (true, Some(pool)) => Some(pool.wide()?),
+            (true, None) => Some(Wide::random()?),
+            (false, None) => None,
+            (false, Some(_)) => bail!("an IPv6 subnet needs --ipv6"),
+        };
+        Ok((pools.pop().map_or(Ok(None), Pool::addresses)?, wide))
     }
 
     pub(super) fn labels(&mut self) -> Result<labels::Labels> {
@@ -237,14 +259,20 @@ pub(super) fn inspect(addresses: &Addresses, gateway: bool) -> Value {
     if !addresses.reserved.is_empty() {
         config["AuxiliaryAddresses"] = json!(addresses.reserved);
     }
-    json!([config])
+    let mut all = vec![config];
+    if let Some(wide) = addresses.wide {
+        all.push(json!({"Subnet": wide.to_string(), "Gateway": wide.gateway}));
+    }
+    json!(all)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn create(extra: Value) -> Result<(Option<Addresses>, Options)> {
+    type Found = (Option<Addresses>, Option<Wide>);
+
+    fn create(extra: Value) -> Result<(Found, Options)> {
         let mut body = json!({"Name":"team"});
         for (key, value) in extra.as_object().unwrap() {
             body[key] = value.clone();
@@ -256,15 +284,22 @@ mod tests {
     #[test]
     fn subnets_and_reserved_addresses_are_read() {
         let (none, _) = create(json!({"IPAM":{"Driver":"default","Config":[{}]}})).unwrap();
-        assert!(none.is_none());
+        assert_eq!(none, (None, None));
         let config = json!({
             "Subnet":"172.28.0.0/16","IPRange":"172.28.5.0/24","Gateway":"172.28.0.9",
             "AuxiliaryAddresses":{"nas":"172.28.5.1"}
         });
         let (found, _) = create(json!({"IPAM":{"Config":[config]}})).unwrap();
-        let found = found.unwrap();
+        let found = found.0.unwrap();
         assert_eq!(found.free(|_| false), Some([172, 28, 5, 0].into()));
         assert_eq!(inspect(&found, true), json!([config]));
+        let wide = json!({"Subnet":"fd00:1::/64","Gateway":"fd00:1::9"});
+        let both = json!({"EnableIPv6":true,"IPAM":{"Config":[wide, config]}});
+        let ((four, six), _) = create(both).unwrap();
+        let both = four.unwrap().with(six);
+        assert_eq!(inspect(&both, true), json!([config, wide]));
+        let ((four, six), _) = create(json!({"EnableIPv6":true})).unwrap();
+        assert!(four.is_none() && six.is_some_and(|range| !range.chosen));
         for bad in [
             json!({"IPAM":{"Config":[{"Gateway":"172.28.0.9"}]}}),
             json!({"IPAM":{"Config":[{"Subnet":"fd00::/64"}]}}),
@@ -273,7 +308,7 @@ mod tests {
             json!({"IPAM":{"Driver":"dhcp"}}),
             json!({"IPAM":{"Options":{"a":"b"}}}),
             json!({"Driver":"overlay"}),
-            json!({"EnableIPv6":true}),
+            json!({"EnableIPv4":false}),
         ] {
             assert!(create(bad.clone()).is_err(), "{bad}");
         }

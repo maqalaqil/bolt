@@ -187,7 +187,7 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
     }
     for option in [
         json!({"Driver":"overlay"}),
-        json!({"EnableIPv6":true}),
+        json!({"EnableIPv6":"yes"}),
         json!({"EnableIPv4":false}),
         json!({"Name":"none"}),
         json!({"Name":"bridge"}),
@@ -227,7 +227,7 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
         json!({"team":{"Aliases":[42]}}),
         json!({"team":{"Links":["bad/name:y"]}}),
         json!({"team":{"IPAMConfig":{"IPv4Address":"10.0.2"}}}),
-        json!({"team":{"IPAMConfig":{"IPv6Address":"fd00::2"}}}),
+        json!({"team":{"IPAMConfig":{"IPv6Address":"fd00::g"}}}),
     ] {
         read_reply(
             server.request("POST", "/containers/create", &body(ep).to_string()),

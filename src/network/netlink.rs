@@ -4,7 +4,7 @@ use anyhow::{ensure, Context, Result};
 use std::{
     ffi::CString,
     io,
-    net::Ipv4Addr,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
 
@@ -209,9 +209,17 @@ pub(super) enum Route {
     /// Nothing outside the subnet is reachable.
     Subnet,
     /// Leave through this address.
-    Via(Ipv4Addr),
+    Via(IpAddr),
     /// Deliver every other destination to this namespace's own sockets.
     Local,
+}
+
+/// The kernel's number and form of an address.
+fn raw(address: IpAddr) -> (u8, Vec<u8>) {
+    match address {
+        IpAddr::V4(address) => (libc::AF_INET as u8, address.octets().to_vec()),
+        IpAddr::V6(address) => (libc::AF_INET6 as u8, address.octets().to_vec()),
+    }
 }
 
 impl Batch {
@@ -277,17 +285,27 @@ impl Batch {
         self.attribute(libc::IFA_BROADCAST, &broadcast.to_be_bytes());
     }
 
+    /// Skip the test for duplicates, which would delay the first connection.
+    pub(super) fn address6(&mut self, index: u32, address: Ipv6Addr, prefix: u8) {
+        let flags = libc::IFA_F_NODAD as u8;
+        let mut header = [libc::AF_INET6 as u8, prefix, flags, 0, 0, 0, 0, 0];
+        header[4..].copy_from_slice(&index.to_ne_bytes());
+        self.message(libc::RTM_NEWADDR, CREATE | EXCLUSIVE | ACK, &header);
+        self.attribute(libc::IFA_LOCAL, &address.octets());
+        self.attribute(libc::IFA_ADDRESS, &address.octets());
+    }
+
     /// Remove a device and, for a cable, its other end.
     pub(super) fn remove(&mut self, index: u32) {
         self.message(libc::RTM_DELLINK, ACK, &link(index, false));
     }
 
-    pub(super) fn forget_route(&mut self, to: Ipv4Addr, prefix: u8) {
-        let (family, scope) = (libc::AF_INET as u8, libc::RT_SCOPE_NOWHERE);
+    pub(super) fn forget_route(&mut self, to: IpAddr, prefix: u8) {
+        let ((family, to), scope) = (raw(to), libc::RT_SCOPE_NOWHERE);
         let header = [family, prefix, 0, 0, 254, 0, scope, 0, 0, 0, 0, 0];
         self.message(libc::RTM_DELROUTE, ACK, &header);
         if prefix != 0 {
-            self.attribute(libc::RTA_DST, &to.octets());
+            self.attribute(libc::RTA_DST, &to);
         }
     }
 
@@ -314,18 +332,18 @@ impl Batch {
         self.attribute(libc::RTA_OIF, &index.to_ne_bytes());
     }
 
-    pub(super) fn default_route(&mut self, index: u32, route: Route) {
+    /// The family says which addresses a route without a gateway is for.
+    pub(super) fn default_route(&mut self, index: u32, family: i32, route: Route) {
         // struct rtmsg: table main, static protocol.
         let (scope, kind) = match route {
             Route::Subnet => return,
             Route::Via(_) => (libc::RT_SCOPE_UNIVERSE, libc::RTN_UNICAST),
             Route::Local => (libc::RT_SCOPE_HOST, libc::RTN_LOCAL),
         };
-        let family = libc::AF_INET as u8;
-        let header = [family, 0, 0, 0, 254, 4, scope, kind, 0, 0, 0, 0];
+        let header = [family as u8, 0, 0, 0, 254, 4, scope, kind, 0, 0, 0, 0];
         self.message(libc::RTM_NEWROUTE, CREATE | EXCLUSIVE | ACK, &header);
         if let Route::Via(gateway) = route {
-            self.attribute(libc::RTA_GATEWAY, &gateway.octets());
+            self.attribute(libc::RTA_GATEWAY, &raw(gateway).1);
         }
         self.attribute(libc::RTA_OIF, &index.to_ne_bytes());
     }
@@ -372,24 +390,25 @@ const TRANSPORT: u32 = 2;
 const PREROUTING: u32 = 0;
 const QUEUE: u16 = 3 << 8;
 
-/// struct nfgenmsg
-fn family(resource: u16) -> [u8; 4] {
+/// struct nfgenmsg. The resource is the number of a queue or subsystem.
+fn family(family: i32, resource: u16) -> [u8; 4] {
     let [high, low] = resource.to_be_bytes();
-    [libc::AF_INET as u8, 0, high, low]
+    [family as u8, 0, high, low]
 }
 
 /// One condition or action of a packet rule.
 pub(super) enum Rule {
     FromBridge(bool),
-    To(Ipv4Addr, u8),
+    To(IpAddr, u8),
     Protocol(u8),
     /// The first packet of a TCP connection.
     Opens,
-    /// An ICMP echo request.
-    Echo,
-    Hold,
+    /// An ICMP echo request of this family.
+    Echo(i32),
+    /// Wait in this queue.
+    Hold(u16),
     /// Deliver to this local port and keep both original addresses.
-    Divert(u16),
+    Divert(i32, u16),
     Accept,
     Drop,
 }
@@ -453,10 +472,16 @@ impl Batch {
                 self.compare(expected, &BRIDGE_INDEX.to_ne_bytes());
             }
             Rule::To(subnet, prefix) => {
-                let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
-                self.load(NETWORK, 16, 4);
-                self.mask(&mask.to_be_bytes());
-                self.compare(true, &(u32::from(subnet) & mask).to_be_bytes());
+                // Where the destination is in the header.
+                let offset = if subnet.is_ipv4() { 16 } else { 24 };
+                let mut value = raw(subnet).1;
+                let bits = |index: usize| usize::from(prefix).saturating_sub(index * 8).min(8);
+                let mask = |index| !(0xffu16 >> bits(index)) as u8;
+                let mask: Vec<u8> = (0..value.len()).map(mask).collect();
+                value.iter_mut().zip(&mask).for_each(|(v, m)| *v &= m);
+                self.load(NETWORK, offset, value.len() as u32);
+                self.mask(&mask);
+                self.compare(true, &value);
             }
             Rule::Protocol(protocol) => {
                 self.meta(16);
@@ -468,22 +493,26 @@ impl Batch {
                 self.mask(&[0x17]);
                 self.compare(true, &[2]);
             }
-            Rule::Echo => {
-                self.part(&Rule::Protocol(libc::IPPROTO_ICMP as u8));
+            Rule::Echo(family) => {
+                let (protocol, request) = match family {
+                    libc::AF_INET => (libc::IPPROTO_ICMP, 8),
+                    _ => (libc::IPPROTO_ICMPV6, 128),
+                };
+                self.part(&Rule::Protocol(protocol as u8));
                 self.load(TRANSPORT, 0, 1);
-                self.compare(true, &[8]);
+                self.compare(true, &[request]);
             }
-            Rule::Hold => self.expression("queue", |b| {
-                b.attribute(1, &0u16.to_be_bytes());
+            Rule::Hold(queue) => self.expression("queue", |b| {
+                b.attribute(1, &queue.to_be_bytes());
                 b.attribute(2, &1u16.to_be_bytes());
             }),
-            Rule::Divert(port) => {
+            Rule::Divert(family, port) => {
                 self.expression("immediate", |b| {
                     b.integer(1, REGISTER);
                     b.nest(2, |b| b.attribute(1, &port.to_be_bytes()));
                 });
                 self.expression("tproxy", |b| {
-                    b.integer(1, libc::AF_INET as u32);
+                    b.integer(1, family as u32);
                     b.integer(3, REGISTER);
                 });
                 self.verdict(1);
@@ -494,8 +523,8 @@ impl Batch {
     }
 
     /// A prerouting chain. Chains with a lower priority number run first.
-    fn chain(&mut self, name: &str, priority: i32, rules: &[Vec<Rule>]) {
-        self.message(NFT | 3, CREATE | ACK, &family(0));
+    fn chain(&mut self, kind: i32, name: &str, priority: i32, rules: &[Vec<Rule>]) {
+        self.message(NFT | 3, CREATE | ACK, &family(kind, 0));
         self.text(1, "bolt");
         self.text(3, name);
         self.nest(4, |b| {
@@ -504,7 +533,7 @@ impl Batch {
         });
         self.text(7, "filter");
         for rule in rules {
-            self.message(NFT | 6, CREATE | APPEND | ACK, &family(0));
+            self.message(NFT | 6, CREATE | APPEND | ACK, &family(kind, 0));
             self.text(1, "bolt");
             self.text(2, name);
             self.nest(4, |b| rule.iter().for_each(|part| b.part(part)));
@@ -512,21 +541,22 @@ impl Batch {
     }
 }
 
-/// Install packet rules for traffic that leaves the bridge's own subnet.
-pub(super) fn install_rules(chains: &[(&str, i32, Vec<Vec<Rule>>)]) -> io::Result<()> {
+/// Install packet rules for traffic of one family that leaves the bridge's
+/// own subnet.
+pub(super) fn install_rules(kind: i32, chains: &[(&str, i32, Vec<Vec<Rule>>)]) -> io::Result<()> {
     let mut batch = Batch::new();
-    batch.message(16, 0, &family(NFT >> 8));
-    batch.message(NFT, CREATE | ACK, &family(0));
+    batch.message(16, 0, &family(kind, NFT >> 8));
+    batch.message(NFT, CREATE | ACK, &family(kind, 0));
     batch.text(1, "bolt");
     for (name, priority, rules) in chains {
-        batch.chain(name, *priority, rules);
+        batch.chain(kind, name, *priority, rules);
     }
-    batch.message(17, 0, &family(NFT >> 8));
+    batch.message(17, 0, &family(kind, NFT >> 8));
     Socket::open(libc::NETLINK_NETFILTER)?.run(&batch)
 }
 
 /// Packets that the kernel holds until this program decides about them.
-pub(super) struct Queue(Socket);
+pub(super) struct Queue(Socket, u16);
 
 impl AsRawFd for Queue {
     fn as_raw_fd(&self) -> i32 {
@@ -535,19 +565,19 @@ impl AsRawFd for Queue {
 }
 
 impl Queue {
-    pub(super) fn open(length: u32) -> io::Result<Self> {
+    pub(super) fn open(kind: i32, number: u16, length: u32) -> io::Result<Self> {
         let socket = Socket::open(libc::NETLINK_NETFILTER)?;
         let mut batch = Batch::new();
-        batch.message(QUEUE | 2, ACK, &family(0));
-        let [high, low] = (libc::AF_INET as u16).to_be_bytes();
+        batch.message(QUEUE | 2, ACK, &family(kind, number));
+        let [high, low] = (kind as u16).to_be_bytes();
         batch.attribute(1, &[1, 0, high, low]); // bind
-        batch.message(QUEUE | 2, ACK, &family(0));
+        batch.message(QUEUE | 2, ACK, &family(kind, number));
         let [a, b, c, d] = 0xffffu32.to_be_bytes();
         batch.attribute(2, &[a, b, c, d, 2]); // copy whole packets
         batch.integer(3, length);
         // The queue replies to each message of a datagram separately.
         socket.run(&batch)?;
-        Ok(Self(socket))
+        Ok(Self(socket, number))
     }
 
     /// Read one held packet, or None once no more are waiting.
@@ -594,7 +624,7 @@ impl Queue {
             return;
         }
         let mut batch = Batch::new();
-        batch.message(QUEUE | 1, 0, &family(0));
+        batch.message(QUEUE | 1, 0, &family(libc::AF_UNSPEC, self.1));
         let mut verdict = [0; 8];
         verdict[..4].copy_from_slice(&u32::from(accept).to_be_bytes());
         verdict[4..].copy_from_slice(&id.to_be_bytes());

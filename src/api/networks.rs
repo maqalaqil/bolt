@@ -8,7 +8,7 @@ use super::{
     is_id_prefix, labels, query_args, Container, Http, Reply, State,
 };
 use crate::network::{
-    self, Addresses, Endpoint, Lender, NetworkRequest, Plan, Project, Refused, Share,
+    self, Addresses, Endpoint, Lender, NetworkRequest, Plan, Project, Refused, Share, Wide,
 };
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
@@ -96,6 +96,11 @@ pub(super) fn endpoint(network: &str, value: &Value) -> Result<NetworkRequest> {
                         "IPv4Address" => {
                             let ip = value.as_str().and_then(|ip| ip.parse().ok());
                             request.address = Some(ip.context("invalid IPv4 address")?);
+                        }
+                        "IPv6Address" if value == "" => (),
+                        "IPv6Address" => {
+                            let ip = value.as_str().and_then(|ip| ip.parse().ok());
+                            request.wide = Some(ip.context("invalid IPv6 address")?);
                         }
                         _ if empty(value) || value == "" => (),
                         _ => anyhow::bail!("unsupported endpoint address option {key}"),
@@ -344,10 +349,14 @@ impl Container {
             let mut data = json!({
                 "NetworkID": endpoint.id().unwrap_or_default(), "EndpointID": "",
                 "IPAddress": "", "Gateway": "", "MacAddress": "", "Aliases": endpoint.names(),
+                "IPv6Gateway": "", "GlobalIPv6Address": "", "GlobalIPv6PrefixLen": 0,
                 "GwPriority": request.priority
             });
             if let Some(ip) = request.address {
-                data["IPAMConfig"] = json!({"IPv4Address": ip});
+                data["IPAMConfig"]["IPv4Address"] = json!(ip);
+            }
+            if let Some(ip) = request.wide {
+                data["IPAMConfig"]["IPv6Address"] = json!(ip);
             }
             if let Some(mac) = request.mac {
                 data["MacAddress"] = json!(mac_text(mac));
@@ -363,6 +372,13 @@ impl Container {
                 data["DNSNames"] = json!(endpoint.names());
                 if endpoint.outbound() {
                     data["Gateway"] = json!(subnet.gateway);
+                }
+                if let Some((ip, range)) = endpoint.wide_address() {
+                    data["GlobalIPv6Address"] = json!(ip);
+                    data["GlobalIPv6PrefixLen"] = json!(range.prefix);
+                    if endpoint.outbound() {
+                        data["IPv6Gateway"] = json!(range.gateway);
+                    }
                 }
             }
             (endpoint.network().to_owned(), data)
@@ -438,7 +454,7 @@ impl State {
         ensure!(query.is_empty(), "unsupported network creation option");
         let mut request = Create::parse(body)?;
         let (labels, options) = (request.labels()?, request.options()?);
-        let addresses = request.addresses()?;
+        let (addresses, wide) = request.addresses()?;
         if self.bridges.contains_key(&request.name) {
             return Ok(error(409, "a network with this name already exists"));
         }
@@ -453,13 +469,19 @@ impl State {
                 other.overlaps(chosen.subnet)
             })
         };
-        if addresses.as_ref().is_some_and(overlaps) {
+        let covers = |chosen: &Wide| {
+            let used = self.bridges.values().filter(|b| !b.unavailable);
+            let mut used = used.filter_map(|b| b.project.plan().addresses.wide);
+            used.any(|other| other.overlaps(*chosen))
+        };
+        if addresses.as_ref().is_some_and(overlaps) || wide.as_ref().is_some_and(covers) {
             return Ok(error(
                 403,
                 "invalid pool request: Pool overlaps with other one on this address space",
             ));
         }
-        let project = match self.start_project(addresses, |a| options.plan(a, internal)) {
+        let project = match self.start_project(addresses, |a| options.plan(a.with(wide), internal))
+        {
             Ok(project) => project,
             Err(e) => {
                 eprintln!("bolt: creating network: {e:#}");
@@ -699,11 +721,13 @@ impl State {
                 .and_then(|e| e.address().zip(e.mac()))
                 .map(|((ip, subnet), mac)| (mac_text(mac), format!("{ip}/{}", subnet.prefix)))
                 .unwrap_or_default();
+            let wide = endpoint.and_then(|e| e.wide_address());
+            let wide = wide.map(|(ip, range)| format!("{ip}/{}", range.prefix));
             endpoints.insert(
                 id.clone(),
                 json!({
                     "Name": c.name(id).trim_start_matches('/'), "EndpointID": identity,
-                    "MacAddress": mac, "IPv4Address": address, "IPv6Address": ""
+                    "MacAddress": mac, "IPv4Address": address, "IPv6Address": wide.unwrap_or_default()
                 }),
             );
         }
@@ -722,6 +746,7 @@ impl State {
             record["Internal"] = json!(bridge.internal);
             record["Options"] = json!(bridge.options.given);
             let plan = bridge.project.plan();
+            record["EnableIPv6"] = json!(plan.addresses.wide.is_some());
             record["IPAM"]["Config"] = bridges::inspect(&plan.addresses, plan.outbound);
         }
         record

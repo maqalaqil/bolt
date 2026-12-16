@@ -73,7 +73,8 @@ impl Raw {
     /// The pointer has to refer to a complete address of its stated family.
     pub(super) unsafe fn read(address: *const libc::sockaddr) -> Option<SocketAddr> {
         let mut raw = Self::empty();
-        let size = match i32::from((*address).sa_family) {
+        let family = (&raw const (*address).sa_family).read_unaligned();
+        let size = match i32::from(family) {
             libc::AF_INET => size_of::<libc::sockaddr_in>(),
             libc::AF_INET6 => size_of::<libc::sockaddr_in6>(),
             _ => return None,
