@@ -204,13 +204,14 @@ impl Server {
     }
 
     fn shutdown(&mut self) {
-        // SAFETY: the server child remains ours until try_wait below.
-        assert_eq!(
-            unsafe { libc::kill(self.process.id() as _, libc::SIGTERM) },
-            0
-        );
         let deadline = Instant::now() + TIMEOUT;
         loop {
+            // A repeated signal ends the time that containers have to stop.
+            // SAFETY: the server child remains ours until try_wait below.
+            assert_eq!(
+                unsafe { libc::kill(self.process.id() as _, libc::SIGTERM) },
+                0
+            );
             if let Some(status) = self.process.try_wait().unwrap() {
                 assert!(status.success(), "{status}");
                 break;
@@ -347,7 +348,7 @@ fn concurrent_wait_stop_and_remove() {
         if force {
             server.call("DELETE", &format!("{long}?force=1"), 204);
         } else {
-            server.call("POST", &format!("{long}/stop"), 204);
+            server.call("POST", &format!("{long}/stop?t=1"), 204);
             assert_eq!(server.call("POST", &wait, 200)["StatusCode"], 137);
             server.call("DELETE", &long, 204);
         }
@@ -368,7 +369,7 @@ fn concurrent_wait_stop_and_remove() {
     // No speculative success header may escape for a refused early wait.
     server.call("POST", &format!("{path}?condition=next-exit"), 503);
     server.call("GET", &format!("{long}/logs?stdout=1&follow=true"), 503);
-    server.call("POST", &format!("{long}/stop"), 204);
+    server.call("POST", &format!("{long}/stop?t=1"), 204);
     for waiter in waiters {
         assert_eq!(read_reply(waiter, 200)["StatusCode"], 137);
     }
@@ -744,7 +745,7 @@ fn api_exec_status_output_reaping_and_cleanup() {
         server.call("GET", &format!("{busy}/json"), 200)["Running"],
         true
     );
-    server.call("POST", &format!("{owner}/stop"), 204);
+    server.call("POST", &format!("{owner}/stop?t=1"), 204);
     assert_eq!(waiting.read(&mut [0]).unwrap(), 0);
     assert!(server.exec_wait(&busy)["ExitCode"].as_i64().unwrap() > 0);
     read_reply(server.request("POST", &create, body), 409);
@@ -979,7 +980,7 @@ fn named_container_rename_keeps_waiters_and_exec_bound_to_the_original_id() {
     let outcome = server.exec_wait(&exec);
     assert_eq!(outcome["ContainerID"], id);
     assert_eq!(outcome["ExitCode"], 7);
-    server.call("POST", &format!("{second}/stop"), 204);
+    server.call("POST", &format!("{second}/stop?t=1"), 204);
     let mut payload = Vec::new();
     waiter.read_to_end(&mut payload).unwrap();
     assert_eq!(
@@ -1130,7 +1131,7 @@ fn early_wait_headers_preserve_pipelined_requests() {
         assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
     }
     assert!(headers.contains("Transfer-Encoding: chunked"));
-    server.call("POST", &format!("{job}/stop"), 204);
+    server.call("POST", &format!("{job}/stop?t=1"), 204);
     let status: Value = serde_json::from_slice(&read_chunk(&mut reader)).unwrap();
     assert_eq!(status["StatusCode"], 137);
     assert!(read_chunk(&mut reader).is_empty());

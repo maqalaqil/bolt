@@ -18,6 +18,7 @@ mod ports;
 mod prune;
 mod restart;
 mod retirement;
+mod shutdown;
 mod signals;
 mod standby;
 mod stdio;
@@ -1538,8 +1539,12 @@ fn pollfd(fd: i32, events: i16) -> libc::pollfd {
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
+/// A second signal ends the time that containers have to stop.
+static FORCE: AtomicBool = AtomicBool::new(false);
 extern "C" fn shutdown(_: libc::c_int) {
-    STOP.store(true, Ordering::Relaxed);
+    if STOP.swap(true, Ordering::Relaxed) {
+        FORCE.store(true, Ordering::Relaxed);
+    }
 }
 
 fn run_loop(
@@ -1709,6 +1714,12 @@ fn run_loop(
         // Dispatch and write replies before optional speculative clones.
         state.standby.refill(state.jobs.values());
     }
+    shutdown::refuse(listener);
+    // Nobody can hold up a container by not reading its output.
+    drop(clients);
+    if let Err(error) = state.stop_containers() {
+        eprintln!("bolt: stopping containers: {error:#}");
+    }
     // Dropping the state kills and reaps every remaining child.
     Ok(())
 }
@@ -1719,7 +1730,7 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
         "provide an absolute socket path in a private directory"
     );
     // SAFETY: process-wide settings in the dedicated single-threaded daemon.
-    // The handler only sets an atomic flag. exec resets both dispositions.
+    // The handler only sets atomic flags. exec resets both dispositions.
     unsafe {
         libc::umask(0o077);
         // Noninteractive jobs must never inherit a caller's terminal or

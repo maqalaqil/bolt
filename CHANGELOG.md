@@ -2,6 +2,7 @@
 
 ## 0.3.0-dev.21 · Unreleased
 
+- Give containers ten seconds to stop by default, as in Docker, instead of one. This applies to `docker stop`, `bolt stop`, `bolt compose down` and to stopping the server, which used to kill its containers. Set another time with `--stop-timeout` or `-t`.
 - `docker exec` works as soon as `docker run -d` or `docker start` returns. It could fail with "still starting".
 - Keep all output of `docker run` and `docker attach` when the client reads slowly. The container waits, as in Docker, instead of losing output.
 - Write as much as the machine allows instead of 128 MiB per container. Set a limit with [`--scratch-mb`](docs/limits.md#limit-the-writable-layer).

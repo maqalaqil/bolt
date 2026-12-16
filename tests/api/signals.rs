@@ -119,6 +119,88 @@ fn stop_deadlines_survive_disconnect_and_never_block_other_requests() {
     server.shutdown();
 }
 
+/// Takes longer than a second to save its state, like a database.
+const SLOW: &str = r#"
+    trap 'sleep 2; echo saved >>/state/done; exit 0' TERM
+    echo ready
+    while :; do sleep 0.02; done
+"#;
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn containers_have_ten_seconds_to_stop_unless_told_otherwise() {
+    let mut server = Server::with_demo("stop-time");
+    let host = json!({"NetworkMode":"none","Binds":["state:/state"]});
+    let saved = server.base.join("volumes/state/done");
+    let job = server.create(&["/bin/sh", "-c", SLOW], host.clone());
+    server.call("POST", &format!("{job}/start"), 204);
+    wait_for_log(&server, &job, "ready");
+    server.call("POST", &format!("{job}/stop"), 204);
+    let state = server.call("GET", &format!("{job}/json"), 200)["State"].clone();
+    assert_eq!(state["ExitCode"], 0);
+    assert_eq!(fs::read_to_string(&saved).unwrap(), "saved\n");
+
+    // One that exits on the signal does not wait for anything.
+    let script = "trap 'exit 5' TERM; echo ready; while :; do sleep 0.02; done";
+    let quick = server.launch(&["/bin/sh", "-c", script]);
+    wait_for_log(&server, &quick, "ready");
+    let began = Instant::now();
+    server.call("POST", &format!("{quick}/stop"), 204);
+    assert!(began.elapsed() < Duration::from_secs(1));
+
+    // The server gives all of them their time at once when it stops itself.
+    server.call("POST", &format!("{job}/start"), 204);
+    for _ in 0..2 {
+        let stuck = server.create_body(&json!({
+            "Image":"demo", "StopTimeout":3, "HostConfig":{"NetworkMode":"none"},
+            "Cmd":["/bin/sh", "-c", "trap '' TERM; echo ready; while :; do sleep 0.02; done"]
+        }));
+        server.call("POST", &format!("{stuck}/start"), 204);
+        wait_for_log(&server, &stuck, "ready");
+    }
+    let deadline = Instant::now() + TIMEOUT;
+    while server.logs(&job, "stdout=1", false)[0] != b"ready\nready\n" {
+        assert!(
+            Instant::now() < deadline,
+            "the container did not start again"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let began = Instant::now();
+    // SAFETY: the server child has not been reaped.
+    assert_eq!(
+        unsafe { libc::kill(server.process.id() as _, libc::SIGTERM) },
+        0
+    );
+    thread::sleep(Duration::from_millis(300));
+    let refused = UnixStream::connect(server.base.join("api.sock")).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+    assert!(server.process.wait().unwrap().success());
+    let took = began.elapsed();
+    assert!(
+        took >= Duration::from_secs(3) && took < Duration::from_secs(5),
+        "{took:?}"
+    );
+    assert_eq!(fs::read_to_string(&saved).unwrap(), "saved\nsaved\n");
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn a_second_signal_ends_the_wait_for_containers() {
+    let mut server = Server::with_demo("stop-force");
+    server.launch(&["/bin/sleep", "60"]);
+    let pid = server.process.id() as _;
+    let began = Instant::now();
+    // SAFETY: the server child has not been reaped.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    thread::sleep(Duration::from_millis(500));
+    assert!(server.process.try_wait().unwrap().is_none());
+    // SAFETY: as above.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    assert!(server.process.wait().unwrap().success());
+    assert!(began.elapsed() < Duration::from_secs(3));
+}
+
 #[test]
 #[ignore = "requires BOLT_TEST_ROOTFS, BOLT_TEST_DOCKER_CLI and Linux user namespaces"]
 fn docker_client_forwards_signals_and_accepts_stop_timeouts() {
