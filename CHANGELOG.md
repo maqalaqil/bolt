@@ -21,6 +21,7 @@
 - Containers start faster with the system call filter. Its programs are shorter, and `--cap-drop ALL` uses one prepared ahead of time.
 - Containers with `--cap-drop ALL` start faster. Their [system call filter](docs/security-options.md#system-call-filter) is prepared ahead of time.
 - Keep [variables for a Compose project](docs/compose.md#variables) with `bolt compose env set NAME=VALUE`. Later commands use them ahead of `.env`.
+- The first start of an image no longer fails at random with "Resource temporarily unavailable" while other containers start. This affected 0.3.0-dev.18 to dev.20, for images whose `/etc/passwd` or `/etc/group` is a link with `..`.
 - Pull images without crane. `bolt pull`, `docker pull` and the first run of a missing image [download directly](docs/registry.md), with parallel layers, resumed downloads, Docker's credentials, mirrors, proxies and private certificates.
 - The Mac engine has outbound network access through the Mac, which also resolves names, so VPN name servers work. Containers stay offline unless you connect them to a network.
 - [Limit memory, swap, CPU and processes](docs/limits.md) without host setup on systemd distributions. Docker's options also cover CPU sets, weights, `--ulimit` and `--shm-size`. Jobs see their own limits in `/sys/fs/cgroup`, and API inspect reports `OOMKilled`.

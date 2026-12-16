@@ -2,6 +2,7 @@
 //! complete tree first and atomically change the tag last. Readers never lock.
 pub(crate) mod digest;
 pub(crate) mod load;
+mod lookup;
 pub(crate) mod name;
 mod owners;
 pub(crate) mod store;
