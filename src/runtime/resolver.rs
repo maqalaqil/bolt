@@ -49,6 +49,9 @@ pub(super) fn destination(root: File, name: &str) -> Result<File> {
 pub(super) fn install(address: Ipv4Addr, mounts: &[mounts::Mount]) -> Result<()> {
     mounts::validate_resolver(mounts)?;
     let target = destination(File::open("launch/root")?, "resolv.conf")?;
+    if mounts::own_resolver(mounts) {
+        return Ok(());
+    }
     let mut source = File::create_new("launch/resolv.conf")?;
     writeln!(source, "nameserver {address}")?;
     source.set_permissions(Permissions::from_mode(0o444))?;

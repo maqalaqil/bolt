@@ -53,7 +53,11 @@ fn daemon_rejects_unsafe_or_ambiguous_shares_before_serving() {
     let nested = project.path("work/source");
     let link = project.path("alias");
     let socket_parent = project.path("work-other");
+    let file = project.path("work/file");
+    // Spelling a path differently does not get around the store check.
+    let climbing = project.path("work/../store");
     fs::create_dir(&nested).unwrap();
+    fs::write(&file, "").unwrap();
     symlink(&work, &link).unwrap();
     for options in [
         vec!["--allow-bind", "relative"],
@@ -62,6 +66,8 @@ fn daemon_rejects_unsafe_or_ambiguous_shares_before_serving() {
         vec!["--allow-bind-ro", &nested, "--allow-bind", &work],
         vec!["--allow-bind", &store],
         vec!["--allow-bind-ro", &socket_parent],
+        vec!["--allow-bind-ro", &file],
+        vec!["--allow-bind", &climbing],
     ] {
         let mut client = tty::Client(
             Command::new(env!("CARGO_BIN_EXE_bolt"))
@@ -96,7 +102,8 @@ fn unsafe_and_unsupported_mounts_fail_before_lookup_or_creation() {
         json!({"Binds":["cache:/data:delegated"]}),
         json!({"Binds":["cache:/data:ro,rw"]}),
         json!({"Binds":["cache:/proc/private"]}),
-        json!({"Binds":["cache:/data","another:/data/nested"]}),
+        json!({"Binds":["cache:/data","another:/data/"]}),
+        json!({"Binds":["cache:/data/../proc/private"]}),
         json!({"Binds":["cache:/data"],"Mounts":[{"Type":"volume","Source":"other","Target":"/data"}]}),
         json!({"Mounts":[{"Type":"tmpfs","Target":"/data"}]}),
         json!({"Mounts":[{"Type":"volume","Target":"/data"}]}),
@@ -126,7 +133,7 @@ fn unsafe_and_unsupported_mounts_fail_before_lookup_or_creation() {
         "work-other",
         "work/../work-other",
         "work/missing",
-        "work/file",
+        "work/file/below",
         "work/link",
     ] {
         let source = project.path(name);
@@ -319,5 +326,51 @@ fn docker_mounts_persist_across_containers_and_report_effective_modes() {
         ),
         "one\n"
     );
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires Docker CLI, BOLT_TEST_ROOTFS, Linux user namespaces and mount_setattr"]
+fn docker_mounts_single_files_and_nested_targets() {
+    if env::var_os("BOLT_TEST_DOCKER_CLI").is_none() {
+        return;
+    }
+    let project = Project::new("file");
+    let work = project.path("work");
+    let config = project.path("work/app.conf");
+    fs::write(&config, "configured\n").unwrap();
+    let mut server = Server::with_demo_options("file-client", &["--allow-bind", &work]);
+    let script = "cat /data/conf/app.conf; echo x >/data/conf/state; ! echo x >/data/conf/app.conf";
+    for name in ["first", "second"] {
+        let out = docker(
+            &server,
+            &[
+                "run",
+                "--network",
+                "none",
+                "--pull",
+                "never",
+                "--name",
+                name,
+                "-v",
+                &format!("{config}:/data/conf/app.conf:ro"),
+                "--mount",
+                "type=volume,src=cache,dst=/data/",
+                "demo",
+                "sh",
+                "-ec",
+                script,
+            ],
+        );
+        assert_eq!(out, "configured\n");
+    }
+    let format = "{{range .Mounts}}{{.Type}} {{.Destination}} {{.RW}},{{end}}";
+    let shown = docker(&server, &["inspect", "--format", format, "first"]);
+    assert_eq!(shown, "bind /data/conf/app.conf false,volume /data true,\n");
+    // The file is mounted again when the same container restarts.
+    docker(&server, &["start", "first"]);
+    assert_eq!(docker(&server, &["wait", "first"]), "0\n");
+    assert_eq!(fs::read_to_string(&config).unwrap(), "configured\n");
+    assert!(server.base.join("volumes/cache/conf/state").is_file());
     server.shutdown();
 }

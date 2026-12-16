@@ -251,7 +251,7 @@ fn setup_root(
         )?;
     }
     if !job.mounts.is_empty() {
-        crate::mounts::install(store, &job.mounts, job.read_only)?;
+        crate::mounts::install(store, &job.mounts)?;
     }
     // Privileged containers may change settings of their own namespaces.
     let kernel_flags = if job.privileges.privileged {

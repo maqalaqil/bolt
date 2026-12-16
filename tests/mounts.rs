@@ -263,10 +263,8 @@ fn bind_and_volume_isolation() {
 
     let tag = fs::read_to_string(s.0.join("store/tags/local")).unwrap();
     let image = s.0.join("store/images").join(tag);
-    symlink(&host, image.join("alias")).unwrap();
     symlink(&host, s.0.join("link")).unwrap();
     for invalid in [
-        format!("{}:/alias/escape", host.display()),
         format!("{}:/etc/alpine-release", host.display()),
         format!("{}:/mnt", s.0.join("link").display()),
         format!("{}:/mnt", s.0.join("missing").display()),
@@ -277,7 +275,6 @@ fn bind_and_volume_isolation() {
     ] {
         s.call(&["run", "-v", &invalid, "local", "/bin/true"], 125);
     }
-    assert!(!host.join("escape").exists());
     assert!(!s.0.join("missing").exists());
     s.call(
         &[
@@ -315,4 +312,273 @@ fn bind_and_volume_isolation() {
     child.stdin.take().unwrap().write_all(b"done\n").unwrap();
     assert!(child.wait().unwrap().success());
     s.call(&["volume", "rm", "leased"], 0);
+}
+
+/// Run a script in a sandbox that has one host directory, `host`.
+fn files(case: &str) -> (Sandbox, PathBuf) {
+    let s = Sandbox::new(case);
+    s.call(
+        &["import", "local", &env::var("BOLT_TEST_ROOTFS").unwrap()],
+        0,
+    );
+    let host = s.0.join("host");
+    fs::create_dir(&host).unwrap();
+    fs::write(host.join("input"), b"from the host\n").unwrap();
+    (s, host)
+}
+
+#[test]
+#[ignore = "BOLT_TEST_ROOTFS=/absolute/path/alpine.tgz on Linux with mount_setattr"]
+fn single_files_are_mounted_over_existing_and_missing_targets() {
+    let (s, host) = files("files");
+    let input = host.join("input");
+    let bind = |target: &str| format!("{}:{target}", input.display());
+    let script = r#"
+        for file in /etc/alpine-release /new/deep/file /etc/resolv.conf; do
+            test "$(cat $file)" = 'from the host' || exit 1
+        done
+        ! echo x >/etc/alpine-release || exit 2
+        ! rm /new/deep/file 2>/dev/null || exit 3
+        echo 'from the job' >/new/deep/file"#;
+    for network in ["none", "loopback"] {
+        fs::write(&input, b"from the host\n").unwrap();
+        s.call(
+            &[
+                "run",
+                "--network",
+                network,
+                "-v",
+                &bind("/etc/alpine-release:ro"),
+                "--mount",
+                &format!("type=bind,src={},dst=/new/deep/file", input.display()),
+                "-v",
+                &bind("/etc/resolv.conf"),
+                "local",
+                "/bin/sh",
+                "-ec",
+                script,
+            ],
+            0,
+        );
+        assert_eq!(fs::read(&input).unwrap(), b"from the job\n");
+    }
+    // The image keeps its own file, and a read-only root needs a target.
+    s.call(
+        &[
+            "run",
+            "--read-only",
+            "-v",
+            &bind("/etc/alpine-release"),
+            "local",
+            "/bin/grep",
+            "-q",
+            "from the job",
+            "/etc/alpine-release",
+        ],
+        0,
+    );
+    s.call(
+        &[
+            "run",
+            "local",
+            "/bin/sh",
+            "-c",
+            "grep '^3' /etc/alpine-release && test ! -e /new",
+        ],
+        0,
+    );
+    // A directory and a file never replace each other.
+    for invalid in [bind("/etc"), format!("{}:/etc/passwd", host.display())] {
+        s.call(&["run", "-v", &invalid, "local", "/bin/true"], 125);
+    }
+}
+
+#[test]
+#[ignore = "BOLT_TEST_ROOTFS=/absolute/path/alpine.tgz on Linux with mount_setattr"]
+fn mounts_nest_inside_other_mounts_in_any_order() {
+    let (s, host) = files("nested");
+    let outer = format!("{}:/data", host.display());
+    let inner = format!("{}:/data/sub/file:ro", host.join("input").display());
+    for mounts in [
+        [outer.as_str(), "cache:/data/cache/", inner.as_str()],
+        [inner.as_str(), "cache:/data/cache/", outer.as_str()],
+    ] {
+        s.call(
+            &[
+                "run",
+                "-v",
+                mounts[0],
+                "-v",
+                mounts[1],
+                "-v",
+                mounts[2],
+                "local",
+                "/bin/sh",
+                "-ec",
+                "cmp /data/input /data/sub/file; echo kept >/data/cache/file; ! echo x >/data/sub/file",
+            ],
+            0,
+        );
+    }
+    assert_eq!(
+        fs::read(s.0.join("store/volumes/cache/file")).unwrap(),
+        b"kept\n"
+    );
+    // As in Docker, the outer directory receives empty mount points.
+    assert_eq!(fs::read(host.join("sub/file")).unwrap(), b"");
+    assert_eq!(fs::read_dir(host.join("cache")).unwrap().count(), 0);
+    // Nothing can be created inside a read-only mount.
+    s.call(
+        &[
+            "run",
+            "-v",
+            &format!("{outer}:ro"),
+            "-v",
+            "cache:/data/other",
+            "local",
+            "/bin/true",
+        ],
+        125,
+    );
+    assert!(!host.join("other").exists());
+}
+
+#[test]
+#[ignore = "BOLT_TEST_ROOTFS=/absolute/path/alpine.tgz on Linux with mount_setattr"]
+fn symlinks_in_targets_stay_inside_the_container() {
+    let (s, host) = files("links");
+    let secret = s.0.join("secret");
+    fs::create_dir(&secret).unwrap();
+    let tag = fs::read_to_string(s.0.join("store/tags/local")).unwrap();
+    let image = s.0.join("store/images").join(tag.trim());
+    symlink(&secret, image.join("absolute")).unwrap();
+    symlink("../../../../../../../..", image.join("parent")).unwrap();
+    symlink("/run", image.join("var/alias")).unwrap();
+    symlink("/proc", image.join("kernel")).unwrap();
+    symlink("/nowhere/file", image.join("dangling")).unwrap();
+    // The same links inside a volume, which an earlier job could leave behind.
+    let volume = s.0.join("store/volumes/planted");
+    s.call(&["volume", "create", "planted"], 0);
+    symlink(&secret, volume.join("absolute")).unwrap();
+    symlink("../../../../../../../..", volume.join("parent")).unwrap();
+
+    let input = host.join("input");
+    let file = |target: &str| format!("{}:{target}", input.display());
+    // An image link such as /var/run leads to the directory it names.
+    s.call(
+        &[
+            "run",
+            "-v",
+            &file("/var/alias/app/socket"),
+            "local",
+            "/bin/grep",
+            "-q",
+            "from the host",
+            "/run/app/socket",
+        ],
+        0,
+    );
+    for (target, seen) in [
+        ("/parent/etc/motd", "/etc/motd"),
+        ("/data/parent/etc/motd", "/etc/motd"),
+    ] {
+        s.call(
+            &[
+                "run",
+                "-v",
+                "planted:/data",
+                "-v",
+                &file(target),
+                "local",
+                "/bin/grep",
+                "-q",
+                "from the host",
+                seen,
+            ],
+            0,
+        );
+    }
+    // These name host paths that do not exist inside the container.
+    for target in [
+        "/absolute/file",
+        "/data/absolute/file",
+        "/kernel/file",
+        "/dangling",
+    ] {
+        s.call(
+            &[
+                "run",
+                "-v",
+                "planted:/data",
+                "-v",
+                &file(target),
+                "local",
+                "/bin/true",
+            ],
+            125,
+        );
+    }
+    assert_eq!(fs::read_dir(&secret).unwrap().count(), 0);
+    assert!(!image.join("nowhere").exists());
+
+    // Host paths keep refusing links, devices and anything in the store.
+    symlink(&input, host.join("link")).unwrap();
+    symlink(&host, s.0.join("folder")).unwrap();
+    for source in [
+        host.join("link"),
+        s.0.join("folder/input"),
+        host.join("input/below"),
+        s.0.join("store/tags/local"),
+        host.join("../store/tags/local"),
+    ] {
+        let bind = format!("{}:/mnt/file", source.display());
+        s.call(&["run", "-v", &bind, "local", "/bin/true"], 125);
+    }
+}
+
+#[test]
+#[ignore = "BOLT_TEST_ROOTFS=/absolute/path/alpine.tgz on Linux with mount_setattr"]
+fn sockets_and_replaced_files_follow_the_inode() {
+    let (s, host) = files("inode");
+    let socket = host.join("service.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    s.call(
+        &[
+            "run",
+            "-v",
+            &format!("{}:/run/service.sock", socket.display()),
+            "local",
+            "/usr/bin/test",
+            "-S",
+            "/run/service.sock",
+        ],
+        0,
+    );
+    let bind = format!("{}:/input", host.join("input").display());
+    let mut child = s
+        .cli()
+        .args([
+            "run",
+            "-v",
+            &bind,
+            "local",
+            "/bin/sh",
+            "-ec",
+            "echo ok; read -r go; cat /input",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = [0u8; 3];
+    let mut output = child.stdout.take().unwrap();
+    output.read_exact(&mut ready).unwrap();
+    fs::write(host.join("next"), b"replaced\n").unwrap();
+    fs::rename(host.join("next"), host.join("input")).unwrap();
+    child.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let mut rest = String::new();
+    output.read_to_string(&mut rest).unwrap();
+    assert!(child.wait().unwrap().success());
+    // Docker behaves the same way: the container keeps the old file.
+    assert_eq!(rest, "from the host\n");
 }

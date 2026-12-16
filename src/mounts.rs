@@ -1,17 +1,20 @@
-//! Directory mounts for trusted jobs. The parent leases named volumes until
+//! Bind mounts and volumes for trusted jobs. The parent leases named volumes until
 //! reap. Only the child, inside its private mount namespace, attaches them.
 use crate::api::labels;
 use anyhow::{bail, ensure, Context, Result};
 use std::{
-    ffi::{CString, OsString},
+    ffi::OsString,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read, Write},
     os::{
-        fd::{AsRawFd, FromRawFd},
+        fd::AsRawFd,
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
 };
+
+mod attach;
+pub(crate) use attach::{attach, bind_source, install, walk};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
@@ -53,29 +56,38 @@ pub fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_path(path: &str) -> Result<()> {
-    let rest = path
-        .strip_prefix('/')
-        .context("mount path must be absolute")?;
+/// Resolve `.`, `..` and repeated slashes by name alone, as Docker does.
+fn clean_path(path: &str) -> Result<String> {
     ensure!(
-        !path.contains('\0')
-            && rest.split('/').all(|p| !matches!(p, "" | "." | ".."))
-            && !matches!(rest.split('/').next(), Some("proc" | "sys" | "dev")),
+        path.starts_with('/') && !path.contains('\0'),
+        "mount path {path:?} must be absolute"
+    );
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            name => parts.push(name),
+        }
+    }
+    ensure!(
+        !matches!(parts.first(), None | Some(&("proc" | "sys" | "dev"))),
         "invalid or reserved mount path {path:?}"
     );
-    Ok(())
+    Ok(format!("/{}", parts.join("/")))
 }
 
 pub(crate) fn new(source: &str, target: &str, read_only: bool) -> Result<Mount> {
-    check_path(target)?;
-    if source.starts_with('/') {
-        check_path(source)?;
+    let target = clean_path(target)?.into();
+    let source = if source.starts_with('/') {
+        clean_path(source)?
     } else {
         validate_name(source)?;
-    }
+        source.to_owned()
+    };
     Ok(Mount {
-        source: source.to_owned(),
-        target: target.into(),
+        source,
+        target,
         read_only,
         external: false,
     })
@@ -121,7 +133,7 @@ pub fn parse_long(spec: &str) -> Result<Mount> {
     }
     let source = source.context("missing mount source")?;
     match kind.unwrap_or("volume") {
-        "bind" => check_path(source)?,
+        "bind" => drop(clean_path(source)?),
         "volume" => validate_name(source)?,
         _ => bail!("expected type=bind or type=volume"),
     }
@@ -136,11 +148,22 @@ fn overlap(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
+const RESOLVER: &str = "/etc/resolv.conf";
+
+/// A file of the user's own replaces the private resolver configuration.
+pub(crate) fn own_resolver(mounts: &[Mount]) -> bool {
+    mounts.iter().any(replaces_resolver)
+}
+
+fn replaces_resolver(m: &Mount) -> bool {
+    m.target == Path::new(RESOLVER) && m.volume_name().is_none()
+}
+
 pub fn validate_resolver(mounts: &[Mount]) -> Result<()> {
     for m in mounts {
         ensure!(
-            !overlap(&m.target, Path::new("/etc/resolv.conf")),
-            "mount target {:?} conflicts with the private /etc/resolv.conf",
+            replaces_resolver(m) || !overlap(&m.target, Path::new(RESOLVER)),
+            "mount target {:?} conflicts with the private {RESOLVER}",
             m.target
         );
     }
@@ -150,14 +173,11 @@ pub fn validate_resolver(mounts: &[Mount]) -> Result<()> {
 pub fn validate(mounts: &[Mount]) -> Result<()> {
     ensure!(mounts.len() <= 64, "at most 64 mounts per job");
     for (i, entry) in mounts.iter().enumerate() {
-        for other in &mounts[..i] {
-            ensure!(
-                !overlap(&entry.target, &other.target),
-                "overlapping mount targets {:?} and {:?}",
-                entry.target,
-                other.target
-            );
-        }
+        ensure!(
+            mounts[..i].iter().all(|m| m.target != entry.target),
+            "duplicate mount point {:?}",
+            entry.target
+        );
     }
     Ok(())
 }
@@ -565,134 +585,6 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
     Ok(0)
 }
 
-// Pin each component without ever following a symlink. A missing directory
-// may be created only beneath a writable overlay, never on a bind source.
-pub(crate) fn walk(mut dir: File, path: &Path, create: bool) -> Result<File> {
-    for part in path.strip_prefix("/")?.iter() {
-        let name = CString::new(part.as_encoded_bytes())?;
-        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        // SAFETY: name is a single validated component, dir remains open.
-        let open = || unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
-        let mut fd = open();
-        if fd < 0 && create && io::Error::last_os_error().kind() == io::ErrorKind::NotFound {
-            // SAFETY: the parent fd is pinned and the name contains no slash.
-            if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755) } < 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-            fd = open();
-        }
-        if fd < 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-        // SAFETY: ownership of the fresh descriptor transfers to File exactly once.
-        dir = unsafe { File::from_raw_fd(fd) };
-    }
-    Ok(dir)
-}
-
-pub(crate) fn attach(source: File, target: File, read_only: bool) -> Result<()> {
-    let flags = libc::OPEN_TREE_CLONE | libc::OPEN_TREE_CLOEXEC | libc::AT_EMPTY_PATH as u32;
-    // SAFETY: every syscall uses pinned fds with an empty C pathname.
-    // This makes a detached, non-recursive clone, excluding host submounts.
-    let fd = unsafe { libc::syscall(libc::SYS_open_tree, source.as_raw_fd(), c"".as_ptr(), flags) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error()).context("open_tree");
-    }
-    // SAFETY: open_tree returned a fresh descriptor.
-    let tree = unsafe { File::from_raw_fd(fd as i32) };
-    let mut attr = libc::mount_attr {
-        attr_set: libc::MOUNT_ATTR_NODEV | libc::MOUNT_ATTR_NOSUID,
-        attr_clr: 0,
-        propagation: 0,
-        userns_fd: 0,
-    };
-    if read_only {
-        attr.attr_set |= libc::MOUNT_ATTR_RDONLY;
-    }
-    // SAFETY: attr is initialized and sized according to the Linux UAPI.
-    // Only add flags, preserving any stricter restrictions on the host.
-    if unsafe {
-        libc::syscall(
-            libc::SYS_mount_setattr,
-            tree.as_raw_fd(),
-            c"".as_ptr(),
-            libc::AT_EMPTY_PATH,
-            &attr,
-            std::mem::size_of_val(&attr),
-        )
-    } < 0
-    {
-        return Err(io::Error::last_os_error()).context("mount_setattr (Linux 5.12+ required)");
-    }
-    // SAFETY: both file descriptors stay open until attachment completes.
-    if unsafe {
-        libc::syscall(
-            libc::SYS_move_mount,
-            tree.as_raw_fd(),
-            c"".as_ptr(),
-            target.as_raw_fd(),
-            c"".as_ptr(),
-            libc::MOVE_MOUNT_F_EMPTY_PATH | libc::MOVE_MOUNT_T_EMPTY_PATH,
-        )
-    } < 0
-    {
-        return Err(io::Error::last_os_error()).context("move_mount");
-    }
-    Ok(())
-}
-
-// Two paths on the same filesystem under different mount IDs can alias
-// through a bind mount even when neither path contains a symlink.
-fn mount_id(file: &File) -> Result<u64> {
-    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
-    let value = info
-        .lines()
-        .find_map(|line| line.strip_prefix("mnt_id:"))
-        .context("missing mount ID")?;
-    Ok(value.trim().parse()?)
-}
-
-pub(crate) fn bind_source(path: &Path, store: &Path) -> Result<File> {
-    ensure!(!overlap(path, store), "bind source overlaps the Bolt store");
-    let source = walk(File::open("/")?, path, false)
-        .with_context(|| format!("opening bind source {path:?} without symlinks"))?;
-    let root = File::open(store)?;
-    if source.metadata()?.dev() == root.metadata()?.dev() {
-        ensure!(
-            mount_id(&source)? == mount_id(&root)?,
-            "cannot verify bind source on a separate mount of the Bolt store filesystem"
-        );
-    }
-    Ok(source)
-}
-
-pub fn install(store: &Path, mounts: &[Mount], read_only_root: bool) -> Result<()> {
-    if mounts.is_empty() {
-        return Ok(());
-    }
-    let store = store.canonicalize()?;
-    for m in mounts {
-        let source = if m.source.starts_with('/') {
-            bind_source(Path::new(&m.source), &store)?
-        } else {
-            walk(
-                File::open(&store)?,
-                &Path::new("/volumes").join(&m.source),
-                false,
-            )?
-        };
-        let target = walk(File::open(".")?, &m.target, !read_only_root).with_context(|| {
-            format!(
-                "opening mount target {:?} (read-only roots need an existing directory)",
-                m.target
-            )
-        })?;
-        attach(source, target, m.read_only)
-            .with_context(|| format!("mounting {:?} at {:?}", m.source, m.target))?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -744,9 +636,12 @@ mod tests {
             "cache:/tmp:ro:rw",
             "cache:relative",
             "cache:/",
-            "cache:/./etc",
-            "cache:/tmp/../bin",
-            "cache:/etc//data",
+            "cache:/..",
+            "cache:/data/../..",
+            "cache:/data/../proc/x",
+            "cache://dev/null",
+            "/data/../..:/export",
+            "/data/../proc/self:/data",
             "cache:/dev/null",
             "cache:/proc",
             "cache:/sys",
@@ -776,7 +671,26 @@ mod tests {
     }
 
     #[test]
+    fn paths_are_cleaned_by_name_before_any_check() -> Result<()> {
+        for (written, clean) in [
+            ("/a/b/../c//d/./", "/a/c/d"),
+            ("/../../data", "/data"),
+            ("/proc/../srv", "/srv"),
+            ("/a b/...", "/a b/..."),
+        ] {
+            let mount = parse(&format!("{written}:{written}"))?;
+            assert_eq!(mount, new(clean, clean, false)?);
+            assert_eq!(mount.source(), clean);
+            assert_eq!(mount.target(), Path::new(clean));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn resolver_conflicts_are_component_wise() -> Result<()> {
+        let own = [parse("/srv/resolv.conf:/etc/resolv.conf")?];
+        validate_resolver(&own)?;
+        assert!(own_resolver(&own) && !own_resolver(&[parse("a:/etc/resolv")?]));
         for target in ["/etc", "/etc/resolv.conf", "/etc/resolv.conf/data"] {
             assert!(validate_resolver(&[parse(&format!("cache:{target}"))?]).is_err());
         }
@@ -784,13 +698,12 @@ mod tests {
     }
 
     #[test]
-    fn mount_conflicts() -> Result<()> {
-        for target in ["/data", "/data/folder", "/data/folder/archive"] {
-            let mut mounts = [parse("first:/data")?, parse(&format!("second:{target}"))?];
-            assert!(validate(&mounts).is_err());
-            mounts.reverse();
-            assert!(validate(&mounts).is_err());
+    fn each_target_is_used_once_and_may_contain_others() -> Result<()> {
+        for target in ["/data", "/data/", "/x/../data"] {
+            let mounts = [parse("first:/data")?, parse(&format!("second:{target}"))?];
+            assert!(validate(&mounts).is_err(), "{target}");
         }
+        validate(&[parse("first:/data/folder")?, parse("second:/data")?])?;
         validate(&[parse("first:/data")?, parse("second:/database")?])?;
         let lots = (0..65)
             .map(|i| parse(&format!("vol{i}:/dest{i}")))
