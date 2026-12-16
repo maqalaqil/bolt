@@ -763,7 +763,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
             if let Some(context) = &project.services[step.name].build {
                 if action == "build"
                     || rebuild
-                    || !base.join("tags").join(step.image).try_exists()?
+                    || !image::present(base, "tags", &image::stored_name(base, step.image)?)?
                 {
                     build::execute(
                         base,

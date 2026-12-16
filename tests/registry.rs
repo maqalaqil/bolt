@@ -105,18 +105,22 @@ fn full_image_names_work_in_every_native_command() {
     bolt(&["tag", name, "docker.io/library/web:latest"]);
     bolt(&["clone", "web", "team/copy", "--count", "2"]);
     let listed = bolt(&["images"]);
-    let names: Vec<_> = listed.lines().map(|l| l.split(' ').next().unwrap()).collect();
+    let names: Vec<_> = listed
+        .lines()
+        .map(|l| l.split(' ').next().unwrap())
+        .collect();
     assert_eq!(names, [name, "team/copy-1", "team/copy-2", "web:latest"]);
-    let details: serde_json::Value = serde_json::from_str(&bolt(&[
-        "image",
-        "inspect",
-        "docker.io/library/web",
-    ]))
-    .unwrap();
+    let details: serde_json::Value =
+        serde_json::from_str(&bolt(&["image", "inspect", "docker.io/library/web"])).unwrap();
     assert_eq!(details["RepoTags"], serde_json::json!(["web:latest"]));
     // A deferred pull is found under the same spellings, and wins over a
     // different image with the implied tag.
-    bolt(&["pull", "--lazy", "example.invalid/a", "docker.io/team/later"]);
+    bolt(&[
+        "pull",
+        "--lazy",
+        "example.invalid/a",
+        "docker.io/team/later",
+    ]);
     let check = store
         .cli()
         .args(["image", "check", "team/later"])

@@ -468,7 +468,11 @@ fn full_names_resolve_in_every_docker_spelling() {
         "Image":"docker.io/team/app", "Cmd":["true"], "HostConfig":{"NetworkMode":"none"}
     }));
     let filters = json!({"ancestor":["localhost:5000/team/app:v1"]});
-    let found = server.call("GET", &format!("/containers/json?all=1&filters={filters}"), 200);
+    let found = server.call(
+        "GET",
+        &format!("/containers/json?all=1&filters={filters}"),
+        200,
+    );
     assert_eq!(found[0]["Image"], "docker.io/team/app");
     server.call("DELETE", &job, 204);
     let absent = server.call("GET", "/images/localhost:5000/team/other/json", 404);

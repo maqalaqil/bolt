@@ -226,6 +226,46 @@ services:
 }
 
 #[test]
+fn up_builds_only_missing_images_also_with_full_names() {
+    let store = Store::new();
+    let yaml = |image: &str| {
+        format!("services: {{app: {{image: '{image}', build: app, command: [/missing]}}}}")
+    };
+    let up = |image: &str| {
+        fs::write(store.0.join("compose.yaml"), yaml(image)).unwrap();
+        // Without buildctl on PATH an attempted build has its own error.
+        let out = store
+            .bolt()
+            .env("PATH", "")
+            .args(["compose", "up"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let mut tar = tar::Builder::new(Vec::new());
+    for name in ["bin", "dev", "proc", "tmp"] {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Directory);
+        header.set_mode(0o755);
+        header.set_size(0);
+        tar.append_data(&mut header, name, &[][..]).unwrap();
+    }
+    fs::write(store.0.join("root.tar"), tar.into_inner().unwrap()).unwrap();
+    fs::create_dir(store.0.join("app")).unwrap();
+    fs::write(store.0.join("app/Dockerfile"), "FROM scratch\n").unwrap();
+    for image in ["registry.example:5000/team/app:v1", "demo:1"] {
+        let error = up(image);
+        assert!(error.contains("buildctl"), "{error}");
+        let import = store.bolt().args(["import", image, "root.tar"]).output();
+        assert!(import.unwrap().status.success());
+        let error = up(image);
+        assert!(!error.contains("buildctl"), "{error}");
+    }
+    assert!(!up("docker.io/library/demo:1").contains("buildctl"));
+}
+
+#[test]
 #[ignore = "requires a native Alpine rootfs and rootless namespaces"]
 fn external_volumes_use_existing_data_and_keep_labels_across_projects() {
     let store = setup();
