@@ -18,7 +18,6 @@
 - Start part of a project with [`bolt compose up SERVICE...`](docs/compose.md#choose-a-command). Dependencies start too, unless you add `--no-deps`. `build` and `pull` also accept service names.
 - Mount [single files and sockets](docs/mounts.md#mount-a-single-file), place mounts inside other mounts and mount through image links such as `/var/run`. Paths may contain `.`, `..` and trailing slashes.
 - Run a small [init process](docs/services.md#run-an-init-process) above the command with `--init`, `init: true` in Compose or `docker run --init`. It passes signals on and collects orphaned processes.
-- Containers start faster with the system call filter. Its programs are shorter, and `--cap-drop ALL` uses one prepared ahead of time.
 - Containers with `--cap-drop ALL` start faster. Their [system call filter](docs/security-options.md#system-call-filter) is prepared ahead of time.
 - Keep [variables for a Compose project](docs/compose.md#variables) with `bolt compose env set NAME=VALUE`. Later commands use them ahead of `.env`.
 - The first start of an image no longer fails at random with "Resource temporarily unavailable" while other containers start. This affected 0.3.0-dev.18 to dev.20, for images whose `/etc/passwd` or `/etc/group` is a link with `..`.
@@ -30,6 +29,8 @@
 - **Removing or pruning a volume now deletes its data**, as in Docker. Before, only empty volumes could be removed. Volumes in use stay protected.
 - [Check local images](docs/registry.md#check-image-compatibility-offline) before migration and [prune empty, unused volumes](docs/mounts.md#prune-volumes) with Docker label filters.
 - Docker clients always see why Bolt refuses an upload such as `docker import`, `docker load` or `docker build`. `docker import` could end with "broken pipe" instead.
+- Run a container under a loaded AppArmor profile with [`--security-opt apparmor=PROFILE`](docs/security-options.md#apparmor-and-selinux).
+- Hide and protect the same [kernel files](docs/security-options.md#kernel-files) as Docker. Programs can now write to their own entries in `/proc/self`. Turn this off with `--security-opt systempaths=unconfined`.
 
 ## 0.3.0-dev.20 · Prerelease
 

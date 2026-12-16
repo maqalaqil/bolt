@@ -1,4 +1,7 @@
 //! The system call filter of running containers, seen from inside.
+#[path = "common/paths.rs"]
+mod paths;
+
 use std::{
     env, fs,
     path::PathBuf,
@@ -135,5 +138,109 @@ fn no_filter_starts_a_command_before_init() {
         let output = run(refused);
         assert!(!output.status.success(), "{refused}: {output:?}");
         assert!(output.stdout.is_empty(), "{refused}: {output:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS"]
+fn kernel_paths_are_protected_like_docker() {
+    let store = Store::new("paths");
+    for options in [
+        &[][..],
+        &["--read-only"],
+        &["--cap-drop", "ALL"],
+        &["--security-opt", "seccomp=unconfined"],
+    ] {
+        let run = [&["run"], options, &["demo", "sh", "-c", paths::CHECK]].concat();
+        assert_eq!(store.ok(&run), paths::PROTECTED, "{options:?}");
+    }
+    store.ok(&["run", "-d", "--name", "app", "demo", "sleep", "300"]);
+    let exec = store.ok(&["exec", "app", "sh", "-c", paths::CHECK]);
+    assert_eq!(exec, paths::PROTECTED);
+    for options in [
+        &["--privileged"][..],
+        &["--security-opt", "systempaths=unconfined"],
+    ] {
+        let check = "grep -c ' /proc/' /proc/self/mountinfo || :; head -c1 /proc/interrupts";
+        let run = [&["run"], options, &["demo", "sh", "-c", check]].concat();
+        assert_eq!(store.ok(&run), "0\n ", "{options:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS"]
+fn compose_protects_the_same_kernel_paths_as_run() {
+    let store = Store::new("compose-paths");
+    let mounts = store.ok(&["run", "demo", "sh", "-c", paths::MOUNTS]);
+    assert!(mounts.contains("/proc/keys "), "{mounts}");
+    let project = store.0.join("project");
+    fs::create_dir(&project).unwrap();
+    // A file keeps the scripts out of Compose's own variables.
+    let script = format!("{}\n{}", paths::MOUNTS, paths::CHECK);
+    fs::write(project.join("check.sh"), script).unwrap();
+    let service = "services:\n  job:\n    image: demo\n    volumes: [.:/mnt:ro]\n    \
+                   command: [sh, /mnt/check.sh]\n";
+    let up = |options: &str| {
+        fs::write(project.join("compose.yaml"), format!("{service}{options}")).unwrap();
+        store.ok(&["compose", "-f", "project/compose.yaml", "up"])
+    };
+    let plain = |output: String| -> String {
+        let lines = output.lines();
+        lines
+            .map(|line| line.strip_prefix("job | ").unwrap_or(line).to_owned() + "\n")
+            .collect()
+    };
+    let expected = mounts + paths::PROTECTED;
+    assert_eq!(plain(up("")), expected);
+    assert_eq!(plain(up("    read_only: true\n")), expected);
+    let open = up("    security_opt: [systempaths=unconfined]\n");
+    assert!(open.contains("reads interrupts"), "{open}");
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS"]
+fn a_missing_apparmor_profile_stops_the_container() {
+    let store = Store::new("apparmor");
+    let option = ["--security-opt", "apparmor=bolt-test-missing"];
+    let output = store.run(&[&["run"], &option[..], &["demo", "true"]].concat());
+    assert!(!output.status.success(), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("AppArmor"), "{error}");
+    let off = [
+        "--security-opt",
+        "apparmor=unconfined",
+        "--security-opt",
+        "label=disable",
+    ];
+    store.ok(&[&["run"], &off[..], &["demo", "true"]].concat());
+    // Hosts with Docker have this profile. Others skip the last part.
+    let option = ["--security-opt", "apparmor=docker-default"];
+    let current = ["demo", "cat", "/proc/self/attr/apparmor/current"];
+    let output = store.run(&[&["run"], &option[..], &current].concat());
+    if output.status.success() {
+        assert_eq!(output.stdout, b"docker-default (enforce)\n");
+        // PID 1 and the command below it are both confined.
+        let script = "cat /proc/1/attr/apparmor/current /proc/self/attr/apparmor/current";
+        assert_eq!(
+            store.ok(&[
+                &["run", "--init"],
+                &option[..],
+                &["demo", "sh", "-c", script]
+            ]
+            .concat()),
+            "docker-default (enforce)\ndocker-default (enforce)\n"
+        );
+        store.ok(&[
+            &["run", "-d", "--name", "app"],
+            &option[..],
+            &["demo", "sleep", "300"],
+        ]
+        .concat());
+        assert_eq!(
+            store.ok(&["exec", "app", "cat", "/proc/self/attr/apparmor/current"]),
+            "docker-default (enforce)\n"
+        );
+    } else {
+        eprintln!("docker-default is not loaded: {output:?}");
     }
 }

@@ -59,6 +59,11 @@ pub struct Privileges {
     pub privileged: bool,
     pub no_new_privileges: bool,
     pub seccomp: super::seccomp::Choice,
+    /// Leave every path below /proc and /sys visible.
+    pub paths_unconfined: bool,
+    pub apparmor: Option<String>,
+    /// SELinux labels were turned off, which is also the default.
+    pub label_disabled: bool,
 }
 
 /// One validated name in Docker's canonical spelling.
@@ -106,14 +111,26 @@ impl Privileges {
             self.seccomp = super::seccomp::Choice::parse(value)?;
             return Ok(());
         }
-        anyhow::ensure!(
-            key == "no-new-privileges",
-            "unsupported security option {option:?}, expected seccomp or no-new-privileges"
-        );
-        self.no_new_privileges = value
-            .parse()
-            .ok()
-            .with_context(|| format!("invalid security option {option:?}"))?;
+        match key {
+            "systempaths" => {
+                anyhow::ensure!(value == "unconfined", "expected systempaths=unconfined");
+                self.paths_unconfined = true;
+            }
+            "apparmor" => self.apparmor = Some(super::labels::profile(value)?),
+            "label" => {
+                super::labels::label(value)?;
+                self.label_disabled = true;
+            }
+            "no-new-privileges" => {
+                self.no_new_privileges = value
+                    .parse()
+                    .ok()
+                    .with_context(|| format!("invalid security option {option:?}"))?;
+            }
+            _ => anyhow::bail!(
+                "unsupported security option {option:?}, expected seccomp, apparmor, label, systempaths or no-new-privileges"
+            ),
+        }
         Ok(())
     }
 }
@@ -161,7 +178,16 @@ mod tests {
         }
         p.security("seccomp:unconfined").unwrap();
         assert_eq!(p.seccomp, crate::runtime::seccomp::Choice::Unconfined);
-        for option in ["seccomp=x", "seccomp", "no-new-privileges:maybe", ""] {
+        p.security("systempaths=unconfined").unwrap();
+        assert!(p.paths_unconfined);
+        for option in [
+            "seccomp=x",
+            "seccomp",
+            "no-new-privileges:maybe",
+            "systempaths",
+            "systempaths=confined",
+            "",
+        ] {
             assert!(p.security(option).is_err(), "{option}");
         }
     }

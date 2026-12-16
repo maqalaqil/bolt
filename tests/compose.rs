@@ -441,7 +441,7 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
         "network_mode: host",
         "cap_add: [NET]",
         "cap_drop: [CAP_UNKNOWN]",
-        "security_opt: [apparmor=custom]",
+        "security_opt: [label=type:custom]",
         "working_dir: relative",
         "mem_limit: 10",
         "restart: sometimes",

@@ -119,6 +119,12 @@ impl Privileges {
         let options: Vec<_> = privileges
             .into_iter()
             .chain(self.seccomp.option())
+            .chain(
+                self.apparmor
+                    .as_ref()
+                    .map(|name| format!("apparmor={name}")),
+            )
+            .chain(self.label_disabled.then(|| "label=disable".into()))
             .collect();
         (!options.is_empty()).then_some(options)
     }
