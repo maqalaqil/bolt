@@ -1,31 +1,37 @@
 //! Host listeners are bound before unshare. The relay and DNS run entirely
 //! inside the private project network. Only an outbound network also opens
 //! sockets in the host's namespace.
+mod address;
 mod api;
 mod bridge;
+mod control;
+mod datagram;
+mod dial;
 mod dns;
 mod forward;
 mod host;
 mod netlink;
 mod outbound;
 mod packet;
+pub(crate) mod ports;
 mod project;
+mod publish;
 mod resolv;
 mod stream;
 use anyhow::{bail, ensure, Context, Result};
 pub(crate) use api::{bind_api_ports, Bindings};
 pub use bridge::Link;
 pub(crate) use bridge::{probe, ADDRESS as GATEWAY};
+pub(crate) use dial::dial;
+pub(crate) use ports::Refused;
+use ports::{Protocol, Request};
 pub(crate) use project::Project;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs, io,
-    net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpListener, TcpStream},
+    net::{Ipv4Addr, SocketAddr},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    sync::atomic::{AtomicUsize, Ordering},
-    thread,
-    time::Duration,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,31 +53,17 @@ pub struct Mode {
 }
 
 struct Port {
-    // Zero asks bind(2) for a host port. Session::start replaces it with
-    // the actual port while the listening socket stays open.
-    host: u16,
-    target: u16,
+    request: Request,
+    /// Where the host listens, known once Session::start has opened it.
+    host: Option<SocketAddr>,
 }
 
 impl Port {
-    fn bind(&mut self, address: Ipv4Addr) -> Result<(TcpListener, SocketAddrV4)> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, self.host))
-            .with_context(|| format!("binding 127.0.0.1:{}", self.host))?;
-        listener.set_nonblocking(true)?;
-        self.host = listener.local_addr()?.port();
-        Ok((listener, SocketAddrV4::new(address, self.target)))
+    /// True if the host port is fixed before the start.
+    fn fixed(&self) -> bool {
+        let (first, last) = self.request.host;
+        first != 0 && first == last
     }
-}
-
-fn port_number(s: &str) -> Result<u16> {
-    ensure!(s.bytes().all(|b| b.is_ascii_digit()), "invalid TCP port");
-    s.parse().context("invalid TCP port")
-}
-
-pub fn container_port(spec: &str) -> Result<u16> {
-    let port = port_number(spec.strip_suffix("/tcp").unwrap_or(spec))?;
-    ensure!(port != 0, "container port must be in 1–65535");
-    Ok(port)
 }
 
 impl Mode {
@@ -202,50 +194,51 @@ impl Mode {
             self.requested != Some(Kind::None),
             "cannot publish with --network none"
         );
-        let (host, target) = if let Some(local) = spec.strip_prefix("127.0.0.1:") {
-            local
-                .split_once(':')
-                .context("expected 127.0.0.1:HOST_PORT:CONTAINER_PORT")?
-        } else {
-            spec.split_once(':').unwrap_or(("", spec))
-        };
-        let host = if host.is_empty() {
-            0
-        } else {
-            port_number(host)?
-        };
-        let target = container_port(target)?;
+        for request in ports::parse(spec)? {
+            let port = Port {
+                request,
+                host: None,
+            };
+            let same = |p: &Port| {
+                let (a, b) = (&p.request, &request);
+                (a.address, a.protocol, a.host) == (b.address, b.protocol, b.host)
+                    && (port.fixed() || a.target == b.target)
+            };
+            ensure!(
+                !self.ports.iter().any(same),
+                "duplicate published port {spec}"
+            );
+            self.ports.push(port);
+        }
         ensure!(
-            !self
-                .ports
-                .iter()
-                .any(|p| p.host == host && (host != 0 || p.target == target)),
-            "duplicate published port {spec}"
+            self.ports.len() <= ports::MAX,
+            "at most {} published ports",
+            ports::MAX
         );
-        ensure!(self.ports.len() < 32, "at most 32 published ports");
-        self.ports.push(Port { host, target });
         Ok(())
     }
 
     pub fn needs_assignment(&self) -> bool {
-        self.ports.iter().any(|p| p.host == 0)
+        !self.ports.iter().all(Port::fixed)
     }
 
-    pub fn published(&self, target: Option<u16>) -> Result<String> {
+    /// List the mappings, or only the host addresses of one container port.
+    pub fn published(&self, target: Option<(u16, Protocol)>) -> Result<String> {
         let mut output = String::new();
         for port in &self.ports {
-            if target.is_some_and(|n| n != port.target) {
+            let own = (port.request.target, port.request.protocol);
+            if target.is_some_and(|wanted| wanted != own) {
                 continue;
             }
-            ensure!(port.host != 0, "TCP port is not bound");
+            let host = port.host.context("a published port is not bound")?;
             if target.is_none() {
-                write!(output, "{}/tcp -> ", port.target)?;
+                write!(output, "{}/{} -> ", own.0, own.1)?;
             }
-            writeln!(output, "127.0.0.1:{}", port.host)?;
+            writeln!(output, "{host}")?;
         }
         ensure!(
             target.is_none() || !output.is_empty(),
-            "TCP port is not published"
+            "the port is not published"
         );
         Ok(output)
     }
@@ -291,20 +284,30 @@ fn layout<'a>(modes: impl IntoIterator<Item = &'a Mode>) -> Result<Layout> {
             Ipv4Addr::LOCALHOST
         };
         plan.addresses.push(addr);
-        for &Port { host, target: port } in &mode.ports {
+        for port in &mode.ports {
             published += 1;
-            let target = SocketAddrV4::new(addr, port);
+            let Request {
+                address,
+                host,
+                target,
+                protocol,
+            } = port.request;
             ensure!(
-                *targets.entry(target).or_insert(index) == index,
-                "private TCP port {port} is published by more than one service"
+                *targets.entry((addr, target, protocol)).or_insert(index) == index,
+                "private port {target}/{protocol} is published by more than one service"
             );
             ensure!(
-                host == 0 || hosts.insert(host),
-                "duplicate published port {host}"
+                !port.fixed() || hosts.insert((address, host, protocol)),
+                "duplicate published port {}",
+                host.0
             );
         }
     }
-    ensure!(published <= 32, "at most 32 published ports per project");
+    ensure!(
+        published <= ports::MAX,
+        "at most {} published ports per project",
+        ports::MAX
+    );
     Ok(plan)
 }
 
@@ -347,8 +350,10 @@ fn private_loopback() -> Result<()> {
 
 /// Helper threads that only use open sockets give up namespace privileges.
 fn unprivileged() -> Result<()> {
-    // SAFETY: getuid has no failure mode. Unit tests have no privileges.
-    if unsafe { libc::getuid() } != 0 {
+    // SAFETY: integer arguments only. Unit tests have no privileges. The
+    // threads of a port relay start after it has given up its own.
+    let (uid, bits) = unsafe { (libc::getuid(), libc::prctl(libc::PR_GET_SECUREBITS)) };
+    if uid != 0 || bits == crate::runtime::NO_ROOT {
         return Ok(());
     }
     crate::runtime::drop_capabilities()
@@ -407,17 +412,19 @@ impl Session {
         let Some(kind) = plan.kind else {
             return Ok(session);
         };
-        let mut listeners = Vec::new();
-        // Reserve every fixed endpoint first so an ephemeral request cannot
-        // accidentally take a host port requested by another project member.
-        for dynamic in [false, true] {
-            for (mode, &addr) in modes.iter_mut().zip(&plan.addresses) {
-                for port in &mut mode.ports {
-                    if (port.host == 0) != dynamic {
-                        continue;
-                    }
-                    listeners.push(port.bind(addr)?);
-                }
+        // Open all host ports at once, so a port that the kernel chooses
+        // cannot be one that another project member asked for.
+        let requests = modes.iter().flat_map(|m| m.ports.iter().map(|p| p.request));
+        let mut bound = ports::bind(&requests.collect::<Vec<_>>())?.into_iter();
+        let mut services = Vec::new();
+        for (mode, &address) in modes.iter_mut().zip(&plan.addresses) {
+            let mut sockets = Vec::new();
+            for (port, opened) in mode.ports.iter_mut().zip(bound.by_ref()) {
+                port.host = opened.first().map(|b| b.address);
+                sockets.extend(opened);
+            }
+            if !sockets.is_empty() {
+                services.push((address, sockets));
             }
         }
         if kind == Kind::Outbound {
@@ -432,8 +439,14 @@ impl Session {
                 bridge::start(&mut session, plan.services)?;
             }
         }
-        if !listeners.is_empty() {
-            session.spawn("TCP relay", move |parent| relay(parent, listeners))?;
+        if !services.is_empty() {
+            session.spawn("port relay", move |parent| {
+                let sockets = services.iter().flat_map(|(_, ports)| ports);
+                let mut keep: Vec<_> = sockets.map(|p| p.socket.as_raw_fd()).collect();
+                keep.sort_unstable();
+                isolate(parent, keep)?;
+                publish::serve(services, kind == Kind::Outbound)
+            })?;
         }
         session.check()?;
         for (mode, address) in modes.into_iter().zip(plan.addresses) {
@@ -607,88 +620,6 @@ fn isolate(parent: u32, keep: impl IntoIterator<Item = i32>) -> Result<()> {
     Ok(())
 }
 
-const MAX_CONNECTIONS: usize = 64;
-static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-struct Permit;
-impl Drop for Permit {
-    fn drop(&mut self) {
-        ACTIVE.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-fn forward(mut client: TcpStream, target: SocketAddrV4) -> io::Result<()> {
-    let mut server = TcpStream::connect_timeout(&target.into(), Duration::from_secs(2))?;
-    for socket in [&client, &server] {
-        socket.set_read_timeout(Some(Duration::from_secs(120)))?;
-        socket.set_write_timeout(Some(Duration::from_secs(120)))?;
-    }
-    let mut input = client.try_clone()?;
-    let mut output = server.try_clone()?;
-    let upstream = thread::Builder::new().spawn(move || {
-        let _ = io::copy(&mut input, &mut output);
-        let _ = output.shutdown(Shutdown::Write);
-    })?;
-    let _ = io::copy(&mut server, &mut client);
-    let _ = client.shutdown(Shutdown::Write);
-    let _ = upstream.join();
-    Ok(())
-}
-
-fn relay(parent: u32, listeners: Vec<(TcpListener, SocketAddrV4)>) -> Result<()> {
-    isolate(parent, listeners.iter().map(|(l, _)| l.as_raw_fd()))?;
-    relay_loop(listeners)
-}
-
-fn relay_loop(listeners: Vec<(TcpListener, SocketAddrV4)>) -> Result<()> {
-    let mut fds: Vec<_> = listeners
-        .iter()
-        .map(|(l, _)| libc::pollfd {
-            fd: l.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        })
-        .collect();
-    loop {
-        // SAFETY: fds and all associated sockets stay live through poll.
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(e.into());
-        }
-        for (fd, (listener, port)) in fds.iter().zip(&listeners) {
-            if fd.revents == 0 {
-                continue;
-            }
-            let (client, _) = match listener.accept() {
-                Ok(pair) => pair,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::Interrupted
-                            | io::ErrorKind::ConnectionAborted
-                    ) =>
-                {
-                    continue
-                }
-                Err(e) => return Err(e.into()),
-            };
-            if ACTIVE.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
-                continue;
-            }
-            ACTIVE.fetch_add(1, Ordering::Relaxed);
-            let permit = Permit;
-            let target = *port;
-            let _ = thread::Builder::new().spawn(move || {
-                let _permit = permit;
-                let _ = forward(client, target);
-            });
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -751,24 +682,31 @@ mod tests {
         let mut other = Mode::default();
         other.publish("8080").unwrap();
         assert!(validate([&web, &other]).is_err());
-        for target in 1..=28 {
-            web.publish(&target.to_string()).unwrap();
-        }
+        web.publish("1-1020").unwrap();
         validate([&web]).unwrap();
-        assert!(web.publish("29").is_err());
         let mut too_many = Mode::default();
-        too_many.publish("29").unwrap();
+        too_many.publish("1021").unwrap();
         assert!(validate([&web, &too_many]).is_err());
+        assert!(web.publish("1021").is_err());
     }
 
     #[test]
-    fn publish_is_local_only_and_requires_session() {
+    fn publish_is_local_by_default_and_requires_session() {
         let mut mode = Mode::default();
         assert_eq!(mode.clone_flags().unwrap(), libc::CLONE_NEWNET);
         mode.publish("127.0.0.1:9080:80/tcp").unwrap();
         assert!(mode.clone_flags().is_err());
         assert!(mode.set("none").is_err());
         assert!(mode.publish("9080:81").is_err());
+        let address = |mode: &Mode| mode.ports.last().unwrap().request.address.unwrap();
+        assert!(address(&mode).is_loopback());
+        // One port number can serve both protocols and several addresses.
+        mode.publish("9080:80/udp").unwrap();
+        assert!(address(&mode).is_loopback());
+        mode.publish("192.0.2.1:9080:80").unwrap();
+        mode.publish("[::]:9080:80").unwrap();
+        assert!(address(&mode).is_unspecified());
+        validate([&mode]).unwrap();
         for bad in [
             "0",
             "0:0",
@@ -777,12 +715,15 @@ mod tests {
             "127.0.0.1::0",
             "80:65536",
             "65536:80",
-            "8080/udp",
+            "8080/sctp",
             "8080/tcp/tcp",
             "+8080",
             "",
-            "0.0.0.0:80:80",
-            "80:80/udp",
+            "::1:80:80",
+            "localhost:80:80",
+            "9000-9001:80-82",
+            "9001-9000:80",
+            "80-70",
             "1:2:3",
         ] {
             assert!(Mode::default().publish(bad).is_err(), "{bad}");

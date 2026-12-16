@@ -90,7 +90,7 @@ Run options (before tag)
   --health-start-interval D  Delay between checks during the grace period
   --rm                  Always remove scratch state on exit
   --network MODE        none (default), loopback, bridge or slirp (outbound)
-  -p, --publish [H:]C   Forward localhost TCP to C. Omit H for a free host port
+  -p, --publish [[IP:]H:]C[/udp]  Forward host port H to C, on localhost without IP
   -v, --volume SRC:DST[:ro|rw]  Absolute host directory or named volume
   --mount SPEC          type=bind|volume,src=...,dst=...[,readonly]
   --read-only           Make the root filesystem read-only
@@ -597,7 +597,7 @@ mod tests {
             "--network bridge -v conf:/etc/resolv.conf foo",
             "--network none -p 8000:80 foo",
             "-p 8000:80 --network=none foo",
-            "-p 0.0.0.0:8000:80 foo",
+            "-p 256.0.0.1:8000:80 foo",
             "-v cache:/cache --snapshot leak foo",
             "-v cache:/data -v data:/data/tmp foo",
             "--mount type=bind,src=relative,dst=/data foo",

@@ -54,13 +54,16 @@ fn set_capabilities(set: u64) -> Result<()> {
     Ok(())
 }
 
+/// Securebits SECURE_NOROOT and its lock.
+pub(crate) const NO_ROOT: i32 = 3;
+
 /// For trusted helpers that enter a container's namespaces but run no
 /// container code. SECURE_NOROOT plus its lock stops UID zero regaining any.
 pub(crate) fn drop_capabilities() -> Result<()> {
     // SAFETY: documented integer arguments to prctl.
     unsafe {
         check(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))?;
-        check(libc::prctl(libc::PR_SET_SECUREBITS, 3, 0, 0, 0))?;
+        check(libc::prctl(libc::PR_SET_SECUREBITS, NO_ROOT, 0, 0, 0))?;
     }
     bounding(0)?;
     set_capabilities(0)

@@ -9,7 +9,7 @@ The `bolt run` command and [Bolt Compose](compose.md#networking) start jobs offl
 | `bridge` | Private address and service DNS | No default route | Nested namespaces, bridge and veth support |
 | `slirp` | Private address and service DNS | Yes | Bridge requirements plus [nf_tables modules](#enable-outbound-access) |
 
-A port mapping without a network selection enables private loopback. It never enables outbound access. Explicit `none` rejects port mappings. Use [localhost TCP publishing](services.md#publish-a-local-tcp-port) to let a Linux host client connect to one service. Avoid publishing ports used only between services.
+A port mapping without a network selection enables private loopback. It never enables outbound access. Explicit `none` rejects port mappings. [Publish a port](services.md#publish-a-port) to let the host or other machines connect to one service. Avoid publishing ports used only between services.
 
 Set [`user: "1001:1002"`](registry.md#run-as-a-non-root-user) on a service to run it with mapped IDs. For example, add that setting under `web` in the [native bridge example](../examples/bridge.yaml) and set `user: "1003:1004"` under `client`. The services can share DNS and still have different file permissions. Non-root users need the host mapping helpers. A setup failure stops startup before the first service runs.
 
@@ -25,7 +25,7 @@ docker run --rm local:demo wget -qO- http://example.com/
 docker network inspect bridge
 ```
 
-- Members can open IPv4 TCP and UDP connections and can use `ping`. The host and other machines cannot connect to a member unless it [publishes a port](api.md#publish-a-local-tcp-port).
+- Members can open IPv4 TCP and UDP connections and can use `ping`. The host and other machines cannot connect to a member unless it [publishes a port](api.md#publish-a-port).
 - **A member can reach what the host can reach**, apart from the host’s own loopback. Read [what outbound access allows](#enable-outbound-access). Select `--network none` for a job that needs no network.
 - The bridge starts with the first container that uses it and then serves all of them. Offline containers never start it.
 - Members can reach each other by IP address. As with Docker, the default bridge does not resolve container names and rejects aliases. [Create a network](#share-an-internal-bridge-with-docker) for names.

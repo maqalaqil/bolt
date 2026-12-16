@@ -1,8 +1,8 @@
 //! Pass DNS queries for outside names to the host's resolvers without a
 //! thread per query, and remember answers for as long as they are valid.
 use super::{
+    address::connect,
     dns::{Query, TIMEOUT},
-    outbound::connect,
     resolv::Upstream,
     stream::watch,
 };

@@ -1,8 +1,11 @@
 //! Private IPv4 service discovery. Local UDP lookups stay on the listener
 //! thread. TCP clients share a bounded set of worker threads.
 use super::{
+    address::connect,
+    control::{self, Order},
     forward::{Forwarder, Reply},
-    outbound,
+    ports::Bound,
+    publish::Publisher,
     resolv::Upstream,
     stream::{self, watch},
 };
@@ -172,7 +175,7 @@ fn exchange(packet: &[u8], upstream: &Upstream, server: SocketAddr) -> io::Resul
     socket.set_nonblocking(false)?;
     socket.set_read_timeout(Some(TIMEOUT))?;
     socket.set_write_timeout(Some(TIMEOUT))?;
-    outbound::connect(&socket, server)?;
+    connect(&socket, server)?;
     send(&mut socket, packet)?;
     frame(&mut socket, u16::MAX as usize)
 }
@@ -216,16 +219,30 @@ impl Server {
 
     // Only the API daemon retains the other end of this stream. Replace
     // one address atomically and acknowledge before allowing a new start.
-    fn update(&self, control: &mut UnixStream) -> Result<()> {
-        let mut len = [0u8; 2];
-        control.read_exact(&mut len)?;
-        let mut payload = vec![0; u16::from_be_bytes(len) as usize];
-        control.read_exact(&mut payload)?;
-        let (ip, entries): (Ipv4Addr, Vec<String>) = serde_json::from_slice(&payload)?;
-        {
+    fn follow(&self, control: &mut UnixStream, publisher: &mut Publisher) -> Result<()> {
+        let (order, sockets) = control::take(control)?;
+        let rename = |ip: Ipv4Addr, entries: Vec<String>| {
             let mut names = self.names.write().unwrap();
             names.retain(|_, addr| *addr != ip);
             names.extend(entries.into_iter().map(|name| (name, ip)));
+        };
+        match order {
+            Order::Name(ip, entries) => rename(ip, entries),
+            Order::Open(ip, ports) => {
+                anyhow::ensure!(ports.len() == sockets.len(), "missing port sockets");
+                let bound = ports.into_iter().zip(sockets);
+                let bound = bound.map(|((address, target, protocol), socket)| Bound {
+                    address,
+                    target,
+                    protocol,
+                    socket,
+                });
+                publisher.open(ip, bound.collect())?;
+            }
+            Order::Release(ip) => {
+                rename(ip, Vec::new());
+                publisher.close(ip);
+            }
         }
         control.write_all(b"R")?;
         Ok(())
@@ -275,7 +292,7 @@ pub(super) fn serve(
     names: BTreeMap<String, Ipv4Addr>,
     upstream: Option<Upstream>,
     mut ready: UnixStream,
-    dynamic: bool,
+    mut publisher: Option<Publisher>,
 ) -> Result<()> {
     let udp = UdpSocket::bind((address, 53)).context("binding project DNS (UDP)")?;
     let tcp = TcpListener::bind((address, 53)).context("binding project DNS (TCP)")?;
@@ -285,7 +302,7 @@ pub(super) fn serve(
     for (fd, token) in [(udp.as_raw_fd(), DATAGRAM), (tcp.as_raw_fd(), STREAM)] {
         watch(&poll, fd, token, libc::EPOLLIN)?;
     }
-    if dynamic {
+    if publisher.is_some() {
         watch(&poll, ready.as_raw_fd(), CONTROL, libc::EPOLLIN)?;
     }
     let names = names
@@ -307,7 +324,10 @@ pub(super) fn serve(
         let count = stream::wait(&poll, &mut events, timeout)?;
         for event in &events[..count] {
             match event.u64 {
-                CONTROL => server.update(&mut ready)?,
+                CONTROL => {
+                    let publisher = publisher.as_mut().expect("watched only with a publisher");
+                    server.follow(&mut ready, publisher)?;
+                }
                 STREAM => match tcp.accept() {
                     Ok((stream, _)) => server.dispatch(move |s| {
                         let _ = s.tcp(stream);

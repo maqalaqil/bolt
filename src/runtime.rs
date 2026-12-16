@@ -17,7 +17,7 @@ pub(crate) mod standby;
 mod terminal;
 use accounts::Account;
 use anyhow::{bail, Context, Result};
-pub(crate) use privileges::drop_capabilities;
+pub(crate) use privileges::{drop_capabilities, NO_ROOT};
 use std::{
     ffi::{CStr, CString, OsString},
     fs, io,

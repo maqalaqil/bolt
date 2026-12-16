@@ -1,4 +1,5 @@
 //! Bounded Docker list filters. Parse once per request, before scanning jobs.
+use crate::network::ports::{self, Assigned, Protocol};
 use anyhow::{ensure, Context, Result};
 use serde::{de, Deserialize};
 use std::{
@@ -174,16 +175,17 @@ fn image_prefix(value: &str) -> bool {
 }
 
 // Keep ranges compact, even for a request spanning every TCP port.
-fn port_range(value: &str) -> Result<RangeInclusive<u16>> {
-    let value = value.strip_suffix("/tcp").unwrap_or(value);
-    let (low, high) = value.split_once('-').unwrap_or((value, value));
-    ensure!(!value.contains('/'), "expected TCP port or range");
-    let (low, high) = (
-        crate::network::container_port(low)?,
-        crate::network::container_port(high)?,
-    );
-    ensure!(low <= high, "reversed port range");
-    Ok(low..=high)
+fn port_range(value: &str) -> Result<Ports> {
+    let ((low, high), protocol) = ports::services(value)?;
+    Ok((low..=high, protocol))
+}
+
+type Ports = (RangeInclusive<u16>, Protocol);
+
+fn listed(ports: &[Ports], port: u16, protocol: Protocol) -> bool {
+    ports
+        .iter()
+        .any(|(range, kind)| *kind == protocol && range.contains(&port))
 }
 
 #[derive(Default)]
@@ -198,8 +200,8 @@ pub(super) struct Filters {
     volumes: Vec<String>,
     ancestors: Vec<String>,
     networks: Vec<String>,
-    published: Vec<RangeInclusive<u16>>,
-    exposed: Vec<RangeInclusive<u16>>,
+    published: Vec<Ports>,
+    exposed: Vec<Ports>,
 }
 
 impl Filters {
@@ -324,16 +326,16 @@ impl Filters {
 
     pub(super) fn matches_ports<'a>(
         &self,
-        mut exposed: impl Iterator<Item = &'a u16>,
-        assigned: &[(u16, u16)],
+        mut exposed: impl Iterator<Item = &'a (u16, Protocol)>,
+        assigned: &[Assigned],
     ) -> bool {
         // Docker combines publish and expose as alternatives, with publish
         // matching live host ports and expose matching container ports.
         (self.published.is_empty() && self.exposed.is_empty())
-            || exposed.any(|p| self.exposed.iter().any(|r| r.contains(p)))
+            || exposed.any(|&(port, protocol)| listed(&self.exposed, port, protocol))
             || assigned
                 .iter()
-                .any(|(p, _)| self.published.iter().any(|r| r.contains(p)))
+                .any(|a| listed(&self.published, a.host.port(), a.protocol))
     }
 
     pub(super) fn matches_exit(&self, code: Option<i32>) -> bool {
@@ -418,12 +420,20 @@ mod tests {
     #[test]
     fn port_filters_use_distinct_sides_and_combine_as_alternatives() -> Result<()> {
         let f = Filters::parse(Some(
-            r#"{"publish":{"3000-3002/tcp":true},"expose":["80","443"]}"#,
+            r#"{"publish":{"3000-3002/tcp":true,"53/udp":true},"expose":["80","443"]}"#,
         ))?;
-        assert!(f.matches_ports([8080].iter(), &[(3002, 8080)]));
-        assert!(f.matches_ports([443].iter(), &[]));
-        assert!(!f.matches_ports([3001].iter(), &[(80, 3001)]));
-        assert!(!f.matches_ports([8080].iter(), &[(3003, 8080)]));
+        let published = |host: u16, target, protocol| Assigned {
+            host: ([127, 0, 0, 1], host).into(),
+            target,
+            protocol,
+        };
+        let (tcp, udp) = (Protocol::Tcp, Protocol::Udp);
+        assert!(f.matches_ports([(8080, tcp)].iter(), &[published(3002, 8080, tcp)]));
+        assert!(f.matches_ports([(443, tcp)].iter(), &[]));
+        assert!(f.matches_ports([(5353, udp)].iter(), &[published(53, 5353, udp)]));
+        assert!(!f.matches_ports([(443, udp)].iter(), &[published(3002, 443, udp)]));
+        assert!(!f.matches_ports([(3001, tcp)].iter(), &[published(80, 3001, tcp)]));
+        assert!(!f.matches_ports([(8080, tcp)].iter(), &[published(3003, 8080, tcp)]));
         assert!(!f.matches_ports([].iter(), &[]));
         assert!(Filters::default().matches_ports([].iter(), &[]));
         Ok(())
@@ -475,7 +485,7 @@ mod tests {
             r#"{"network":[".*"]}"#,
             r#"{"ancestor":["demo@sha256:dead"]}"#,
             r#"{"ancestor":["../demo"]}"#,
-            r#"{"expose":["80/udp"]}"#,
+            r#"{"expose":["80/sctp"]}"#,
             r#"{"expose":["65536"]}"#,
             r#"{"publish":["0"]}"#,
             r#"{"publish":["81-80"]}"#,

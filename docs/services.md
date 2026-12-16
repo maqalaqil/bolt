@@ -150,7 +150,7 @@ Durations use whole `h`, `m`, `s` or `ms` units, from `1ms` through `24h`, inclu
 
 Retries start after 100 ms, doubling up to 60 seconds. Running for at least 10 seconds resets the delay. Each attempt gets fresh scratch storage and health state. Logs, volume locks and published listeners stay with the supervisor. Existing connections can break, so clients should reconnect. Use a [named volume](mounts.md) for state that must survive a retry.
 
-## Publish a local TCP port
+## Publish a port
 
 The default `--network none` creates a network namespace with no active interface. `--network loopback` enables private loopback without publishing anything. A `-p` or `--publish` option selects loopback when no network was specified. It conflicts with explicit `--network none`. Choose [bridge or slirp](networking.md) for a separate service address.
 
@@ -174,11 +174,14 @@ The following example uses the Python image from the [counter project](../exampl
 The command should print `Hello from Bolt`. The subshell stops the service when it exits. A successful launch confirms that the program executed. The application may still be starting, so retry a real request before sending work.
 
 - To let Linux choose a free host port, use `-p 8080`, `-p 0:8080` or `-p 127.0.0.1::8080`. Bolt keeps the listener open from allocation until teardown. Concurrent jobs can use the same container port with different host ports. In a foreground `bolt run`, requesting a dynamic port prints the mappings to standard error.
-- To select a fixed host port, use `HOST_PORT:CONTAINER_PORT` or `127.0.0.1:HOST_PORT:CONTAINER_PORT`. Each form accepts an optional `/tcp` suffix. Container ports and fixed host ports must be 1–65535.
+- To select a fixed host port, use `HOST_PORT:CONTAINER_PORT`. Add `/udp` for a UDP service. A range such as `8000-8010:8000-8010` publishes each pair. `8000-8010:80` uses the first free host port of the range.
+- **A mapping without an address listens on `127.0.0.1` only, unlike with Docker.** To accept connections from other machines, name the address: `-p 0.0.0.0:8080:80` for every IPv4 address, `-p '[::]:8080:80'` for every IPv6 address or `-p 192.0.2.10:8080:80` for one of them. Check your firewall and the application’s own authentication first.
+- Ports below 1024 on the host need permission. Choose a higher port or lower `net.ipv4.ip_unprivileged_port_start`.
 - `bolt port preview` lists all mappings as `8080/tcp -> 127.0.0.1:49152`. A lookup by container port returns one address per line in declaration order and fails for an unpublished port. Use `bolt compose port SERVICE 8080` for a running project. After recreating a job or project, look up the new assignment.
-- The relay listens only on the Linux host's IPv4 loopback address and connects to the service address on a bridge or to `127.0.0.1` in loopback mode. Other local users may reach a published port. Require application authentication for sensitive endpoints. If Bolt runs inside a VM, test from that VM.
-- Each independent `bolt run` has its own network. Bridge members can reuse internal ports. Loopback services share a port space. Host networking and UDP publication are unsupported.
-- Each job or project can publish up to 32 ports. Its relay accepts up to 64 simultaneous forwarded connections. It allows two seconds for a backend connection and sets 120-second socket read and write timeouts. A failed connection may appear as a reset while an application starts.
+- The relay connects to the service address on a bridge or to `127.0.0.1` in loopback mode. Other local users may reach a published port. Require application authentication for sensitive endpoints. If Bolt runs inside a VM, test from that VM.
+- With `--network slirp`, a service sees the IPv4 address of a client on another machine. In the other modes, and for local or IPv6 clients, it sees the bridge or its own loopback.
+- Each independent `bolt run` has its own network. Bridge members can reuse internal ports. Loopback services share a port space. Host networking and SCTP are unsupported.
+- Each job or project can publish up to 1024 ports. Bolt accepts a client before it connects to the service, so a failed connection appears as a reset while an application starts. An idle UDP client is forgotten after three minutes, or after 30 seconds if the service never replied.
 
 ## Supervision and cleanup
 
