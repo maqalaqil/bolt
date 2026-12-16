@@ -289,6 +289,15 @@ impl Settings {
             || address.is_some_and(|a| self.networks.iter().any(|n| n.contains(a)))
     }
 
+    /// For addresses that are not registries. Their certificates always count.
+    pub fn only_verified(self) -> Self {
+        Self {
+            insecure: Vec::new(),
+            networks: Vec::new(),
+            ..self
+        }
+    }
+
     pub fn proxy(&self, origin: &Origin) -> Result<Option<Proxy>> {
         let proxy = if origin.secure {
             &self.https_proxy

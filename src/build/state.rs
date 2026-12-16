@@ -53,7 +53,7 @@ pub struct Run {
     pub script: Option<(String, String)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Copy {
     pub add: bool,
     pub from: Option<String>,
@@ -66,6 +66,17 @@ pub struct Copy {
     pub link: bool,
     /// Name and content of inline files.
     pub inline: Vec<(String, String)>,
+    /// Keep the directories that lead to each source.
+    pub parents: bool,
+    /// Patterns for what is left out.
+    pub exclude: Vec<String>,
+    /// What the only source, an address, must have: a SHA-256 digest, or the
+    /// commit of a Git repository.
+    pub checksum: Option<String>,
+    /// Copy the `.git` directory of a repository too.
+    pub keep_git: bool,
+    /// Whether ADD unpacks archives. By default only those of the context.
+    pub unpack: Option<bool>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -457,9 +468,18 @@ impl State {
             "keep-git-dir",
             "unpack",
         ])?;
-        for flag in ["parents", "exclude", "checksum", "keep-git-dir", "unpack"] {
-            if step.flags.iter().any(|(name, _)| name == flag) {
-                return Err(Unsupported(format!("{keyword} --{flag}")).into());
+        let given = |flag: &str| step.flags.iter().any(|(name, _)| name == flag);
+        for flag in ["checksum", "unpack", "keep-git-dir"] {
+            ensure!(add || !given(flag), "COPY has no --{flag} flag");
+        }
+        let keep_git = step.switch("keep-git-dir")?;
+        let parents = step.switch("parents")?;
+        let unpack = given("unpack").then(|| step.switch("unpack")).transpose()?;
+        let mut exclude = Vec::new();
+        for (name, value) in &step.flags {
+            if name == "exclude" {
+                let value = value.as_deref().context("--exclude needs a pattern")?;
+                exclude.push(self.word(value)?);
             }
         }
         let from = step.flag("from")?.map(str::to_owned);
@@ -476,8 +496,12 @@ impl State {
         };
         let chown = flag("chown")?;
         let chmod = flag("chmod")?;
+        let checksum = flag("checksum")?;
         let link = step.switch("link")?;
         let mut shown = keyword.to_owned();
+        if parents {
+            shown.push_str(" --parents");
+        }
         for (name, value) in [("chown", &chown), ("chmod", &chmod)] {
             if let Some(value) = value {
                 shown.push_str(&format!(" --{name}={value}"));
@@ -503,12 +527,21 @@ impl State {
             }
             let source = self.word(source)?;
             ensure!(!source.is_empty(), "{keyword} has an empty source");
-            if add && is_remote(&source) {
-                return Err(Unsupported("ADD from an address".into()).into());
-            }
             shown.push_str(&format!(" {source}"));
             plain.push(source);
         }
+        ensure!(
+            checksum.is_none() || (plain.len() == 1 && inline.is_empty() && is_remote(&plain[0])),
+            "--checksum needs exactly one source, an HTTP or Git address"
+        );
+        let checksum = match checksum {
+            Some(text) if !is_repository(&plain[0]) => Some(sha256(&text)?),
+            Some(text) => {
+                ensure!(is_commit(&text), "invalid commit in --checksum");
+                Some(text)
+            }
+            None => None,
+        };
         let raw = self.word(target)?;
         ensure!(!raw.is_empty(), "{keyword} has an empty destination");
         ensure!(
@@ -531,6 +564,11 @@ impl State {
                 chmod,
                 link,
                 inline,
+                parents,
+                exclude,
+                checksum,
+                keep_git,
+                unpack,
             },
             shown,
         ))
@@ -617,10 +655,47 @@ impl EndsWithName for String {
     }
 }
 
-fn is_remote(source: &str) -> bool {
-    ["http://", "https://", "git://", "ssh://", "git@"]
+/// An address that ADD downloads.
+pub fn is_remote(source: &str) -> bool {
+    is_web(source) || is_repository(source)
+}
+
+fn is_web(source: &str) -> bool {
+    source.starts_with("http://") || source.starts_with("https://")
+}
+
+/// Addresses that Docker gives to Git.
+pub fn is_repository(source: &str) -> bool {
+    if is_web(source) {
+        let path = source.split(['#', '?']).next().unwrap_or(source);
+        return path.ends_with(".git");
+    }
+    ["git://", "ssh://", "git@"]
         .iter()
         .any(|prefix| source.starts_with(prefix))
+}
+
+/// A whole commit ID, or the start of one.
+pub fn is_commit(text: &str) -> bool {
+    (7..=64).contains(&text.len()) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn sha256(text: &str) -> Result<String> {
+    let digest = match text.split_once(':') {
+        Some(("sha256", digest)) => digest,
+        Some((kind, _)) if !kind.is_empty() => {
+            return Err(Unsupported(format!("a {kind} checksum")).into())
+        }
+        _ => bail!("expected --checksum=sha256:DIGEST"),
+    };
+    ensure!(
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "invalid digest in --checksum"
+    );
+    Ok(digest.to_owned())
 }
 
 fn joined(pairs: &[(String, String)]) -> String {

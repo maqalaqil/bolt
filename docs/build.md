@@ -62,9 +62,19 @@ Use `bolt build --pull --no-cache -t app:dev .` to [refresh base images and rebu
 
 ## Instructions
 
-The engine supports every Dockerfile instruction, multiple stages, heredocs, `.dockerignore`, `COPY --from`, `--chown`, `--chmod` and `--link`, and the predefined platform arguments. Only the stages that the target needs are built, and stages that do not depend on each other run at the same time.
+The engine supports every Dockerfile instruction, multiple stages, heredocs, `.dockerignore`, `COPY --from`, `--chown`, `--chmod` with numbers or changes such as `u=rwX,go=rX`, `--link`, `--parents` and `--exclude`, and the predefined platform arguments. Only the stages that the target needs are built, and stages that do not depend on each other run at the same time.
 
 A step is taken from the cache when its instruction, the layers before it, the build arguments that it can see and the content, mode and names of the copied files are all the same. File times do not matter, as in Docker.
+
+### Files from an address
+
+```dockerfile
+ADD --checksum=sha256:DIGEST https://example.com/tool /usr/local/bin/tool
+```
+
+`ADD` downloads `http://` and `https://` sources. Bolt keeps the last version and asks the server once per build whether it changed. With `--checksum` a file that is already there needs no request at all, and any other content is an error. `--unpack` extracts a downloaded archive, and `--unpack=false` copies a local one as it is. Archives can be tar files, plain or compressed with gzip or zstd. For bzip2 and xz the host needs the program of that name.
+
+An address that ends in `.git`, or starts with `git://`, is a Git repository: `ADD https://example.com/team/app.git#v1.2:docs /docs` copies the directory `docs` of the tag `v1.2`, with submodules. `--checksum` takes a commit here, and `--keep-git-dir` copies `.git` too. The host needs `git`. It runs without your Git settings and credentials, so private repositories need another way in, such as `RUN --mount=type=ssh git clone`.
 
 ### Mounts for one step
 
@@ -110,8 +120,7 @@ The directory holds the layers of the final image. Add `mode=max` to keep those 
 
 These features are not built in. With `--builder auto`, Bolt prints one line with the reason and uses BuildKit instead:
 
-* `ADD` from a URL or Git repository, and archives other than tar and tar.gz
-* `COPY --parents`, `--exclude` and `ADD --checksum`, `--keep-git-dir`, `--unpack`
+* `ADD` from a Git repository over SSH
 * `RUN --device`, and custom `# syntax` frontends
 * caches in a registry or another service
 

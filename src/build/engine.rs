@@ -5,16 +5,17 @@ use super::{
     cache::{now, Cache, Hit, Key},
     contexts::Named,
     dockerfile::{self, Dockerfile, Instruction},
+    download::{self, Download},
     expand::Env,
     hashes::Hashes,
     hosts::Host,
     ignore::Ignore,
     plan::{self, Plan, Source, Unsupported},
-    state::{Action, Copy, State},
+    state::{self, Action, Copy, State},
     transfer::{self, Import, Step},
-    tree::{self, Tree},
+    tree::{self, Filter, Item, Tree},
     worker::{self, Worker},
-    write::Writer,
+    write::{Part, Writer},
 };
 use crate::{
     image::{
@@ -98,6 +99,8 @@ struct Engine<'a> {
     hashing: Vec<libc::pid_t>,
     /// Stop at the first step that the cache does not have.
     probing: bool,
+    /// Addresses are asked once per build, whichever process needs them.
+    id: String,
     changed: Cell<bool>,
     imports: Vec<Import>,
     /// Keys describe content instead of the names in this store.
@@ -247,6 +250,7 @@ pub fn build(base: &Path, request: &Request) -> Result<Built> {
         network: None,
         hashing: Vec::new(),
         probing: false,
+        id: download::build_id(),
         changed: Cell::new(false),
         imports: request.cache_from.iter().filter_map(Import::open).collect(),
         portable: Cell::new(false),
@@ -719,6 +723,12 @@ impl Engine<'_> {
             for (name, text) in &copy.inline {
                 key = key.part(name).part(text);
             }
+            if copy.parents || copy.keep_git || !copy.exclude.is_empty() || copy.unpack.is_some() {
+                key = key
+                    .part([u8::from(copy.parents), u8::from(copy.keep_git)])
+                    .part(format!("{:?}", copy.unpack))
+                    .part(format!("{:?}", copy.exclude));
+            }
             Ok(key.finish())
         };
         // Unchanged layers mean unchanged files. Only otherwise is it worth
@@ -744,13 +754,21 @@ impl Engine<'_> {
             quick = Some(key);
         }
         let mount_point = self.mount_point();
+        let filter = Filter {
+            parents: copy.parents,
+            exclude: Ignore::patterns(&copy.exclude)?,
+        };
         let (opened, extra);
-        let (tree, items) = match source {
+        let downloads = self.download(copy, &filter)?;
+        let parts = match source {
             Some(source) => {
                 ensure!(!source.layers.is_empty(), "the source stage is empty");
                 opened = Tree::stage(layers::open(self.base, &source.layers, &mount_point)?);
-                let items = opened.select(&copy.sources, &mut Hashes::none())?;
-                (&opened, items)
+                vec![Part {
+                    tree: &opened,
+                    items: opened.select(&copy.sources, &filter, &mut Hashes::none())?,
+                    unpack: false,
+                }]
             }
             None => {
                 let tree = match &self.plan.stages[index].context {
@@ -760,14 +778,36 @@ impl Engine<'_> {
                     }
                     None => &self.context,
                 };
-                (tree, tree.select(&copy.sources, &mut self.hashes)?)
+                let mut parts = Vec::new();
+                let remote = |source: &String| copy.add && state::is_remote(source);
+                // The order of the sources decides which file wins.
+                for group in copy.sources.chunk_by(|a, b| !remote(a) && !remote(b)) {
+                    parts.push(match downloads.get(&group[0]) {
+                        Some((_, tree, items)) => Part {
+                            tree,
+                            items: items.clone(),
+                            unpack: copy.unpack == Some(true),
+                        },
+                        None => Part {
+                            tree,
+                            items: tree.select(group, &filter, &mut self.hashes)?,
+                            unpack: copy.add && copy.unpack != Some(false),
+                        },
+                    });
+                }
+                parts
             }
         };
-        let digest = tree::digest(&items);
+        let digest = parts
+            .iter()
+            .fold(Key::new("sources"), |key, part| {
+                key.part(tree::digest(&part.items))
+            })
+            .finish();
         let (key, hit) = self.find(below, title, &|engine| {
             Ok(Key::new("content")
                 .part(common(engine)?)
-                .part(digest)
+                .part(&digest)
                 .finish())
         })?;
         if let Some(hit) = hit {
@@ -780,18 +820,18 @@ impl Engine<'_> {
             return Ok(None);
         }
         eprintln!("{title}");
-        let size = items
+        let size = parts
             .iter()
+            .flat_map(|part| &part.items)
             .flat_map(|item| &item.entries)
             .map(|entry| entry.size)
             .sum();
         let snapshot = Snapshot::create(self.base, below)?;
         let root = snapshot.open(&mount_point)?;
         if copy.link && copy.chown.as_ref().is_some_and(|user| !numeric(user)) {
-            return Err(Unsupported("--link with a named owner".into()).into());
+            bail!("--link cannot look up names, use numbers in --chown");
         }
-        Writer::new(&root, copy.chown.as_deref(), copy.chmod.as_deref())?
-            .copy(tree, copy, &items)?;
+        Writer::new(&root, copy.chown.as_deref(), copy.chmod.as_deref())?.copy(copy, &parts)?;
         drop(root);
         let keys: Vec<&str> = [Some(&key), quick.as_ref()]
             .into_iter()
@@ -799,6 +839,30 @@ impl Engine<'_> {
             .map(String::as_str)
             .collect();
         self.commit(snapshot, &keys, size).map(Some)
+    }
+
+    /// Get the current version of every address that this step names.
+    #[allow(clippy::type_complexity)]
+    fn download(
+        &self,
+        copy: &Copy,
+        filter: &Filter,
+    ) -> Result<HashMap<String, (File, Tree, Vec<Item>)>> {
+        if !copy.add {
+            return Ok(HashMap::new());
+        }
+        let mut found = HashMap::new();
+        for source in copy.sources.iter().filter(|s| state::is_remote(s)) {
+            let download = Download::new(self.base, source, copy.keep_git)?;
+            download.refresh(copy.checksum.as_deref(), &self.id)?;
+            found.insert(source.clone(), download);
+        }
+        // Lock only after all downloads. Two steps that need the same files
+        // in another order would otherwise wait for each other.
+        found
+            .into_iter()
+            .map(|(source, download)| Ok((source, download.select(filter)?)))
+            .collect()
     }
 
     fn hash_in_background(&mut self, layer: &Layer) -> Result<()> {

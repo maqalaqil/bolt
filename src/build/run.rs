@@ -12,9 +12,9 @@ use crate::{
         prepared::{Prepared, Target},
         ssh,
         state::{Copy, Run},
-        tree::{self, Item, Tree},
+        tree::{self, Filter, Item, Tree},
         worker::Worker,
-        write::Writer,
+        write::{Part, Writer},
     },
     image::layers::{Layer, Snapshot},
     network,
@@ -178,9 +178,11 @@ impl Engine<'_> {
     fn files(&mut self, index: usize, mount: &Mount) -> Result<Files> {
         let from = match (&mount.kind, &mount.from) {
             (Kind::Bind, None) => {
-                let items = self
-                    .context
-                    .select(std::slice::from_ref(&mount.source), &mut self.hashes)?;
+                let items = self.context.select(
+                    std::slice::from_ref(&mount.source),
+                    &Filter::default(),
+                    &mut self.hashes,
+                )?;
                 ensure!(items.len() == 1, "a mount needs exactly one source");
                 return Ok(Files::Context(items));
             }
@@ -241,7 +243,11 @@ impl Engine<'_> {
                 Files::Layers(layers) if content => {
                     let root = layers::open(self.base, layers, &self.mount_point())?;
                     let items = Tree::stage(root)
-                        .select(std::slice::from_ref(&mount.source), &mut Hashes::none())
+                        .select(
+                            std::slice::from_ref(&mount.source),
+                            &Filter::default(),
+                            &mut Hashes::none(),
+                        )
                         .context("reading the source of a mount")?;
                     key.part("content").part(tree::digest(&items))
                 }
@@ -311,9 +317,11 @@ impl Engine<'_> {
         // The key describes the files as they were before the command.
         for (mount, files) in run.mounts.iter().zip(&files) {
             if let Files::Context(items) = files {
-                let now = self
-                    .context
-                    .select(std::slice::from_ref(&mount.source), &mut self.hashes);
+                let now = self.context.select(
+                    std::slice::from_ref(&mount.source),
+                    &Filter::default(),
+                    &mut self.hashes,
+                );
                 ensure!(
                     now.is_ok_and(|now| tree::digest(&now) == tree::digest(items)),
                     "{:?} changed during the build",
@@ -601,18 +609,18 @@ impl Engine<'_> {
 /// Copy one source of a tree below `root`, with its owners and modes.
 fn write(tree: &Tree, source: &str, root: &File, target: &str) -> Result<()> {
     let sources = vec![source.to_owned()];
-    let items = tree.select(&sources, &mut Hashes::none())?;
+    let items = tree.select(&sources, &Filter::default(), &mut Hashes::none())?;
     let copy = Copy {
-        add: false,
-        from: None,
         sources,
         target: target.into(),
-        chown: None,
-        chmod: None,
-        link: false,
-        inline: Vec::new(),
+        ..Copy::default()
     };
-    Writer::new(root, None, None)?.copy(tree, &copy, &items)
+    let part = Part {
+        tree,
+        items,
+        unpack: false,
+    };
+    Writer::new(root, None, None)?.copy(&copy, &[part])
 }
 
 /// Mount points that the launch had to create are not part of the result.

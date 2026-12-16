@@ -24,7 +24,7 @@ impl Drop for Dir {
 
 fn select(tree: &Tree, sources: &[&str]) -> Result<Vec<Item>> {
     let sources: Vec<String> = sources.iter().map(|s| s.to_string()).collect();
-    tree.select(&sources, &mut Hashes::none())
+    tree.select(&sources, &Filter::default(), &mut Hashes::none())
 }
 
 fn names(items: &[Item]) -> Vec<String> {
@@ -119,7 +119,7 @@ fn saved_digests_never_hide_a_change() {
     let record = dir.0.join("record");
     let sources = ["a.txt".to_string()];
     let content = |hashes: &mut Hashes| {
-        tree.select(&sources, hashes).unwrap()[0].entries[0]
+        tree.select(&sources, &Filter::default(), hashes).unwrap()[0].entries[0]
             .content
             .clone()
     };
@@ -138,4 +138,101 @@ fn saved_digests_never_hide_a_change() {
     }
     fs::write(&record, "damaged").unwrap();
     assert_eq!(content(&mut Hashes::load(&record)), seen[2]);
+}
+
+#[test]
+fn parents_and_exclusions_follow_docker() {
+    let dir = Dir::new("parents");
+    for path in [
+        "top.txt",
+        "top.md",
+        "src/one.txt",
+        "src/one.md",
+        "src/a/two.txt",
+        "src/a/two.md",
+        "src/a/b/three.txt",
+        "src/c/a/b/four.md",
+    ] {
+        let path = dir.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "x").unwrap();
+    }
+    symlink("src/a", dir.0.join("way")).unwrap();
+    let tree = Tree::context(&dir.0, Ignore::parse("src/c/a/b/no").unwrap()).unwrap();
+    let find = |parents: bool, exclude: &[&str], sources: &[&str]| -> Result<String> {
+        let list = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let filter = Filter {
+            parents,
+            exclude: Ignore::patterns(&list(exclude))?,
+        };
+        let items = tree.select(&list(sources), &filter, &mut Hashes::none())?;
+        Ok(names(&items).join(" "))
+    };
+    for (exclude, sources, expected) in [
+        (&["*.txt"][..], &["src/a"][..], " b b/three.txt two.md"),
+        (&["**/*.txt"], &["src/a"], " b two.md"),
+        (
+            &["a"],
+            &["src"],
+            " c c/a c/a/b c/a/b/four.md one.md one.txt",
+        ),
+        (
+            &["src/a", "c"],
+            &["src"],
+            " a a/b a/b/three.txt a/two.md a/two.txt one.md one.txt",
+        ),
+        (
+            &["a/**", "!a/b", "c", "one.*"],
+            &["src"],
+            " a a/b a/b/three.txt",
+        ),
+        (&["/two.txt", "./two.md", "b/"], &["src/a"], " two.txt"),
+        // A file that is a source itself is never left out.
+        (&["*.txt"], &["top.*"], "top.md top.txt"),
+    ] {
+        let found = find(false, exclude, sources).unwrap();
+        assert_eq!(found, expected, "{exclude:?} {sources:?}");
+    }
+    for (exclude, sources, expected) in [
+        (
+            &[][..],
+            &["src/a/two.txt", "top.txt"][..],
+            "src src/a src/a/two.txt top.txt",
+        ),
+        (
+            &[],
+            &["src/a/b/", "/src/a/two.md"],
+            "src src/a src/a/b src/a/b/three.txt src/a/two.md",
+        ),
+        (&[], &["./src/./a/two.txt"], "a a/two.txt"),
+        (&[], &["src/a/./b"], "b b/three.txt"),
+        (
+            &[],
+            &["**/*.txt"],
+            "src src/a src/a/b src/a/b/three.txt src/a/two.txt src/one.txt top.txt",
+        ),
+        (
+            &[],
+            &["src/**/b"],
+            "src src/a src/a/b src/a/b/three.txt src/c src/c/a src/c/a/b src/c/a/b/four.md",
+        ),
+        (&[], &["src/a/*.txt"], "src src/a src/a/two.txt"),
+        (&[], &["nothing/*.txt", "way"], "way"),
+        (
+            &["**/*.md", "src/c"],
+            &["src"],
+            "src src/a src/a/b src/a/b/three.txt src/a/two.txt src/one.txt",
+        ),
+        (
+            &["*.txt"],
+            &["src/a/b"],
+            "src src/a src/a/b src/a/b/three.txt",
+        ),
+    ] {
+        let found = find(true, exclude, sources).unwrap();
+        assert_eq!(found, expected, "{exclude:?} {sources:?}");
+    }
+    for missing in ["nothing", "way/two.txt", "."] {
+        assert!(find(true, &[], &[missing]).is_err(), "{missing}");
+    }
 }

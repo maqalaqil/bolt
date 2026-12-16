@@ -8,6 +8,7 @@ use super::{
 use crate::image::digest::Hasher;
 use anyhow::{bail, ensure, Context, Result};
 use std::{
+    collections::HashSet,
     ffi::{CStr, CString, OsStr, OsString},
     fs::File,
     os::{
@@ -16,6 +17,9 @@ use std::{
     },
     path::Path,
 };
+
+#[path = "parents.rs"]
+mod parents;
 
 const MAX_DEPTH: usize = 4096;
 
@@ -56,6 +60,19 @@ pub struct Entry {
     pub content: Vec<u8>,
 }
 
+/// How a COPY narrows its sources down.
+#[derive(Debug, Default)]
+pub struct Filter {
+    /// Keep the directories that lead to each source.
+    pub parents: bool,
+    /// Compared with the names below each source directory. With `parents`
+    /// that is the whole path.
+    pub exclude: Ignore,
+}
+
+// The rules that matched a directory: of .dockerignore, and of --exclude.
+type Rules = (Parent, Parent);
+
 /// One matched source.
 #[derive(Debug, Clone)]
 pub struct Item {
@@ -95,9 +112,20 @@ impl Tree {
     }
 
     /// Find every file for these sources, and hash their contents.
-    pub fn select(&self, sources: &[String], hashes: &mut Hashes) -> Result<Vec<Item>> {
+    pub fn select(
+        &self,
+        sources: &[String],
+        filter: &Filter,
+        hashes: &mut Hashes,
+    ) -> Result<Vec<Item>> {
         let mut items = Vec::new();
+        let mut known = HashSet::new();
         for source in sources {
+            if filter.parents {
+                let item = parents::select(self, source, &filter.exclude, &mut known);
+                items.push(item.with_context(|| format!("{source:?}"))?);
+                continue;
+            }
             let path = clean(source);
             let found = if path.contains(['*', '?', '[', '\\']) {
                 self.expand(&path)?
@@ -106,7 +134,8 @@ impl Tree {
             };
             ensure!(!found.is_empty(), "{source:?}: no file matches");
             for path in found {
-                items.push(self.item(&path).with_context(|| format!("{source:?}"))?);
+                let item = self.item(&path, &filter.exclude);
+                items.push(item.with_context(|| format!("{source:?}"))?);
             }
         }
         hashes.fill(&self.root, &mut items)?;
@@ -153,23 +182,12 @@ impl Tree {
             .collect())
     }
 
-    fn rules(&self, path: &OsStr) -> (bool, Parent) {
-        let mut result = (false, Parent::default());
-        if self.ignore.is_empty() || path.is_empty() {
-            return result;
-        }
-        let path = path.to_string_lossy();
-        for (end, _) in path.match_indices('/').chain([(path.len(), "")]) {
-            result = self.ignore.check(&path[..end], &result.1);
-        }
-        result
-    }
-
     fn visible(&self, path: &OsStr) -> bool {
-        !self.rules(path).0 || self.ignore.may_include_below(&path.to_string_lossy())
+        !self.ignore.check_all(&path.to_string_lossy()).0
+            || self.ignore.may_include_below(&path.to_string_lossy())
     }
 
-    fn item(&self, path: &OsStr) -> Result<Item> {
+    fn item(&self, path: &OsStr, exclude: &Ignore) -> Result<Item> {
         let file = match beneath::open(&self.root, path, libc::O_PATH)? {
             Ok(file) => file,
             Err(error) if error.raw_os_error() == Some(libc::ENOENT) => bail!("not found"),
@@ -179,7 +197,7 @@ impl Tree {
         let real = beneath::location(&self.root, &file)?
             .context("the source is outside the build context")?;
         let real = real.as_os_str();
-        let (excluded, parent) = self.rules(real);
+        let (excluded, parent) = self.ignore.check_all(&real.to_string_lossy());
         let stat = beneath::stat_at(file.as_raw_fd(), c"")?;
         let name = Path::new(path).file_name().unwrap_or_default();
         if stat.st_mode & libc::S_IFMT != libc::S_IFDIR {
@@ -200,7 +218,9 @@ impl Tree {
             complete: true,
         };
         let directory = beneath::open(&self.root, real, libc::O_RDONLY | libc::O_DIRECTORY)??;
-        self.walk(&directory, (real, OsStr::new("")), &parent, 0, &mut item)?;
+        let rules = (parent, Parent::default());
+        let names = (real, OsStr::new(""));
+        self.walk(&directory, names, exclude, &rules, 0, &mut item)?;
         ensure!(
             !excluded || item.entries.len() > 1,
             "not found (excluded by .dockerignore)"
@@ -212,7 +232,8 @@ impl Tree {
         &self,
         directory: &File,
         (source, target): (&OsStr, &OsStr),
-        parent: &Parent,
+        exclude: &Ignore,
+        parent: &Rules,
         depth: usize,
         item: &mut Item,
     ) -> Result<()> {
@@ -220,22 +241,22 @@ impl Tree {
         for name in beneath::names(directory)? {
             let label = OsStr::from_bytes(name.to_bytes());
             let path = join(source, label);
-            let (excluded, rules) = if self.ignore.is_empty() {
-                (false, Parent::default())
-            } else {
-                self.ignore.check(&path.to_string_lossy(), parent)
-            };
+            let target = join(target, label);
+            let (ignored, ignore_rules) = self.ignore.check(&path, &parent.0);
+            let (left_out, exclude_rules) = exclude.check(&target, &parent.1);
             let stat = beneath::stat_at(directory.as_raw_fd(), &name)
                 .with_context(|| format!("reading {path:?}"))?;
             let is_directory = stat.st_mode & libc::S_IFMT == libc::S_IFDIR;
-            if excluded && !(is_directory && self.ignore.may_include_below(&path.to_string_lossy()))
-            {
+            // An excluded directory only exists for an included file.
+            let excluded = ignored || left_out;
+            let hopeless = (ignored && !self.ignore.may_include_below(&path.to_string_lossy()))
+                || (left_out && !exclude.may_include_below(&target.to_string_lossy()));
+            if excluded && (hopeless || !is_directory) {
                 item.complete = false;
                 continue;
             }
             // A mount of the parent does not include what is mounted below.
             item.complete &= stat.st_dev == item.entries[0].inode.0;
-            let target = join(target, label);
             let Some(entry) = self.entry(&path, &target, &stat, directory, &name)? else {
                 item.complete = false;
                 continue;
@@ -248,8 +269,8 @@ impl Tree {
                 let below =
                     beneath::open_at(directory, &name, libc::O_RDONLY | libc::O_DIRECTORY, 0)
                         .with_context(|| format!("reading {path:?}"))?;
-                self.walk(&below, (&path, &target), &rules, depth + 1, item)?;
-                // An excluded directory only exists for an included file.
+                let rules = (ignore_rules, exclude_rules);
+                self.walk(&below, (&path, &target), exclude, &rules, depth + 1, item)?;
                 if excluded && item.entries.len() == before {
                     item.entries.pop();
                     item.complete = false;

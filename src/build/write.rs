@@ -2,6 +2,7 @@
 //! tree, so its own symlinks apply, but they can never lead outside.
 use super::{
     beneath::{self, check},
+    mode::Mode,
     plan::Unsupported,
     state::Copy,
     tree::{c_name, Entry, Item, Tree, Type},
@@ -15,6 +16,7 @@ use std::{
     io::{self, Read, Seek},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Component, Path},
+    process::{Child, Command, Stdio},
 };
 
 const NOW: libc::timespec = libc::timespec {
@@ -30,10 +32,18 @@ struct Owner {
 
 const ROOT: Owner = Owner { uid: 0, gid: 0 };
 
+/// Sources of one copy that come from the same place.
+pub struct Part<'a> {
+    pub tree: &'a Tree,
+    pub items: Vec<Item>,
+    /// Extract archives instead of copying them.
+    pub unpack: bool,
+}
+
 pub struct Writer<'a> {
     root: &'a File,
     owner: Option<Owner>,
-    mode: Option<u32>,
+    mode: Option<Mode>,
     /// The first copy of each file with several links.
     linked: HashMap<(u64, u64), OsString>,
     /// Directory times, set after their entries exist.
@@ -95,13 +105,7 @@ fn join(parent: &OsStr, name: &OsStr) -> OsString {
 
 impl<'a> Writer<'a> {
     pub fn new(root: &'a File, chown: Option<&str>, chmod: Option<&str>) -> Result<Self> {
-        let mode = chmod
-            .map(|text| match u32::from_str_radix(text, 8) {
-                Ok(mode) if mode <= 0o7777 => Ok(mode),
-                Ok(_) => bail!("invalid --chmod value {text:?}"),
-                Err(_) => Err(Unsupported(format!("--chmod={text}")).into()),
-            })
-            .transpose()?;
+        let mode = chmod.map(Mode::parse).transpose()?;
         Ok(Self {
             root,
             owner: chown.map(|user| identify(root, user)).transpose()?,
@@ -126,6 +130,11 @@ impl<'a> Writer<'a> {
             times: Vec::new(),
         };
         writer.directories(OsStr::new(path.trim_start_matches('/')))
+    }
+
+    fn change(&self, mode: u32, directory: bool) -> u32 {
+        let change = self.mode.as_ref();
+        change.map_or(mode, |change| change.apply(mode, directory))
     }
 
     fn parent(&self, path: &OsStr) -> Result<(File, CString)> {
@@ -174,7 +183,7 @@ impl<'a> Writer<'a> {
             if let Some(owner) = self.owner {
                 self.finish(&parent, &name, owner, None)?;
             }
-            if let Some(mode) = self.mode {
+            if let Some(mode) = self.mode.as_ref().and_then(Mode::destination) {
                 // SAFETY: a live descriptor and name of a new directory.
                 check(unsafe { libc::fchmodat(parent.as_raw_fd(), name.as_ptr(), mode, 0) })?;
             }
@@ -237,10 +246,13 @@ impl<'a> Writer<'a> {
     }
 
     /// Apply a whole COPY or ADD.
-    pub fn copy(&mut self, tree: &Tree, copy: &Copy, items: &[Item]) -> Result<()> {
+    pub fn copy(&mut self, copy: &Copy, parts: &[Part]) -> Result<()> {
         let target = OsString::from(copy.target.trim_matches('/'));
         let wants_directory = copy.target.ends_with('/');
-        for item in items {
+        let all = parts
+            .iter()
+            .flat_map(|part| part.items.iter().map(move |item| (part, item)));
+        for (Part { tree, unpack, .. }, item) in all {
             if item.directory {
                 self.directories(&target)?;
                 for entry in &item.entries {
@@ -249,7 +261,7 @@ impl<'a> Writer<'a> {
                 continue;
             }
             let entry = &item.entries[0];
-            if copy.add && self.unpack(tree, entry, &target)? {
+            if *unpack && self.unpack(tree, entry, &target)? {
                 continue;
             }
             let directory = wants_directory || self.is_directory(&target)?;
@@ -323,7 +335,8 @@ impl<'a> Writer<'a> {
                     )
                     .as_os_str()
                     .to_owned();
-                    if let (false, Some(mode)) = (path.is_empty(), self.mode) {
+                    let mode = self.mode.as_ref().and_then(Mode::destination);
+                    if let (false, Some(mode)) = (path.is_empty(), mode) {
                         let directory = self.existing(&path)?;
                         let place = beneath::c_path(beneath::proc_path(&directory))?;
                         // SAFETY: a live path.
@@ -388,7 +401,7 @@ impl<'a> Writer<'a> {
             &parent,
             &name,
             self.owner.unwrap_or(owner),
-            Some(self.mode.unwrap_or(mode)),
+            Some(self.change(mode, true)),
         )?;
         self.times.push((path.to_owned(), mtime));
         Ok(())
@@ -423,7 +436,7 @@ impl<'a> Writer<'a> {
             &parent,
             &name,
             self.owner.unwrap_or(owner),
-            Some(self.mode.unwrap_or(entry.mode)),
+            Some(self.change(entry.mode, false)),
         )?;
         self.time(&parent, &name, entry.mtime)
     }
@@ -466,7 +479,7 @@ impl<'a> Writer<'a> {
             &parent,
             &name,
             self.owner.unwrap_or(owner),
-            Some(self.mode.unwrap_or(mode)),
+            Some(self.change(mode, false)),
         )?;
         // A new owner clears file capabilities too.
         if let Some(value) = capability {
@@ -512,12 +525,20 @@ impl<'a> Writer<'a> {
                 source.rewind()?;
                 self.extract(open(&source)?, target)?;
             }
-            [b'B', b'Z', b'h', ..]
-            | [0xfd, b'7', b'z', b'X', b'Z', 0]
-            | [0x28, 0xb5, 0x2f, 0xfd, ..] => {
-                let reason = "ADD of a bzip2, xz or zstd file".to_owned();
-                return Err(Unsupported(reason).into());
+            [0x28, 0xb5, 0x2f, 0xfd, ..] => {
+                let open = |file: &File| -> Result<_> {
+                    let file = io::BufReader::new(file.try_clone()?);
+                    ruzstd::decoding::StreamingDecoder::new(file)
+                        .map_err(|error| anyhow::anyhow!("invalid zstd file: {error}"))
+                };
+                if !is_tar(open(&source)?) {
+                    return Ok(false);
+                }
+                source.rewind()?;
+                self.extract(open(&source)?, target)?;
             }
+            [b'B', b'Z', b'h', ..] => return self.unpack_with("bzip2", &source, target),
+            [0xfd, b'7', b'z', b'X', b'Z', 0] => return self.unpack_with("xz", &source, target),
             _ => {
                 if !is_tar(&source) {
                     return Ok(false);
@@ -536,6 +557,46 @@ impl<'a> Writer<'a> {
         writer.owner = Some(ROOT);
         writer.extract(reader, OsStr::new(""))?;
         writer.settle()
+    }
+
+    // These formats are rare enough to leave them to the host's programs, as
+    // Docker did for a long time.
+    fn unpack_with(&mut self, program: &str, source: &File, target: &OsStr) -> Result<bool> {
+        let start = || -> Result<Option<Child>> {
+            (&*source).rewind()?;
+            let child = Command::new(program)
+                .args(["-d", "-c"])
+                .stdin(source.try_clone()?)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn();
+            match child {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                child => Ok(Some(child.with_context(|| format!("starting {program}"))?)),
+            }
+        };
+        let Some(mut child) = start()? else {
+            let reason = format!("ADD of a {program} file without {program} on this machine");
+            return Err(Unsupported(reason).into());
+        };
+        let is_archive = child.stdout.take().is_some_and(is_tar);
+        // It may still have output that nobody reads.
+        let _ = child.kill();
+        child.wait()?;
+        if !is_archive {
+            return Ok(false);
+        }
+        let mut child = start()?.with_context(|| format!("{program} is gone"))?;
+        let mut output = child.stdout.take().context("no output")?;
+        let result = self
+            .extract(&mut output, target)
+            // Whatever follows the archive, the program must reach its end.
+            .and_then(|()| Ok(io::copy(&mut output, &mut io::sink())?));
+        drop(output);
+        let status = child.wait()?;
+        result?;
+        ensure!(status.success(), "{program} failed, the file is damaged");
+        Ok(true)
     }
 
     /// Modes come from the archive. Docker ignores --chmod here.
