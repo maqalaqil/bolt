@@ -5,7 +5,10 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
     path::PathBuf,
     process::{Command, Output, Stdio},
     sync::{
@@ -201,6 +204,8 @@ impl Engine {
         let dir = std::env::temp_dir().join(name);
         fs::create_dir_all(dir.join("store/run")).unwrap();
         let dir = dir.canonicalize().unwrap();
+        let private = fs::Permissions::from_mode(0o700);
+        fs::set_permissions(dir.join("store/run"), private).unwrap();
         fs::write(dir.join("compose.yaml"), compose).unwrap();
         fs::write(dir.join("s.txt"), "secret").unwrap();
         let listener = UnixListener::bind(dir.join("store/run/bolt.sock")).unwrap();
