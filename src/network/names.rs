@@ -2,7 +2,7 @@
 //! some of its members may resolve.
 use std::{
     collections::{BTreeMap, HashMap},
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::Arc,
 };
 
@@ -20,6 +20,8 @@ pub(super) struct Names {
     links: HashMap<Ipv4Addr, Table>,
     /// Where one member's questions about outside names go.
     servers: HashMap<Ipv4Addr, Arc<[SocketAddr]>>,
+    /// The IPv6 address of members who have one.
+    wide: HashMap<Ipv4Addr, Ipv6Addr>,
     /// The address that leads to the host.
     host: Vec<Ipv4Addr>,
 }
@@ -56,6 +58,18 @@ impl Names {
             None => replace(&mut self.shared, address, names),
             Some(viewer) => replace(self.private.entry(viewer).or_default(), address, names),
         }
+    }
+
+    /// Member addresses are unique among the networks of one server.
+    pub(super) fn widen(&mut self, address: Ipv4Addr, wide: Option<Ipv6Addr>) {
+        match wide {
+            Some(wide) => self.wide.insert(address, wide),
+            None => self.wide.remove(&address),
+        };
+    }
+
+    pub(super) fn wide(&self, address: &Ipv4Addr) -> Option<Ipv6Addr> {
+        self.wide.get(address).copied()
     }
 
     pub(super) fn link(&mut self, address: Ipv4Addr, names: Vec<String>, viewer: Ipv4Addr) {

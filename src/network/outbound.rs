@@ -11,15 +11,14 @@ use super::{
     bridge::RESOLVER,
     host::{self, Host},
     netlink::{self, Queue, Rule},
-    packet::{self, Flow, Packet},
+    packet::{self, Failure, Flow, Packet},
     stream::{self, reset, set, watch, Relay},
-    subnet::Subnet,
 };
 use anyhow::{Context, Result};
 use std::{
     collections::HashMap,
     io,
-    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
     os::fd::{AsRawFd, OwnedFd},
     thread,
     time::{Duration, Instant},
@@ -39,21 +38,26 @@ const STREAMS: u64 = 1;
 const DATAGRAMS: u64 = 2;
 const FIRST: u64 = 4;
 
-fn v4(address: Option<SocketAddr>) -> Option<SocketAddrV4> {
+fn family(address: IpAddr) -> i32 {
     match address {
-        Some(SocketAddr::V4(address)) => Some(address),
-        _ => None,
+        IpAddr::V4(_) => libc::AF_INET,
+        IpAddr::V6(_) => libc::AF_INET6,
     }
 }
 
 /// A socket in this namespace that may use any address as its own. Without
 /// a port, the kernel chooses one when the socket connects. A socket on the
 /// loopback never connects, so it gets its port at once.
-pub(super) fn transparent(kind: i32, address: SocketAddrV4) -> io::Result<OwnedFd> {
-    let socket = address::socket(libc::AF_INET, kind, 0)?;
-    set(&socket, libc::SOL_IP, libc::IP_TRANSPARENT, 1)?;
+pub(super) fn transparent(kind: i32, address: SocketAddr) -> io::Result<OwnedFd> {
+    let socket = address::socket(family(address.ip()), kind, 0)?;
+    if address.is_ipv4() {
+        set(&socket, libc::SOL_IP, libc::IP_TRANSPARENT, 1)?;
+    } else {
+        set(&socket, libc::SOL_IPV6, libc::IPV6_TRANSPARENT, 1)?;
+        set(&socket, libc::SOL_IPV6, libc::IPV6_V6ONLY, 1)?;
+    }
     set(&socket, libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)?;
-    if address.port() == 0 && !address.ip().is_loopback() {
+    if address.port() == 0 && !address.ip().is_loopback() && address.is_ipv4() {
         set(&socket, libc::SOL_IP, libc::IP_BIND_ADDRESS_NO_PORT, 1)?;
     }
     address::bind(&socket, address)?;
@@ -92,8 +96,9 @@ impl Conversation {
     }
 }
 
+/// Serves one address family.
 pub(super) struct Gateway {
-    address: Ipv4Addr,
+    address: IpAddr,
     host: Host,
     relay: Relay,
     poll: OwnedFd,
@@ -113,20 +118,46 @@ pub(super) struct Gateway {
 impl Gateway {
     /// Prepare everything in the project's namespace, then serve in a thread.
     /// With `door`, the bridge's address leads to services of the host.
-    pub(super) fn start(subnet: Subnet, door: bool, host: Host, relay: Relay) -> Result<()> {
+    pub(super) fn start(
+        (address, prefix): (IpAddr, u8),
+        door: bool,
+        host: Host,
+        relay: Relay,
+    ) -> Result<()> {
+        let family = family(address);
         // Only diverted traffic arrives here. Containers cannot address the
         // loopback of this namespace themselves.
-        let private = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+        let (private, number): (IpAddr, u16) = match address {
+            IpAddr::V4(_) => (Ipv4Addr::LOCALHOST.into(), 0),
+            IpAddr::V6(_) => (Ipv6Addr::LOCALHOST.into(), 1),
+        };
+        let private = SocketAddr::new(private, 0);
         let streams = transparent(libc::SOCK_STREAM, private)?;
         // SAFETY: a bound stream socket.
         check(unsafe { libc::listen(streams.as_raw_fd(), 4096) })?;
         let datagrams = transparent(libc::SOCK_DGRAM, private)?;
-        set(&datagrams, libc::SOL_IP, libc::IP_RECVORIGDSTADDR, 1)?;
-        let raw = address::socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_RAW)?;
-        let queue = Queue::open(HELD).context(MODULES)?;
-        let inside = || Rule::To(subnet.gateway, subnet.prefix);
-        let resolver = || Rule::To(RESOLVER, 32);
-        let gateway = || Rule::To(subnet.gateway, 32);
+        if address.is_ipv4() {
+            set(&datagrams, libc::SOL_IP, libc::IP_RECVORIGDSTADDR, 1)?;
+        } else {
+            set(&datagrams, libc::SOL_IPV6, libc::IPV6_RECVORIGDSTADDR, 1)?;
+        }
+        let raw = address::socket(family, libc::SOCK_RAW, libc::IPPROTO_RAW)?;
+        let queue = Queue::open(family, number, HELD).context(MODULES)?;
+        // Traffic that stays on the bridge, besides the resolver's. IPv6 finds
+        // neighbors through the last two.
+        let inside = match address {
+            IpAddr::V4(_) => vec![(address, prefix), (RESOLVER.into(), 32)],
+            IpAddr::V6(_) => vec![
+                (address, prefix),
+                (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0).into(), 10),
+                (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0).into(), 8),
+            ],
+        };
+        let inside = || {
+            let stay = |(to, prefix): &(IpAddr, u8)| vec![Rule::To(*to, *prefix), Rule::Accept];
+            inside.iter().map(stay)
+        };
+        let gateway = || Rule::To(address, 32);
         let tcp = || Rule::Protocol(libc::IPPROTO_TCP as u8);
         let udp = || Rule::Protocol(libc::IPPROTO_UDP as u8);
         let stream = address::local(&streams)?;
@@ -134,25 +165,23 @@ impl Gateway {
         let mut hold = vec![vec![Rule::FromBridge(false), Rule::Accept]];
         let mut divert = vec![vec![Rule::FromBridge(false), Rule::Accept]];
         if door {
-            hold.push(vec![gateway(), Rule::Opens, Rule::Hold]);
+            hold.push(vec![gateway(), Rule::Opens, Rule::Hold(number)]);
             divert.push(vec![gateway(), Rule::Opens, Rule::Divert(stream)]);
             divert.push(vec![gateway(), udp(), Rule::Divert(datagram)]);
         }
+        hold.extend(inside());
         hold.extend([
-            vec![inside(), Rule::Accept],
-            vec![resolver(), Rule::Accept],
-            vec![Rule::Opens, Rule::Hold],
-            vec![Rule::Echo, Rule::Hold],
+            vec![Rule::Opens, Rule::Hold(number)],
+            vec![Rule::Echo(family), Rule::Hold(number)],
         ]);
+        divert.extend(inside());
         divert.extend([
-            vec![inside(), Rule::Accept],
-            vec![resolver(), Rule::Accept],
             vec![Rule::Opens, Rule::Divert(stream)],
             vec![tcp(), Rule::Accept],
             vec![udp(), Rule::Divert(datagram)],
             vec![Rule::Drop],
         ]);
-        netlink::install_rules(&[("hold", -160, hold), ("divert", -150, divert)])
+        netlink::install_rules(family, &[("hold", -160, hold), ("divert", -150, divert)])
             .context(MODULES)?;
         let poll = stream::poller()?;
         for (fd, token) in [
@@ -163,7 +192,7 @@ impl Gateway {
             watch(&poll, fd, token, libc::EPOLLIN)?;
         }
         let mut gateway = Self {
-            address: subnet.gateway,
+            address,
             host,
             relay,
             poll,
@@ -191,12 +220,12 @@ impl Gateway {
 
     /// Where the host has to connect for a container's destination. The
     /// bridge's own address stands for the host. Its loopback stays private.
-    fn destination(&self, server: SocketAddrV4) -> io::Result<SocketAddrV4> {
-        if *server.ip() != self.address {
+    fn destination(&self, server: SocketAddr) -> io::Result<SocketAddr> {
+        if server.ip() != self.address || server.is_ipv6() {
             return Ok(server);
         }
         let ip = self.host.address()?;
-        Ok(SocketAddrV4::new(ip, server.port()))
+        Ok(SocketAddrV4::new(ip, server.port()).into())
     }
 
     fn token(&mut self) -> u64 {
@@ -242,9 +271,9 @@ impl Gateway {
         }
     }
 
-    fn inject(&self, packet: &[u8], to: Ipv4Addr) {
-        let to = Raw::new(SocketAddrV4::new(to, 0).into());
-        // SAFETY: a complete IPv4 packet and a live address. Losing it has
+    fn inject(&self, packet: &[u8], to: IpAddr) {
+        let to = Raw::new(SocketAddr::new(to, 0));
+        // SAFETY: a complete IP packet and a live address. Losing it has
         // the same effect as losing it on a real network.
         unsafe {
             libc::sendto(
@@ -287,13 +316,13 @@ impl Gateway {
             return self.queue.decide(packet, true);
         }
         // A repeated request adds nothing while the first one is held.
-        if !packet::routable(*flow.server.ip())
+        if !packet::reachable(flow.server.ip())
             || self.opening.contains_key(&flow)
             || self.attempts.len() >= ATTEMPTS
         {
             return self.queue.decide(packet, false);
         }
-        let Ok(socket) = self.host.socket(host::TCP) else {
+        let Ok(socket) = self.host.socket(host::TCP.reach(flow.server.ip())) else {
             return self.queue.decide(packet, false);
         };
         let _ = set(&socket, libc::IPPROTO_TCP, libc::TCP_NODELAY, 1);
@@ -341,7 +370,7 @@ impl Gateway {
     }
 
     fn settle(&mut self, attempt: Attempt, result: io::Result<()>) {
-        let (flow, client) = (attempt.flow, *attempt.flow.client.ip());
+        let (flow, client) = (attempt.flow, attempt.flow.client.ip());
         let result = result.and_then(|()| refuse_itself(&attempt.socket));
         let Err(error) = result else {
             // Notice a vanished server even if neither program sends data.
@@ -350,17 +379,18 @@ impl Gateway {
             return self.queue.decide(attempt.packet, true);
         };
         self.queue.decide(attempt.packet, false);
-        let code = match error.raw_os_error() {
+        let failure = match error.raw_os_error() {
             Some(libc::ECONNREFUSED | libc::ECONNRESET) => {
                 return self.inject(&packet::refusal(&flow, attempt.sequence), client);
             }
-            Some(libc::ENETUNREACH) => 0,
-            Some(libc::EHOSTUNREACH) => 1,
-            Some(libc::EACCES | libc::EPERM) => 13,
+            // The host has no address of this family, or no route.
+            Some(libc::ENETUNREACH | libc::EADDRNOTAVAIL) => Failure::Network,
+            Some(libc::EHOSTUNREACH) => Failure::Host,
+            Some(libc::EACCES | libc::EPERM) => Failure::Prohibited,
             // The container's own retries and timeout apply.
             _ => return,
         };
-        let reply = packet::unreachable(self.address, &flow, libc::IPPROTO_TCP, code);
+        let reply = packet::unreachable(self.address, &flow, libc::IPPROTO_TCP, failure);
         self.inject(&reply, client);
     }
 
@@ -369,8 +399,7 @@ impl Gateway {
             let Some((inside, client)) = address::accept(&self.streams)? else {
                 break;
             };
-            let ends = (v4(Some(client)), v4(address::local(&inside).ok()));
-            let (Some(client), Some(server)) = ends else {
+            let Ok(server) = address::local(&inside) else {
                 continue;
             };
             let flow = Flow { client, server };
@@ -388,7 +417,7 @@ impl Gateway {
         if let Some(token) = self.tokens.get(&(flow, udp)) {
             return Some(*token);
         }
-        if !packet::routable(*flow.server.ip()) {
+        if !packet::reachable(flow.server.ip()) {
             return None;
         }
         if self.conversations.len() >= CONVERSATIONS {
@@ -397,7 +426,7 @@ impl Gateway {
             self.forget(oldest?);
         }
         let kind = if udp { host::UDP } else { host::PING };
-        let outside = self.host.socket(kind).ok()?;
+        let outside = self.host.socket(kind.reach(flow.server.ip())).ok()?;
         let opened = self.destination(flow.server).and_then(|server| {
             connect(&outside, server)?;
             // Pings have no ports to mix up.
@@ -407,14 +436,14 @@ impl Gateway {
             }
         });
         if let Err(error) = opened {
-            let code = match error.raw_os_error() {
-                Some(libc::ECONNREFUSED) => 3,
-                Some(libc::EHOSTUNREACH) => 1,
-                _ => 0,
+            let failure = match error.raw_os_error() {
+                Some(libc::ECONNREFUSED) => Failure::Port,
+                Some(libc::EHOSTUNREACH) => Failure::Host,
+                _ => Failure::Network,
             };
             if udp {
-                let reply = packet::unreachable(self.address, &flow, libc::IPPROTO_UDP, code);
-                self.inject(&reply, *flow.client.ip());
+                let reply = packet::unreachable(self.address, &flow, libc::IPPROTO_UDP, failure);
+                self.inject(&reply, flow.client.ip());
             }
             return None;
         }
@@ -490,7 +519,7 @@ impl Gateway {
         };
         c.used = Instant::now();
         c.answered |= !outward;
-        let (flow, client) = (c.flow, *c.flow.client.ip());
+        let (flow, client) = (c.flow, c.flow.client.ip());
         let mut buffer = std::mem::take(&mut self.buffer);
         let mut failure = None;
         let mut replies = Vec::new();
@@ -530,13 +559,13 @@ impl Gateway {
             self.inject(&reply, client);
         }
         if let Some(error) = failure.filter(|_| udp && !outward) {
-            let code = match error.raw_os_error() {
-                Some(libc::ECONNREFUSED) => 3,
-                Some(libc::EHOSTUNREACH) => 1,
-                Some(libc::ENETUNREACH) => 0,
+            let failure = match error.raw_os_error() {
+                Some(libc::ECONNREFUSED) => Failure::Port,
+                Some(libc::EHOSTUNREACH) => Failure::Host,
+                Some(libc::ENETUNREACH) => Failure::Network,
                 _ => return,
             };
-            let reply = packet::unreachable(self.address, &flow, libc::IPPROTO_UDP, code);
+            let reply = packet::unreachable(self.address, &flow, libc::IPPROTO_UDP, failure);
             self.inject(&reply, client);
         }
     }
@@ -588,15 +617,16 @@ fn receive(socket: &OwnedFd, buffer: &mut [u8]) -> io::Result<Option<(usize, Opt
         let mut server = None;
         let mut header = libc::CMSG_FIRSTHDR(&message);
         while let Some(entry) = header.as_ref() {
-            if entry.cmsg_level == libc::SOL_IP && entry.cmsg_type == libc::IP_ORIGDSTADDR {
-                let raw = libc::CMSG_DATA(header).cast::<libc::sockaddr_in>();
-                let raw = raw.read_unaligned();
-                let ip = Ipv4Addr::from(u32::from_be(raw.sin_addr.s_addr));
-                server = Some(SocketAddrV4::new(ip, u16::from_be(raw.sin_port)));
+            let original = [
+                (libc::SOL_IP, libc::IP_ORIGDSTADDR),
+                (libc::SOL_IPV6, libc::IPV6_ORIGDSTADDR),
+            ];
+            if original.contains(&(entry.cmsg_level, entry.cmsg_type)) {
+                server = Raw::read(libc::CMSG_DATA(header).cast());
             }
             header = libc::CMSG_NXTHDR(&message, header);
         }
-        let ends = v4(client.get()).zip(server);
+        let ends = client.get().zip(server);
         let flow = ends.map(|(client, server)| Flow { client, server });
         Ok(Some((size as usize, flow)))
     }

@@ -23,13 +23,14 @@ mod resolv;
 mod share;
 mod stream;
 mod subnet;
+mod wide;
 use anyhow::{bail, ensure, Context, Result};
 pub(crate) use api::{bind_api_ports, Bindings};
 pub(crate) use bridge::probe;
 pub use bridge::Link;
 pub(crate) use dial::dial;
 pub(crate) use live::Target;
-pub(crate) use packet::routable;
+pub(crate) use packet::{reachable, routable};
 pub(crate) use ports::Refused;
 use ports::{Protocol, Request};
 pub(crate) use project::{dns_name, Endpoint, Plan, Project, Request as NetworkRequest};
@@ -44,6 +45,7 @@ use std::{
 };
 use subnet::NATIVE;
 pub(crate) use subnet::{free as free_subnet, Addresses, Range};
+pub(crate) use wide::Wide;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -193,6 +195,7 @@ impl Mode {
         let cable = bridge::Cable {
             subnet: NATIVE,
             address: self.address.context("private network is not initialized")?,
+            wide: None,
             mac: bridge::mac(self.address.context("private network is not initialized")?),
             outbound: self.kind() == Kind::Outbound,
             device: "eth0".to_owned(),

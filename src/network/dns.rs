@@ -24,6 +24,10 @@ const MAX_QUERY: usize = 4096;
 const MAX_WORKERS: usize = 16;
 /// Addresses that fit into one plain datagram next to the longest name.
 const MAX_ANSWERS: usize = 14;
+const MAX_WIDE: usize = 8;
+/// Question types.
+const A: u16 = 1;
+const AAAA: u16 = 28;
 pub(super) const TIMEOUT: Duration = Duration::from_secs(2);
 
 const DATAGRAM: u64 = 0;
@@ -100,22 +104,29 @@ impl Query {
         })
     }
 
-    pub(super) fn reply(&self, addresses: &[Ipv4Addr], code: u8, recursive: bool) -> Vec<u8> {
+    /// Answer with addresses of the family that the question asks for.
+    pub(super) fn reply(&self, addresses: &[IpAddr], code: u8, recursive: bool) -> Vec<u8> {
         let mut out = self.wire[..self.end].to_vec();
         // Authoritative for the local service set. Echo RD and advertise
         // recursion only when a project explicitly requested an upstream.
         out[2] |= if code == 2 { 0x80 } else { 0x84 };
         out[3] = code | if recursive { 0x80 } else { 0 };
+        let kind = u16::from_be_bytes([out[self.end - 4], out[self.end - 3]]);
+        let wanted = |ip: &&IpAddr| kind == if ip.is_ipv4() { A } else { AAAA };
+        let addresses: Vec<&IpAddr> = addresses.iter().filter(wanted).collect();
         let count = addresses.len();
-        let wanted = out[self.end - 4..self.end - 2] == [0, 1];
         // Programs use the first address. Let queries start at different ones.
         let start = usize::from(self.wire[1]) % count.max(1);
         let ordered = addresses.iter().cycle().skip(start).take(count);
-        for ip in ordered.take(MAX_ANSWERS).filter(|_| wanted) {
+        for ip in ordered.take(if kind == A { MAX_ANSWERS } else { MAX_WIDE }) {
             out[7] += 1;
-            // Pointer to QNAME, A/IN, one-second TTL, four bytes of IPv4.
-            out.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4]);
-            out.extend_from_slice(&ip.octets());
+            // Pointer to QNAME, the type, IN, one-second TTL, the address.
+            let size = if kind == A { 4 } else { 16 };
+            out.extend_from_slice(&[0xc0, 12, 0, kind as u8, 0, 1, 0, 0, 0, 1, 0, size]);
+            match ip {
+                IpAddr::V4(ip) => out.extend_from_slice(&ip.octets()),
+                IpAddr::V6(ip) => out.extend_from_slice(&ip.octets()),
+            }
         }
         if self.end < self.wire.len() {
             out.extend_from_slice(&[0, 0, 41, 16, 0, 0, 0, 0, 0, 0, 0]);
@@ -125,15 +136,17 @@ impl Query {
 
     fn local(&self, names: &Names, client: Ipv4Addr, recursive: bool) -> Option<Vec<u8>> {
         let addresses = if self.name == "localhost" || self.name.ends_with(".localhost") {
-            &[Ipv4Addr::LOCALHOST]
+            vec![Ipv4Addr::LOCALHOST.into()]
         } else if let Some(addresses) = names.find(&self.name, client) {
-            addresses
+            let wide = addresses.iter().filter_map(|ip| names.wide(ip));
+            let own = addresses.iter().map(|ip| IpAddr::from(*ip));
+            own.chain(wide.map(IpAddr::from)).collect()
         } else if recursive {
             return None;
         } else {
             return Some(self.reply(&[], 3, false)); // NXDOMAIN
         };
-        Some(self.reply(addresses, 0, recursive))
+        Some(self.reply(&addresses, 0, recursive))
     }
 
     /// Ask over TCP on a worker thread.
@@ -241,7 +254,11 @@ impl Server {
         let (order, sockets) = control::take(control)?;
         let names = || self.names.write().unwrap();
         match order {
-            Order::Name(ip, entries, viewer) => names().set(ip, entries, viewer),
+            Order::Name(ip, wide, entries, viewer) => {
+                let mut names = names();
+                names.set(ip, entries, viewer);
+                names.widen(ip, wide);
+            }
             Order::Link(ip, entries, viewer) => names().link(ip, entries, viewer),
             Order::Servers(ip, servers) => names().serve(ip, servers),
             Order::Blind(ip) => names().blind(ip),
@@ -402,12 +419,24 @@ mod tests {
         let answer = query.local(&names, IP, true).unwrap();
         assert_eq!(&answer[3..12], &[0x80, 0, 1, 0, 0, 0, 0, 0, 1]);
         assert_eq!(answer.len(), aaaa.len());
+
+        let mut names = names;
+        let wide: std::net::Ipv6Addr = "fd00::a".parse().unwrap();
+        names.widen(IP, Some(wide));
+        let answer = query.local(&names, IP, true).unwrap();
+        assert_eq!((answer[7], answer.len()), (1, aaaa.len() + 28));
+        let record = &answer[WEB.len()..WEB.len() + 28];
+        assert_eq!(record[2..4], [0, 28]);
+        assert!(record.ends_with(&wide.octets()));
+        let answer = Query::parse(WEB).unwrap().local(&names, IP, true).unwrap();
+        assert_eq!((answer[7], answer.len()), (1, WEB.len() + 16));
     }
 
     #[test]
     fn containers_that_share_a_name_take_turns() {
         let ips: Vec<_> = (1..=20).map(|n| Ipv4Addr::new(10, 0, 2, n)).collect();
-        let first = |id: u8, ips: &[Ipv4Addr]| {
+        let ips: Vec<IpAddr> = ips.into_iter().map(IpAddr::V4).collect();
+        let first = |id: u8, ips: &[IpAddr]| {
             let mut wire = WEB.to_vec();
             wire[1] = id;
             let answer = Query::parse(&wire).unwrap().reply(ips, 0, true);
@@ -454,7 +483,7 @@ mod tests {
             for index in [None, Some(0), Some(13), Some(WEB.len() - 3)] {
                 let (mut stream, _) = listener.accept().unwrap();
                 assert_eq!(frame(&mut stream, MAX_QUERY).unwrap(), WEB);
-                let mut reply = Query::parse(WEB).unwrap().reply(&[IP], 0, true);
+                let mut reply = Query::parse(WEB).unwrap().reply(&[IP.into()], 0, true);
                 if let Some(i) = index {
                     reply[i] ^= 1;
                 }
