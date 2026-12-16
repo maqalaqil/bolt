@@ -12,6 +12,8 @@
 - Bridges and outbound networks no longer use iproute2 or slirp4netns. Bolt configures them itself. Outbound networks need the kernel’s [nf_tables modules](docs/networking.md#enable-outbound-access) instead of TUN.
 - Publish [UDP ports, port ranges and addresses other than localhost](docs/api.md#publish-a-port), also with `-P`. **Through the Docker API, `-p 8080:80` now accepts connections from other machines, as with Docker.** Use `bolt serve --publish-ip 127.0.0.1` to keep such ports local. Native `bolt run` and `bolt compose` still publish on localhost unless you name an address.
 - Connect a container to [several networks](docs/networking.md#join-several-networks), also while it runs, with `docker network connect` and `disconnect`. Each API network now has its own subnet, and containers can share an alias.
+- Choose [addresses, names and DNS servers](docs/networking.md#choose-addresses-names-and-dns-servers) for Docker networks: `--subnet`, `--ip-range`, `--gateway`, `--aux-address`, `--ip`, `--mac-address`, `--link`, `--gw-priority`, `--dns`, `--dns-search`, `--dns-option`, `--add-host`, `--domainname` and Docker’s bridge options.
+- Containers reach services on the host as [`host.docker.internal`](docs/networking.md#reach-a-service-on-the-host). Services on the host’s loopback stay private.
 
 ## 0.3.0-dev.20 · Prerelease
 

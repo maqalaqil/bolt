@@ -102,7 +102,8 @@ pub(super) struct Gateway {
 
 impl Gateway {
     /// Prepare everything in the project's namespace, then serve in a thread.
-    pub(super) fn start(subnet: Subnet, host: Host, relay: Relay) -> Result<()> {
+    /// With `door`, the bridge's address leads to services of the host.
+    pub(super) fn start(subnet: Subnet, door: bool, host: Host, relay: Relay) -> Result<()> {
         let any = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
         let streams = transparent(libc::SOCK_STREAM, any)?;
         // SAFETY: a bound stream socket.
@@ -113,35 +114,34 @@ impl Gateway {
         let queue = Queue::open(HELD).context(MODULES)?;
         let inside = || Rule::To(subnet.gateway, subnet.prefix);
         let resolver = || Rule::To(RESOLVER, 32);
+        let gateway = || Rule::To(subnet.gateway, 32);
         let tcp = || Rule::Protocol(libc::IPPROTO_TCP as u8);
-        let udp = Rule::Protocol(libc::IPPROTO_UDP as u8);
-        netlink::install_rules(&[
-            (
-                "hold",
-                -160,
-                &[
-                    &[Rule::FromBridge(false), Rule::Accept],
-                    &[inside(), Rule::Accept],
-                    &[resolver(), Rule::Accept],
-                    &[Rule::Opens, Rule::Hold],
-                    &[Rule::Echo, Rule::Hold],
-                ],
-            ),
-            (
-                "divert",
-                -150,
-                &[
-                    &[Rule::FromBridge(false), Rule::Accept],
-                    &[inside(), Rule::Accept],
-                    &[resolver(), Rule::Accept],
-                    &[Rule::Opens, Rule::Divert(address::local(&streams)?.port())],
-                    &[tcp(), Rule::Accept],
-                    &[udp, Rule::Divert(address::local(&datagrams)?.port())],
-                    &[Rule::Drop],
-                ],
-            ),
-        ])
-        .context(MODULES)?;
+        let udp = || Rule::Protocol(libc::IPPROTO_UDP as u8);
+        let stream = address::local(&streams)?.port();
+        let datagram = address::local(&datagrams)?.port();
+        let mut hold = vec![vec![Rule::FromBridge(false), Rule::Accept]];
+        let mut divert = vec![vec![Rule::FromBridge(false), Rule::Accept]];
+        if door {
+            hold.push(vec![gateway(), Rule::Opens, Rule::Hold]);
+            divert.push(vec![gateway(), Rule::Opens, Rule::Divert(stream)]);
+            divert.push(vec![gateway(), udp(), Rule::Divert(datagram)]);
+        }
+        hold.extend([
+            vec![inside(), Rule::Accept],
+            vec![resolver(), Rule::Accept],
+            vec![Rule::Opens, Rule::Hold],
+            vec![Rule::Echo, Rule::Hold],
+        ]);
+        divert.extend([
+            vec![inside(), Rule::Accept],
+            vec![resolver(), Rule::Accept],
+            vec![Rule::Opens, Rule::Divert(stream)],
+            vec![tcp(), Rule::Accept],
+            vec![udp(), Rule::Divert(datagram)],
+            vec![Rule::Drop],
+        ]);
+        netlink::install_rules(&[("hold", -160, hold), ("divert", -150, divert)])
+            .context(MODULES)?;
         let poll = stream::poller()?;
         for (fd, token) in [
             (queue.as_raw_fd(), QUEUE),
@@ -175,6 +175,16 @@ impl Gateway {
             })
             .context("starting the outbound network")?;
         Ok(())
+    }
+
+    /// Where the host has to connect for a container's destination. The
+    /// bridge's own address stands for the host. Its loopback stays private.
+    fn destination(&self, server: SocketAddrV4) -> io::Result<SocketAddrV4> {
+        if *server.ip() != self.address {
+            return Ok(server);
+        }
+        let ip = self.host.address()?;
+        Ok(SocketAddrV4::new(ip, server.port()))
     }
 
     fn token(&mut self) -> u64 {
@@ -279,7 +289,10 @@ impl Gateway {
             packet,
             socket,
         };
-        if let Err(error) = connect(&attempt.socket, flow.server) {
+        let opened = self
+            .destination(flow.server)
+            .and_then(|server| connect(&attempt.socket, server));
+        if let Err(error) = opened {
             if error.raw_os_error() != Some(libc::EINPROGRESS) {
                 return self.settle(attempt, Err(error));
             }
@@ -361,7 +374,10 @@ impl Gateway {
         }
         let kind = if udp { host::UDP } else { host::PING };
         let outside = self.host.socket(kind).ok()?;
-        if let Err(error) = connect(&outside, flow.server) {
+        let opened = self
+            .destination(flow.server)
+            .and_then(|server| connect(&outside, server));
+        if let Err(error) = opened {
             let code = u8::from(error.raw_os_error() == Some(libc::EHOSTUNREACH));
             if udp {
                 let reply = packet::unreachable(self.address, &flow, libc::IPPROTO_UDP, code);

@@ -53,7 +53,7 @@ pub(super) fn parse(data: &[u8]) -> Option<Packet<'_>> {
 
 /// Only addresses that name one other machine can leave a bridge. In
 /// particular, connecting to 0.0.0.0 would reach the host's own loopback.
-pub(super) fn routable(address: Ipv4Addr) -> bool {
+pub(crate) fn routable(address: Ipv4Addr) -> bool {
     !(address.octets()[0] == 0
         || address.is_loopback()
         || address.is_multicast()

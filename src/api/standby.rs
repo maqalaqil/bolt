@@ -358,6 +358,7 @@ pub(super) fn eligible(job: &Job) -> bool {
             .as_ref()
             .is_some_and(|layer| layer.saved())
         && !job.network.enabled()
+        && *job.network.dns() == Default::default()
         && job.mounts.is_empty()
         && job.snapshot.is_none()
         && !job.trace

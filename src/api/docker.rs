@@ -132,7 +132,7 @@ mod tests {
             ("LogConfig", json!({"Type":"local","Config":null})),
             ("Devices", json!([{}])),
             ("MemorySwappiness", json!(30)),
-            ("ExtraHosts", json!(["host:127.0.0.1"])),
+            ("ExtraHosts", json!(["host:nowhere"])),
             ("Privileged", json!("true")),
             ("Unknown", Value::Null),
         ] {
