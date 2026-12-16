@@ -11,6 +11,7 @@
 - Accept the [unset options](docs/api.md#unset-fields) that the Docker CLI, Compose and the Docker SDKs send with every container, also from a terminal and with `--platform` for the host's architecture. Options that Bolt lacks return an error with their name. The SDKs can also run a command right after starting a container. Clients can ask for any Docker API version from 1.24 to 1.44.
 - [Limit memory, swap, CPU and processes](docs/limits.md) without host setup on systemd distributions. Docker's options also cover CPU sets, weights, `--ulimit` and `--shm-size`. Jobs see their own limits in `/sys/fs/cgroup`, and API inspect reports `OOMKilled`.
 - [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits.
+- Connect to a running container with [`bolt attach`](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli), with terminal size, signals, detach keys and the container's exit status.
 
 ## 0.3.0-dev.20 · Prerelease
 

@@ -51,10 +51,10 @@ pub(crate) fn check_foreground() -> io::Result<()> {
     Ok(())
 }
 
-struct Raw(libc::termios);
+pub(crate) struct Raw(libc::termios);
 
 impl Raw {
-    fn enable() -> io::Result<Self> {
+    pub(crate) fn enable() -> io::Result<Self> {
         check_foreground()?;
         // SAFETY: tcgetattr initializes saved on success, cfmakeraw updates
         // only a copy. No async signal handler touches the terminal.
@@ -84,13 +84,13 @@ impl Drop for Raw {
 
 // This relay runs on the single CLI thread. Blocking signals before raw
 // mode lets us poll them without a check-then-sleep race or a signal handler.
-struct Signals {
+pub(crate) struct Signals {
     fd: File,
     previous: libc::sigset_t,
 }
 
 impl Signals {
-    fn block() -> io::Result<Self> {
+    pub(crate) fn block() -> io::Result<Self> {
         // SAFETY: all signal sets are initialized before use. signalfd
         // returns a new close-on-exec descriptor, owned only by the CLI.
         unsafe {
@@ -120,11 +120,17 @@ impl Signals {
         }
     }
 
-    fn read(&mut self) -> io::Result<i32> {
+    pub(crate) fn read(&mut self) -> io::Result<i32> {
         let mut info = [0; std::mem::size_of::<libc::signalfd_siginfo>()];
         self.fd.read_exact(&mut info)?;
         // The first field in a Linux signalfd record is a native u32 signo.
         Ok(i32::from_ne_bytes(info[..4].try_into().unwrap()))
+    }
+}
+
+impl AsRawFd for Signals {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.fd.as_raw_fd()
     }
 }
 
@@ -140,7 +146,7 @@ impl Drop for Signals {
 // A dup shares status flags with the shell. Reopen terminal and pipe
 // endpoints independently for nonblocking I/O. Preserve the shared file
 // offset for ordinary redirected files.
-fn endpoint(stream: impl AsFd, input: bool) -> io::Result<File> {
+pub(crate) fn endpoint(stream: impl AsFd, input: bool) -> io::Result<File> {
     let file = File::from(stream.as_fd().try_clone_to_owned()?);
     if file.is_terminal() || file.metadata()?.file_type().is_fifo() {
         if let Ok(handle) = File::options()
@@ -191,14 +197,14 @@ impl Buffer {
     }
 }
 
-fn transient(e: &io::Error) -> bool {
+pub(crate) fn transient(e: &io::Error) -> bool {
     matches!(
         e.kind(),
         io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
     )
 }
 
-fn event(file: &impl AsRawFd, flags: i16) -> libc::pollfd {
+pub(crate) fn event(file: &impl AsRawFd, flags: i16) -> libc::pollfd {
     libc::pollfd {
         fd: if flags == 0 { -1 } else { file.as_raw_fd() },
         events: flags,
