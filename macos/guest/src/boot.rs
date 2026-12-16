@@ -79,9 +79,21 @@ fn filesystems() -> io::Result<()> {
         "mode=620,ptmxmode=666",
     )?;
     sys::mount("tmpfs", "/dev/shm", "tmpfs", SAFE, "mode=1777")?;
+    mapping_helpers()?;
     control_groups()?;
     sys::mount("/dev/vdb", "/store", "ext4", SAFE, "")?;
     chown("/store", Some(ENGINE_ID), Some(ENGINE_ID))
+}
+
+/// Only this directory holds programs that gain privileges. Everything else is
+/// mounted without set-user-ID support or belongs to the read-only image.
+fn mapping_helpers() -> io::Result<()> {
+    sys::mount("tmpfs", "/setid", "tmpfs", libc::MS_NODEV, "mode=755,size=4m")?;
+    let first = "/setid/newuidmap";
+    fs::write(first, fs::read("/usr/libexec/bolt-idmap")?)?;
+    fs::set_permissions(first, fs::Permissions::from_mode(0o4755))?;
+    fs::hard_link(first, "/setid/newgidmap")?;
+    sys::remount_read_only("/setid", libc::MS_NODEV)
 }
 
 /// Delegate one subtree to the engine account. Jobs with resource limits get
