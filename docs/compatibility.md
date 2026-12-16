@@ -4,7 +4,7 @@ Bolt runs trusted long-running applications and one-off jobs. A web server or wo
 
 Choose the interface before migrating a script.
 
-- **Docker CLI** means `docker --host "unix://$socket" …` against a private [Bolt API socket](api.md#use-the-docker-cli). The server negotiates a subset of Engine API v1.44. Its jobs live only in that server, and stopping it stops them.
+- **Docker CLI** means `docker --host "unix://$socket" …` against a private [Bolt API socket](api.md#use-the-docker-cli). The server supports a subset of Engine API v1.24 to v1.44 and negotiates the newest version. Its jobs live only in that server, and stopping it stops them.
 - **Native Bolt** means `bolt run`, `bolt compose` or another Bolt command. The native supervisor manages a separate set of services. Pointing a Docker client at Bolt does not make those services appear in `docker ps`.
 - **Docker Compose** means the external `docker compose` plugin. It can [manage offline services](#run-a-docker-compose-project-offline), [connect services by name](networking.md#share-an-internal-bridge-with-docker) and [publish a local web service](#publish-a-web-service-with-docker-compose) through the same socket as the Docker CLI.
 

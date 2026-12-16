@@ -1,6 +1,6 @@
 //! Docker's exec instances are single-use. Every record pins a container ID,
 //! never a caller-supplied PID. An attached stream follows one command only.
-use super::{error, logs, pollfd, ChildWatch, Container, Exit, Http, Reply, State};
+use super::{error, logs, pollfd, ChildWatch, Container, Exit, Http, Pending, Reply, State};
 use crate::{exec::Options, runtime};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
@@ -68,6 +68,9 @@ struct Create {
     // Engine, only the subsequent start request selects attached vs detached.
     #[serde(rename = "Detach")]
     _legacy_detach: bool,
+    // The Python SDK repeats the container from the path. The path decides.
+    #[serde(rename = "Container")]
+    _container: serde::de::IgnoredAny,
 }
 
 impl Create {
@@ -239,6 +242,17 @@ impl Record {
     }
 }
 
+impl Container {
+    /// Clients may send an exec as soon as start returns. Hold it for the
+    /// moment until the command runs.
+    fn not_ready(&self) -> Reply {
+        if self.startup.is_some() && self.stopping.is_none() {
+            return Reply::Wait(Pending::Replay(self.launched.clone()));
+        }
+        error(409, "container is not running")
+    }
+}
+
 impl State {
     pub(super) fn create_exec(&mut self, requested: &str, body: &[u8]) -> Result<Reply> {
         ensure!(
@@ -253,7 +267,7 @@ impl State {
             return Ok(error(404, "unknown or ambiguous container"));
         };
         if !container.can_exec()? {
-            return Ok(error(409, "container is not running or still starting"));
+            return Ok(container.not_ready());
         }
         if self.execs.len() >= MAX_RECORDS {
             // A forgotten create or inspect must not permanently occupy a slot.
@@ -355,7 +369,7 @@ impl State {
             return Ok(error(404, "unknown container"));
         };
         if !owner.can_exec()? {
-            return Ok(error(409, "container is not running"));
+            return Ok(owner.not_ready());
         }
         if running >= MAX_RUNNING {
             return Ok(error(503, "too many running exec commands"));

@@ -209,6 +209,28 @@ pub(super) fn create_query(query: &str, body: &[u8]) -> Result<Option<Box<str>>>
     Ok(name)
 }
 
+/// Dockerode posts the options of every request as a body too. Bolt reads
+/// them from the query, so the body must not say anything else.
+pub(super) fn repeats_query(body: &[u8], query: &str) -> Result<bool> {
+    let Ok(Value::Object(fields)) = serde_json::from_slice(body) else {
+        return Ok(false);
+    };
+    let args = super::query_args(query)?;
+    for (key, value) in &fields {
+        let text = match value {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        let Some(sent) = args.get(key.as_str()) else {
+            return Ok(false);
+        };
+        if filters::decode_query_value(sent)? != text {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Images are stored for the host's architecture only.
 fn native_platform(platform: &str) -> Result<()> {
     let native: &[&str] = if cfg!(target_arch = "aarch64") {
@@ -427,6 +449,28 @@ mod tests {
         let body: Value = serde_json::from_str(CLIENTS[0].1).unwrap();
         assert!(body["NetworkingConfig"]["EndpointsConfig"]["default"].is_object());
         body["NetworkingConfig"].clone()
+    }
+
+    #[test]
+    fn bodies_may_only_repeat_the_query() {
+        for (body, query) in [
+            ("{}", ""),
+            (r#"{"t":0}"#, "t=0"),
+            (
+                r#"{"signal":"SIGTERM","stream":true}"#,
+                "stream=true&signal=SIGTERM",
+            ),
+        ] {
+            assert!(repeats_query(body.as_bytes(), query).unwrap(), "{body}");
+        }
+        for (body, query) in [
+            (r#"{"t":0}"#, ""),
+            (r#"{"t":0}"#, "t=1"),
+            ("[]", ""),
+            ("x", ""),
+        ] {
+            assert!(!repeats_query(body.as_bytes(), query).unwrap(), "{body}");
+        }
     }
 
     #[test]

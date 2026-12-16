@@ -330,7 +330,8 @@ fn concurrent_wait_stop_and_remove() {
         server.call("POST", &format!("{long}/kill?signal=not-a-signal"), 400);
         server.call("POST", &format!("{long}/stop?t=oops"), 400);
         server.call("DELETE", &format!("{long}?unknown=1"), 400);
-        read_reply(server.request("POST", &format!("{long}/stop"), "{}"), 400);
+        let stop = format!("{long}/stop?t=5");
+        read_reply(server.request("POST", &stop, r#"{"t":0}"#), 400);
         let wait = format!("{long}/wait?condition=not-running");
         let waiters = [
             server.request("POST", &wait, ""),

@@ -24,7 +24,10 @@ fn restart_validates_options_before_start_and_rejects_auto_remove() {
     for invalid in ["unknown=1", "signal=garbage", "t=1&t=0", "t=-1", "t=601"] {
         server.call("POST", &format!("{job}/restart?{invalid}"), 400);
     }
-    read_reply(server.request("POST", &format!("{job}/restart"), "{}"), 400);
+    read_reply(
+        server.request("POST", &format!("{job}/restart"), r#"{"t":1}"#),
+        400,
+    );
     assert_eq!(
         server.call("GET", &format!("{job}/json"), 200)["State"]["Status"],
         "created"

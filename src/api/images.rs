@@ -34,6 +34,10 @@ impl Filters {
             !boolean(args.remove("shared-size"))?,
             "shared image sizes are unavailable"
         );
+        ensure!(
+            !boolean(args.remove("only_ids"))?,
+            "image lists always contain complete records"
+        );
         let filters: Self = match args.remove("filters") {
             Some(encoded) => {
                 let raw = decode_query_value(encoded)?;

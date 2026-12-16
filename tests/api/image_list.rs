@@ -286,7 +286,11 @@ fn tag_rejects_unsafe_inputs_and_never_waits_for_an_import() {
         server.call("POST", &format!("/images/{source}/tag?repo=invalid"), 400);
     }
     super::read_reply(
-        server.request("POST", "/images/demo/tag?repo=invalid", "{}"),
+        server.request(
+            "POST",
+            "/images/demo/tag?repo=invalid",
+            r#"{"repo":"other"}"#,
+        ),
         400,
     );
     assert_eq!(fs::read_dir(&tags).unwrap().count(), 1);

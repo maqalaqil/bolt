@@ -442,7 +442,7 @@ Every create field of the Docker API may be `null` or hold Docker’s empty valu
 
 Any other value must be supported. For example, `--domainname example.test` fails with `unsupported create option "Domainname"`. Bolt also rejects field names that it does not know, which catches spelling mistakes that Docker ignores. `ContainerIDFile` is accepted because the Docker CLI writes that file itself.
 
-The create query takes `name` and `platform`. Images are stored for the host’s architecture, so any other platform returns an error. Parameters that repeat a field of the body are ignored, as some Node.js clients send them.
+The create query takes `name` and `platform`. Images are stored for the host’s architecture, so any other platform returns an error. Parameters that repeat a field of the body are ignored, as some Node.js clients send them. Other requests accept a JSON body only if it repeats their query.
 
 | HostConfig field | Accepted value |
 | --- | --- |

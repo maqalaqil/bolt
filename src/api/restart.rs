@@ -166,6 +166,7 @@ impl State {
             c.pidfd = pidfd;
             c.ports = ports;
             c.startup = Some(crate::supervisor::Startup { ack, ready: false });
+            c.launched = Default::default();
             Ok(child)
         }) {
             Ok(child) => child,
