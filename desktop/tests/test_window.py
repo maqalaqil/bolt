@@ -78,6 +78,10 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(self.win.containers.line_limit, 2)
                 self.assertEqual(self.win.script.font().pixelSize(), 19)
                 self.assertEqual(self.win.prefs["restart"], "always")
+                sheet.home.setCurrentIndex(app.MESH)
+                self.assertEqual(sheet.home.currentText(), "Mesh")
+                sheet.accept()
+                self.assertEqual(preferences.preferences()["home"], app.MESH)
                 sheet.load(preferences.DEFAULTS)
                 sheet.accept()
                 self.assertEqual(preferences.preferences(), preferences.DEFAULTS)
@@ -233,6 +237,7 @@ class WindowTests(unittest.TestCase):
             self.settle()
             installer.assert_not_called()
             self.assertIn("administrator", prompt.call_args.args[2])
+            self.assertIn("Mesh without WSL", prompt.call_args.args[2])
             self.assertEqual(w.pages.currentIndex(), app.RUNTIME)
             prompt.return_value = True
             w.connect_engine()
@@ -250,12 +255,50 @@ class WindowTests(unittest.TestCase):
         w.set_images(items)
         self.assertEqual(w.image.currentText(), "a-custom")
 
+    def test_mesh_startup_does_not_start_a_container_engine(self):
+        with patch.object(app, "preferences", return_value=dict(app.DEFAULTS, home=app.MESH)), \
+                patch.object(app.Window, "connect_engine") as connect, \
+                patch.object(app.MeshPage, "activate") as activate:
+            window = app.Window()
+            try:
+                self.gui.processEvents()
+                self.assertIs(window.pages.currentWidget(), window.mesh)
+                activate.assert_called_once_with()
+                connect.assert_not_called()
+            finally:
+                window.close()
+
+    def test_mesh_is_native_without_a_running_engine_and_shuts_down_on_quit(self):
+        w = self.win
+        self.assertIsNone(w.engine)
+        self.assertEqual((app.RUNTIME, app.MESH), (4, 5))
+        shortcuts = {s.key().toString(): s for s in w.findChildren(app.QShortcut)}
+        with patch.object(w.mesh, "activate", wraps=w.mesh.activate) as activate:
+            shortcuts["Ctrl+6"].activated.emit()
+            self.gui.processEvents()
+            activate.assert_called_once_with()
+            self.assertIs(w.pages.currentWidget(), w.mesh)
+            self.assertTrue(w.navigation[app.MESH].isChecked())
+            self.assertFalse(w.run_button.isVisible())
+            self.assertIsNone(w.mesh.client.worker)
+            self.assertIsNone(w.mesh.client.request)
+            shortcuts["Ctrl+5"].activated.emit()
+            self.assertEqual(w.pages.currentIndex(), app.RUNTIME)
+            w.navigation[app.MESH].click()
+            self.assertIs(w.pages.currentWidget(), w.mesh)
+        with patch.object(w.mesh, "shutdown", wraps=w.mesh.shutdown) as shutdown:
+            with patch.object(w, "discard", return_value=False):
+                self.assertFalse(w.close())
+                shutdown.assert_not_called()
+            self.assertTrue(w.close())
+            shutdown.assert_called_once_with()
+
     def test_onboarding_and_script_controls(self):
         w = self.win
         self.assertFalse(w.run_button.isEnabled())
         self.assertEqual(w.pages.currentIndex(), app.CONTAINERS)
         self.assertEqual([item.text().strip() for item in w.navigation],
-                         ["Containers", "Images", "Scripts", "History", "Runtime"])
+                         ["Containers", "Images", "Scripts", "History", "Runtime", "Mesh"])
         w.containers.action.click()
         self.assertEqual(w.pages.currentIndex(), app.RUNTIME)
         self.connect({})

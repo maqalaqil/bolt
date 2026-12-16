@@ -37,7 +37,7 @@ hdiutil attach -readonly -nobrowse -quiet -mountpoint "$work/mount" "$work/Bolt.
 mounted=true
 codesign --verify --deep --strict "$work/mount/Bolt.app"
 test "$(readlink "$work/mount/Applications")" = /Applications
-for program in Bolt BoltGuest bolt-mcp; do
+for program in Bolt BoltGuest bolt-mcp bolt-mesh; do
     cmp "$app/Contents/MacOS/$program" "$work/mount/Bolt.app/Contents/MacOS/$program"
 done
 hdiutil detach "$work/mount" -quiet

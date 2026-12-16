@@ -18,7 +18,7 @@ def preferences():
         except (ValueError, TypeError, OverflowError):
             result[key] = default
     for key, lower, upper in [("refresh", 1, 60), ("font", 11, 24), ("lines", 0, 10000),
-                              ("scratch", 1, 65536), ("home", 0, 4)]:
+                              ("scratch", 1, 65536), ("home", 0, 5)]:
         if not lower <= result[key] <= upper:
             result[key] = DEFAULTS[key]
     if result["restart"] not in POLICIES:
@@ -86,7 +86,7 @@ class Preferences(QDialog):
         outer.addWidget(label("Settings", "dialogTitle"))
         pages = tabs(outer)
         general = section(pages, "General")
-        self.home = picker(["Containers", "Images", "Scripts", "History", "Runtime"])
+        self.home = picker(["Containers", "Images", "Scripts", "History", "Runtime", "Mesh"])
         self.font_size = number(11, 24, " px")
         self.history = QCheckBox("Keep the last 20 script runs in memory")
         general.addRow("Start on", self.home)

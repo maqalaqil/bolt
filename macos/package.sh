@@ -35,6 +35,7 @@ cp LICENSE THIRD_PARTY.md docs/mcp.md docs/remote.md "$res/"
 python3 mcp/package.py "$bin/bolt-mcp"
 mv "$bin/MCP-NOTICES.txt" "$res/"
 python3 mcp/smoke.py "$bin/bolt-mcp"
+python3 mesh/scripts/package.py "$bin/bolt-mesh" "$res/mesh"
 rustdocs="$(rustc --print sysroot)/share/doc/rust"
 [[ -s "$rustdocs/COPYRIGHT-library.html" ]] || { echo 'Install rust-docs for the toolchain notices.' >&2; exit 1; }
 mkdir -p "$res/licenses"
@@ -51,6 +52,7 @@ if [[ -n ${BOLT_SIGN_IDENTITY:-} ]]; then
 fi
 codesign "${sign[@]}" --entitlements "$here/Offline/mcp-entitlements.plist" "$bin/bolt-mcp"
 codesign "${sign[@]}" --entitlements "$here/Offline/entitlements.plist" "$bin/BoltGuest"
+codesign "${sign[@]}" "$bin/bolt-mesh"
 codesign "${sign[@]}" "$app"
 codesign --verify --deep --strict "$app"
 mkdir -p "$(dirname "$dest")"

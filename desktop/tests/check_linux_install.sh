@@ -36,6 +36,9 @@ desktop-file-validate "$desktop"
 test -r /usr/share/icons/hicolor/scalable/apps/io.github.maqalaqil.Bolt.svg
 [[ $(realpath /usr/bin/bolt-desktop) == "$base/Bolt" ]]
 [[ $(stat -c '%u:%g:%a' "$base/engine/bolt") == 0:0:755 ]]
+[[ $(stat -c '%u:%g:%a' "$base/engine/bolt-mesh") == 0:0:755 ]]
+test -s "$base/mesh/GO-LICENSE"
+test -s "$base/mesh/internal/builtin/LICENSE"
 [[ -z $(find "$base" ! -type l \( ! -user root -o -perm /6022 \) -print -quit) ]]
 (cd "$base/engine" && sha256sum --check SHA256SUMS)
 [[ $(sysctl_value) == "$before" ]]
@@ -54,6 +57,7 @@ under_xvfb() {
 under_xvfb /usr/bin/python3 desktop/tests/live_linux_install.py
 under_xvfb /usr/bin/python3 mcp/smoke.py /usr/bin/bolt-mcp --run
 # A package upgrade must not reset the user's store or duplicate AppArmor rules.
+identity=$(sha256sum "$work/home/mesh-test/trust-v1/device.json")
 images=$(HOME="$work/home" env -u BOLT_HOME "$base/engine/bolt" images)
 sudo dpkg --install "$deb"
 under_xvfb /usr/bin/bolt-desktop --check-install "$work/status"
@@ -70,4 +74,5 @@ if [[ $before == 1 ]]; then
     fi
 fi
 test -d "$work/home/.local/share/bolt"
+[[ $(sha256sum "$work/home/mesh-test/trust-v1/device.json") == "$identity" ]]
 echo "Verified the installed Qt desktop, rootless engine, reinstall and purge on $(uname -m)."

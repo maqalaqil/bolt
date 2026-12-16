@@ -178,6 +178,10 @@ jobs:
           cargo clippy --locked --target aarch64-unknown-linux-musl -- -D warnings
       # Apple Silicon hosted runners cannot launch a nested VM. Exercise the
       # complete local packaging path and verify its signature without booting.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27.5'
+          cache: false
       - name: Build and verify the Apple Silicon app
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -189,12 +193,20 @@ jobs:
           export PATH="$e2fsprogs/sbin:$PATH"
           bash macos/package.sh "$RUNNER_TEMP/Bolt.app"
           codesign --verify --deep --strict "$RUNNER_TEMP/Bolt.app"
+          test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/bolt-mesh"
           test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/Bolt"
           test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/BoltGuest"
           python3 mcp/smoke.py "$RUNNER_TEMP/Bolt.app/Contents/MacOS/bolt-mcp"
           resources="$RUNNER_TEMP/Bolt.app/Contents/Resources"
           for asset in Bolt.icns guest.img vmlinuz initramfs store.seed bin/bolt licenses/COPYRIGHT-library.html; do test -s "$resources/$asset"; done
           bash macos/dmg.sh "$RUNNER_TEMP/Bolt.app" "$RUNNER_TEMP/Bolt-macOS-arm64.dmg"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Bolt-macOS-arm64
+          path: ${{ runner.temp }}/Bolt-macOS-arm64.dmg*
+          if-no-files-found: error
+          retention-days: 7
 
   archives:
     if: github.event_name != 'schedule' && !inputs.linux_only
@@ -342,6 +354,10 @@ jobs:
           prepare_alpine "$work"
           BOLT_FIXTURE="$work/alpine.tgz" BOLT_BIN="$engine" \
             timeout 180s python desktop/tests/live_linux.py
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27.5'
+          cache: false
       - name: Package and launch the desktop app offscreen
         env:
           BOLT_BIN: ${{ github.workspace }}/target/desktop-engine/bolt
