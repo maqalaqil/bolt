@@ -17,6 +17,7 @@
 - Start part of a project with [`bolt compose up SERVICE...`](docs/compose.md#choose-a-command). Dependencies start too, unless you add `--no-deps`. `build` and `pull` also accept service names.
 - Mount [single files and sockets](docs/mounts.md#mount-a-single-file), place mounts inside other mounts and mount through image links such as `/var/run`. Paths may contain `.`, `..` and trailing slashes.
 - Run a small [init process](docs/services.md#run-an-init-process) above the command with `--init`, `init: true` in Compose or `docker run --init`. It passes signals on and collects orphaned processes.
+- Containers start faster with the system call filter. Its programs are shorter, and `--cap-drop ALL` uses one prepared ahead of time.
 
 ## 0.3.0-dev.20 · Prerelease
 
@@ -27,7 +28,6 @@
 - `bolt compose` reads [the Docker Compose file format](docs/compose.md#compose-file-format): variables and `.env`, `name`, anchors and merges, `x-` fields, profiles, build settings, text commands, and short and long ports and volumes. New options are `-p`, `--env-file`, `--profile`, `--project-directory` and `config --format json`. `config` now accepts settings that Bolt cannot run yet and warns about them. `up` still refuses them.
 - `bolt compose` now identifies a project by [its name](docs/compose.md#project-name), not by the path of its file. Existing volumes stay in use. A project that an earlier version started stays under control until `down`, and `up` refuses to start a second copy of it.
 - Start the managed Mac VM faster. One static program replaces the boot scripts, the kernel prints nothing without a console and the app learns about readiness without polling. Compare two builds with [`macos/bench-boot.py`](docs/macos.md#measure-cold-starts).
-- Containers start faster with the system call filter. Its programs are shorter, and `--cap-drop ALL` uses one prepared ahead of time.
 
 ## 0.3.0-dev.19 · Security prerelease
 
