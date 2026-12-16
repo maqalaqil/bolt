@@ -44,7 +44,9 @@ The node runs with [`--privileged`](registry.md#change-capabilities) inside your
 
 ## Use your own kubectl
 
-`start` adds a context named `bolt` to the first file in `KUBECONFIG`, or to `~/.kube/config`. Other entries stay as they are, but comments in the file are lost. Use `kubectl --context bolt`, or let `bolt k8s start --use` make it the current context. `delete` removes the context.
+`start` adds a context named `bolt` to the first file in `KUBECONFIG`, or to `~/.kube/config`. Use it with `kubectl --context bolt`. Only `bolt k8s start --use` makes it the current context. Everything else in the file stays, except comments. If the file already has a `bolt` entry of your own, Bolt warns and changes nothing.
+
+`delete` removes only what Bolt added. If `bolt` was the current context, kubectl then has none until you choose another.
 
 `bolt k8s kubectl` runs inside the node and cannot read files of the host. Pass them through standard input.
 
