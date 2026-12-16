@@ -10,7 +10,8 @@ mod hosts;
 pub(crate) mod identity;
 mod init;
 mod labels;
-mod layer;
+pub(crate) mod layer;
+pub(crate) mod occupied;
 pub(crate) mod paths;
 mod privileges;
 mod probe;
@@ -184,7 +185,7 @@ fn setup_root(
     job: &Job,
     private_session: bool,
     publish: Option<&std::os::unix::net::UnixStream>,
-    disk: Option<&str>,
+    disk: Option<scratch::Disk>,
     own_cgroup: bool,
 ) -> Result<()> {
     // All subsequent mount points live inside this mount namespace. Paths in
@@ -216,7 +217,7 @@ fn setup_root(
         SAFE
     };
     let nameserver = job.network.resolver();
-    let mut restored = false;
+    let mut continued = false;
     let address = job.network.host_address();
     let tree = Path::new("images").join(digest);
     // A missing mount target needs a layer of the job's own to be created in.
@@ -239,39 +240,39 @@ fn setup_root(
         })?;
         mount(c"tmpfs", c"launch", c"tmpfs", SAFE, Some(&size))?;
         fs::create_dir("launch/root")?;
-        let layer = disk.unwrap_or("launch");
+        let layer = disk.map_or("launch", |disk| disk.path);
         if disk.is_none() {
             for name in ["launch/upper", "launch/work"] {
                 fs::create_dir(name)?;
             }
         }
-        restored = job
+        continued = job
             .restart_layer
             .as_ref()
             .map(layer::Layer::restore)
             .transpose()?
             .unwrap_or(false);
-        if !restored && stacked {
-            let lowers = crate::image::layers::lowers(&Path::new("images").join(digest))?;
-            let mode = fs::metadata(&lowers[0])?.mode() & 0o777;
-            fs::set_permissions(format!("{layer}/upper"), fs::Permissions::from_mode(mode))?;
-            let target = Path::new("launch/root");
-            // A build syncs its layers itself, after the last step.
-            let extra = if job.disk.is_some() { "volatile" } else { "" };
-            let writable = Some((Path::new(layer), extra));
-            crate::image::layers::mount(&lowers, writable, target, image_flags)?;
-        } else if !restored {
+        if !continued {
+            let lowers = if stacked {
+                crate::image::layers::lowers(&tree)?
+            } else {
+                Vec::new()
+            };
+            // The merged root directory takes its attributes from the upper.
+            let mode = fs::metadata(lowers.first().unwrap_or(&tree))?.mode() & 0o777;
+            // Restarting keeps changes that the container made to it.
+            let used = || Path::new(&format!("{layer}/work/work")).exists();
+            let made = disk.is_some_and(|disk| disk.made);
+            // Another server may have started this container before.
+            continued = made && !job.mounts.is_empty() && used();
+            if disk.is_some() && !made {
+                scratch::make(layer, mode).context("preparing the writable layer")?;
+            } else if mode != 0o755 && !used() {
+                fs::set_permissions(format!("{layer}/upper"), fs::Permissions::from_mode(mode))?;
+            }
             let overlay = CString::new(format!(
                 "lowerdir=images/{digest},upperdir={layer}/upper,workdir={layer}/work,userxattr"
             ))?;
-            // The merged root directory takes its attributes from the upper.
-            let lower = fs::metadata(format!("images/{digest}"))?;
-            if lower.mode() & 0o777 != 0o755 {
-                fs::set_permissions(
-                    format!("{layer}/upper"),
-                    fs::Permissions::from_mode(lower.mode() & 0o777),
-                )?;
-            }
             let attach = |options: &CStr| {
                 let target = c"launch/root";
                 mount(c"overlay", target, c"overlay", image_flags, Some(options))
@@ -279,9 +280,17 @@ fn setup_root(
             // Nobody reads a disposable layer after the job. Do not wait for
             // the disk at exit. Kernels before 5.10 lack this option.
             let disposable = disk.is_some() && job.restart_layer.is_none();
-            let fast = [overlay.as_bytes(), b",volatile"].concat();
-            if !disposable || attach(&CString::new(fast)?).is_err() {
-                attach(&overlay)?;
+            if stacked {
+                // A build syncs its layers itself, after the last step.
+                let extra = if job.disk.is_some() { "volatile" } else { "" };
+                let writable = Some((Path::new(layer), extra));
+                let target = Path::new("launch/root");
+                crate::image::layers::mount(&lowers, writable, target, image_flags)?;
+            } else {
+                let fast = [overlay.as_bytes(), b",volatile"].concat();
+                if !disposable || attach(&CString::new(fast)?).is_err() {
+                    attach(&overlay)?;
+                }
             }
         }
         if let Some(channel) = publish {
@@ -299,7 +308,7 @@ fn setup_root(
         std::env::set_current_dir("launch/root")?;
     }
     if !shared && !job.mounts.is_empty() {
-        crate::mounts::install(store, &job.mounts, !restored)?;
+        crate::mounts::install(store, &job.mounts, !continued)?;
     }
     if job.read_only {
         mount(
@@ -431,7 +440,7 @@ fn map_identity(uid: u32, gid: u32) -> Result<()> {
 
 fn child(
     job: &Job,
-    (image, disk): (&Path, Option<&str>),
+    (image, disk): (&Path, Option<scratch::Disk>),
     (uid, gid, link): (u32, u32, Option<crate::network::Link>),
     (account, io): (Option<Account>, JobIo),
     start: std::time::Instant,
@@ -475,6 +484,30 @@ fn child(
     }
     if job.trace {
         eprintln!("bolt: namespace and id setup {:?}", start.elapsed());
+    }
+    if let (Some(layer), Some(disk)) = (&job.restart_layer, disk) {
+        if !layer.saved() {
+            std::env::set_current_dir(store(image)?)?;
+            // The owner hears of a wait when it begins and when it gets long.
+            let mut first = true;
+            occupied::settle(
+                disk.path,
+                || {
+                    let publish = publish.iter().map(|channel| channel.as_raw_fd() as u32);
+                    let gate = gate.iter().flat_map(crate::pool::Gate::descriptors);
+                    let mut keep: Vec<_> = publish.chain(gate).collect();
+                    keep.sort_unstable();
+                    close_except(keep)
+                },
+                |report| {
+                    let news = std::mem::take(&mut first) || report;
+                    if let Some(gate) = gate.as_ref().filter(|_| news) {
+                        gate.waiting();
+                    }
+                    true
+                },
+            )?;
+        }
     }
     setup_root(
         image,
@@ -841,18 +874,24 @@ const PRIVATE_NAMESPACES: i32 =
 
 /// A restarted container continues with the layer it already has.
 fn writable_layer(image: &Path, job: &Job) -> Result<Option<Rc<scratch::Directory>>> {
+    // A build brings its own folder.
     if job.disk.is_some() {
         return Ok(job.disk.clone());
     }
-    let retained = job.restart_layer.as_ref();
-    if retained.is_some_and(layer::Layer::saved) {
-        return Ok(retained.and_then(layer::Layer::held));
+    let store = store(image)?;
+    let Some(layer) = &job.restart_layer else {
+        return Ok(scratch::Directory::prepare(store, job)?.map(Rc::new));
+    };
+    if layer.used() {
+        return Ok(layer.held());
     }
-    let directory = scratch::Directory::prepare(store(image)?, job)?.map(Rc::new);
-    if let Some(layer) = retained {
-        layer.hold(directory.clone());
+    // An explicit size limit needs memory, which alone enforces it.
+    if job.scratch_mb.is_some() {
+        return Ok(None);
     }
-    Ok(directory)
+    let directory = Rc::new(scratch::Directory::retained(store));
+    layer.hold(Some(directory.clone()));
+    Ok(Some(directory))
 }
 
 /// Several Linux users need delegated IDs. A root-only job runs without them.
@@ -879,7 +918,7 @@ fn prepare_identity(image: &Path, job: &Job) -> Result<Option<Account>> {
         digest.context("invalid image digest")?,
         root_only,
     )?;
-    let fresh = job.mounts.is_empty() && job.restart_layer.as_ref().is_none_or(|l| !l.saved());
+    let fresh = job.mounts.is_empty() && job.restart_layer.as_ref().is_none_or(|l| !l.used());
     Ok(root.filter(|_| fresh && root_only && job.user.parts().1.is_none()))
 }
 

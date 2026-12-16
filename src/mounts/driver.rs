@@ -5,6 +5,7 @@
 //! mounted on the host. It passes the same checks as a bind mount.
 use super::{bind, metadata::Kind, spec::clean_path, BindOptions, Mount, VolumeLabels};
 use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     path::{Path, PathBuf},
@@ -48,20 +49,21 @@ const NFS_SETTINGS: [&str; 34] = [
     "wsize",
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Device {
     Folder(String),
     Nfs { server: String, export: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Driver {
     device: Device,
     read_only: bool,
 }
 
 /// What the API server has allowed for a volume. The job uses exactly this.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A container record keeps it, so a restored container uses the same.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Approved {
     driver: Option<Driver>,
     folder: Option<Mount>,

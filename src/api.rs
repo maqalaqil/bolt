@@ -2,6 +2,7 @@
 //! One nonblocking HTTP/1.1 loop owns all child processes, terminal I/O,
 //! local port reservations and the in-memory container table.
 pub(crate) mod cleanup;
+mod create;
 mod docker;
 mod events;
 mod exec;
@@ -19,10 +20,13 @@ mod networks;
 mod ports;
 mod prune;
 mod purge;
+pub(crate) mod reclaim;
+mod records;
 mod refusal;
 mod resources;
 mod restart;
 mod retirement;
+mod saving;
 mod shutdown;
 pub(crate) mod signals;
 mod standby;
@@ -31,6 +35,7 @@ mod stdio;
 mod top;
 pub(crate) mod transfer;
 mod volumes;
+pub(crate) mod writer;
 use crate::{
     image::Resolved,
     job_from, registry,
@@ -76,6 +81,8 @@ struct CreateOptions {
 
 struct Container {
     events: events::Publisher,
+    // Only containers that stay after they exit have a record on disk.
+    record: Option<records::Entry>,
     sequence: u64,
     custom_name: Option<Box<str>>,
     options: CreateOptions,
@@ -179,6 +186,20 @@ impl Container {
         Ok(())
     }
 
+    /// A start that takes long must not look as if it hangs. The idle tick is
+    /// enough to notice this.
+    fn explain_wait(&mut self, id: &str) -> Result<()> {
+        if self.startup.is_none() {
+            return Ok(());
+        }
+        self.refresh_startup()?;
+        if let Some(startup) = self.startup.as_mut().filter(|s| s.noticeable) {
+            startup.noticeable = false;
+            crate::runtime::occupied::announce(id);
+        }
+        Ok(())
+    }
+
     fn relay_failed(&mut self, error: anyhow::Error) -> Result<()> {
         // A short job can exit between its exec acknowledgement and setns.
         // Preserve that result instead of reporting a relay failure.
@@ -214,7 +235,10 @@ impl Container {
         if let Some(health) = self.health.as_mut().filter(|_| stop) {
             health.cancel();
         }
-        let child = self.child.as_mut().context("not started")?;
+        let Some(child) = self.child.as_mut() else {
+            // An earlier server already collected this result.
+            return self.exit.get().map(Some).context("not started");
+        };
         let code = if stop {
             child.stop_within(reaper::PATIENCE)?
         } else {
@@ -238,6 +262,7 @@ impl Container {
             self.adoption = None;
             self.unlimited = None;
             self.exit.set(code);
+            self.changed();
             if let Some(stop) = self.stopping.take() {
                 if stop.requested {
                     self.events.record("stop", finished);
@@ -267,6 +292,7 @@ enum Pending {
     Logs(logs::Follower),
     Events(Box<events::Stream>),
     Stats(Box<stats::Stream>),
+    Saved(saving::Later),
 }
 
 impl Pending {
@@ -290,6 +316,7 @@ impl Pending {
                 return;
             }
             Self::Stats(stream) => return stream.wake(timeout),
+            Self::Saved(answer) => answer.borrow().is_some(),
         };
         if ready {
             *timeout = 0;
@@ -650,6 +677,9 @@ impl Drop for Pull {
 
 #[derive(Default)]
 struct State {
+    records: records::Records,
+    saving: Vec<saving::Saving>,
+    reclaimer: reclaim::Reclaimer,
     bridges: networks::Bridges,
     // Drop order matters. Reap every exec before waiting on namespace PID 1.
     execs: HashMap<String, exec::Record>,
@@ -712,9 +742,13 @@ impl State {
         self.execs.retain(|_, r| r.owner != id);
         container.events.record("destroy", SystemTime::now());
         self.cancel_restart(id);
+        // An in-memory root goes to the cleanup helper, files on disk to the
+        // reclaim helper.
         self.standby.release_layer(&mut container.job);
+        let entries = std::mem::take(&mut container.job.mounts);
+        self.discard(id, container);
         if volumes {
-            self.forget(base, container);
+            self.remove_anonymous(base, &entries);
         }
     }
 
@@ -757,6 +791,7 @@ impl State {
         self.jobs
             .values()
             .any(|c| c.custom_name.as_deref() == Some(name))
+            || self.container_name_reserved(name)
     }
 
     // The usual full-ID request needs no allocation or job-table scan.
@@ -929,93 +964,7 @@ impl State {
                     }
                 });
             }
-            ("POST", "containers/create") => {
-                let custom_name = docker::create_query(query, body)?;
-                // A deferred pull replays the entire request. Check again
-                // on replay, and reserve a name only on successful insert.
-                if custom_name.as_ref().is_some_and(|n| self.name_taken(n)) {
-                    return Ok(error(409, "container name is already in use"));
-                }
-                if self.jobs.len() >= 64 {
-                    return Ok(error(409, "remove containers before creating more"));
-                }
-                let (tag, mut job, mut options) = parse_create(body)?;
-                if let Some(info) = &options.mounts {
-                    for other in info.others() {
-                        let (name, read_only) = other?;
-                        let Some(other) = self.jobs.get(self.expand_id(name, true).as_ref()) else {
-                            return Ok(error(404, &format!("No such container: {name}")));
-                        };
-                        crate::mounts::inherit(&mut job.mounts, &other.job.mounts, read_only);
-                    }
-                    info.declare(&mut job.mounts)?;
-                    self.shares.authorize(base, &mut job.mounts)?;
-                }
-                let (image, _) = match self.lookup(base, &tag) {
-                    Ok(p) => p,
-                    Err(reply) => return Ok(reply),
-                };
-                image.apply(&mut job, false)?;
-                if let Some(metadata) = image.metadata() {
-                    options.inherit(metadata, &mut job.mounts)?;
-                }
-                if !job.user.is_root() || !job.groups.is_empty() {
-                    runtime::identity::require()?;
-                }
-                self.configure_network(&mut job.network, custom_name.as_deref())?;
-                if options.stdio.terminal.is_some() && !job.env.iter().any(|(k, _)| k == "TERM") {
-                    job.env.push(("TERM".into(), "xterm".into()));
-                }
-                if let Some(info) = &mut options.mounts {
-                    info.prepare(base, &job.mounts, |name| self.events.volume(name, "create"))?;
-                }
-                let created = SystemTime::now();
-                let id = self.new_id(created);
-                if !job.read_only && !options.auto_remove {
-                    job.restart_layer = Some(Default::default());
-                }
-                let health = health::Health::new(options.health.as_deref())?;
-                let c = Container {
-                    events: self.events.container(
-                        &id,
-                        custom_name.as_deref(),
-                        &tag,
-                        options.labels.clone(),
-                        created,
-                    ),
-                    sequence: self.next,
-                    custom_name,
-                    logs: logs::Logs::new(options.stdio),
-                    options,
-                    removed: None,
-                    tag,
-                    created,
-                    started: None,
-                    finished: None,
-                    image_id: format!("sha256:{}", image.id()),
-                    image: image.root,
-                    job,
-                    child: None,
-                    pidfd: None,
-                    mount_pin: None,
-                    ports: None,
-                    exit: Exit::default(),
-                    startup: None,
-                    ready: false,
-                    watch: ChildWatch::default(),
-                    stopping: None,
-                    health,
-                    paused: false,
-                    pausing: None,
-                    adoption: None,
-                    unlimited: None,
-                };
-                if c.options.auto_remove {
-                    self.auto_remove.push((id.clone(), c.exit.clone()));
-                }
-                self.jobs.insert(id.clone(), c);
-                return Ok(Http(201, json!({"Id":id,"Warnings":[]})));
-            }
+            ("POST", "containers/create") => return self.create_container(base, query, body),
             _ => {}
         }
         let Some(tail) = path.strip_prefix("containers/") else {
@@ -1082,8 +1031,9 @@ impl State {
                 }
                 // Keep the record and immutable ID used by execs and waiters.
                 let c = self.jobs.get_mut(id).unwrap();
-                c.events.rename(&name);
-                c.custom_name = Some(name);
+                let (ticket, old) = records::rename(&mut self.records, id, c, name);
+                let step = saving::Step::Rename(id.to_owned(), old);
+                return Ok(self.after_saving(ticket, step));
             }
             ("POST", "wait") => {
                 if query == "condition=removed" {
@@ -1193,8 +1143,6 @@ const MAX_WAITERS: usize = 96;
 // at least 16 sockets for short requests, including forced removal.
 const MAX_WITH_STOPS: usize = 112;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
-/// For killed containers to end before the server does.
-const LAST_WAIT: Duration = Duration::from_secs(5);
 
 struct Request<'a> {
     method: &'a str,
@@ -1600,6 +1548,12 @@ impl Client {
             };
             self.waiting = None;
             self.respond(outcome.reply())?;
+        } else if let Some(Pending::Saved(answer)) = &self.waiting {
+            let Some(reply) = answer.take() else {
+                return Ok(true);
+            };
+            self.waiting = None;
+            self.respond(reply)?;
         } else if let Some(Pending::Stopped(status)) = &self.waiting {
             let Some(done) = status.get() else {
                 return Ok(true);
@@ -1797,17 +1751,7 @@ extern "C" fn shutdown(_: libc::c_int) {
     }
 }
 
-fn run_loop(
-    base: &Path,
-    listener: &UnixListener,
-    shares: mounts::Shares,
-    standby: bool,
-) -> Result<()> {
-    let mut state = State {
-        shares,
-        ..State::default()
-    };
-    state.standby.disabled = !standby;
+fn run_loop(base: &Path, listener: &UnixListener, state: &mut State) -> Result<()> {
     state.purges.recover(base);
     let mut refill = None;
     let mut clients: Vec<Client> = Vec::new();
@@ -1824,6 +1768,12 @@ fn run_loop(
         state.claim_cgroups(&mut timeout);
         state.wake_restarts(now, &mut timeout);
         reaper::collect(&mut timeout);
+        state.save_records(now, &mut timeout);
+        state.settle_records(now, &mut timeout);
+        for files in state.standby.discarded.drain(..) {
+            state.reclaimer.submit(files);
+        }
+        state.reclaimer.tick(now, &mut timeout);
         state.standby.tick(
             now,
             clients.iter().filter_map(|c| c.ticket.as_ref()),
@@ -1863,7 +1813,8 @@ fn run_loop(
             record.watch(&mut fds, &mut timeout);
         }
         let mut soon = Duration::MAX;
-        for c in state.jobs.values_mut() {
+        for (id, c) in &mut state.jobs {
+            c.explain_wait(id)?;
             if c.mount_pin.as_ref().is_some_and(cleanup::Pin::stale) {
                 c.mount_pin = None;
             }
@@ -1885,6 +1836,7 @@ fn run_loop(
                 c.watch_health(&mut fds, &mut timeout);
             }
         }
+        fds.extend(state.records.watch());
         let first_bridge = fds.len();
         state.watch_bridges(&mut fds);
         let mut wait = state.standby.poll_timeout(timeout).min(soon);
@@ -1955,7 +1907,7 @@ fn run_loop(
             let event = events.next().unwrap();
             let was_waiting = c.pending();
             let keep = c
-                .advance(base, &mut state, event.revents, waiters)
+                .advance(base, state, event.revents, waiters)
                 .unwrap_or(false);
             if !keep {
                 if let Some(record) = c.attached.as_ref().and_then(|a| state.execs.get_mut(&a.id)) {
@@ -1969,7 +1921,12 @@ fn run_loop(
                 if waiters >= MAX_WAITERS
                     && !matches!(
                         c.waiting,
-                        Some(Pending::Stopped(_) | Pending::Restarted(_) | Pending::Report(_))
+                        Some(
+                            Pending::Stopped(_)
+                                | Pending::Restarted(_)
+                                | Pending::Report(_)
+                                | Pending::Saved(_)
+                        )
                     )
                 {
                     c.waiting = None;
@@ -2005,7 +1962,6 @@ fn run_loop(
     if let Err(error) = state.stop_containers() {
         eprintln!("bolt: stopping containers: {error:#}");
     }
-    // Dropping the state kills and reaps every remaining child.
     Ok(())
 }
 
@@ -2037,14 +1993,22 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
     if let Some(reason) = runtime::identity::limitation() {
         eprintln!("bolt: only the root user can run in containers: {reason}");
     }
+    let mut state = State {
+        records: records::Records::open(base)?,
+        shares,
+        ..State::default()
+    };
+    state.standby.disabled = !standby;
     let (listener, bound) = crate::supervisor::private_listener(socket)?;
     let result = (|| {
         listener.set_nonblocking(true)?;
         crate::limits::spare::enable();
-        run_loop(base, &listener, shares, standby)
+        state.restore(base)?;
+        run_loop(base, &listener, &mut state)
     })();
+    // Dropping the state afterwards reaps every other child.
+    state.close();
     crate::limits::spare::discard();
-    reaper::finish(LAST_WAIT);
     // Do not remove a replacement socket if the original was moved or unlinked.
     if fs::symlink_metadata(socket).is_ok_and(|m| (m.dev(), m.ino()) == (bound.dev(), bound.ino()))
     {
@@ -2208,11 +2172,7 @@ mod tests {
     #[test]
     fn only_ack_close_completes_startup_and_only_own_exit_triggers_reap() -> Result<()> {
         let (ack, writer) = logs::output_pipe()?;
-        let mut startup = crate::supervisor::Startup {
-            ack,
-            ready: false,
-            waiter: None,
-        };
+        let mut startup = crate::supervisor::Startup::new(ack);
         let mut writer = fs::File::from(writer);
         // Two pipe readers stand in for two independently pollable pidfds.
         let (first, _hold) = logs::output_pipe()?;
@@ -2247,11 +2207,7 @@ mod tests {
     #[test]
     fn failed_exec_is_detected_even_if_both_bytes_arrive_before_poll() -> Result<()> {
         let (mut gate, ack) = crate::pool::Gate::immediate()?;
-        let mut startup = crate::supervisor::Startup {
-            ack,
-            ready: false,
-            waiter: None,
-        };
+        let mut startup = crate::supervisor::Startup::new(ack);
         let mut fds = Vec::new();
         let mut timeout = 500;
         let watch = ChildWatch::register(&mut fds, Some(&startup), None, &mut timeout, 5);

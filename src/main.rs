@@ -455,6 +455,8 @@ fn execute() -> Result<i32> {
             return image::view::run(args.map(|a| a.into_string().unwrap_or_default()))
         }
         Some("__purge-volumes") => return mounts::trash::run(&store()?, args.collect()),
+        Some(api::writer::COMMAND) if args.next().is_none() => return api::writer::run(),
+        Some(api::reclaim::COMMAND) if args.next().is_none() => return api::reclaim::run(),
         Some("--resolve-pending") => {
             let tag = args
                 .next()

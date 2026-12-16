@@ -40,8 +40,16 @@ pub(super) struct Request {
 }
 
 impl Container {
+    fn blocked(&self) -> Option<Reply> {
+        let reason = self.record.as_ref()?.blocked.as_ref()?;
+        let message = format!("this server cannot start the container: {reason}");
+        Some(error(409, &message))
+    }
+
     fn restart_denial(&self) -> Option<Reply> {
-        if self.options.auto_remove {
+        if let Some(denied) = self.blocked() {
+            Some(denied)
+        } else if self.options.auto_remove {
             Some(error(409, "cannot restart an auto-remove container"))
         } else if self.child.is_some()
             && !self.job.read_only
@@ -49,7 +57,7 @@ impl Container {
                 .job
                 .restart_layer
                 .as_ref()
-                .is_some_and(|layer| layer.reusable())
+                .is_some_and(|layer| layer.recoverable())
         {
             Some(error(409, "writable layer unavailable for restart. Recreate the container only if its scratch files can be discarded."))
         } else {
@@ -139,7 +147,11 @@ impl State {
         let Some(c) = self.jobs.get_mut(id) else {
             return Ok(error(404, "container removed"));
         };
-        let repeated = c.child.is_some();
+        if let Some(denied) = c.blocked() {
+            return Ok(denied);
+        }
+        // A container of an earlier server has a result but no process.
+        let repeated = c.child.is_some() || c.exit.get().is_some();
         if repeated {
             if self.removals.iter().any(|(removed, ..)| removed == id) {
                 return Ok(error(409, "container is being removed"));
@@ -204,11 +216,7 @@ impl State {
             }
             c.pidfd = pidfd;
             c.ports = ports;
-            c.startup = Some(crate::supervisor::Startup {
-                ack,
-                ready: false,
-                waiter: None,
-            });
+            c.startup = Some(crate::supervisor::Startup::new(ack));
             Ok(child)
         }) {
             Ok(child) => child,
@@ -243,6 +251,7 @@ impl State {
             c.watch = ChildWatch::default();
         }
         c.started = Some(started);
+        c.changed();
         c.events.record("start", started);
         if !c.job.network.enabled() {
             let elapsed = foreground.map(|start| start.elapsed());
