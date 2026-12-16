@@ -15,6 +15,8 @@ mod filters;
 mod image_list;
 #[path = "api/info.rs"]
 mod info;
+#[path = "api/ipv6.rs"]
+mod ipv6;
 #[path = "api/labels.rs"]
 mod labels;
 #[path = "api/log_timestamps.rs"]

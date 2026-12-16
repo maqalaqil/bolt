@@ -11,6 +11,7 @@ use super::{
     resolv::Upstream,
     stream::Relay,
     subnet::{Subnet, NATIVE},
+    wide::Wide,
     Session,
 };
 use anyhow::{ensure, Context, Result};
@@ -18,7 +19,7 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::{self, Read, Write},
-    net::Ipv4Addr,
+    net::{Ipv4Addr, Ipv6Addr},
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::net::UnixStream,
@@ -50,6 +51,7 @@ fn expect(mut socket: UnixStream, expected: u8) -> Result<()> {
 #[derive(Clone, Debug)]
 pub(super) struct Settings {
     pub(super) subnet: Subnet,
+    pub(super) wide: Option<Wide>,
     pub(super) outbound: bool,
     /// Containers can join and leave. They share one DNS address.
     pub(super) dynamic: bool,
@@ -61,6 +63,7 @@ impl Settings {
     fn native(outbound: bool) -> Self {
         Self {
             subnet: NATIVE,
+            wide: None,
             outbound,
             dynamic: false,
             device: DEVICE.to_owned(),
@@ -87,7 +90,11 @@ fn create(settings: &Settings) -> Result<()> {
     } else {
         Route::Subnet
     };
-    batch.default_route(LOOPBACK, route);
+    batch.default_route(LOOPBACK, libc::AF_INET, route);
+    if let Some(wide) = settings.wide {
+        batch.address6(netlink::BRIDGE_INDEX, wide.gateway, wide.prefix);
+        batch.default_route(LOOPBACK, libc::AF_INET6, route);
+    }
     netlink::configure(&batch)
 }
 
@@ -120,7 +127,12 @@ fn prepare(
     create(settings)?;
     if let Some(host) = &host {
         let door = settings.dynamic;
-        Gateway::start(settings.subnet, door, host.clone(), relay.clone())?;
+        let subnet = (settings.subnet.gateway.into(), settings.subnet.prefix);
+        Gateway::start(subnet, door, host.clone(), relay.clone())?;
+        if let Some(wide) = settings.wide {
+            let subnet = (wide.gateway.into(), wide.prefix);
+            Gateway::start(subnet, false, host.clone(), relay.clone())?;
+        }
     }
     Ok(Upstream::new(host, settings.subnet))
 }
@@ -206,6 +218,8 @@ pub(super) fn start(session: &mut Session, names: BTreeMap<String, Ipv4Addr>) ->
 pub(super) struct Cable {
     pub(super) subnet: Subnet,
     pub(super) address: Ipv4Addr,
+    /// The IPv6 address and its range, if the network has one.
+    pub(super) wide: Option<(Ipv6Addr, Wide)>,
     pub(super) mac: [u8; 6],
     pub(super) outbound: bool,
     /// The container calls it eth0, eth1 and so on.
@@ -247,6 +261,9 @@ impl Cable {
         let device = netlink::index(&self.device)?;
         batch.address(device, self.address, self.subnet.prefix);
         batch.enable(device);
+        if let Some((address, range)) = self.wide {
+            batch.address6(device, address, range.prefix);
+        }
         Ok(())
     }
 
@@ -271,7 +288,12 @@ pub(super) fn route(batch: &mut Batch, cables: &[Cable], resolver: bool) -> Resu
     };
     let device = netlink::index(&home.device)?;
     if home.outbound {
-        batch.default_route(device, Route::Via(home.subnet.gateway));
+        let via = Route::Via(home.subnet.gateway.into());
+        batch.default_route(device, libc::AF_INET, via);
+        if let Some((_, range)) = home.wide {
+            let via = Route::Via(range.gateway.into());
+            batch.default_route(device, libc::AF_INET6, via);
+        }
     } else if resolver {
         batch.host_route(device, RESOLVER, home.subnet.gateway);
     }

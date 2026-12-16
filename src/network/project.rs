@@ -6,15 +6,16 @@ use super::{
     guard_parent, isolate,
     ports::{Bound, Refused},
     subnet::{Addresses, Subnet},
+    wide::Wide,
     Kind, Mode, Session,
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Read},
-    net::{IpAddr, Ipv4Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::net::UnixStream,
@@ -23,6 +24,9 @@ use std::{
     sync::OnceLock,
     time::Duration,
 };
+
+/// The IPv6 address and the names of a member.
+type Known = (Option<Ipv6Addr>, Vec<String>);
 
 /// The user namespace of all networks of this daemon. Authority there covers
 /// every network and its containers, so that a container can join several.
@@ -78,12 +82,12 @@ pub(crate) struct Project {
     session: RefCell<Session>,
     control: RefCell<UnixStream>,
     /// Addresses in use. Automatic ones stay with a stopped container.
-    reserved: RefCell<BTreeSet<Ipv4Addr>>,
+    reserved: RefCell<BTreeSet<IpAddr>>,
     /// Addresses that containers asked for. Several may ask for the same one,
     /// but only one at a time can run with it.
-    wanted: RefCell<Vec<Ipv4Addr>>,
-    /// Names of the running members.
-    names: RefCell<BTreeMap<Ipv4Addr, Vec<String>>>,
+    wanted: RefCell<Vec<IpAddr>>,
+    /// Names of the running members, and their IPv6 addresses.
+    names: RefCell<BTreeMap<Ipv4Addr, Known>>,
     /// Members that ask the DNS server of another network.
     guests: RefCell<Vec<Guest>>,
     failed: Cell<bool>,
@@ -126,6 +130,7 @@ impl Project {
     pub(crate) fn start(plan: Plan) -> Result<Rc<Self>> {
         let settings = Settings {
             subnet: plan.addresses.subnet,
+            wide: plan.addresses.wide,
             outbound: plan.outbound,
             dynamic: true,
             device: plan.bridge.clone(),
@@ -198,9 +203,9 @@ impl Project {
     }
 
     /// Show a change to members that use the DNS server of another network.
-    fn inform(&self, member: Ipv4Addr, names: &[String]) {
+    fn inform(&self, member: Ipv4Addr, wide: Option<Ipv6Addr>, names: &[String]) {
         for guest in self.guests.borrow().iter() {
-            let order = Order::Name(member, names.to_vec(), Some(guest.address));
+            let order = Order::Name(member, wide, names.to_vec(), Some(guest.address));
             if let Err(e) = guest.home.tell(&order) {
                 eprintln!("bolt: updating a container's DNS names: {e:#}");
             }
@@ -209,8 +214,8 @@ impl Project {
 
     /// Let a member's DNS server at home answer for this network.
     fn welcome(&self, guest: Guest) -> Result<()> {
-        for (member, names) in self.names.borrow().iter() {
-            let order = Order::Name(*member, names.clone(), Some(guest.address));
+        for (member, (wide, names)) in self.names.borrow().iter() {
+            let order = Order::Name(*member, *wide, names.clone(), Some(guest.address));
             guest.home.tell(&order)?;
         }
         self.guests.borrow_mut().push(guest);
@@ -226,6 +231,7 @@ pub(crate) struct Request {
     /// Other containers of this network and their names for this container.
     pub(crate) links: Vec<(String, String)>,
     pub(crate) address: Option<Ipv4Addr>,
+    pub(crate) wide: Option<Ipv6Addr>,
     pub(crate) mac: Option<[u8; 6]>,
     pub(crate) priority: i64,
 }
@@ -246,26 +252,44 @@ struct Binding {
     project: Rc<Project>,
     id: String,
     ip: Ipv4Addr,
+    wide: Option<Ipv6Addr>,
+    held: Vec<Held>,
+    active: Cell<bool>,
+}
+
+struct Held {
+    ip: IpAddr,
     /// The container's own choice, which it only holds while it runs.
     fixed: bool,
     claimed: Cell<bool>,
-    active: Cell<bool>,
+}
+
+impl Held {
+    fn new(ip: IpAddr, fixed: bool) -> Self {
+        Self {
+            ip,
+            fixed,
+            claimed: Cell::new(!fixed),
+        }
+    }
 }
 
 impl Binding {
     fn claim(&self) -> Result<()> {
-        if !self.claimed.get() {
-            let free = self.project.reserved.borrow_mut().insert(self.ip);
+        for held in self.held.iter().filter(|held| !held.claimed.get()) {
+            let free = self.project.reserved.borrow_mut().insert(held.ip);
             ensure!(free, Refused("Address already in use".to_owned()));
-            self.claimed.set(true);
+            held.claimed.set(true);
         }
         Ok(())
     }
 
     fn deactivate(&self) {
         self.silence();
-        if self.fixed && self.claimed.replace(false) {
-            self.project.reserved.borrow_mut().remove(&self.ip);
+        for held in self.held.iter().filter(|held| held.fixed) {
+            if held.claimed.replace(false) {
+                self.project.reserved.borrow_mut().remove(&held.ip);
+            }
         }
     }
 
@@ -275,7 +299,7 @@ impl Binding {
             return;
         }
         if project.names.borrow_mut().remove(&self.ip).is_some() {
-            project.inform(self.ip, &[]);
+            project.inform(self.ip, None, &[]);
         }
         if project.failed.get() {
             return;
@@ -289,12 +313,14 @@ impl Binding {
 impl Drop for Binding {
     fn drop(&mut self) {
         self.deactivate();
-        if self.claimed.get() {
-            self.project.reserved.borrow_mut().remove(&self.ip);
-        }
         let mut wanted = self.project.wanted.borrow_mut();
-        let index = wanted.iter().position(|ip| self.fixed && *ip == self.ip);
-        index.map(|index| wanted.swap_remove(index));
+        for held in &self.held {
+            if held.claimed.get() {
+                self.project.reserved.borrow_mut().remove(&held.ip);
+            }
+            let index = wanted.iter().position(|ip| held.fixed && *ip == held.ip);
+            index.map(|index| wanted.swap_remove(index));
+        }
     }
 }
 
@@ -372,8 +398,25 @@ impl Endpoint {
         let mut members = project.reserved.borrow_mut();
         let mut wanted = project.wanted.borrow_mut();
         // The kernel's limit for one bridge.
-        ensure!(members.len() < 1023, "network full (1023 containers)");
+        let count = members.iter().filter(|ip| ip.is_ipv4()).count();
+        ensure!(count < 1023, "network full (1023 containers)");
         let addresses = &project.plan.addresses;
+        let wide = match (self.request.wide, addresses.wide) {
+            (None, _) => None,
+            (Some(ip), Some(range)) => {
+                ensure!(
+                    range.chosen,
+                    "user specified IP address is supported only when connecting to networks with user configured subnets"
+                );
+                ensure!(
+                    range.contains(ip),
+                    "no configured subnet contains IP address {ip}"
+                );
+                ensure!(range.available(ip), "Address already in use");
+                Some(ip)
+            }
+            (Some(_), None) => bail!("this network has no IPv6 addresses"),
+        };
         let ip = match self.request.address {
             Some(ip) => {
                 ensure!(
@@ -385,26 +428,46 @@ impl Endpoint {
                     "no configured subnet contains IP address {ip}"
                 );
                 ensure!(addresses.available(ip), "Address already in use");
-                wanted.push(ip);
+                wanted.push(ip.into());
                 ip
             }
             None => {
-                let taken = |ip| members.contains(&ip) || wanted.contains(&ip);
+                let taken = |ip: Ipv4Addr| {
+                    let ip = IpAddr::from(ip);
+                    members.contains(&ip) || wanted.contains(&ip)
+                };
                 let ip = addresses.free(taken);
                 let ip = ip.context("no free address in this network")?;
-                members.insert(ip);
+                members.insert(ip.into());
                 ip
             }
         };
-        let fixed = self.request.address.is_some();
+        let mut held = vec![Held::new(ip.into(), self.request.address.is_some())];
+        let wide = match (wide, addresses.wide) {
+            (Some(ip), _) => {
+                wanted.push(ip.into());
+                Some(ip)
+            }
+            (None, Some(_)) => {
+                let ip = addresses.wide_for(ip, |ip| {
+                    let ip = IpAddr::from(ip);
+                    members.contains(&ip) || wanted.contains(&ip)
+                });
+                let ip = ip.context("no free IPv6 address in this network")?;
+                members.insert(ip.into());
+                Some(ip)
+            }
+            (None, None) => None,
+        };
+        held.extend(wide.map(|ip| Held::new(ip.into(), self.request.wide.is_some())));
         self.request.network = network.to_owned();
         self.names = names;
         self.binding = Some(Binding {
             project: Rc::clone(project),
             id: id.to_owned(),
             ip,
-            fixed,
-            claimed: Cell::new(!fixed),
+            wide,
+            held,
             active: Cell::new(false),
         });
         Ok(())
@@ -452,6 +515,11 @@ impl Endpoint {
         Some((binding.ip, binding.project.plan.addresses.subnet))
     }
 
+    pub(crate) fn wide_address(&self) -> Option<(Ipv6Addr, Wide)> {
+        let binding = self.binding.as_ref()?;
+        Some((binding.wide?, binding.project.plan.addresses.wide?))
+    }
+
     pub(crate) fn names(&self) -> &[String] {
         &self.names
     }
@@ -470,6 +538,7 @@ impl Endpoint {
         Ok(Cable {
             subnet: plan.addresses.subnet,
             address: binding.ip,
+            wide: self.wide_address(),
             mac: self.request.mac.unwrap_or(bridge::mac(binding.ip)),
             outbound: plan.outbound,
             device: self.device.clone(),
@@ -486,12 +555,12 @@ impl Endpoint {
         };
         b.active.set(true);
         b.project
-            .tell(&Order::Name(b.ip, self.names.clone(), None))?;
-        b.project.inform(b.ip, &self.names);
+            .tell(&Order::Name(b.ip, b.wide, self.names.clone(), None))?;
+        b.project.inform(b.ip, b.wide, &self.names);
         b.project
             .names
             .borrow_mut()
-            .insert(b.ip, self.names.clone());
+            .insert(b.ip, (b.wide, self.names.clone()));
         Ok(())
     }
 }
@@ -592,6 +661,10 @@ impl Mode {
     /// Where other members of the main network reach this container.
     pub(crate) fn main_address(&self) -> Option<Ipv4Addr> {
         Some(self.home()?.address()?.0)
+    }
+
+    pub(super) fn main_wide(&self) -> Option<Ipv6Addr> {
+        Some(self.home()?.wide_address()?.0)
     }
 
     /// Where containers on the main network reach the host.

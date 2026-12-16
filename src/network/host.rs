@@ -19,9 +19,15 @@ pub(super) const UDP: Kind = Kind(libc::AF_INET, libc::SOCK_DGRAM, 0);
 pub(super) const PING: Kind = Kind(libc::AF_INET, libc::SOCK_DGRAM, libc::IPPROTO_ICMP);
 
 impl Kind {
-    /// The same transport for a resolver with an IPv6 address.
-    pub(super) fn v6(self) -> Self {
-        Self(libc::AF_INET6, self.1, self.2)
+    /// The same transport for an address of either family.
+    pub(super) fn reach(self, address: IpAddr) -> Self {
+        match (address, self.2) {
+            (IpAddr::V4(_), _) => self,
+            (IpAddr::V6(_), libc::IPPROTO_ICMP) => {
+                Self(libc::AF_INET6, self.1, libc::IPPROTO_ICMPV6)
+            }
+            (IpAddr::V6(_), _) => Self(libc::AF_INET6, self.1, self.2),
+        }
     }
 }
 
