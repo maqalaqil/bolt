@@ -22,6 +22,7 @@ mod shutdown;
 mod signals;
 mod standby;
 mod stdio;
+pub(crate) mod transfer;
 mod volumes;
 use crate::{image::Resolved, job_from, registry, runtime};
 use anyhow::{ensure, Context, Result};
@@ -519,8 +520,8 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     Ok((tag, job, options))
 }
 
-// A first-use image pull can wait on a separate process's tag lock, run
-// crane, or unpack a large tar. Never perform that work on the event loop.
+// A first-use image pull can wait on a separate process's tag lock, the
+// network, or a large layer. Never perform that work on the event loop.
 const MAX_PULLS: usize = 4;
 const PULL_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -534,7 +535,7 @@ struct Pull {
 impl Pull {
     fn start(base: &Path, tag: &str) -> Result<Self> {
         let scratch = registry::Temp::new(base)?;
-        // The child gets its own process group, including any crane helpers.
+        // The child gets its own process group, including any credential helpers.
         // /proc/self/exe pins this daemon version across an on-disk upgrade.
         let child = Command::new("/proc/self/exe")
             .args(["--resolve-pending", tag])
@@ -591,6 +592,7 @@ struct State {
     auto_remove: Vec<(String, Exit)>,
     restarts: Vec<restart::Request>,
     pulls: HashMap<String, Pull>,
+    transfers: transfer::Transfers,
     next: u64,
 }
 impl State {
@@ -702,7 +704,7 @@ impl State {
         // Retry exact lookup in case another process just published it,
         // then consider a materialized :latest or a unique image ID.
         match images::local_source(base, tag) {
-            Ok(images::Source::Found(image, names)) => Ok((image, names)),
+            Ok(images::Source::Found(image, names)) => Ok((*image, names)),
             Ok(images::Source::Missing) => Err(error(404, &format!("No such image: {tag}"))),
             Ok(images::Source::Ambiguous) => Err(error(409, "ambiguous image ID")),
             Err(e) => {
@@ -1419,6 +1421,15 @@ impl Client {
                     Err(e) => return Err(e),
                 }
             }
+            match state.transfers.take(base, &self.input, &self.stream) {
+                Ok(false) => {}
+                Ok(true) => return Ok(false),
+                Err(e) => {
+                    self.close = true;
+                    self.respond(error(503, &format!("{e:#}")))?;
+                    return Ok(true);
+                }
+            }
             let reply = match parse(&self.input) {
                 Ok(None) => return Ok(true),
                 Ok(Some(r)) => {
@@ -1647,6 +1658,7 @@ fn run_loop(
         if STOP.load(Ordering::Relaxed) {
             break;
         }
+        state.transfers.reap();
         if !state.pulls.is_empty() {
             let now = Instant::now();
             state.pulls.retain(|tag, pull| pull.running(tag, now));

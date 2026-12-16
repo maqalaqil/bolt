@@ -21,6 +21,7 @@
 - Containers start faster with the system call filter. Its programs are shorter, and `--cap-drop ALL` uses one prepared ahead of time.
 - Containers with `--cap-drop ALL` start faster. Their [system call filter](docs/security-options.md#system-call-filter) is prepared ahead of time.
 - Keep [variables for a Compose project](docs/compose.md#variables) with `bolt compose env set NAME=VALUE`. Later commands use them ahead of `.env`.
+- Pull images without crane. `bolt pull`, `docker pull` and the first run of a missing image [download directly](docs/registry.md), with parallel layers, resumed downloads, Docker's credentials, mirrors, proxies and private certificates.
 
 ## 0.3.0-dev.20 · Prerelease
 

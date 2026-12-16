@@ -1,0 +1,718 @@
+//! Extract image layers below a pinned directory. Every path is resolved
+//! inside that directory by the kernel, so a hostile archive cannot leave it.
+//! Owners, special mode bits and capabilities are recorded, not applied.
+use super::owners::{self, Owner};
+use anyhow::{bail, ensure, Context, Result};
+use std::{
+    collections::{BTreeMap, HashSet},
+    ffi::{CString, OsStr},
+    fs::File,
+    io::{self, Read, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::ffi::OsStrExt,
+    },
+    path::{Component, Path, PathBuf},
+};
+
+const SPECIAL: u32 = 0o7000;
+
+struct Directory {
+    mode: u32,
+    mtime: u64,
+}
+
+pub(crate) struct Tree {
+    root: File,
+    /// The last parent directory. Archives list files directory by directory.
+    parent: Option<(PathBuf, OwnedFd)>,
+    directories: BTreeMap<PathBuf, Directory>,
+    owners: BTreeMap<PathBuf, Owner>,
+    root_mode: u32,
+    /// Paths added by the current layer. Its whiteouts apply to older layers
+    /// only. Unused in the first one.
+    fresh: Option<HashSet<PathBuf>>,
+    first: bool,
+    buffer: Vec<u8>,
+    skipped: u64,
+}
+
+fn text(path: &Path) -> Result<CString> {
+    let bytes = path.as_os_str().as_bytes();
+    Ok(CString::new(if bytes.is_empty() { b"." } else { bytes })?)
+}
+
+fn cstring(name: &OsStr) -> Result<CString> {
+    Ok(CString::new(name.as_bytes())?)
+}
+
+fn check(code: i32) -> io::Result<()> {
+    if code < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn times(seconds: u64) -> [libc::timespec; 2] {
+    let time = libc::timespec {
+        tv_sec: i64::try_from(seconds).unwrap_or(i64::MAX) as _,
+        tv_nsec: 0,
+    };
+    [time, time]
+}
+
+fn is(e: &io::Error, code: i32) -> bool {
+    e.raw_os_error() == Some(code)
+}
+
+/// Normal components only. None for a path that tries to go up.
+fn normalize(path: &Path) -> Option<PathBuf> {
+    let mut clean = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(name) => clean.push(name),
+            Component::ParentDir => return None,
+            _ => {}
+        }
+    }
+    Some(clean)
+}
+
+fn forget<T>(map: &mut BTreeMap<PathBuf, T>, path: &Path) {
+    let below: Vec<_> = map
+        .range(path.to_owned()..)
+        .take_while(|(key, _)| key.starts_with(path))
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in below {
+        map.remove(&key);
+    }
+}
+
+impl Tree {
+    /// The directory must exist and be empty. Files get their exact mode, so
+    /// the caller sets a zero umask meanwhile.
+    pub fn new(root: &Path) -> Result<Self> {
+        Ok(Self {
+            root: File::open(root)?,
+            parent: None,
+            directories: BTreeMap::new(),
+            owners: BTreeMap::new(),
+            root_mode: 0o755,
+            fresh: None,
+            first: true,
+            buffer: vec![0; 256 * 1024],
+            skipped: 0,
+        })
+    }
+
+    fn open(&self, path: &Path) -> io::Result<OwnedFd> {
+        let path = text(path).map_err(io::Error::other)?;
+        // SAFETY: initialized open_how, a live directory, a terminated path.
+        unsafe {
+            let mut how: libc::open_how = std::mem::zeroed();
+            how.flags = (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64;
+            // Links in the archive may name absolute paths of the image.
+            how.resolve =
+                libc::RESOLVE_IN_ROOT | libc::RESOLVE_NO_XDEV | libc::RESOLVE_NO_MAGICLINKS;
+            let fd = libc::syscall(
+                libc::SYS_openat2,
+                self.root.as_raw_fd(),
+                path.as_ptr(),
+                &how,
+                std::mem::size_of_val(&how),
+            ) as i32;
+            check(fd)?;
+            Ok(OwnedFd::from_raw_fd(fd))
+        }
+    }
+
+    /// Open a directory, creating missing ones as Docker does.
+    fn ensure_directory(&mut self, path: &Path) -> Result<OwnedFd> {
+        match self.open(path) {
+            Ok(fd) => return Ok(fd),
+            Err(e) if is(&e, libc::ENOENT) => {}
+            // A file of an older layer stands where a directory belongs.
+            Err(e) if is(&e, libc::ENOTDIR) && !path.as_os_str().is_empty() => {}
+            Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
+        }
+        let (above, name) = split(path)?;
+        let parent = self.ensure_directory(&above)?;
+        let name = cstring(&name)?;
+        let make = || {
+            // SAFETY: a live directory and a terminated name.
+            check(unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o755) })
+        };
+        if let Err(e) = make() {
+            ensure!(is(&e, libc::EEXIST), e);
+            self.remove(path)?;
+            make()?;
+        }
+        self.mark(path);
+        self.open(path)
+            .with_context(|| format!("creating {}", path.display()))
+    }
+
+    fn parent(&mut self, path: &Path) -> Result<i32> {
+        if !matches!(&self.parent, Some((open, _)) if open == path) {
+            let fd = self.ensure_directory(path)?;
+            self.parent = Some((path.to_owned(), fd));
+        }
+        Ok(self.parent.as_ref().unwrap().1.as_raw_fd())
+    }
+
+    fn mark(&mut self, path: &Path) {
+        if let Some(fresh) = &mut self.fresh {
+            fresh.insert(path.to_owned());
+        }
+    }
+
+    /// Delete an entry of any kind and everything recorded about it.
+    fn remove(&mut self, path: &Path) -> Result<()> {
+        self.parent = None;
+        let (above, name) = split(path)?;
+        let parent = match self.open(&above) {
+            Ok(fd) => fd,
+            Err(e) if is(&e, libc::ENOENT) || is(&e, libc::ENOTDIR) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        remove_at(parent.as_raw_fd(), &cstring(&name)?)
+            .with_context(|| format!("removing {}", path.display()))?;
+        forget(&mut self.owners, path);
+        forget(&mut self.directories, path);
+        Ok(())
+    }
+
+    /// Hide everything that older layers put into a directory.
+    fn clear(&mut self, path: &Path) -> Result<()> {
+        let directory = match self.open(path) {
+            Ok(fd) => fd,
+            Err(e) if is(&e, libc::ENOENT) || is(&e, libc::ENOTDIR) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        for name in names(directory.as_raw_fd())? {
+            let child = path.join(OsStr::from_bytes(name.as_bytes()));
+            if !self.fresh.as_ref().is_some_and(|f| f.contains(&child)) {
+                self.remove(&child)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply one uncompressed layer on top of the previous ones.
+    pub fn apply(&mut self, reader: impl Read) -> Result<()> {
+        if !self.first {
+            self.fresh = Some(HashSet::new());
+        }
+        self.first = false;
+        let mut archive = tar::Archive::new(reader);
+        for entry in archive.entries()? {
+            let mut entry = entry?;
+            let raw = entry.path()?.into_owned();
+            let Some(path) = normalize(&raw) else {
+                continue;
+            };
+            self.entry(&mut entry, &path)
+                .with_context(|| format!("extracting {}", path.display()))?;
+        }
+        // Anything after the end marker still counts for the digest.
+        io::copy(&mut archive.into_inner(), &mut io::sink())?;
+        self.parent = None;
+        Ok(())
+    }
+
+    fn entry(&mut self, entry: &mut tar::Entry<impl Read>, path: &Path) -> Result<()> {
+        let kind = entry.header().entry_type();
+        if kind.is_pax_global_extensions() {
+            return Ok(());
+        }
+        let mode = entry.header().mode()?;
+        let mtime = entry.header().mtime()?;
+        if path.as_os_str().is_empty() {
+            if kind.is_dir() {
+                self.root_mode = mode & 0o777;
+                let owner = owners::of(entry, mode & SPECIAL)?;
+                self.record(Path::new("."), owner);
+            }
+            return Ok(());
+        }
+        let (above, name) = split(path)?;
+        if let Some(hidden) = name.as_bytes().strip_prefix(b".wh.") {
+            return match hidden {
+                b".wh..opq" => self.clear(&above),
+                // Bookkeeping of the retired aufs driver.
+                _ if hidden.starts_with(b".wh.") => Ok(()),
+                b"" | b"." | b".." => bail!("invalid whiteout"),
+                _ => {
+                    let target = above.join(OsStr::from_bytes(hidden));
+                    if self.fresh.as_ref().is_none_or(|f| f.contains(&target)) {
+                        return Ok(());
+                    }
+                    self.remove(&target)
+                }
+            };
+        }
+        let parent = self.parent(&above)?;
+        let target = cstring(&name)?;
+        if kind.is_dir() {
+            // Keep the launcher's access until all children are in place.
+            let early = (mode & 0o777) | 0o700;
+            // SAFETY: a live directory and a terminated name.
+            let made = check(unsafe { libc::mkdirat(parent, target.as_ptr(), early) });
+            if let Err(e) = made {
+                ensure!(is(&e, libc::EEXIST), e);
+                // Merge with a directory. Replace anything else.
+                if lstat(parent, &target)? & libc::S_IFMT != libc::S_IFDIR {
+                    self.remove(path)?;
+                    let parent = self.parent(&above)?;
+                    // SAFETY: as above.
+                    check(unsafe { libc::mkdirat(parent, target.as_ptr(), early) })?;
+                } else {
+                    // SAFETY: as above. The entry is a directory, not a link.
+                    check(unsafe { libc::fchmodat(parent, target.as_ptr(), early, 0) })?;
+                }
+            }
+            self.directories.insert(
+                path.to_owned(),
+                Directory {
+                    mode: mode & 0o777,
+                    mtime,
+                },
+            );
+            let owner = owners::of(entry, mode & SPECIAL)?;
+            self.record(path, owner);
+            self.mark(path);
+            return Ok(());
+        }
+        if kind.is_file() || kind.is_contiguous() || kind.is_gnu_sparse() {
+            let capability = owners::file_capability(entry)?;
+            let file = self.create(path, &above, &target, |parent| {
+                // SAFETY: a live directory and a terminated name.
+                let fd = unsafe {
+                    libc::openat(
+                        parent,
+                        target.as_ptr(),
+                        libc::O_WRONLY
+                            | libc::O_CREAT
+                            | libc::O_EXCL
+                            | libc::O_NOFOLLOW
+                            | libc::O_CLOEXEC,
+                        mode & 0o777,
+                    )
+                };
+                check(fd)?;
+                // SAFETY: openat returned a new descriptor.
+                Ok(unsafe { File::from_raw_fd(fd) })
+            })?;
+            let mut left = entry.size();
+            while left > 0 {
+                let want = self
+                    .buffer
+                    .len()
+                    .min(usize::try_from(left).unwrap_or(usize::MAX));
+                let count = entry.read(&mut self.buffer[..want])?;
+                ensure!(count > 0, "archive ends inside a file");
+                (&file).write_all(&self.buffer[..count])?;
+                left -= count as u64;
+            }
+            // SAFETY: a live descriptor and two initialized times.
+            check(unsafe { libc::futimens(file.as_raw_fd(), times(mtime).as_ptr()) })?;
+            let mut owner = owners::of(entry, mode & SPECIAL)?;
+            owner.3 = capability;
+            self.record(path, owner);
+        } else if kind.is_hard_link() {
+            let source = entry.link_name()?.context("hard link without a target")?;
+            let source = normalize(&source).context("hard link leaves the image")?;
+            let (from, from_name) = split(&source)?;
+            let from = self
+                .open(&from)
+                .with_context(|| format!("hard link to missing {}", source.display()))?;
+            let from_name = cstring(&from_name)?;
+            self.create(path, &above, &target, |parent| {
+                // SAFETY: live directories and terminated names.
+                check(unsafe {
+                    libc::linkat(
+                        from.as_raw_fd(),
+                        from_name.as_ptr(),
+                        parent,
+                        target.as_ptr(),
+                        0,
+                    )
+                })
+            })
+            .with_context(|| format!("hard link to {}", source.display()))?;
+            // All links share the owner recorded for the first name.
+            self.owners.remove(path);
+        } else if kind.is_symlink() {
+            let link = entry.link_name_bytes().context("link without a target")?;
+            let link = CString::new(link.into_owned())?;
+            self.create(path, &above, &target, |parent| {
+                // SAFETY: a live directory and terminated strings.
+                unsafe {
+                    check(libc::symlinkat(link.as_ptr(), parent, target.as_ptr()))?;
+                    check(libc::utimensat(
+                        parent,
+                        target.as_ptr(),
+                        times(mtime).as_ptr(),
+                        libc::AT_SYMLINK_NOFOLLOW,
+                    ))
+                }
+            })?;
+            let owner = owners::of(entry, 0)?;
+            self.record(path, owner);
+        } else if kind.is_fifo() {
+            self.create(path, &above, &target, |parent| {
+                // SAFETY: a live directory and a terminated name.
+                check(unsafe {
+                    libc::mknodat(parent, target.as_ptr(), libc::S_IFIFO | (mode & 0o777), 0)
+                })
+            })?;
+            let owner = owners::of(entry, mode & SPECIAL)?;
+            self.record(path, owner);
+        } else {
+            // Device nodes need real root. Containers get their own /dev.
+            self.skipped += 1;
+            return Ok(());
+        }
+        self.mark(path);
+        Ok(())
+    }
+
+    /// Create a non-directory, replacing whatever an older entry left there.
+    fn create<T>(
+        &mut self,
+        path: &Path,
+        above: &Path,
+        _name: &CString,
+        make: impl Fn(i32) -> io::Result<T>,
+    ) -> Result<T> {
+        let parent = self.parent(above)?;
+        match make(parent) {
+            Err(e) if is(&e, libc::EEXIST) => {
+                self.remove(path)?;
+                let parent = self.parent(above)?;
+                Ok(make(parent)?)
+            }
+            result => Ok(result?),
+        }
+    }
+
+    fn record(&mut self, path: &Path, owner: Owner) {
+        if owner.0 == 0 && owner.1 == 0 && owner.2 == 0 && owner.3.is_empty() {
+            self.owners.remove(path);
+        } else {
+            self.owners.insert(path.to_owned(), owner);
+        }
+    }
+
+    /// Mount points that every container needs. Images without a shell or
+    /// an operating system often leave them out.
+    pub fn complete(&mut self) -> Result<()> {
+        for name in ["proc", "dev", "sys", "tmp"] {
+            let path = Path::new(name);
+            if matches!(self.open(path), Err(e) if is(&e, libc::ENOENT)) {
+                self.ensure_directory(path)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Set directory modes and times, deepest first, and write the index.
+    pub fn finish(mut self, index: &Path) -> Result<()> {
+        self.parent = None;
+        for (path, directory) in std::mem::take(&mut self.directories).into_iter().rev() {
+            let (above, name) = split(&path)?;
+            let parent = self.parent(&above)?;
+            let name = cstring(&name)?;
+            // SAFETY: a live directory, a terminated name, initialized times.
+            unsafe {
+                check(libc::utimensat(
+                    parent,
+                    name.as_ptr(),
+                    times(directory.mtime).as_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                ))
+                .with_context(|| format!("setting times of {}", path.display()))?;
+                if directory.mode & 0o700 != 0o700 {
+                    // The entry is a directory created above, never a link.
+                    check(libc::fchmodat(parent, name.as_ptr(), directory.mode, 0))?;
+                }
+            }
+        }
+        if self.skipped > 0 {
+            eprintln!(
+                "bolt: skipped {} device nodes that only root could create",
+                self.skipped
+            );
+        }
+        owners::write(index, self.root_mode, &self.owners)
+    }
+}
+
+fn split(path: &Path) -> Result<(PathBuf, std::ffi::OsString)> {
+    let name = path.file_name().context("invalid path in archive")?;
+    Ok((
+        path.parent().unwrap_or(Path::new("")).to_owned(),
+        name.to_owned(),
+    ))
+}
+
+fn lstat(parent: i32, name: &CString) -> io::Result<u32> {
+    // SAFETY: zeroed stat storage, a live directory and a terminated name.
+    unsafe {
+        let mut stat: libc::stat = std::mem::zeroed();
+        check(libc::fstatat(
+            parent,
+            name.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        ))?;
+        Ok(stat.st_mode)
+    }
+}
+
+fn names(directory: i32) -> io::Result<Vec<CString>> {
+    // Reopen the pinned O_PATH descriptor for reading.
+    let mut result = Vec::new();
+    for entry in std::fs::read_dir(format!("/proc/self/fd/{directory}"))? {
+        result.push(CString::new(entry?.file_name().as_bytes())?);
+    }
+    Ok(result)
+}
+
+/// Remove one entry. Never follows a link, also not below a directory.
+fn remove_at(parent: i32, name: &CString) -> io::Result<()> {
+    // SAFETY: a live directory and terminated names throughout.
+    unsafe {
+        match check(libc::unlinkat(parent, name.as_ptr(), 0)) {
+            Err(e) if is(&e, libc::ENOENT) => return Ok(()),
+            Err(e) if is(&e, libc::EISDIR) || is(&e, libc::EPERM) => {}
+            result => return result,
+        }
+        let fd = libc::openat(
+            parent,
+            name.as_ptr(),
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        );
+        check(fd)?;
+        let directory = OwnedFd::from_raw_fd(fd);
+        for child in names(directory.as_raw_fd())? {
+            remove_at(directory.as_raw_fd(), &child)?;
+        }
+        check(libc::unlinkat(parent, name.as_ptr(), libc::AT_REMOVEDIR))
+    }
+}
+
+/// Files get their archive mode without one extra call each.
+pub(crate) struct Umask(libc::mode_t);
+
+impl Umask {
+    pub fn clear() -> Self {
+        // SAFETY: process-wide. Pulls own their process.
+        Self(unsafe { libc::umask(0) })
+    }
+}
+
+impl Drop for Umask {
+    fn drop(&mut self) {
+        // SAFETY: restores the previous value.
+        unsafe { libc::umask(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        os::unix::fs::{symlink, MetadataExt},
+    };
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("bolt-unpack-{name}-{}", std::process::id()));
+            fs::create_dir_all(path.join("root")).unwrap();
+            Self(path)
+        }
+        fn root(&self, path: &str) -> PathBuf {
+            self.0.join("root").join(path)
+        }
+        fn apply(&self, layers: &[Vec<u8>]) -> Result<()> {
+            let mut tree = Tree::new(&self.root(""))?;
+            for layer in layers {
+                tree.apply(&layer[..])?;
+            }
+            tree.finish(&self.0.join("index"))
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    enum Item {
+        Dir(u32),
+        File(&'static str, u32),
+        Link(&'static str),
+        Hard(&'static str),
+    }
+    use Item::*;
+
+    fn layer(items: &[(&str, Item)]) -> Vec<u8> {
+        let mut tar = tar::Builder::new(Vec::new());
+        for (name, item) in items {
+            let mut header = tar::Header::new_gnu();
+            // The builder refuses some paths that a hostile archive can hold.
+            header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+            header.set_mtime(1_000_000_000);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_size(0);
+            let mut data = "";
+            match item {
+                Dir(mode) => {
+                    header.set_entry_type(tar::EntryType::Directory);
+                    header.set_mode(*mode);
+                }
+                File(text, mode) => {
+                    data = text;
+                    header.set_mode(*mode);
+                    header.set_size(text.len() as u64);
+                }
+                Link(to) => {
+                    header.set_entry_type(tar::EntryType::Symlink);
+                    header.set_mode(0o777);
+                    header.set_link_name(to).unwrap();
+                }
+                Hard(to) => {
+                    header.set_entry_type(tar::EntryType::Link);
+                    header.set_mode(0o644);
+                    header.set_link_name(to).unwrap();
+                }
+            }
+            header.set_cksum();
+            tar.append(&header, data.as_bytes()).unwrap();
+        }
+        tar.into_inner().unwrap()
+    }
+
+    #[test]
+    fn layers_merge_replace_and_hide_like_docker() -> Result<()> {
+        let dir = Scratch::new("merge");
+        dir.apply(&[
+            layer(&[
+                ("etc/", Dir(0o755)),
+                ("etc/keep", File("one", 0o644)),
+                ("etc/gone", File("x", 0o644)),
+                ("opaque/", Dir(0o755)),
+                ("opaque/old", File("x", 0o644)),
+                ("swap/", Dir(0o755)),
+                ("swap/child", File("x", 0o644)),
+                ("file", File("was a file", 0o644)),
+                ("lib", Link("usr/lib")),
+                ("usr/lib/", Dir(0o755)),
+            ]),
+            layer(&[
+                ("etc/.wh.gone", File("", 0o644)),
+                ("etc/new", File("two", 0o600)),
+                ("etc/hard", Hard("etc/keep")),
+                // New content may come before the marker that clears.
+                ("opaque/new", File("y", 0o644)),
+                ("opaque/.wh..wh..opq", File("", 0o644)),
+                ("swap", File("now a file", 0o644)),
+                ("file/", Dir(0o500)),
+                ("file/in", File("deep", 0o644)),
+                ("lib/a.so", File("so", 0o755)),
+                (".wh..wh.plnk", File("", 0o644)),
+                ("a/b/c", File("implicit", 0o644)),
+                // The last entry decides about the mode of a directory.
+                ("a/b/", Dir(0o701)),
+                ("etc/", Dir(0o711)),
+            ]),
+        ])?;
+        let read = |path: &str| fs::read_to_string(dir.root(path)).unwrap_or_default();
+        assert_eq!(read("etc/keep"), "one");
+        assert_eq!(read("etc/new"), "two");
+        assert!(!dir.root("etc/gone").exists());
+        assert_eq!(
+            dir.root("etc/hard").metadata()?.ino(),
+            dir.root("etc/keep").metadata()?.ino()
+        );
+        assert_eq!(
+            fs::read_dir(dir.root("opaque"))?
+                .map(|e| e.unwrap().file_name())
+                .collect::<Vec<_>>(),
+            ["new"]
+        );
+        assert_eq!(read("swap"), "now a file");
+        assert_eq!(read("file/in"), "deep");
+        assert_eq!(dir.root("file").metadata()?.mode() & 0o777, 0o500);
+        assert_eq!(dir.root("file").metadata()?.mtime(), 1_000_000_000);
+        assert_eq!(read("usr/lib/a.so"), "so");
+        assert_eq!(read("a/b/c"), "implicit");
+        assert_eq!(dir.root("a/b").metadata()?.mode() & 0o777, 0o701);
+        assert_eq!(dir.root("etc").metadata()?.mode() & 0o777, 0o711);
+        assert_eq!(dir.root("etc/new").metadata()?.mtime(), 1_000_000_000);
+        assert!(fs::read_dir(dir.root(""))?.all(|e| !e
+            .unwrap()
+            .file_name()
+            .as_bytes()
+            .starts_with(b".wh")));
+        // Let the test directory be deleted.
+        fs::set_permissions(
+            dir.root("file"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn nothing_reaches_outside_the_tree() -> Result<()> {
+        let dir = Scratch::new("escape");
+        fs::write(dir.0.join("secret"), "untouched")?;
+        fs::create_dir(dir.0.join("victim"))?;
+        fs::write(dir.0.join("victim/file"), "untouched")?;
+        let absolute = dir.0.join("victim");
+        dir.apply(&[
+            layer(&[
+                ("../secret", File("bad", 0o644)),
+                ("up", Link("..")),
+                ("up/secret", File("inside", 0o644)),
+                ("up/victim/file", File("inside", 0o644)),
+                ("out", Link("../victim")),
+                ("out/file", File("inside", 0o644)),
+                ("leaf", Link("../../secret")),
+                ("leaf", File("replaced", 0o644)),
+            ]),
+            layer(&[
+                ("out/.wh.file", File("", 0o644)),
+                ("up/.wh..wh..opq", File("", 0o644)),
+            ]),
+        ])?;
+        assert_eq!(fs::read_to_string(dir.0.join("secret"))?, "untouched");
+        assert_eq!(fs::read_to_string(absolute.join("file"))?, "untouched");
+        for bad in [
+            layer(&[("x", Hard("../secret"))]),
+            layer(&[("x", Hard("missing"))]),
+            layer(&[(".wh...", File("", 0o644))]),
+        ] {
+            let dir = Scratch::new("bad");
+            assert!(dir.apply(&[layer(&[("y", File("", 0o644))]), bad]).is_err());
+        }
+        // Removing a link never removes what it points to.
+        let dir = Scratch::new("link");
+        fs::create_dir(dir.0.join("victim"))?;
+        fs::write(dir.0.join("victim/file"), "untouched")?;
+        symlink(dir.0.join("victim"), dir.root("link"))?;
+        dir.apply(&[
+            layer(&[("z", File("", 0o644))]),
+            layer(&[(".wh.link", File("", 0o644))]),
+        ])?;
+        assert!(dir.root("link").symlink_metadata().is_err());
+        assert!(dir.0.join("victim/file").exists());
+        Ok(())
+    }
+}

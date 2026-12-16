@@ -105,6 +105,31 @@ if [[ ${BOLT_TEST_MCP:-} == 1 ]]; then
 fi
 export BOLT_HOME="$work/store"
 "$bolt" import alpine:demo "$work/alpine.tgz"
+# Pull from an independent registry implementation, natively and for Docker.
+registry=127.0.0.1:21099
+crane registry serve --address "$registry" >"$work/registry.log" 2>&1 &
+registry_pid=$!
+trap 'kill "$registry_pid" ${api_pid:-} 2>/dev/null || true; rm -rf -- "$work"' EXIT
+for _ in $(seq 50); do
+    if curl -q -fs "http://$registry/v2/" >/dev/null; then break; fi
+    sleep 0.1
+done
+crane push "$BOLT_TEST_DOCKER_ARCHIVE" "$registry/team/alpine:1"
+output=$("$bolt" run --read-only "$registry/team/alpine:1" /bin/cat /etc/alpine-release)
+[[ -n $output ]]
+if [[ -n ${BOLT_TEST_DOCKER_CLI:-} ]]; then
+    crane copy "$registry/team/alpine:1" "$registry/team/alpine:2"
+    "$bolt" serve --socket "$work/pull.sock" &
+    api_pid=$!
+    for _ in $(seq 50); do [[ -S $work/pull.sock ]] && break; sleep 0.1; done
+    DOCKER_CONFIG="$work" "$BOLT_TEST_DOCKER_CLI" -H "unix://$work/pull.sock" \
+        run --rm --network none "$registry/team/alpine:2" /bin/cat /etc/alpine-release |
+        grep -qx "$output"
+    DOCKER_CONFIG="$work" "$BOLT_TEST_DOCKER_CLI" -H "unix://$work/pull.sock" \
+        pull "$registry/team/alpine:2" | grep -q 'Image is up to date'
+    kill "$api_pid"
+    wait "$api_pid" || true
+fi
 if [[ -x $work/docker-compose ]]; then
     BOLT_BIN="$bolt" BOLT_FIXTURE="$work/alpine.tgz" BOLT_COMPOSE_PLUGIN="$work/docker-compose" \
         bash scripts/check-compose-discovery.sh

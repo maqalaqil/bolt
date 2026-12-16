@@ -72,7 +72,7 @@ fn eventually(mut ready: impl FnMut() -> bool) {
 }
 
 #[test]
-#[ignore = "requires Linux namespaces, crane and BOLT_TEST_ROOTFS"]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
 fn exec_joins_the_live_container_and_inherits_the_launch_configuration() {
     let s = Store::new("shared");
     let path = s.0.join("app.tar");

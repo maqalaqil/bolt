@@ -48,10 +48,12 @@ export function operations(options, run, platform = process.platform) {
   const job = { image, script, readOnly: z.boolean().default(true) };
   const command = (a, prefix) => ['run', ...prefix, '--network', 'none', ...(a.readOnly ? ['--read-only'] : []),
     ...(a.script === undefined ? [a.image] : ['--entrypoint', '/bin/sh', a.image, '-ec', a.script])];
+  // `bolt run` would download a missing image. Pools only use local ones.
+  const local = ['--pull', 'never'];
   cli('jobs.run', 'run', 'Offline container shell job. Returns {exitCode,stdout,stderr}. Mac combines output.',
-    job, a => command(a, ['--rm']), null);
+    job, a => command(a, ['--rm', ...local]), null);
   cli('containers.start', 'run', 'Start a named offline service. Omit script for the image default. Returns its name.',
-    { ...job, name, script: script.optional() }, a => command(a, ['-d', '--name', a.name]));
+    { ...job, name, script: script.optional() }, a => command(a, ['-d', '--name', a.name, ...local]));
 
   if (platform !== 'darwin') {
     cli('images.check', 'read', 'Check local startup compatibility without a pull. Returns issue records.',
