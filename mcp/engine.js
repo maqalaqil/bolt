@@ -44,6 +44,9 @@ function launch(file, args, signal, input) {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = execFile(file, args, {
+      // A WSL background process can keep its inherited Windows directory
+      // locked after the command exits. Never pin the MCP client's workspace.
+      cwd: process.platform === 'win32' ? dirname(file) : undefined,
       signal, timeout: 14000, killSignal: 'SIGKILL', maxBuffer: 512 * 1024, windowsHide: true
     }, (error, stdout, stderr) => {
       if (error && typeof error.code !== 'number') {
