@@ -128,7 +128,7 @@ To reuse downloaded guest media, cache the Rust dependencies first. The MCP pack
 
 ### Build only the engine
 
-`bash macos/engine.sh "$PWD/target/Engine.app/Contents"` builds the VM, its boot files and the signed helper without the desktop app. `test-managed.sh` accepts the result.
+`bash macos/engine.sh "$PWD/target/Engine.app/Contents"` builds the VM, its boot files and the signed helper without the desktop app. `test-managed.sh` and `test-offline.sh` accept the result.
 
 ### Measure cold starts
 
