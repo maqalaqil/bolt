@@ -94,7 +94,6 @@ fn docker_cli_accepts_the_native_platform_and_names_unsupported_options() {
     run.extend(["--log-driver=json-file", "demo", "echo", "ok"]);
     assert_eq!(docker(&server, &run), "ok\n");
     for (option, field) in [
-        ("--domainname=example.test", "Domainname"),
         ("--oom-score-adj=100", "OomScoreAdj"),
         ("--platform=linux/s390x", "platform"),
     ] {

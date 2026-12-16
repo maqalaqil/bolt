@@ -62,8 +62,8 @@ pub(super) fn transparent(kind: i32, address: SocketAddrV4) -> io::Result<OwnedF
 
 /// A socket that connects to a closed port of this machine can get that same
 /// port as its own and then be connected to itself.
-fn refuse_itself(socket: &OwnedFd, server: impl Into<SocketAddr>) -> io::Result<()> {
-    if address::local(socket)? == server.into() {
+fn refuse_itself(socket: &OwnedFd) -> io::Result<()> {
+    if address::local(socket)? == address::peer(socket)? {
         return Err(io::Error::from_raw_os_error(libc::ECONNREFUSED));
     }
     Ok(())
@@ -112,7 +112,8 @@ pub(super) struct Gateway {
 
 impl Gateway {
     /// Prepare everything in the project's namespace, then serve in a thread.
-    pub(super) fn start(subnet: Subnet, host: Host, relay: Relay) -> Result<()> {
+    /// With `door`, the bridge's address leads to services of the host.
+    pub(super) fn start(subnet: Subnet, door: bool, host: Host, relay: Relay) -> Result<()> {
         // Only diverted traffic arrives here. Containers cannot address the
         // loopback of this namespace themselves.
         let private = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
@@ -125,35 +126,34 @@ impl Gateway {
         let queue = Queue::open(HELD).context(MODULES)?;
         let inside = || Rule::To(subnet.gateway, subnet.prefix);
         let resolver = || Rule::To(RESOLVER, 32);
+        let gateway = || Rule::To(subnet.gateway, 32);
         let tcp = || Rule::Protocol(libc::IPPROTO_TCP as u8);
-        let udp = Rule::Protocol(libc::IPPROTO_UDP as u8);
-        netlink::install_rules(&[
-            (
-                "hold",
-                -160,
-                &[
-                    &[Rule::FromBridge(false), Rule::Accept],
-                    &[inside(), Rule::Accept],
-                    &[resolver(), Rule::Accept],
-                    &[Rule::Opens, Rule::Hold],
-                    &[Rule::Echo, Rule::Hold],
-                ],
-            ),
-            (
-                "divert",
-                -150,
-                &[
-                    &[Rule::FromBridge(false), Rule::Accept],
-                    &[inside(), Rule::Accept],
-                    &[resolver(), Rule::Accept],
-                    &[Rule::Opens, Rule::Divert(address::local(&streams)?)],
-                    &[tcp(), Rule::Accept],
-                    &[udp, Rule::Divert(address::local(&datagrams)?)],
-                    &[Rule::Drop],
-                ],
-            ),
-        ])
-        .context(MODULES)?;
+        let udp = || Rule::Protocol(libc::IPPROTO_UDP as u8);
+        let stream = address::local(&streams)?;
+        let datagram = address::local(&datagrams)?;
+        let mut hold = vec![vec![Rule::FromBridge(false), Rule::Accept]];
+        let mut divert = vec![vec![Rule::FromBridge(false), Rule::Accept]];
+        if door {
+            hold.push(vec![gateway(), Rule::Opens, Rule::Hold]);
+            divert.push(vec![gateway(), Rule::Opens, Rule::Divert(stream)]);
+            divert.push(vec![gateway(), udp(), Rule::Divert(datagram)]);
+        }
+        hold.extend([
+            vec![inside(), Rule::Accept],
+            vec![resolver(), Rule::Accept],
+            vec![Rule::Opens, Rule::Hold],
+            vec![Rule::Echo, Rule::Hold],
+        ]);
+        divert.extend([
+            vec![inside(), Rule::Accept],
+            vec![resolver(), Rule::Accept],
+            vec![Rule::Opens, Rule::Divert(stream)],
+            vec![tcp(), Rule::Accept],
+            vec![udp(), Rule::Divert(datagram)],
+            vec![Rule::Drop],
+        ]);
+        netlink::install_rules(&[("hold", -160, hold), ("divert", -150, divert)])
+            .context(MODULES)?;
         let poll = stream::poller()?;
         for (fd, token) in [
             (queue.as_raw_fd(), QUEUE),
@@ -187,6 +187,16 @@ impl Gateway {
             })
             .context("starting the outbound network")?;
         Ok(())
+    }
+
+    /// Where the host has to connect for a container's destination. The
+    /// bridge's own address stands for the host. Its loopback stays private.
+    fn destination(&self, server: SocketAddrV4) -> io::Result<SocketAddrV4> {
+        if *server.ip() != self.address {
+            return Ok(server);
+        }
+        let ip = self.host.address()?;
+        Ok(SocketAddrV4::new(ip, server.port()))
     }
 
     fn token(&mut self) -> u64 {
@@ -291,7 +301,10 @@ impl Gateway {
             packet,
             socket,
         };
-        if let Err(error) = connect(&attempt.socket, flow.server) {
+        let opened = self
+            .destination(flow.server)
+            .and_then(|server| connect(&attempt.socket, server));
+        if let Err(error) = opened {
             if error.raw_os_error() != Some(libc::EINPROGRESS) {
                 return self.settle(attempt, Err(error));
             }
@@ -318,7 +331,7 @@ impl Gateway {
 
     fn settle(&mut self, attempt: Attempt, result: io::Result<()>) {
         let (flow, client) = (attempt.flow, *attempt.flow.client.ip());
-        let result = result.and_then(|()| refuse_itself(&attempt.socket, flow.server));
+        let result = result.and_then(|()| refuse_itself(&attempt.socket));
         let Err(error) = result else {
             // Notice a vanished server even if neither program sends data.
             stream::keep_alive(&attempt.socket);
@@ -374,11 +387,13 @@ impl Gateway {
         }
         let kind = if udp { host::UDP } else { host::PING };
         let outside = self.host.socket(kind).ok()?;
-        let opened = connect(&outside, flow.server);
-        // Pings have no ports to mix up.
-        let opened = opened.and_then(|()| match udp {
-            true => refuse_itself(&outside, flow.server),
-            false => Ok(()),
+        let opened = self.destination(flow.server).and_then(|server| {
+            connect(&outside, server)?;
+            // Pings have no ports to mix up.
+            match udp {
+                true => refuse_itself(&outside),
+                false => Ok(()),
+            }
         });
         if let Err(error) = opened {
             let code = match error.raw_os_error() {
@@ -598,12 +613,12 @@ mod tests {
         let own = address::local(&socket).unwrap();
         // Nothing listens there, but the kernel reports success.
         connect(&socket, own).unwrap();
-        let error = refuse_itself(&socket, own).unwrap_err();
+        let error = refuse_itself(&socket).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::ECONNREFUSED));
 
         let listener = TcpListener::bind(address).unwrap();
         let server = listener.local_addr().unwrap();
         let client = TcpStream::connect(server).unwrap();
-        refuse_itself(&client.into(), server).unwrap();
+        refuse_itself(&client.into()).unwrap();
     }
 }

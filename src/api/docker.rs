@@ -355,7 +355,6 @@ mod tests {
                 ("Devices", json!([{"PathOnHost":"/dev/fuse"}])),
                 ("MemorySwappiness", json!(30)),
                 ("MemorySwappiness", json!(0)),
-                ("ExtraHosts", json!(["host:127.0.0.1"])),
                 ("IpcMode", json!("host")),
                 ("PidMode", json!("host")),
                 ("MaskedPaths", json!([])),
@@ -370,11 +369,9 @@ mod tests {
                 assert!(error.contains(key), "{base}: {error}");
             }
             for (key, value) in [
-                ("Domainname", json!("example.test")),
                 ("Volumes", json!({"/state":{}})),
                 ("Healthcheck", json!({"Test":["CMD","true"]})),
                 ("NetworkDisabled", json!(true)),
-                ("MacAddress", json!("02:42:ac:11:00:02")),
                 ("Other", json!(null)),
             ] {
                 let mut bad = client(base);
@@ -389,6 +386,7 @@ mod tests {
     fn malformed_settings_are_rejected() {
         for (key, value) in [
             ("NetworkMode", json!("host")),
+            ("ExtraHosts", json!(["host:nowhere"])),
             ("Privileged", json!("true")),
             ("Binds", json!(["/src:/dst:shared"])),
             ("CapAdd", json!(["NET"])),
@@ -404,6 +402,8 @@ mod tests {
             assert!(parse(&bad).is_err(), "{key}");
         }
         for (key, value) in [
+            ("Domainname", json!("a b")),
+            ("MacAddress", json!("02:42:ac:11:00:02")),
             ("AttachStdin", json!(true)),
             ("AttachStdout", json!(1)),
             ("AttachStderr", json!("true")),

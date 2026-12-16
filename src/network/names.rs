@@ -2,17 +2,29 @@
 //! some of its members may resolve.
 use std::{
     collections::{BTreeMap, HashMap},
-    net::Ipv4Addr,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::Arc,
 };
+
+/// Docker Desktop's names for the machine that runs the containers.
+const HOST_NAMES: [&str; 2] = ["host.docker.internal", "gateway.docker.internal"];
+
+type Table = BTreeMap<String, Vec<Ipv4Addr>>;
 
 #[derive(Default)]
 pub(super) struct Names {
-    shared: BTreeMap<String, Vec<Ipv4Addr>>,
+    shared: Table,
     /// Names of the other networks of one member.
-    private: HashMap<Ipv4Addr, BTreeMap<String, Vec<Ipv4Addr>>>,
+    private: HashMap<Ipv4Addr, Table>,
+    /// Names that one member chose for others.
+    links: HashMap<Ipv4Addr, Table>,
+    /// Where one member's questions about outside names go.
+    servers: HashMap<Ipv4Addr, Arc<[SocketAddr]>>,
+    /// The address that leads to the host.
+    host: Vec<Ipv4Addr>,
 }
 
-fn replace(table: &mut BTreeMap<String, Vec<Ipv4Addr>>, owner: Ipv4Addr, names: Vec<String>) {
+fn replace(table: &mut Table, owner: Ipv4Addr, names: Vec<String>) {
     table.retain(|_, addresses| {
         addresses.retain(|address| *address != owner);
         !addresses.is_empty()
@@ -29,8 +41,13 @@ impl Names {
             .map(|(name, address)| (name.to_ascii_lowercase(), vec![address]));
         Self {
             shared: shared.collect(),
-            private: HashMap::new(),
+            ..Self::default()
         }
+    }
+
+    pub(super) fn with_host(mut self, address: Option<Ipv4Addr>) -> Self {
+        self.host.extend(address);
+        self
     }
 
     /// Replace all names of one address, for everyone or for one viewer.
@@ -41,15 +58,39 @@ impl Names {
         }
     }
 
+    pub(super) fn link(&mut self, address: Ipv4Addr, names: Vec<String>, viewer: Ipv4Addr) {
+        replace(self.links.entry(viewer).or_default(), address, names);
+    }
+
+    pub(super) fn serve(&mut self, member: Ipv4Addr, servers: Vec<IpAddr>) {
+        let servers = servers.into_iter().map(|ip| SocketAddr::new(ip, 53));
+        self.servers.insert(member, servers.collect());
+    }
+
+    pub(super) fn servers(&self, client: IpAddr) -> Option<Arc<[SocketAddr]>> {
+        match client {
+            IpAddr::V4(client) => self.servers.get(&client).cloned(),
+            IpAddr::V6(_) => None,
+        }
+    }
+
     /// A member keeps only the names of this network.
     pub(super) fn blind(&mut self, viewer: Ipv4Addr) {
         self.private.remove(&viewer);
+        self.links.remove(&viewer);
+        self.servers.remove(&viewer);
     }
 
     /// Several containers can share a name.
     pub(super) fn find(&self, name: &str, client: Ipv4Addr) -> Option<&[Ipv4Addr]> {
-        let private = || self.private.get(&client)?.get(name);
-        self.shared.get(name).or_else(private).map(Vec::as_slice)
+        let links = self.links.get(&client).and_then(|table| table.get(name));
+        let found = links
+            .or_else(|| self.shared.get(name))
+            .or_else(|| self.private.get(&client)?.get(name));
+        if found.is_none() && HOST_NAMES.contains(&name) {
+            return Some(self.host.as_slice()).filter(|host| !host.is_empty());
+        }
+        found.map(Vec::as_slice)
     }
 }
 
@@ -77,5 +118,28 @@ mod tests {
         names.set(far, vec!["db".into()], Some(ip(2)));
         names.blind(ip(2));
         assert_eq!(names.find("db", ip(2)), None);
+    }
+
+    #[test]
+    fn links_come_first_and_the_host_last() {
+        let ip = |n| Ipv4Addr::new(172, 17, 0, n);
+        let host = "host.docker.internal";
+        let mut names = Names::default().with_host(Some(ip(1)));
+        names.set(ip(2), vec!["db".into()], None);
+        names.link(ip(3), vec!["db".into(), "store".into()], ip(9));
+        assert_eq!(names.find("db", ip(9)).unwrap(), [ip(3)]);
+        assert_eq!(names.find("db", ip(8)).unwrap(), [ip(2)]);
+        assert_eq!(names.find("store", ip(8)), None);
+        assert_eq!(names.find(host, ip(8)).unwrap(), [ip(1)]);
+        names.link(ip(4), vec![host.into()], ip(9));
+        assert_eq!(names.find(host, ip(9)).unwrap(), [ip(4)]);
+        names.serve(ip(9), vec![IpAddr::from([9, 9, 9, 9])]);
+        assert!(names.servers(ip(8).into()).is_none());
+        let servers = names.servers(ip(9).into()).unwrap();
+        assert_eq!(servers[0].to_string(), "9.9.9.9:53");
+        names.blind(ip(9));
+        assert!(names.servers(ip(9).into()).is_none());
+        assert_eq!(names.find("store", ip(9)), None);
+        assert_eq!(Names::default().find(host, ip(9)), None);
     }
 }

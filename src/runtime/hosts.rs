@@ -6,19 +6,10 @@ use anyhow::{Context, Result};
 use std::{
     fs::{self, File},
     io::Write,
-    net::Ipv4Addr,
     path::Path,
 };
 
 const FILES: [&str; 2] = ["hosts", "hostname"];
-const COMMON: &str = "127.0.0.1\tlocalhost
-::1\tlocalhost ip6-localhost ip6-loopback
-fe00::\tip6-localnet
-ff00::\tip6-mcastprefix
-ff02::1\tip6-allnodes
-ff02::2\tip6-allrouters
-";
-
 /// A read-only image tree cannot gain missing files to mount over.
 pub(super) fn targets_exist(image: &Path) -> bool {
     FILES.iter().all(|name| {
@@ -49,15 +40,14 @@ pub(super) fn prepare(root: &Path) -> Result<()> {
 }
 
 /// Called in the new root, before anything can run inside it.
-pub(super) fn install(job: &super::Job, address: Ipv4Addr) -> Result<()> {
+pub(super) fn install(job: &super::Job, hosts: &str) -> Result<()> {
     let own = |target: &Path| {
         job.mounts
             .iter()
             .any(|mount| target.starts_with(mount.target()))
     };
-    let hosts = format!("{COMMON}{address}\t{}\n", job.hostname);
     let hostname = format!("{}\n", job.hostname);
-    for (name, text) in FILES.into_iter().zip([hosts, hostname]) {
+    for (name, text) in FILES.into_iter().zip([hosts, &hostname]) {
         // A volume over /etc brings files of its own.
         if own(&Path::new("/etc").join(name)) {
             continue;

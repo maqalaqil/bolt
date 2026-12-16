@@ -45,10 +45,14 @@ impl Drop for Leftover {
 }
 
 fn address(server: &Server, path: &str) -> String {
+    endpoint(server, path, "IPAddress")
+}
+
+fn endpoint(server: &Server, path: &str, field: &str) -> String {
     let info = server.call("GET", &format!("{path}/json"), 200);
     let networks = info["NetworkSettings"]["Networks"].as_object().unwrap();
     let endpoint = networks.values().next().unwrap();
-    endpoint["IPAddress"].as_str().unwrap().to_owned()
+    endpoint[field].as_str().unwrap().to_owned()
 }
 
 fn create_network(server: &Server) {
@@ -182,7 +186,7 @@ fn an_interrupted_start_does_not_block_the_next_one() {
     assert_eq!((on.len(), off.len()), (1, 2), "{links}");
     assert!(off.iter().all(|l| l.contains("state DOWN")), "{links}");
     let table = on_bridge(&server, "bridge fdb show br bolt0");
-    let mac = format!("02:00:00:00:03:{:02x} ", number & 255);
+    let mac = endpoint(&server, &third, "MacAddress") + " ";
     let current = on[0].split(": ").nth(1).unwrap();
     let current = format!("dev {} ", current.split('@').next().unwrap());
     let mut learned = table.lines().filter(|l| l.starts_with(&mac)).peekable();

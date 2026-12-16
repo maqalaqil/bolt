@@ -76,7 +76,38 @@ With the Docker CLI alone, use `docker network create --internal NAME`, or omit 
 - A network holds up to 1023 containers, the limit of a Linux bridge.
 - For [non-root services](registry.md#run-as-a-non-root-user), configure subordinate UID and GID mappings before starting the server. Restart it to pick up a new range.
 - `POST /networks/create` accepts the local bridge driver. Docker Compose’s implicit network has outbound access. Declare an internal network, choose [offline services](compatibility.md#run-a-docker-compose-project-offline) or use [private loopback](compatibility.md#publish-a-web-service-with-docker-compose) for services that do not need it.
-- Bolt rejects static addresses, custom IPAM, IPv6, and driver options. Network pruning is unavailable. If setup fails, check the server logs and the prerequisites above. Bolt never retries on the host network.
+- [Choose a subnet, fixed addresses, DNS servers and bridge options](#choose-addresses-names-and-dns-servers) as with Docker. Bolt rejects IPv6 and the options that need root on the host. Network pruning is unavailable. If setup fails, check the server logs and the prerequisites above. Bolt never retries on the host network.
+
+### Choose addresses, names and DNS servers
+
+```sh
+docker network create --subnet 172.28.0.0/16 --ip-range 172.28.5.0/24 lab
+docker run -d --name db --network lab --ip 172.28.0.10 local:demo sleep 600
+docker run --rm --network lab --link db:store local:demo nslookup store
+```
+
+- A network accepts one IPv4 `--subnet` with a prefix from 8 to 30, an `--ip-range`, a `--gateway` and `--aux-address` entries. It must not overlap another network of the same server. Bolt does not check it against the host’s routes, so containers cannot reach a host network with the same range.
+- `--ip` needs a network with a chosen subnet. A container holds its fixed address only while it runs. A start fails with `Address already in use` if another container has it. `--mac-address` sets the hardware address.
+- `--link NAME:ALIAS` adds names that only this container resolves. On the default bridge the linked container has to run. Bolt does not set the environment variables of Docker’s old links.
+- With several networks, `--gw-priority` selects the one for outside traffic. Internal networks never carry it.
+- `--dns` replaces the host’s DNS servers for names outside the network, with up to three addresses. A server can also be a container on the same network. Bolt refuses loopback and link-local addresses, because queries leave from the host. The container’s `/etc/resolv.conf` always names Bolt’s own server, which asks the others. `--dns-search` and `--dns-option` replace the host’s `search` and `options` lines. Use `--dns-search .` for no search domains.
+- `--add-host NAME:ADDRESS` adds a line to `/etc/hosts`, also in containers without a network. `host-gateway` as the address means the gateway of a bridge network, which leads to the [host](#reach-a-service-on-the-host). `--domainname` completes the container’s own name there. The file does not change when a running container joins or leaves a network.
+
+| `docker network create -o` | Effect |
+| --- | --- |
+| `com.docker.network.bridge.enable_icc=false` | Containers on this network cannot reach each other. They keep DNS, outbound access and published ports. |
+| `com.docker.network.bridge.host_binding_ipv4=ADDRESS` | Published ports without an address listen here. |
+| `com.docker.network.bridge.inhibit_ipv4=true` | The network has no way out, as with `--internal`. |
+| `com.docker.network.bridge.gateway_mode_ipv4` | `nat` is the default. `isolated` needs `--internal`. Bolt refuses `routed` and `nat-unprotected`. |
+| `com.docker.network.bridge.name=NAME` | Name of the bridge device inside Bolt’s private namespace. The host does not see it. |
+| `com.docker.network.driver.mtu=BYTES` | MTU of the bridge and its members. |
+| `com.docker.network.container_iface_prefix=NAME` | Containers call the device `NAME0` instead of `eth0`. |
+
+### Reach a service on the host
+
+`host.docker.internal` and `gateway.docker.internal` name the host on the default bridge and on every network with outbound access, without an `--add-host` option. They resolve to the network’s gateway address, and Bolt connects to the host’s own network address from there. A service has to listen on `0.0.0.0` or on that address. **Services that listen only on the host’s loopback stay private.**
+
+Two details differ from Docker on Linux. In Docker the gateway is an address of the host itself, so a service that listens only on the host’s network address does not answer there. In Bolt it does, as it does in both when a container uses that address directly. And the service sees the host’s own address as the client, not the container’s, so do not use it to tell containers apart.
 
 ### Join several networks
 

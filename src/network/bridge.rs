@@ -4,7 +4,8 @@ use super::{
     dns,
     host::Host,
     isolate,
-    netlink::{self, Batch, Route},
+    names::Names,
+    netlink::{self, Batch, Peer, Route},
     outbound::Gateway,
     publish::Publisher,
     resolv::Upstream,
@@ -45,17 +46,43 @@ fn expect(mut socket: UnixStream, expected: u8) -> Result<()> {
     Ok(())
 }
 
-fn create(subnet: Subnet, outbound: bool, resolver: bool) -> Result<()> {
+/// What the helper of one network has to know about it.
+#[derive(Clone, Debug)]
+pub(super) struct Settings {
+    pub(super) subnet: Subnet,
+    pub(super) outbound: bool,
+    /// Containers can join and leave. They share one DNS address.
+    pub(super) dynamic: bool,
+    pub(super) device: String,
+    pub(super) mtu: Option<u32>,
+}
+
+impl Settings {
+    fn native(outbound: bool) -> Self {
+        Self {
+            subnet: NATIVE,
+            outbound,
+            dynamic: false,
+            device: DEVICE.to_owned(),
+            mtu: None,
+        }
+    }
+}
+
+pub(crate) const DEVICE: &str = "bolt0";
+
+fn create(settings: &Settings) -> Result<()> {
+    let subnet = settings.subnet;
     // Frames between members need no second pass through packet filters.
     // The setting exists only where the host uses bridge filtering.
     let _ = std::fs::write("/proc/sys/net/bridge/bridge-nf-call-iptables", "0");
     let mut batch = Batch::new();
-    batch.bridge("bolt0", mac(subnet.gateway));
+    batch.bridge(&settings.device, mac(subnet.gateway), settings.mtu);
     batch.address(netlink::BRIDGE_INDEX, subnet.gateway, subnet.prefix);
-    if resolver {
+    if settings.dynamic {
         batch.address(netlink::BRIDGE_INDEX, RESOLVER, 32);
     }
-    let route = if outbound {
+    let route = if settings.outbound {
         Route::Local
     } else {
         Route::Subnet
@@ -79,49 +106,52 @@ pub(super) fn raise_descriptor_limit() {
 /// Create the network. `enter` moves the calling thread into a private one,
 /// which its process already owns.
 fn prepare(
-    subnet: Subnet,
-    outbound: bool,
-    resolver: bool,
+    settings: &Settings,
     relay: &Relay,
     enter: impl FnOnce() -> Result<()>,
-) -> Result<Option<Upstream>> {
-    let host = if outbound {
+) -> Result<Upstream> {
+    let host = if settings.outbound {
         raise_descriptor_limit();
         Some(Host::start()?)
     } else {
         None
     };
     enter()?;
-    create(subnet, outbound, resolver)?;
-    let Some(host) = host else {
-        return Ok(None);
-    };
-    Gateway::start(subnet, host.clone(), relay.clone())?;
-    Ok(Some(Upstream::new(host)))
+    create(settings)?;
+    if let Some(host) = &host {
+        let door = settings.dynamic;
+        Gateway::start(settings.subnet, door, host.clone(), relay.clone())?;
+    }
+    Ok(Upstream::new(host, settings.subnet))
 }
 
 /// Run one network in a helper process. A dynamic one follows orders.
 pub(super) fn serve(
-    subnet: Subnet,
-    outbound: bool,
+    settings: &Settings,
     enter: impl FnOnce() -> Result<()>,
     names: BTreeMap<String, Ipv4Addr>,
     ready: UnixStream,
-    dynamic: bool,
 ) -> Result<()> {
     let relay = Relay::default();
-    let upstream = prepare(subnet, outbound, dynamic, &relay, enter)?;
+    let upstream = prepare(settings, &relay, enter)?;
+    let (subnet, dynamic) = (settings.subnet, settings.dynamic);
     // Members of an internal network can only reply to their own bridge.
-    let publisher = dynamic.then(|| Publisher::new(relay, outbound.then_some(subnet)));
+    let publisher = dynamic.then(|| Publisher::new(relay, settings.outbound.then_some(subnet)));
     let address = if dynamic { RESOLVER } else { subnet.gateway };
-    dns::serve(address, names, upstream, ready, publisher)
+    let door = (dynamic && settings.outbound).then_some(subnet.gateway);
+    let names = Names::new(names).with_host(door);
+    dns::serve(address, names, Some(upstream), ready, publisher)
 }
 
 /// Try the kernel features of a network. Only for a disposable process that
 /// owns a user namespace.
 pub(crate) fn probe(outbound: bool) -> Result<()> {
     let relay = Relay::default();
-    prepare(NATIVE, outbound, true, &relay, super::private_network).map(drop)
+    let settings = Settings {
+        dynamic: true,
+        ..Settings::native(outbound)
+    };
+    prepare(&settings, &relay, super::private_network).map(drop)
 }
 
 /// Start a helper that waits in the host's network until the launcher has
@@ -150,7 +180,7 @@ pub(super) fn prepare_outbound(
             super::guard_parent(parent)?;
         }
         let enter = || join("net", libc::CLONE_NEWNET);
-        serve(NATIVE, true, enter, names, helper, false)
+        serve(&Settings::native(true), enter, names, helper)
     })?;
     Ok(monitor)
 }
@@ -163,11 +193,11 @@ pub(super) fn start_outbound(mut helper: UnixStream) -> Result<()> {
 }
 
 pub(super) fn start(session: &mut Session, names: BTreeMap<String, Ipv4Addr>) -> Result<()> {
-    create(NATIVE, false, false)?;
+    create(&Settings::native(false))?;
     let (monitor, ready) = UnixStream::pair()?;
     session.spawn("project DNS", move |parent| {
         isolate(parent, [ready.as_raw_fd()])?;
-        dns::serve(NATIVE.gateway, names, None, ready, None)
+        dns::serve(NATIVE.gateway, Names::new(names), None, ready, None)
     })?;
     expect(monitor, b'R').context("starting private DNS")
 }
@@ -176,27 +206,38 @@ pub(super) fn start(session: &mut Session, names: BTreeMap<String, Ipv4Addr>) ->
 pub(super) struct Cable {
     pub(super) subnet: Subnet,
     pub(super) address: Ipv4Addr,
+    pub(super) mac: [u8; 6],
     pub(super) outbound: bool,
     /// The container calls it eth0, eth1 and so on.
-    pub(super) number: u8,
+    pub(super) device: String,
+    pub(super) mtu: Option<u32>,
+    /// Members of this network cannot reach each other.
+    pub(super) isolated: bool,
+    /// Preference for outside traffic.
+    pub(super) priority: i64,
     /// Owner of the bridge, if it is not in the launcher's namespace.
     pub(super) owner: Option<OwnedFd>,
 }
 
 impl Cable {
-    fn device(&self) -> String {
-        format!("eth{}", self.number)
+    pub(super) fn rank(&self) -> (bool, i64) {
+        (self.outbound, self.priority)
     }
 
     /// Called in the namespace of the bridge.
     pub(super) fn plug(&self, pid: libc::pid_t) -> Result<()> {
         let name = format!("veth{:08x}", u32::from(self.address));
-        netlink::plug(&name, pid, &self.device(), mac(self.address))
+        let peer = Peer {
+            pid,
+            device: &self.device,
+            mac: self.mac,
+        };
+        netlink::plug(&name, &peer, self.mtu, self.isolated)
     }
 
     /// Called in the namespace of the container.
     pub(super) fn enable(&self, batch: &mut Batch) -> Result<()> {
-        let device = netlink::index(&self.device())?;
+        let device = netlink::index(&self.device)?;
         batch.address(device, self.address, self.subnet.prefix);
         batch.enable(device);
         Ok(())
@@ -204,22 +245,24 @@ impl Cable {
 
     pub(super) fn unplug(&self) -> Result<()> {
         let mut batch = Batch::new();
-        batch.remove(netlink::index(&self.device())?);
+        batch.remove(netlink::index(&self.device)?);
         netlink::configure(&batch)
     }
 }
 
 /// The network that carries a container's outside traffic and DNS queries.
-pub(super) fn home<T>(networks: &[T], outbound: impl Fn(&T) -> bool) -> Option<&T> {
-    networks.iter().find(|n| outbound(n)).or(networks.first())
+/// `rank` says if a network is outbound, and its priority.
+pub(super) fn home<T>(networks: &[T], rank: impl Fn(&T) -> (bool, i64)) -> Option<&T> {
+    // The last of equal elements wins, so start at the end.
+    networks.iter().rev().max_by_key(|n| rank(n))
 }
 
 /// Route everything that no device reaches directly.
 pub(super) fn route(batch: &mut Batch, cables: &[Cable], resolver: bool) -> Result<()> {
-    let Some(home) = home(cables, |c| c.outbound) else {
+    let Some(home) = home(cables, Cable::rank) else {
         return Ok(());
     };
-    let device = netlink::index(&home.device())?;
+    let device = netlink::index(&home.device)?;
     if home.outbound {
         batch.default_route(device, Route::Via(home.subnet.gateway));
     } else if resolver {
