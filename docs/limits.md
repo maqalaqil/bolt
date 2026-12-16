@@ -1,46 +1,90 @@
 # Per-job resource limits on Linux
 
-Bolt can place each job in its own ephemeral [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) leaf. The launcher stays in its original cgroup. Jobs with no limit flags skip this setup.
+Give a job a budget for memory, CPU and processes. The options have the same names as in Docker, and work for `bolt run`, Compose and the [Docker API](api.md).
 
-| Option | Controller | Meaning |
+```bash
+bolt run --memory 64m --cpus 0.5 --pids-limit 32 local:demo /bin/sh -ec 'cat /sys/fs/cgroup/memory.max'
+```
+
+On a Linux host with systemd, memory, CPU time and process limits need no setup. CPU sets usually need one file. See [set up a host](#set-up-a-host) for servers, containers and hosts without systemd.
+
+| Option | Kernel setting | Meaning |
 | --- | --- | --- |
-| `--memory-mb 64` | `memory.max` | 64 MiB of cgroup-charged memory. Swap policy stays inherited. |
-| `--pids-limit 8` | `pids.max` | Eight kernel tasks including threads and the job's initial process. |
-| `--cpus 0.375` | `cpu.max` | 37,500 µs of CPU time per 100,000 µs period, shared across tasks. |
+| `-m`, `--memory 64m` | `memory.max` | Memory, including files that the job writes to its own filesystem. At least 1 MiB. `--memory-mb 64` is the same. |
+| `--memory-swap 96m` | `memory.swap.max` | Memory and swap together. By default a job may use as much swap as memory. Use `-1` for no swap limit, or the same value as `--memory` for no swap. |
+| `--memory-reservation 32m` | `memory.low` | Memory that the kernel tries to leave to the job when the host runs low. |
+| `--cpus 0.375` | `cpu.max` | CPU time across all processes, at least 0.01. |
+| `--cpu-quota`, `--cpu-period` | `cpu.max` | The same limit in microseconds, 100,000 per period by default. |
+| `-c`, `--cpu-shares 512` | `cpu.weight` | Share of a busy CPU relative to other jobs, 1024 by default. |
+| `--cpuset-cpus 0-2,4` | `cpuset.cpus` | CPUs that the job may use. |
+| `--cpuset-mems 0` | `cpuset.mems` | Memory nodes that the job may use. |
+| `--pids-limit 32` | `pids.max` | Processes and threads, including the first one. |
+| `--ulimit nofile=1024:2048` | `setrlimit` | Soft and hard limit for each process. Repeat it for more limits. `-1` means unlimited. |
+| `--shm-size 256m` | tmpfs size | A separate `/dev/shm` of this size. |
 
-Each option can stand alone. Use positive whole numbers for MiB and tasks, and at least 0.01 for CPU quota. A parent cgroup can impose stricter limits. The memory budget includes charged tmpfs writes.
+Sizes accept `b`, `k`, `m`, `g` and `t`, in powers of 1024. `--ulimit` and `--shm-size` need no cgroup. An account cannot raise its own hard limits, so Bolt refuses a `--ulimit` above the hard limit of the launching shell or service. A parent cgroup can impose stricter limits than the job asks for.
+
+A job without limits gets no cgroup and pays nothing for this feature.
 
 ### Limit the writable layer
 
 Files that a container writes outside volumes have no fixed limit. Set one with `--scratch-mb N` for `bolt run`.
 
-On Linux 6.6 and later the writable layer is kept in memory, where it can grow to half of the machine's RAM. Put large outputs on a [volume](mounts.md), and set `--scratch-mb` or `--memory-mb` when several jobs write a lot at once. On earlier kernels, such as the one in Ubuntu 22.04, the layer is a temporary directory in the Bolt store and can use its free disk space. An explicit `--scratch-mb` always selects memory. On those kernels it then cannot remove or replace directories that came with the image.
+On Linux 6.6 and later the writable layer is kept in memory, where it can grow to half of the machine's RAM. Put large outputs on a [volume](mounts.md), and set `--scratch-mb` or `--memory` when several jobs write a lot at once. On earlier kernels, such as the one in Ubuntu 22.04, the layer is a temporary directory in the Bolt store and can use its free disk space. An explicit `--scratch-mb` always selects memory. On those kernels it then cannot remove or replace directories that came with the image.
 
-`/dev/shm` is writable by every user of the container and holds up to 64 MiB.
+`/dev/shm` is writable by every user of the container and holds up to 64 MiB. Choose another size with `--shm-size`.
 
-## Run a limited job
+## How limits apply
 
-Use an existing private, delegated cgroup v2 subtree. A typical delegation has an empty parent, a child holding the launcher and room for sibling job leaves. The host administrator or service manager must enable the relevant controllers in the delegated parent's `cgroup.subtree_control`. The launching account needs permission to create leaves and to write `cgroup.procs` at the common ancestor of launcher and job. Bolt leaves the parent configuration unchanged.
+Bolt creates one [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) directory per limited job, writes the limits and starts the job inside it. The job sees that directory read-only as `/sys/fs/cgroup`, so runtimes such as Java, Go and Node.js can size themselves to the limit. Bolt removes the directory when the job ends.
+
+If a limit cannot be enforced, the job does not start. Bolt reads each value back from the kernel and never retries without it.
+
+A command started by [exec](services.md#run-a-command-inside-a-service) shares the service's budget and `--ulimit` values. If the service already fills its `--pids-limit`, exec fails. Leave room for diagnostic commands.
+
+When the kernel stops a job for lack of memory, API inspect reports `State.OOMKilled`.
+
+## Set up a host
+
+Bolt looks for a place to create cgroups when the first limited job starts, in this order:
+
+1. The directory in `BOLT_CGROUP_PARENT`.
+2. The cgroup of its own service, if the service manager delegated it. For systemd, set `Delegate=yes` in the unit.
+3. A new scope from the account's systemd user session. The Bolt process moves into that scope, which systemd removes when Bolt exits. If you run `bolt serve` from a unit of your own, prefer `Delegate=yes` so that it stays in its unit.
+
+Logged-in users on systemd distributions have a user session. For an account that runs without a login, enable one:
+
+```bash
+sudo loginctl enable-linger "$USER"
+```
+
+The host must use cgroup v2 alone, which is the default on current distributions. By default, systemd 255 delegates the `cpu`, `memory` and `pids` controllers to user sessions, and older versions may leave out `cpu`. `--cpuset-cpus` and `--cpuset-mems` need the `cpuset` controller too. If Bolt reports that a controller is not delegated, add this file, then run `sudo systemctl daemon-reload` and restart the session or the host:
+
+```ini
+# /etc/systemd/system/user@.service.d/delegate.conf
+[Service]
+Delegate=cpu cpuset io memory pids
+```
+
+### Use your own subtree
+
+Without systemd, prepare a delegated subtree and name it in `BOLT_CGROUP_PARENT`. It needs an empty parent with the controllers enabled in `cgroup.subtree_control`, and a child that holds the launcher. The launching account needs permission to create directories there and to write `cgroup.procs` at the common ancestor of launcher and job. Bolt leaves the parent configuration unchanged.
 
 ```bash
 export BOLT_CGROUP_PARENT=/sys/fs/cgroup/path/to/delegated/subtree
 cat "$BOLT_CGROUP_PARENT/cgroup.subtree_control"
-bolt run --memory-mb 64 --pids-limit 8 --cpus 0.375 local:demo /bin/sh -ec 'cat /proc/self/cgroup'
 ```
 
-A command started by [exec](services.md#run-a-command-inside-a-service) shares the service's cgroup and consumes its existing CPU, memory and task budget. Linux must support `clone3` with `CLONE_INTO_CGROUP` for that command. If the running job already fills its `pids.max`, exec fails. Reserve space for diagnostic commands and any processes they may spawn.
-
-Bolt verifies the filesystem, creates a fresh leaf and checks the kernel values before launch. The child joins before the payload executes. Missing delegation, a missing controller, a denied migration or an invalid value prevents execution. Normal cleanup removes the leaf when the launcher reaps the child. Abrupt launcher termination can leave empty directories that the delegation owner should inspect.
+If the launcher is killed, an empty directory can remain in such a subtree. Its owner should remove it.
 
 ## Verify the integration
 
 ```bash
 BOLT_TEST_ROOTFS=/absolute/path/to/alpine-minirootfs.tar.gz \
-BOLT_TEST_CGROUP_PARENT="$BOLT_CGROUP_PARENT" \
 cargo test --locked --test limits -- --ignored
 ```
 
-The test verifies refusal on missing delegation and ordinary directories. With BOLT_TEST_CGROUP_PARENT set, it also checks a live job's membership, all three limit files, leaf removal and whether the job can start a second process under one-task and two-task budgets.
+The tests check every limit on a live job, refusal without a session or cgroup, exec inside a full task budget and removal of the directories. Set `BOLT_TEST_CGROUP_PARENT` to check your own subtree as well.
 
 ## MCP Code Mode
 

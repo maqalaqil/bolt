@@ -63,6 +63,22 @@ impl State {
                 "Only the root user can run in containers, because this account has no subordinate IDs: {reason}"
             )));
         }
+        if let Ok(controllers) = crate::limits::delegation() {
+            let has = |name: &str| controllers.iter().any(|c| c == name);
+            info["CgroupVersion"] = json!("2");
+            info["CgroupDriver"] = json!("cgroupfs");
+            for (key, controller) in [
+                ("MemoryLimit", "memory"),
+                ("SwapLimit", "memory"),
+                ("CpuCfsPeriod", "cpu"),
+                ("CpuCfsQuota", "cpu"),
+                ("CPUShares", "cpu"),
+                ("CPUSet", "cpuset"),
+                ("PidsLimit", "pids"),
+            ] {
+                info[key] = json!(has(controller));
+            }
+        }
         if let Some(release) = kernel_release() {
             info["KernelVersion"] = json!(release);
         }

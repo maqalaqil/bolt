@@ -187,6 +187,9 @@ impl State {
                 c.job.network.deactivate();
                 c.logs.reset_attempt(c.options.stdio);
                 eprintln!("bolt: starting container {id}: {e:#}");
+                if e.is::<crate::limits::Refused>() {
+                    return Ok(error(500, &format!("{e:#}")));
+                }
                 return Ok(error(500, "could not launch job, check daemon logs"));
             }
         };

@@ -9,7 +9,6 @@ use crate::exec::Options;
 use anyhow::{ensure, Context, Result};
 use std::{
     ffi::OsStr,
-    fs::File,
     io,
     mem::size_of,
     os::{
@@ -94,6 +93,7 @@ impl Drop for Handoff {
 pub(super) fn bridge_child(
     owner: &OwnedFd,
     flags: i32,
+    group: Option<&crate::limits::Group>,
     link: &mut Option<crate::network::Link>,
 ) -> Result<libc::pid_t> {
     ensure!(link.is_some(), "missing bridge mapping barrier");
@@ -113,21 +113,7 @@ pub(super) fn bridge_child(
                 )
             })
             .context("joining internal bridge")?;
-            // SAFETY: identical private-memory clone to join(), without
-            // sharing the stack or descriptor table. The parent's PID slot
-            // stays mapped until it has waited for the helper.
-            let pid = unsafe {
-                libc::syscall(
-                    libc::SYS_clone,
-                    flags | libc::CLONE_PARENT | libc::CLONE_PARENT_SETTID | libc::SIGCHLD,
-                    0usize,
-                    handoff.pid_slot(),
-                    0usize,
-                    0usize,
-                )
-            } as libc::pid_t;
-            check(pid).context("cloning bridge container")?;
-            Ok(pid)
+            clone_sibling(flags, group, &handoff).context("cloning bridge container")
         };
         match launch() {
             Ok(0) => return Ok(0),
@@ -220,7 +206,6 @@ impl Child {
         check(fd).context("opening running container pidfd")?;
         // SAFETY: pidfd_open returned a new, owned descriptor.
         let target = unsafe { OwnedFd::from_raw_fd(fd) };
-        let cgroup = self.group.as_ref().map(|g| g.directory()).transpose()?;
         let handoff = Handoff::new()?;
         // SAFETY: as in launch(), no thread or shared descriptor table.
         // The helper and the payload always exit without unwinding into the
@@ -228,12 +213,17 @@ impl Child {
         let helper = unsafe { libc::fork() };
         check(helper).context("forking exec helper")?;
         if helper == 0 {
-            let result = join(&target, job, cgroup.as_ref(), &handoff);
+            let result = join(&target, job, self.group.as_ref(), &handoff);
             let code = match result {
-                Ok(0) => payload(job, options, &stdio, probe_deadline).unwrap_or_else(|e| {
-                    eprintln!("bolt: exec: {e:#}");
-                    125
-                }),
+                Ok(0) => self
+                    .group
+                    .as_ref()
+                    .map_or(Ok(()), |_| enter_cgroup_view(&target))
+                    .and_then(|()| payload(job, options, &stdio, probe_deadline))
+                    .unwrap_or_else(|e| {
+                        eprintln!("bolt: exec: {e:#}");
+                        125
+                    }),
                 Ok(_) => 0,
                 Err(e) => {
                     handoff.report_error(&e);
@@ -266,6 +256,7 @@ impl Child {
             group: None,
             volumes: Vec::new(),
             scratch: None,
+            out_of_memory: false,
         })
     }
 }
@@ -273,7 +264,7 @@ impl Child {
 fn join(
     target: &OwnedFd,
     job: &Job,
-    cgroup: Option<&File>,
+    group: Option<&crate::limits::Group>,
     handoff: &Handoff,
 ) -> Result<libc::pid_t> {
     // The supervisor and shared-loopback services live in one private
@@ -289,18 +280,26 @@ fn join(
     // SAFETY: a pidfd for the unreaped child, never an untrusted /proc path.
     check(unsafe { libc::setns(target.as_raw_fd(), flags) })
         .context("entering container namespaces with setns (requires Linux 5.8+)")?;
+    clone_sibling(0, group, handoff).context("creating exec process in the container")
+}
+
+/// Clone a child of the launcher from its short-lived helper.
+fn clone_sibling(
+    flags: i32,
+    group: Option<&crate::limits::Group>,
+    handoff: &Handoff,
+) -> Result<libc::pid_t> {
+    let flags = flags | libc::CLONE_PARENT | libc::CLONE_PARENT_SETTID;
     // SAFETY: fork-like clone with no shared memory, stack or TLS. The
+    // parent's PID slot stays mapped until it has waited for the helper. The
     // exit signal is inherited from the helper with CLONE_PARENT. A limited
     // payload must be born in the service leaf, or fail with no fallback.
     let pid = unsafe {
-        let flags = libc::CLONE_PARENT | libc::CLONE_PARENT_SETTID;
-        if let Some(dir) = cgroup {
-            // The musl libc bindings do not provide this 64-bit Linux flag.
-            const CLONE_INTO_CGROUP: u64 = 1 << 33;
+        if let Some(group) = group {
             let mut args: libc::clone_args = std::mem::zeroed();
-            args.flags = flags as u64 | CLONE_INTO_CGROUP;
+            args.flags = flags as u64 | crate::limits::CLONE_INTO_CGROUP;
             args.parent_tid = handoff.pid_slot() as u64;
-            args.cgroup = dir.as_raw_fd() as u64;
+            args.cgroup = group.descriptor() as u64;
             libc::syscall(libc::SYS_clone3, &args, std::mem::size_of_val(&args))
         } else {
             libc::syscall(
@@ -313,8 +312,16 @@ fn join(
             )
         }
     } as libc::pid_t;
-    check(pid).context("creating exec process in the container")?;
+    check(pid)?;
     Ok(pid)
+}
+
+/// Show the command the same cgroup root as the job. This has to follow the
+/// clone, because the namespace hides the launcher's own cgroup.
+fn enter_cgroup_view(target: &OwnedFd) -> Result<()> {
+    // SAFETY: a pidfd for the unreaped child.
+    check(unsafe { libc::setns(target.as_raw_fd(), libc::CLONE_NEWCGROUP) })
+        .context("entering the container's cgroup namespace")
 }
 
 fn payload(
@@ -358,6 +365,9 @@ fn payload(
     } else {
         &job.privileges
     };
+    for limit in &job.limits.ulimits {
+        limit.apply()?;
+    }
     // Extra capabilities do not change the container's own filter.
     let filter = Filter::new(&job.privileges, false)?;
     privileges::confine(Some(&account), privileges, Some(&filter))?;

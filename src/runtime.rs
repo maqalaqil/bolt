@@ -270,6 +270,11 @@ fn setup_root(
         None,
     )?;
     mount_sys(SAFE | libc::MS_NOEXEC | kernel_flags)?;
+    if job.limits.controlled() && Path::new("sys/fs/cgroup").exists() {
+        // Language runtimes size their heaps and pools from this.
+        let flags = SAFE | libc::MS_NOEXEC | kernel_flags;
+        mount(c"cgroup2", c"sys/fs/cgroup", c"cgroup2", flags, None)?;
+    }
     mount(
         c"tmpfs",
         c"dev",
@@ -299,6 +304,11 @@ fn setup_root(
     }
     if job.privileges.privileged {
         share_devices(Path::new("/dev"), Path::new("dev"))?;
+    }
+    if let Some(size) = job.limits.shm {
+        let options = CString::new(format!("size={size},mode=1777"))?;
+        let flags = SAFE | libc::MS_NOEXEC;
+        mount(c"tmpfs", c"dev/shm", c"tmpfs", flags, Some(&options))?;
     }
     for (link, target) in [
         ("dev/fd", "/proc/self/fd"),
@@ -402,7 +412,7 @@ fn child(
         crate::network::allow_low_ports()?;
     }
     if let Some(group) = group {
-        group.enter()?;
+        group.settle()?;
     }
     if job.trace {
         eprintln!("bolt: namespace and id setup {:?}", start.elapsed());
@@ -480,6 +490,9 @@ fn run_payload(
         close_unrelated(gate.as_ref(), None)?;
         // A snapshot already has a PID 1 of its own above the command.
         init = job.init.then(init::Program::prepare).transpose()?;
+    }
+    for limit in &job.limits.ulimits {
+        limit.apply()?;
     }
     privileges::confine(Some(&account), &job.privileges, filter.as_ref())?;
     std::env::set_current_dir(&job.cwd).context("set working directory")?;
@@ -636,8 +649,12 @@ pub fn spawn_captured(
 
 /// Atomically obtain the process handle for poll-based schedulers. Serial
 /// jobs use the original fork-like clone and never allocate a pidfd.
-fn clone_job(flags: i32, monitored: bool) -> (libc::pid_t, Option<OwnedFd>) {
-    if monitored {
+fn clone_job(
+    flags: i32,
+    monitored: bool,
+    group: Option<&crate::limits::Group>,
+) -> (libc::pid_t, Option<OwnedFd>) {
+    if monitored || group.is_some() {
         let mut fd = -1i32;
         // SAFETY: zero selects the caller's stack for a fork-like clone
         // without CLONE_VM. The kernel writes pidfd only in the parent.
@@ -645,6 +662,11 @@ fn clone_job(flags: i32, monitored: bool) -> (libc::pid_t, Option<OwnedFd>) {
         args.flags = (flags | libc::CLONE_PIDFD) as u64;
         args.exit_signal = libc::SIGCHLD as u64;
         args.pidfd = std::ptr::addr_of_mut!(fd) as u64;
+        if let Some(group) = group {
+            // Born in its cgroup, the job needs no slow migration.
+            args.flags |= crate::limits::CLONE_INTO_CGROUP;
+            args.cgroup = group.descriptor() as u64;
+        }
         let pid = unsafe {
             libc::syscall(libc::SYS_clone3, &args, std::mem::size_of_val(&args)) as libc::pid_t
         };
@@ -784,7 +806,7 @@ fn launch(
         );
         crate::mounts::hold_volumes(store(image)?, &job.mounts)?
     };
-    let group = job.limits.prepare()?;
+    let group = job.limits.prepare().context(crate::limits::Refused)?;
     let start = std::time::Instant::now();
     let account = prepare_identity(image, job)?;
     let scratch = writable_layer(image, job)?;
@@ -797,6 +819,7 @@ fn launch(
     if matches!(io, JobIo::Inherited)
         && !monitored
         && !job.init
+        && group.is_none()
         && gate.is_none()
         && owner.is_none()
         && link.is_none()
@@ -810,7 +833,7 @@ fn launch(
                 (account, io),
                 start,
                 None,
-                group.as_ref(),
+                None,
             )
             .unwrap_or_else(|e| {
                 eprintln!("bolt: {e:#}");
@@ -833,12 +856,16 @@ fn launch(
             group,
             volumes,
             scratch,
+            out_of_memory: false,
         });
     }
     let (pid, handle) = if let Some(owner) = owner {
-        (exec::bridge_child(owner, flags, &mut link)?, None)
+        (
+            exec::bridge_child(owner, flags, group.as_ref(), &mut link)?,
+            None,
+        )
     } else {
-        clone_job(flags, monitored)
+        clone_job(flags, monitored, group.as_ref())
     };
     // The nested child maps the bridge owner's namespace-local identity.
     let (uid, gid) = if owner.is_some() { (0, 0) } else { (uid, gid) };
@@ -872,6 +899,7 @@ fn launch(
         group,
         volumes,
         scratch,
+        out_of_memory: false,
     };
     if let Some(link) = link {
         // On failure Child::drop terminates and reaps the waiting child.
@@ -891,8 +919,14 @@ pub struct Child {
     volumes: Vec<fs::File>,
     start: std::time::Instant,
     scratch: Option<Rc<scratch::Directory>>,
+    out_of_memory: bool,
 }
 impl Child {
+    /// The kernel killed part of this finished job at its memory limit.
+    pub(crate) fn out_of_memory(&self) -> bool {
+        self.out_of_memory
+    }
+
     pub fn pid(&self) -> libc::pid_t {
         self.pid
     }
@@ -934,7 +968,9 @@ impl Child {
                 return Err(e.into());
             }
         }
-        drop(self.group.take());
+        if let Some(group) = self.group.take() {
+            self.out_of_memory = group.out_of_memory();
+        }
         self.volumes.clear();
         self.code = Some(if libc::WIFEXITED(status) {
             libc::WEXITSTATUS(status)
@@ -1030,6 +1066,7 @@ mod tests {
             group: None,
             volumes: Vec::new(),
             scratch: None,
+            out_of_memory: false,
             start: Instant::now(),
         };
         let mut member = Command::new("/bin/sleep")

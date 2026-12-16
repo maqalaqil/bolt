@@ -362,9 +362,7 @@ pub(super) fn eligible(job: &Job) -> bool {
         && job.snapshot.is_none()
         && !job.init
         && !job.trace
-        && job.limits.memory_mb.is_none()
-        && job.limits.pids.is_none()
-        && job.limits.cpus.is_none()
+        && job.limits.is_empty()
 }
 
 pub(super) fn pressure(e: &std::io::Error) -> bool {

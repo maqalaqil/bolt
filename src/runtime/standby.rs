@@ -38,7 +38,7 @@ fn validate(job: &Job) -> Result<()> {
             && job.privileges.is_default()
             && !job.network.enabled()
             && job.mounts.is_empty()
-            && job.limits.settings()?.is_empty()
+            && job.limits.is_empty()
             && job.snapshot.is_none()
             && !job.init
             && !job.trace,
@@ -67,7 +67,8 @@ impl Worker {
         channel.set_nonblocking(true)?;
         // SAFETY: these are the same real IDs used by the regular launcher.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-        let (pid, handle) = super::clone_job(super::identity::namespace_flag() | INITIAL, true);
+        let (pid, handle) =
+            super::clone_job(super::identity::namespace_flag() | INITIAL, true, None);
         check(pid).context("creating standby worker")?;
         if pid == 0 {
             drop(channel);
@@ -85,6 +86,7 @@ impl Worker {
                 group: None,
                 volumes: Vec::new(),
                 scratch,
+                out_of_memory: false,
                 start: Instant::now(),
             },
             channel,
@@ -304,6 +306,7 @@ pub(crate) mod tests {
                 group: None,
                 volumes: Vec::new(),
                 scratch: None,
+                out_of_memory: false,
                 start: Instant::now(),
             },
             channel,
