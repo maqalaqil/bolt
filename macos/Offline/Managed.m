@@ -274,6 +274,16 @@ static VZVirtioBlockDeviceConfiguration *drive(NSURL *url, BOOL readOnly) {
     return [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:attachment];
 }
 
+// "bolt engine start" may already run the VM of this folder. The desktop app
+// then uses it and leaves it running. No data is touched here.
+static void attach(void) {
+    if (![askEngine("status")[@"state"] isEqual:@"running"]) return;
+    puts("READY");
+    fflush(stdout);
+    while (getppid() == owner && askEngine("status")) sleep(1);
+    exit(getppid() == owner ? 125 : 0);
+}
+
 int managedMain(int argc, char **argv) {
     if (argc >= 2 && !strcmp(argv[1], "engine")) return engineCommand(argc, argv);
     if (argc < 3) fatal(@"Expected a private Linux data folder.");
@@ -288,6 +298,7 @@ int managedMain(int argc, char **argv) {
     if ((argc != 3 && argc != 5) || !VZVirtualMachine.isSupported) fatal(@"Virtualization is unavailable on this Mac.");
     launched = CFAbsoluteTimeGetCurrent();
     owner = detached ? 0 : getppid();
+    if (!detached) attach();
     provision(resources);
     VZLinuxBootLoader *loader = [[VZLinuxBootLoader alloc]
         initWithKernelURL:[resources URLByAppendingPathComponent:@"vmlinuz"]];

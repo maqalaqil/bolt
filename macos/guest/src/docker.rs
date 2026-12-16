@@ -48,8 +48,12 @@ fn supervise() {
     }
 }
 
-pub fn run() -> io::Result<()> {
-    let listener = sys::listen(PORT)?;
+/// Connections queue from here on, before the server itself is up.
+pub fn listen() -> io::Result<File> {
+    sys::listen(PORT)
+}
+
+pub fn run(listener: File) {
     std::thread::spawn(supervise);
     std::thread::spawn(move || loop {
         let client = match sys::accept(&listener) {
@@ -73,5 +77,4 @@ pub fn run() -> io::Result<()> {
             ACTIVE.fetch_sub(1, Ordering::Relaxed);
         });
     });
-    Ok(())
 }

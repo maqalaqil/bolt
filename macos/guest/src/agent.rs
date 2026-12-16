@@ -158,9 +158,10 @@ static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 pub fn run() -> io::Result<()> {
     let listener = sys::listen(PORT)?;
+    let docker_listener = docker::listen()?;
     // Connections queue from here on, so the Mac may start sending now.
     sys::connect(READY)?;
-    docker::run()?;
+    docker::run(docker_listener);
     loop {
         let mut client = match sys::accept(&listener) {
             Ok(Some(client)) => client,

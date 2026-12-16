@@ -30,8 +30,7 @@ static BOOL enterFolder(const char *path, BOOL create) {
     return ok;
 }
 
-// Ask the running engine. nil means that nothing is running in this folder.
-static NSDictionary *ask(const char *command) {
+NSDictionary *askEngine(const char *command) {
     struct sockaddr_un addr = privateAddress(engineSocket);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return nil;
@@ -85,7 +84,7 @@ static int show(NSDictionary *status, BOOL json) {
 }
 
 static int start(const char *folder) {
-    NSDictionary *current = ask("status");
+    NSDictionary *current = askEngine("status");
     if ([current[@"state"] isEqual:@"running"]) return 0;
     char program[PATH_MAX];
     uint32_t size = sizeof program;
@@ -126,7 +125,7 @@ static int start(const char *folder) {
 }
 
 static int stopEngine(void) {
-    if (!ask("stop")) return 0;
+    if (!askEngine("stop")) return 0;
     // The folder lock is released when the engine has exited and its disk is
     // closed, so a following start cannot find a busy store.
     int lock = open("vm.lock", O_RDWR | O_NOFOLLOW | O_CLOEXEC);
@@ -151,7 +150,7 @@ int engineCommand(int argc, char **argv) {
         if (isStatus && access(folder, F_OK)) return show(nil, json);
         return fail(@"Choose a private data folder owned by the current user.");
     }
-    if (isStatus) return show(ask("status"), json);
+    if (isStatus) return show(askEngine("status"), json);
     if (!strcmp(command, "start")) return start(folder);
     if (!strcmp(command, "stop")) return stopEngine();
     if (!strcmp(command, "restart")) return stopEngine() ?: start(folder);

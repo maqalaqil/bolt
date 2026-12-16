@@ -6,3 +6,6 @@ int engineCommand(int argc, char **argv);
 
 // Serve one command on the engine socket. Returns YES when it asks to stop.
 BOOL answerEngineCommand(int client, NSDictionary *status);
+
+// Ask the engine of the current folder. nil means that none is running.
+NSDictionary *askEngine(const char *command);
