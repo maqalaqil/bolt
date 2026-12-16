@@ -215,6 +215,26 @@ docker -H "unix://$socket" run --rm --pull never --network none \
   --user 1001:1002 local:demo id
 ```
 
+## Copy images from Docker, OrbStack or Kiri
+
+`bolt import --from ENGINE` copies every tagged image of another engine on this machine into the Bolt store.
+
+```console
+$ bolt import --from docker --dry-run
+app:1  would copy, 152.3 MB
+postgres:17  kept, Bolt already has this name
+$ bolt import --from docker --image app:1
+app:1  copied, sha256:5c1f0e...
+```
+
+- `ENGINE` is `docker`, `orbstack`, `kiri` or the path of a Docker-compatible socket. Your account needs access to that socket. `docker` follows a local `DOCKER_HOST`.
+- Bolt sends only read requests. The other engine keeps its images and containers as they are.
+- A name that Bolt already has stays unchanged. `--replace` copies it again.
+- `--image NAME` picks images and can be repeated. One failed image is reported, the others are still copied, and the exit status is 1.
+- The other engine must run on this Linux host. On a Mac, run `docker save app:1 | bolt load` with Bolt's side inside its Linux VM.
+
+Containers and volumes are not copied.
+
 ## Scan an image for vulnerabilities
 
 Install [Grype](https://github.com/anchore/grype/releases) on the Linux machine that runs Bolt, then scan a local image.
