@@ -8,6 +8,7 @@
 - `bolt scan` reads every layer again, and builds use every layer of their base images. In 0.3.0-dev.23 both could see an image with several layers as one layer, once the tree that starts use was ready: a scan then missed removed files, and a build could fail with "the image config does not match its layers".
 - `bolt domains serve` opens containers at [`http://NAME.bolt.localhost`](docs/networking.md#open-containers-by-name-in-a-browser) and over HTTPS, with no change to the system. `bolt domains certificate` prints the certificate to trust.
 - `docker build` works through Bolt's socket, [with Buildx and with the classic endpoint](docs/docker-cli.md#build-an-image-through-the-docker-api). It runs on Bolt's own engine and starts no BuildKit container.
+- Builds accept [`--build-context` and `--add-host`](docs/build.md#options-and-limits), and Docker clients can also lend SSH agents with `--ssh`.
 
 ## 0.3.0-dev.24 · Prerelease
 

@@ -6,6 +6,7 @@ use crate::{
         caches,
         expand::Env,
         hashes::Hashes,
+        hosts,
         mount::{Kind, Mount},
         plan::Source,
         prepared::{Prepared, Target},
@@ -224,6 +225,9 @@ impl Engine<'_> {
         if self.offline(run) {
             key = key.part("offline");
         }
+        if !self.request.hosts.is_empty() {
+            key = key.part("hosts").part(hosts::file(self.request.hosts));
+        }
         if let Some((path, text)) = &run.script {
             key = key.part("script").part(path).part(text);
         }
@@ -382,6 +386,14 @@ impl Engine<'_> {
     /// Make the mounts of one step ready to be attached.
     fn hold(&mut self, run: &Run, files: &[Files]) -> Result<Held> {
         let mut held = Held::default();
+        if !self.request.hosts.is_empty() {
+            let place = Place::new(self.mount_point());
+            let _root = place.memory("mode=755")?;
+            let path = self.mount_point().join("hosts");
+            fs::write(&path, hosts::file(self.request.hosts))?;
+            let mount = Prepared::new(&File::open(path)?, "/etc/hosts", false)?;
+            held.mounts.push(mount);
+        }
         let mut order: Vec<_> = run.mounts.iter().zip(files).collect();
         // Locks are taken in one order everywhere, so that two steps never
         // wait for each other.

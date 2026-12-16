@@ -3,7 +3,10 @@
 //! runs Bolt's own engine and reports the output in Docker's JSON stream.
 use super::{filters::decode_query_value, query_args_with_limit};
 use crate::{
-    build::classic::{Build, Options},
+    build::{
+        self,
+        classic::{Build, Options},
+    },
     image::name,
     registry::{base64, Credentials},
 };
@@ -191,23 +194,33 @@ struct Request {
 
 impl Request {
     fn parse(head: &Head) -> Result<Self> {
-        // Only the tag can appear more than once.
-        let (tags, rest): (Vec<&str>, Vec<&str>) = head
-            .query
-            .split('&')
-            .filter(|pair| !pair.is_empty())
-            .partition(|pair| pair.starts_with("t="));
+        // Only tags and host names can appear more than once.
+        let (mut tags, mut hosts, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+        for pair in head.query.split('&').filter(|pair| !pair.is_empty()) {
+            match pair.split_once('=') {
+                Some(("t", tag)) => tags.push(tag),
+                Some(("extrahosts", host)) => hosts.push(host),
+                _ => rest.push(pair),
+            }
+        }
         let mut options = Options {
             dockerfile: "Dockerfile".into(),
             ..Options::default()
         };
         for tag in tags {
-            let tag = decode_query_value(&tag[2..])?;
+            let tag = decode_query_value(tag)?;
             if tag.is_empty() {
                 continue;
             }
             name::validate_new(&tag)?;
             options.tags.push(tag);
+        }
+        for host in hosts {
+            let host = decode_query_value(host)?;
+            if !matches!(host.as_str(), "" | "null" | "[]") {
+                let host = build::host(&host).context("build option extrahosts")?;
+                options.hosts.push(host);
+            }
         }
         let mut request = Self {
             options,
@@ -458,6 +471,8 @@ mod tests {
         assert_eq!(request.options.dockerfile, "sub/Dockerfile");
         assert_eq!(request.options.target.as_deref(), Some("x"));
         assert!(parse("networkmode=none&q=1").unwrap().options.offline);
+        let request = parse("extrahosts=a%3A1.2.3.4&extrahosts=b%3A%3A%3A1").unwrap();
+        assert_eq!(request.options.hosts.len(), 2);
         let request = parse("platform=linux%2Friscv64").unwrap();
         assert_eq!(request.options.platform.unwrap().architecture, "riscv64");
         for bad in [
@@ -467,7 +482,7 @@ mod tests {
             "remote=https%3A%2F%2Fx",
             "networkmode=host",
             "platform=windows%2Famd64",
-            "extrahosts=a%3A1.2.3.4",
+            "extrahosts=a%3Ahost-gateway",
             "buildargs=%5B1%5D",
             "buildargs=%7B%22A%22%3A1%7D",
             "nocache=maybe",

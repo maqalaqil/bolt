@@ -4,21 +4,23 @@
 //!
 //! Like the classic endpoint, a child process owns each connection. HTTP/2
 //! and its runtime only ever run in that child.
+mod agent;
 mod session;
 mod wire;
 use crate::{
     build::{
         self,
         classic::{self, Build, Options, Shared, Update},
-        Worker,
+        Named, Worker,
     },
     image::{name, store::Platform},
 };
+use agent::Agents;
 use anyhow::{bail, ensure, Context, Result};
 use bytes::Bytes;
 use h2::{server::SendResponse, RecvStream};
 use serde_json::json;
-use session::Session;
+use session::{Listing, Session};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
@@ -34,6 +36,8 @@ use wire::{entry, fields, send, Incoming, Message};
 
 pub(super) const COMMAND: &str = "__grpc";
 const MAX_HEADERS: usize = 64;
+/// The client names extra build contexts.
+const CONTEXTS: &str = "moby.buildkit.frontend.contexts";
 /// Docker's limit for a Dockerfile in a session is the same as Bolt's.
 const MAX_TEXT: u64 = build::MAX_DOCKERFILE;
 const MAX_LINE: usize = 64 * 1024;
@@ -369,6 +373,8 @@ impl Server {
             let answers = session.answers(&wants.secrets, &wants.registries).await?;
             options.secrets = answers.secrets;
             options.credentials = answers.credentials;
+            let agents = Agents::open(&self.base, &session, &wants.agents).await?;
+            options.ssh = agents.sockets.clone();
             options.files = Some((text, ignore.clone()));
             let excluded = classic::patterns(&ignore)?;
             self.run(&session, &options, &excluded, &mut progress).await
@@ -391,7 +397,7 @@ impl Server {
         }
     }
 
-    /// Receive the context and build it in a process of its own.
+    /// Receive the contexts and build them in a process of its own.
     async fn run(
         &self,
         session: &Session,
@@ -400,27 +406,44 @@ impl Server {
         progress: &mut Progress<'_>,
     ) -> Result<String> {
         progress.start("[internal] load build context");
-        let listing = session.list(excluded).await?;
-        // Files that an earlier build sent are still there.
-        let shared = Shared::open(&self.base, &listing.project(session))?;
-        let update = Update::new(shared.as_ref(), listing.records());
-        let skip = update.same.clone();
-        let (files, context) = UnixStream::pair()?;
+        let (sender, main) = self.part(session, session::MAIN, excluded).await?;
+        let (mut senders, mut parts) = (vec![sender], Vec::new());
+        for (_, source) in &options.contexts {
+            let Named::Directory(place) = source else {
+                continue;
+            };
+            let place = place.to_str().context("invalid name of a context")?;
+            let rules = session.file(place, ".dockerignore", MAX_TEXT).await?;
+            let excluded = classic::patterns(&rules.unwrap_or_default())?;
+            let (sender, part) = self.part(session, place, &excluded).await?;
+            senders.push(sender);
+            parts.push(part);
+        }
         let (output, writer) = UnixStream::pair()?;
         let mut worker = vec![Worker::start(0, || {
-            let build = match shared {
-                Some(shared) => Build::update(&self.base, options, shared, &update, &context)?,
-                None => Build::receive(&self.base, options, &context, false)?,
+            let files = &main.files;
+            let mut build = match main.shared {
+                Some(shared) => Build::update(&self.base, options, shared, &main.update, files)?,
+                None => Build::receive(&self.base, options, files, false)?,
             };
-            build.run(&context, |bytes| (&writer).write_all(bytes).is_ok())
+            for part in parts {
+                build.add(part.shared, &part.update, &part.files)?;
+            }
+            build.run(files, |bytes| (&writer).write_all(bytes).is_ok())
         })?];
-        drop((context, writer));
-        let async_stream = |stream: UnixStream| -> Result<_> {
-            stream.set_nonblocking(true)?;
-            Ok(tokio::net::UnixStream::from_std(stream)?)
-        };
-        let (mut files, mut output) = (async_stream(files)?, async_stream(output)?);
-        let sent = listing.send(&skip, &mut files).await;
+        drop((main.files, writer));
+        let mut output = nonblocking(output)?;
+        let mut open = Vec::new();
+        let mut sent = Ok(());
+        // The build receives them one after the other, too.
+        for (listing, skip, files) in senders {
+            let mut files = nonblocking(files)?;
+            sent = listing.send(&skip, &mut files).await.map(drop);
+            open.push(files);
+            if sent.is_err() {
+                break;
+            }
+        }
         if let Err(error) = sent {
             // The build's own error says more than a closed socket.
             let mut byte = [0];
@@ -439,9 +462,45 @@ impl Server {
         }
         // Its output is closed, so the result is there or moments away.
         let built = build::wait_any(&mut worker)?.1;
-        drop(files);
+        drop(open);
         Ok(built)
     }
+
+    /// One directory of the client: what this process sends, and what the
+    /// build gets.
+    async fn part(
+        &self,
+        session: &Session,
+        place: &str,
+        excluded: &[String],
+    ) -> Result<(Sender, Part)> {
+        let listing = session.list(place, excluded).await?;
+        // Files that an earlier build sent are still there.
+        let shared = Shared::open(&self.base, &listing.project(session))?;
+        let update = Update::new(shared.as_ref(), listing.records());
+        let skip = update.same.clone();
+        let (sender, files) = UnixStream::pair()?;
+        let part = Part {
+            shared,
+            update,
+            files,
+        };
+        Ok(((listing, skip, sender), part))
+    }
+}
+
+/// A directory, which of its files are known, and where the others go.
+type Sender = (Listing, Vec<bool>, UnixStream);
+
+struct Part {
+    shared: Option<Shared>,
+    update: Update,
+    files: UnixStream,
+}
+
+fn nonblocking(stream: UnixStream) -> Result<tokio::net::UnixStream> {
+    stream.set_nonblocking(true)?;
+    Ok(tokio::net::UnixStream::from_std(stream)?)
 }
 
 fn worker() -> Message {
@@ -619,6 +678,27 @@ impl Frontend {
                     "" | "default" | "sandbox" => {}
                     _ => bail!("Bolt's build engine does not support --network {value}"),
                 },
+                "add-hosts" => options.hosts = build::hosts(value)?,
+                // What this build asks of the frontend.
+                "frontend.caps" => {
+                    for wanted in value.split(',') {
+                        ensure!(
+                            wanted.trim_end_matches("+forward") == CONTEXTS,
+                            "Bolt's build engine does not support {wanted}"
+                        );
+                    }
+                }
+                // Names a directory for the cache. Bolt looks at its files.
+                _ if name.starts_with("sharedkey:localdir:") => {}
+                _ if name.starts_with("context:") => {
+                    let name = &name["context:".len()..];
+                    let source = match value.strip_prefix("local:") {
+                        Some(place) => Named::Directory(place.into()),
+                        None => build::context(name, value)?
+                            .with_context(|| format!("invalid build context {name}={value}"))?,
+                    };
+                    options.contexts.push((name.into(), source));
+                }
                 // A hint about the cache. The local one is always used.
                 "cache-imports" | "cache-from" => {}
                 // The image store has no place for attestations.
@@ -807,18 +887,26 @@ mod tests {
             ("no-cache", ""),
             ("attest:provenance", "mode=min,inline-only=true"),
             ("force-network-mode", "none"),
+            ("add-hosts", "a=1.2.3.4,b=::1"),
+            ("context:docs", "local:docs"),
+            ("sharedkey:localdir:docs", "docs:1b6c3f30"),
+            ("frontend.caps", "moby.buildkit.frontend.contexts+forward"),
+            ("context:alpine", "docker-image://alpine:3.22"),
         ])
         .unwrap();
         assert_eq!(options.dockerfile, "x.Dockerfile");
         assert_eq!(options.args, [("V".into(), "7".into())]);
         assert_eq!(options.labels, [("a".into(), "b".into())]);
+        assert_eq!(options.hosts.len(), 2);
+        assert_eq!(options.contexts.len(), 2);
         assert!(options.pull && options.no_cache && options.offline);
         for bad in [
-            ("context:other", "docker-image://x"),
+            ("context:other", "https://example.com/x.git"),
             ("no-cache", "stage"),
             ("force-network-mode", "host"),
-            ("add-hosts", "a=1.2.3.4"),
+            ("add-hosts", "a=host-gateway"),
             ("requestid", "frontend.lint"),
+            ("frontend.caps", "moby.buildkit.frontend.subrequests"),
             ("platform", "windows/amd64"),
         ] {
             assert!(parse(&[bad]).is_err(), "{bad:?}");

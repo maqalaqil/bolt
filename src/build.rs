@@ -4,10 +4,12 @@ pub(crate) mod beneath;
 mod cache;
 mod caches;
 pub(crate) mod classic;
+mod contexts;
 mod dockerfile;
 mod engine;
 mod expand;
 mod hashes;
+mod hosts;
 mod ignore;
 mod mount;
 mod options;
@@ -19,6 +21,8 @@ mod transfer;
 mod tree;
 mod worker;
 mod write;
+pub(crate) use contexts::{remote as context, Named};
+pub(crate) use hosts::{list as hosts, parse as host};
 pub(crate) use plan::platform;
 pub(crate) const MAX_DOCKERFILE: u64 = dockerfile::MAX_FILE;
 pub(crate) use prepared::Prepared;
@@ -68,6 +72,7 @@ impl Build {
             store,
             &engine::Request {
                 context: &options.context,
+                contexts: &options.contexts,
                 dockerfile: &self.dockerfile,
                 args: options.args.clone(),
                 target: options.target.as_deref(),
@@ -79,6 +84,7 @@ impl Build {
                 labels: &options.labels,
                 secrets: &options.secrets,
                 ssh: &options.ssh,
+                hosts: &options.hosts,
                 cache_from: &options.cache_from,
                 cache_to: options.cache_to.as_ref(),
                 obtain: &registry::obtain_for,
@@ -124,6 +130,13 @@ impl Build {
         }
         if options.offline {
             build.args(["--opt", "force-network-mode=none"]);
+        }
+        if !options.hosts.is_empty() {
+            let hosts = options.hosts.iter();
+            let hosts: Vec<_> = hosts.map(|(name, ip)| format!("{name}={ip}")).collect();
+            build
+                .arg("--opt")
+                .arg(format!("add-hosts={}", hosts.join(",")));
         }
         build.args(&options.passed);
         if let Some(stage) = &options.target {
@@ -190,6 +203,14 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         !store.starts_with(&options.context) && !options.context.starts_with(&store),
         "keep the build context and BOLT_HOME in separate directories"
     );
+    for (name, context) in &options.contexts {
+        if let Named::Directory(path) = context {
+            ensure!(
+                !store.starts_with(path) && !path.starts_with(&store),
+                "keep the build context {name} and BOLT_HOME in separate directories"
+            );
+        }
+    }
     let scratch = registry::Temp::new(&store)?;
     let dockerfile = match &options.dockerfile {
         Some(path) => path.clone(),

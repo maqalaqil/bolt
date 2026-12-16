@@ -433,6 +433,51 @@ fn commands_cannot_redirect_the_cleanup_of_mount_points() {
 
 #[test]
 #[ignore = "needs BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn the_command_line_adds_contexts_and_host_names() {
+    let Some(p) = Project::new("contexts") else {
+        return;
+    };
+    let docs = p.0.join("docs");
+    fs::create_dir_all(docs.join("sub")).unwrap();
+    fs::write(docs.join("a"), "one").unwrap();
+    fs::write(docs.join("sub/b"), "two").unwrap();
+    fs::write(docs.join("skip"), "").unwrap();
+    fs::write(docs.join(".dockerignore"), "skip\n").unwrap();
+    p.write(
+        "Dockerfile",
+        "FROM missing:1 AS tools\nRUN false\nFROM base\nCOPY --from=docs . /docs\n\
+         RUN --mount=from=docs,source=sub,target=/d cat /d/b /etc/hosts > /seen\n\
+         RUN --network=none grep -c lan /etc/hosts >> /seen\nCOPY --from=tools /etc/hosts /h\n",
+    );
+    let context = format!("--build-context=docs={}", docs.display());
+    let options = [
+        context.as_str(),
+        "--build-context",
+        "tools=docker-image://base",
+        "--add-host=db.lan:10.1.2.3",
+        "--add-host",
+        "six.lan=[::5]",
+    ];
+    ok(p.build(&options));
+    assert_eq!(
+        p.sh("cat /seen; ls -A /docs; grep -c lan /etc/hosts || true"),
+        "two127.0.0.1\tlocalhost buildkitsandbox\n::1\tlocalhost ip6-localhost ip6-loopback\n\
+         10.1.2.3\tdb.lan\n::5\tsix.lan\n2\n.dockerignore\na\nsub\n0\n"
+    );
+    // The context itself is one more cached step.
+    assert_eq!(cached(&p.build(&options)), 5);
+    fs::write(docs.join("skip"), "changed, but excluded").unwrap();
+    assert_eq!(cached(&p.build(&options)), 5);
+    let others = [&options[..4], &["--add-host", "six.lan=::6"]].concat();
+    // Only what comes before the first command: the context and its copy.
+    assert_eq!(cached(&p.build(&others)), 2);
+    fs::write(docs.join("a"), "three").unwrap();
+    ok(p.build(&options));
+    assert_eq!(p.sh("cat /docs/a"), "three");
+}
+
+#[test]
+#[ignore = "needs BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
 fn steps_move_to_another_store() {
     let Some(p) = Project::new("transfer") else {
         return;

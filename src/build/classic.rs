@@ -3,11 +3,13 @@
 use super::{
     beneath,
     cache::Key,
+    contexts::Named,
     dockerfile::{self, Dockerfile},
     engine,
     expand::Env,
+    hosts::Host,
     ignore::{clean, Ignore},
-    mount,
+    mount::{self, Loan},
     plan::{Plan, Unsupported},
     worker::{self, Worker},
     write::Writer,
@@ -51,6 +53,13 @@ pub(crate) struct Options {
     pub credentials: HashMap<String, Credentials>,
     /// Values for secret mounts, by ID.
     pub secrets: Vec<(String, Vec<u8>)>,
+    /// Sockets of SSH agents, by ID.
+    pub ssh: Vec<(String, PathBuf)>,
+    /// More names for the commands, with their addresses.
+    pub hosts: Vec<Host>,
+    /// More sources by name. A directory is the client's name for it, until
+    /// `Build::add` has received its files.
+    pub contexts: Vec<(String, Named)>,
     /// The Dockerfile and its ignore rules, if they are not in the context.
     pub files: Option<(String, String)>,
 }
@@ -58,26 +67,30 @@ pub(crate) struct Options {
 /// What a Dockerfile needs from the client before its build starts.
 pub(crate) struct Wants {
     pub secrets: Vec<String>,
+    /// SSH agents.
+    pub agents: Vec<String>,
     pub registries: Vec<String>,
 }
 
 pub(crate) fn wants(text: &str, options: &Options) -> Result<Wants> {
     let file = Dockerfile::parse(text)?;
-    let mut secrets = Vec::new();
+    let (mut secrets, mut agents) = (Vec::new(), Vec::new());
     for instruction in &file.instructions {
         for (_, text) in instruction.flags.iter().filter(|(flag, _)| flag == "mount") {
-            let Some(id) = mount::secret(text.as_deref().unwrap_or_default()) else {
-                continue;
+            let (list, id) = match mount::loan(text.as_deref().unwrap_or_default()) {
+                Some(Loan::Secret(id)) => (&mut secrets, id),
+                Some(Loan::Agent(id)) => (&mut agents, id),
+                None => continue,
             };
             if id.contains('$') {
                 return Err(Unsupported(format!(
-                    "line {}: the ID of a secret cannot be a variable here",
+                    "line {}: the ID of a secret or SSH agent cannot be a variable here",
                     instruction.line
                 ))
                 .into());
             }
-            if !secrets.contains(&id) {
-                secrets.push(id);
+            if !list.contains(&id) {
+                list.push(id);
             }
         }
     }
@@ -87,7 +100,8 @@ pub(crate) fn wants(text: &str, options: &Options) -> Result<Wants> {
     }
     let native = Platform::native();
     let platform = options.platform.as_ref().unwrap_or(&native);
-    let plan = Plan::new(file, &args, options.target.as_deref(), platform)?;
+    let target = options.target.as_deref();
+    let plan = Plan::new(file, &args, target, platform, &options.contexts)?;
     let mut registries = Vec::new();
     for image in plan.images()? {
         // A name that only exists here needs no registry.
@@ -99,6 +113,7 @@ pub(crate) fn wants(text: &str, options: &Options) -> Result<Wants> {
     }
     Ok(Wants {
         secrets,
+        agents,
         registries,
     })
 }
@@ -431,6 +446,53 @@ pub(crate) struct Build<'a> {
     base: &'a Path,
     options: &'a Options,
     upload: Upload,
+    /// The directories among the extra contexts, in their order.
+    extra: Vec<Upload>,
+}
+
+/// Bring a kept context up to date. `body` has only the changes.
+fn kept(base: &Path, shared: Shared, update: &Update, body: impl Read) -> Result<Upload> {
+    run(|| {
+        identity::enter(base)?;
+        worker::follow_parent()?;
+        // SAFETY: umask has no failure mode.
+        unsafe { libc::umask(0o022) };
+        update.prepare(&shared)?;
+        let root = File::open(shared.path.join("context"))?;
+        Writer::upload(&root, body).context("reading the build context")?;
+        update.finish(&shared)
+    })?;
+    Ok(Upload {
+        base: base.to_owned(),
+        path: shared.path,
+        _lock: shared.lock,
+        keep: true,
+    })
+}
+
+/// Unpack a context that only this build uses. `then` sees its files.
+fn unpacked(
+    base: &Path,
+    mut body: impl Read,
+    drain: bool,
+    then: impl FnOnce(&Upload, &File) -> Result<()>,
+) -> Result<Upload> {
+    let upload = Upload::create(base)?;
+    run(|| {
+        identity::enter(base)?;
+        worker::follow_parent()?;
+        // SAFETY: umask has no failure mode.
+        unsafe { libc::umask(0o022) };
+        let path = upload.context();
+        DirBuilder::new().mode(0o755).create(&path)?;
+        let root = File::open(&path)?;
+        Writer::upload(&root, &mut body).context("reading the build context")?;
+        if drain {
+            io::copy(&mut body, &mut io::sink()).context("reading the build context")?;
+        }
+        then(&upload, &root)
+    })?;
+    Ok(upload)
 }
 
 impl<'a> Build<'a> {
@@ -440,27 +502,15 @@ impl<'a> Build<'a> {
     pub fn receive(
         base: &'a Path,
         options: &'a Options,
-        mut body: impl Read,
+        body: impl Read,
         drain: bool,
     ) -> Result<Self> {
-        let upload = Upload::create(base)?;
-        run(|| {
-            identity::enter(base)?;
-            worker::follow_parent()?;
-            // SAFETY: umask has no failure mode.
-            unsafe { libc::umask(0o022) };
-            let path = upload.context();
-            DirBuilder::new().mode(0o755).create(&path)?;
-            let root = File::open(&path)?;
-            Writer::upload(&root, &mut body).context("reading the build context")?;
-            if drain {
-                io::copy(&mut body, &mut io::sink()).context("reading the build context")?;
-            }
+        let upload = unpacked(base, body, drain, |upload, root| {
             if let Some(files) = &options.files {
                 return upload.write(files);
             }
             let name = &options.dockerfile;
-            let text = engine::read_inside(&root, name, dockerfile::MAX_FILE)?
+            let text = engine::read_inside(root, name, dockerfile::MAX_FILE)?
                 .with_context(|| format!("cannot locate the Dockerfile {name:?}"))?;
             // Outside of the context, so that no link in it decides what is read.
             fs::write(upload.path.join("Dockerfile"), text)?;
@@ -470,6 +520,7 @@ impl<'a> Build<'a> {
             base,
             options,
             upload,
+            extra: Vec::new(),
         })
     }
 
@@ -481,22 +532,7 @@ impl<'a> Build<'a> {
         update: &Update,
         body: impl Read,
     ) -> Result<Self> {
-        run(|| {
-            identity::enter(base)?;
-            worker::follow_parent()?;
-            // SAFETY: umask has no failure mode.
-            unsafe { libc::umask(0o022) };
-            update.prepare(&shared)?;
-            let root = File::open(shared.path.join("context"))?;
-            Writer::upload(&root, body).context("reading the build context")?;
-            update.finish(&shared)
-        })?;
-        let upload = Upload {
-            base: base.to_owned(),
-            path: shared.path,
-            _lock: shared.lock,
-            keep: true,
-        };
+        let upload = kept(base, shared, update, body)?;
         if let Some(files) = &options.files {
             upload.write(files)?;
         }
@@ -504,7 +540,17 @@ impl<'a> Build<'a> {
             base,
             options,
             upload,
+            extra: Vec::new(),
         })
+    }
+
+    /// Receive the next directory of the extra contexts.
+    pub fn add(&mut self, shared: Option<Shared>, update: &Update, body: impl Read) -> Result<()> {
+        self.extra.push(match shared {
+            Some(shared) => kept(self.base, shared, update, body)?,
+            None => unpacked(self.base, body, false, |_, _| Ok(()))?,
+        });
+        Ok(())
     }
 
     /// Build the image. `progress` gets the output and returns false when
@@ -561,6 +607,16 @@ impl<'a> Build<'a> {
         for (name, value) in &options.args {
             args.set(name, value);
         }
+        let mut extra = self.extra.iter();
+        let mut contexts = options.contexts.clone();
+        for (name, source) in &mut contexts {
+            if let Named::Directory(path) = source {
+                let upload = extra.next();
+                *path = upload
+                    .with_context(|| format!("the build context {name} is missing"))?
+                    .context();
+            }
+        }
         let obtain = |base: &Path, name: &str, platform: &Platform, policy: Policy| {
             registry::obtain_with(base, name, platform, policy, &|local| {
                 let remote = Remote::parse(name)?;
@@ -580,6 +636,7 @@ impl<'a> Build<'a> {
             self.base,
             &engine::Request {
                 context: &self.upload.context(),
+                contexts: &contexts,
                 dockerfile: &self.upload.path.join("Dockerfile"),
                 args,
                 target: options.target.as_deref(),
@@ -588,7 +645,8 @@ impl<'a> Build<'a> {
                 tags: options.tags.iter().map(String::as_str).collect(),
                 labels: &options.labels,
                 secrets: &options.secrets,
-                ssh: &[],
+                ssh: &options.ssh,
+                hosts: &options.hosts,
                 cache_from: &[],
                 cache_to: None,
                 platform: options.platform.clone().unwrap_or_else(Platform::native),
@@ -667,10 +725,12 @@ mod tests {
     fn clients_are_asked_for_what_a_dockerfile_uses() {
         let text = "FROM reg.lan:5000/a AS one\nFROM scratch\nCOPY --from=one /a /\n\
             COPY --from=busybox /b /\nRUN --mount=type=secret,id=key --mount=type=cache,target=/c x\n\
-            RUN --mount=type=secret,target=/root/.token x\n";
+            RUN --mount=type=secret,target=/root/.token x\nRUN --mount=type=ssh x\n\
+            RUN --mount=type=ssh,id=deploy --mount=type=ssh x\n";
         let found = wants(text, &Options::default()).unwrap();
         assert_eq!(found.registries, ["reg.lan:5000", "docker.io"]);
         assert_eq!(found.secrets, ["key", ".token"]);
+        assert_eq!(found.agents, ["default", "deploy"]);
         let variable = "FROM a\nRUN --mount=type=secret,id=$X x\n";
         assert!(wants(variable, &Options::default()).is_err());
     }
