@@ -19,10 +19,14 @@ struct Store(PathBuf);
 impl Store {
     /// Return nothing on a host that has no subordinate IDs for this account.
     fn new(name: &str) -> Option<Self> {
+        Self::inside(env::temp_dir(), name)
+    }
+
+    fn inside(parent: PathBuf, name: &str) -> Option<Self> {
         if env::var("BOLT_TEST_USERMAP").as_deref() != Ok("1") {
             return None;
         }
-        let path = env::temp_dir().join(format!("bolt-users-{name}-{}", std::process::id()));
+        let path = parent.join(format!("bolt-users-{name}-{}", std::process::id()));
         fs::create_dir(&path).unwrap();
         let store = Self(path);
         let archive = store.0.join("service.tar");
@@ -152,6 +156,25 @@ fn service_image(path: &PathBuf) {
 }
 
 const LIST: &str = "cd /var/lib/service && stat -c '%n %u:%g %a' . *";
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and delegated subordinate IDs"]
+fn read_only_jobs_run_from_a_store_without_set_user_id() {
+    // Distributions mount this folder with nosuid, and any user can write to it.
+    let mounts = fs::read_to_string("/proc/self/mounts").unwrap();
+    let mut entries = mounts
+        .lines()
+        .map(|line| line.split(' ').collect::<Vec<_>>());
+    if !entries.any(|e| e[1] == "/dev/shm" && e[3].split(',').any(|option| option == "nosuid")) {
+        return;
+    }
+    let Some(store) = Store::inside("/dev/shm".into(), "nosuid") else {
+        return;
+    };
+    let script = "id -u; ! touch /new 2>/dev/null && echo kept";
+    let output = store.ok(&["run", "--read-only", "service", "/bin/sh", "-c", script]);
+    assert_eq!(output, "0\nkept\n");
+}
 
 #[test]
 #[ignore = "requires BOLT_TEST_ROOTFS and delegated subordinate IDs"]

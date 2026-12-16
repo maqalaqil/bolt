@@ -242,13 +242,20 @@ fn setup_root(
         std::env::set_current_dir("launch/root")?;
     }
     if job.read_only {
-        mount(
-            c"none",
-            c".",
-            c"",
-            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | image_flags,
-            None,
-        )?;
+        let remount = |flags| {
+            let flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | flags;
+            mount(c"none", c".", c"", flags, None)
+        };
+        // The kernel refuses to lift the nosuid of a store's own filesystem.
+        // Setuid programs cannot work from such a store.
+        remount(image_flags).or_else(|error| {
+            let cause = error.downcast_ref::<io::Error>().map(io::Error::kind);
+            let locked = cause == Some(io::ErrorKind::PermissionDenied);
+            if locked && image_flags != SAFE {
+                return remount(SAFE);
+            }
+            Err(error)
+        })?;
     }
     if !job.mounts.is_empty() {
         crate::mounts::install(store, &job.mounts, job.read_only)?;

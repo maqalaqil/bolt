@@ -8,6 +8,7 @@
 - Run images built from scratch and distroless images without `/bin`, `/dev`, `/proc` or `/tmp`.
 - `bolt compose` merges [several files](docs/compose.md#several-files) from repeated `-f` options, `COMPOSE_FILE` and `compose.override.yaml`, and supports `extends`, `include`, `!reset` and `!override`.
 - Use [full image names](docs/registry.md#name-an-image) such as `registry.example:5000/team/app:v1` in every command, Compose file and Docker client. Docker Hub spellings share one entry.
+- `bolt run --read-only` works with several user IDs when the image store is on a filesystem without set-user-ID programs, such as many `/home` and `/tmp` mounts.
 
 ## 0.3.0-dev.20 · Prerelease
 
