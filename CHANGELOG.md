@@ -7,6 +7,7 @@
 - Containers started through the Docker API join a [default bridge](docs/networking.md#use-the-default-bridge-with-docker) with outbound access unless they select a network. `docker network create` and Compose networks are outbound unless marked internal. Use `--network none` to stay offline.
 - Bridges and outbound networks no longer use iproute2 or slirp4netns. Bolt configures them itself. Outbound networks need the kernel’s [nf_tables modules](docs/networking.md#enable-outbound-access) instead of TUN.
 - Mount [Mac folders](docs/macos.md#share-mac-folders) into containers. Files keep your account as owner and Linux file watchers see changes made on the Mac.
+- Pulls [wait and continue](docs/registry.md#request-limits) when a registry answers that it gets too many requests or is not available. If it asks for hours of patience, they fail at once and say so.
 
 ## 0.3.0-dev.22 · Prerelease
 

@@ -12,7 +12,7 @@ use std::{
     fs::File,
     io::{self, Read, Seek, Write},
     os::{
-        fd::{AsFd, FromRawFd},
+        fd::{AsFd, AsRawFd, FromRawFd},
         unix::{net::UnixStream, process::CommandExt},
     },
     path::Path,
@@ -204,6 +204,12 @@ impl pull::Progress for Reply {
         }
     }
 
+    /// The client should see this now, not together with the result.
+    fn waiting(&self, reason: &str) {
+        self.0.lock().unwrap().start();
+        self.message(reason);
+    }
+
     fn layer(&self, id: &str, state: &str) {
         let mut output = self.0.lock().unwrap();
         output.start();
@@ -224,7 +230,17 @@ impl pull::Progress for Reply {
     }
 
     fn cancelled(&self) -> bool {
-        self.0.lock().unwrap().broken
+        let output = self.0.lock().unwrap();
+        // A pull that waits writes nothing, so look for a closed connection.
+        let mut poll = libc::pollfd {
+            fd: output.stream.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: one initialized entry with a live descriptor.
+        output.broken
+            || unsafe { libc::poll(&mut poll, 1, 0) } > 0
+                && poll.revents & (libc::POLLHUP | libc::POLLERR) != 0
     }
 }
 

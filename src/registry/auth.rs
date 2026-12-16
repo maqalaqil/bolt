@@ -3,6 +3,7 @@
 use super::{
     base64,
     http::{Body, Client, Response, Url},
+    patience::{Patience, Refusals},
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
@@ -262,6 +263,7 @@ pub(super) fn answer(
     refused: &Response,
     scope: &str,
     credentials: Option<&Credentials>,
+    patience: &Patience,
 ) -> Result<Option<String>> {
     if let Some(Credentials::Token(token)) = credentials {
         return Ok(Some(format!("Bearer {token}")));
@@ -271,7 +273,14 @@ pub(super) fn answer(
         .map(Challenge::parse)
         .collect();
     if let Some(challenge) = challenges.iter().find(|c| c.scheme == "bearer") {
-        return token(client, refused, challenge, scope, credentials).map(Some);
+        let mut refusals = Refusals::default();
+        loop {
+            patience.ready()?;
+            let reply = token(client, refused, challenge, scope, credentials)?;
+            if let Some(reply) = patience.check(reply, &mut refusals)? {
+                return granted(reply, credentials.is_some()).map(Some);
+            }
+        }
     }
     if challenges.iter().any(|c| c.scheme == "basic") {
         if let Some(Credentials::Password { user, password }) = credentials {
@@ -281,13 +290,14 @@ pub(super) fn answer(
     Ok(None)
 }
 
-fn token(
-    client: &Client,
+/// Ask the server that the challenge names for a token.
+fn token<'a>(
+    client: &'a Client,
     refused: &Response,
     challenge: &Challenge,
     scope: &str,
     credentials: Option<&Credentials>,
-) -> Result<String> {
+) -> Result<Response<'a>> {
     let realm = Url::parse(challenge.get("realm").context("token realm is missing")?)?;
     // Credentials go to this address. An encrypted registry must not send
     // them, or the request for a token, over an open connection.
@@ -298,7 +308,7 @@ fn token(
         "refusing to ask for a token over plain HTTP at {realm}"
     );
     let service = challenge.get("service").unwrap_or_default();
-    let mut reply = if let Some(Credentials::Identity(secret)) = credentials {
+    if let Some(Credentials::Identity(secret)) = credentials {
         let form = format!(
             "grant_type=refresh_token&client_id=bolt&service={}&scope={}&refresh_token={}",
             escape(service),
@@ -306,7 +316,7 @@ fn token(
             escape(secret)
         );
         let kind = [("Content-Type", "application/x-www-form-urlencoded")];
-        client.send("POST", &realm, &kind, Body::Bytes(form.as_bytes()))?
+        client.send("POST", &realm, &kind, Body::Bytes(form.as_bytes()))
     } else {
         let mut url = realm.clone();
         for (key, value) in [("service", service), ("scope", scope)] {
@@ -324,19 +334,24 @@ fn token(
             .iter()
             .map(|h| ("Authorization", h.as_str()))
             .collect();
-        client.get(&url, &headers)?
-    };
+        client.get(&url, &headers)
+    }
+}
+
+fn granted(mut reply: Response, known: bool) -> Result<String> {
     let body = reply.body(MAX_REPLY)?;
     if matches!(reply.status, 400 | 401 | 403) {
-        return Err(super::client::Denied(match credentials {
-            Some(_) => "incorrect username or password".into(),
-            None => "authentication required".into(),
+        return Err(super::client::Denied(if known {
+            "incorrect username or password".into()
+        } else {
+            "authentication required".into()
         })
         .into());
     }
     ensure!(
         reply.status == 200,
-        "token request to {realm} failed (HTTP {})",
+        "token request to {} failed (HTTP {})",
+        reply.origin().authority(),
         reply.status
     );
     let reply: Value = serde_json::from_slice(&body).context("invalid token response")?;

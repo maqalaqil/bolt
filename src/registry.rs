@@ -5,6 +5,7 @@ mod base64;
 pub(crate) use auth::Credentials;
 pub(crate) mod client;
 mod http;
+pub(crate) mod patience;
 pub(crate) mod pull;
 mod settings;
 mod tls;
