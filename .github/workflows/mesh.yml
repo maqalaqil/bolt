@@ -21,8 +21,8 @@ jobs:
         include:
           - {runner: macos-15, target: darwin-arm64}
           - {runner: windows-2025, target: windows-amd64}
-          - {runner: ubuntu-24.04, target: linux-amd64}
-          - {runner: ubuntu-24.04-arm, target: linux-arm64}
+          - {runner: ubuntu-24.04, target: linux-amd64, arch: x86_64}
+          - {runner: ubuntu-24.04-arm, target: linux-arm64, arch: aarch64}
     defaults:
       run:
         working-directory: mesh
@@ -38,7 +38,9 @@ jobs:
       - run: go test -count=1 ./...
       - if: runner.os != 'Windows'
         run: go test -race ./...
-      - run: python scripts/package.py ../target/mesh-packages ${{ matrix.target }} --test
+      - if: runner.os == 'Linux'
+        run: rustup toolchain install 1.97.1 --profile minimal --component rust-docs --target ${{ matrix.arch }}-unknown-linux-musl
+      - run: python -B scripts/package.py ../target/mesh-packages ${{ matrix.target }} --test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Bolt-Mesh-${{ matrix.target }}

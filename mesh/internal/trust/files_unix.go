@@ -14,6 +14,8 @@ func private(info os.FileInfo) bool {
 	return ok && st.Uid == uint32(os.Geteuid()) && info.Mode().Perm()&0077 == 0 && (info.IsDir() || st.Nlink == 1)
 }
 
+func OwnedState(info os.FileInfo) bool { return info.IsDir() && private(info) }
+
 func prepareDir(dir string) error {
 	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
 		return err

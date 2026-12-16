@@ -28,6 +28,18 @@ with tempfile.TemporaryDirectory() as tmp:
         shutil.copy2(root/name,f)
     shutil.copytree(root/'docs',stage/'docs')
     shutil.copy2(root.parent/'LICENSE',stage/'LICENSE')
+    guide = stage/'README.md'
+    guide.write_text(guide.read_text(encoding='utf-8').replace('(../LICENSE)', '(LICENSE)').replace(
+        '(../.github/workflows/mesh.yml)', '(https://github.com/maqalaqil/bolt/actions/workflows/mesh.yml)'),encoding='utf-8')
+    jobs = stage/'docs/jobs.md'
+    jobs.write_text(jobs.read_text(encoding='utf-8').replace('(../../docs/limits.md)',
+        '(https://github.com/maqalaqil/bolt/blob/master/docs/limits.md)'),encoding='utf-8')
+    if system == 'linux':
+        from engine import bundle
+        bundle(root.parent, stage, arch)
+        if '--test' in sys.argv[3:]:
+            subprocess.run([stage/'bolt','--version'],check=True)
+
     shutil.copy2(Path(subprocess.check_output(['go','env','GOROOT'],cwd=root,text=True).strip())/'LICENSE',stage/'GO-LICENSE')
     if system=='windows':
         (stage/'Open Bolt Mesh.cmd').write_bytes(b'@echo off\r\n"%~dp0bolt-mesh.exe" desktop\r\n')

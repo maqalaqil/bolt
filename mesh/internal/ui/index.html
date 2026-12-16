@@ -12,11 +12,19 @@
 <p role="alert" id="error" hidden></p>
 <section id="state" hidden>
 <div id="devices"></div>
-<details><summary>Device identity and permissions</summary>
+<details><summary>Pair a worker and manage permissions</summary>
 <p>Verify this full fingerprint on the other device before pairing. Incoming permissions apply only when you run a worker.</p>
 <code id="pin"></code>
-<div id="peers"></div></details>
+<div id="peers"></div>
+<form id="pair" class="surface">
+<h3>Add a worker</h3>
+<div class="fields pair-fields"><label>Device name<input id="alias" placeholder="studio" maxlength="63" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,62}" required></label>
+<label>Worker address<input id="address" placeholder="192.168.1.20:9443" maxlength="260" required></label></div>
+<label>Worker fingerprint<input id="fingerprint" placeholder="64 hexadecimal characters" pattern="[a-fA-F0-9]{64}" required autocomplete="off" spellcheck="false"></label>
+<div class="row"><p>Outgoing only. Enable incoming permissions on the worker with bolt-mesh grant.</p><button>Pair worker</button></div>
+</form></details>
 <div class="row heading"><h2>Run a workload</h2><span id="target" class="tag"></span></div>
+<label>Run on<select id="destination"></select></label>
 <p id="privacy"></p>
 <div class="surface">
 <form id="generate">

@@ -2,7 +2,7 @@
 
 A controller on macOS, Windows or Linux can assign independent replicas to paired Linux workers. Each worker chooses which jobs to offer. A worker receives a template name and a random task ID. It never accepts a command, image, path, environment variable or resource override from the caller.
 
-Local container execution requires a native Linux Bolt engine and a delegated cgroup v2 subtree with CPU, memory and process controllers. A Mac or Windows controller can schedule containers on a Linux worker. Its managed guest does not automatically become a worker.
+Linux ZIPs include the static `bolt` engine next to `bolt-mesh`. Place them in a private directory and use the full path to that engine in the policy below. Local container execution requires a native Linux Bolt engine and a delegated cgroup v2 subtree with CPU, memory and process controllers. A Mac or Windows controller can schedule containers on a Linux worker. Its managed guest does not automatically become a worker.
 
 ## Prepare a worker
 
@@ -46,7 +46,7 @@ The executable must be an absolute path to a regular Bolt binary owned by the wo
 
 A dispatch supports 1 to 256 replicas and up to 32 concurrent slots, subject to each worker's available whole CPU cores and memory. Workers completing a task can take another queued replica. Each worker checks admission again at launch. Budget changes can cause a refusal even after selection.
 
-Each task uses a read-only root, no network, no added mounts, no capabilities, no new privileges and a 64-task process limit. The worker replaces the image entrypoint with the local argument list. Set an absolute container executable, a positive whole CPU count, a memory limit in MiB and a timeout of 1 to 3,600 seconds. Cancellation or timeout terminates the foreground launcher and its process group. Standard output is capped at 32 KiB per replica. Stderr is withheld to protect host details. Treat all returned output as untrusted data.
+Each task uses a read-only root, no network, no added mounts, no capabilities, no new privileges and a 64-task process limit. The worker replaces the image entrypoint with the local argument list. Set an absolute container executable, a positive whole CPU count, a memory limit in MiB and a timeout of 1 to 120 seconds. The worker request deadline is also 120 seconds, including setup. Cancellation or timeout terminates the foreground launcher and its process group. Standard output is capped at 32 KiB per replica. Stderr is withheld to protect host details. Treat all returned output as untrusted data.
 
 An accepted ID is claimed on disk before launch. A crash or lost response can leave the outcome unknown. The controller never retries that ID automatically or transfers it to another worker. Inspect the affected host before starting a replacement. Each new invocation uses fresh IDs. Deduplication is local to a worker and the authenticated peer name. Renaming peers changes that scope.
 

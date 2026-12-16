@@ -21,6 +21,8 @@ func private(info os.FileInfo) bool {
 	return ok && st.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT == 0
 }
 
+func OwnedState(info os.FileInfo) bool { return info.IsDir() && private(info) }
+
 func prepareDir(dir string) error {
 	token, err := syscall.OpenCurrentProcessToken()
 	if err != nil {

@@ -21,6 +21,7 @@ import (
 
 	"boltrun.dev/mesh/internal/cluster"
 	"boltrun.dev/mesh/internal/model"
+	"boltrun.dev/mesh/internal/trust"
 	"boltrun.dev/mesh/internal/ui"
 )
 
@@ -141,6 +142,13 @@ func execute(ctx context.Context, args []string) error {
 		return err
 	}
 	defer n.Close()
+	if len(names) > 0 || split != "" || cmd == "pull" || cmd == "status" {
+		peers, err := n.Trust.List()
+		if err != nil {
+			return err
+		}
+		ctx = trust.Scope(ctx, peers)
+	}
 	runtime.GOMAXPROCS(cpus)
 	router := &cluster.Router{Node: n, Names: names, SplitPeer: split, SplitAt: splitAt}
 	switch cmd {

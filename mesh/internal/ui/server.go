@@ -213,6 +213,42 @@ func (a *service) completions(w http.ResponseWriter, r *http.Request) {
 	}
 	cluster.JSON(w, map[string]any{"id": "mesh-" + randomKey()[:20], "model": q.Model, "object": kind, "created": time.Now().Unix(), "choices": []any{choice}})
 }
+
+// A manual selection carries the full fingerprint the operator saw. Requests
+// from the separate inference API always use the launch-time route.
+type destination struct {
+	Mode string `json:"mode"`
+	Name string `json:"name"`
+	Pin  string `json:"pin"`
+}
+
+func (a *service) selectRoute(ctx context.Context, d destination) (context.Context, *cluster.Router, error) {
+	n := a.router.Node
+	switch d.Mode {
+	case "":
+		if d.Name == "" && d.Pin == "" {
+			return ctx, a.router, nil
+		}
+	case "local":
+		if d.Name == "" && d.Pin == "" {
+			return ctx, &cluster.Router{Node: n}, nil
+		}
+	case "worker", "split":
+		for _, p := range n.Trust.Peers() {
+			if p.Name == d.Name && p.Fingerprint == d.Pin {
+				routed := &cluster.Router{Node: n}
+				if d.Mode == "split" {
+					routed.SplitPeer = p.Name
+				} else {
+					routed.Names = []string{p.Name}
+				}
+				return trust.Scope(ctx, []trust.Peer{p}), routed, nil
+			}
+		}
+	}
+	return ctx, nil, errors.New("device selection changed, refresh and select again")
+}
+
 func (a *service) dashboard(w http.ResponseWriter, r *http.Request) {
 	n := a.router.Node
 	if r.Method == "GET" && r.URL.Path == "/state" {
@@ -249,14 +285,46 @@ func (a *service) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/pair":
+		var p struct {
+			Name        string `json:"name"`
+			Address     string `json:"address"`
+			Fingerprint string `json:"fingerprint"`
+		}
+		if cluster.Decode(r.Body, &p) != nil || n.Trust.Pair(p.Name, p.Address, p.Fingerprint) != nil {
+			http.Error(w, "Check the name, address and full fingerprint. Existing devices cannot be overwritten.", 400)
+			return
+		}
+		log.Printf("added outgoing destination %q", p.Name)
+		cluster.JSON(w, true)
+	case "/probe":
+		var d destination
+		if cluster.Decode(r.Body, &d) != nil || d.Mode != "worker" {
+			http.Error(w, "invalid selection", 400)
+			return
+		}
+		ctx, route, err := a.selectRoute(r.Context(), d)
+		if err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+		cluster.JSON(w, n.Probe(ctx, route.Names)[0])
 	case "/generate":
-		var q cluster.Request
+		var q struct {
+			cluster.Request
+			Target destination `json:"target"`
+		}
 		if cluster.Decode(r.Body, &q) != nil {
 			http.Error(w, "invalid request", 400)
 			return
 		}
 		q.Model = cluster.ModelID(q.Model)
-		out, err := a.router.Generate(r.Context(), q)
+		ctx, route, err := a.selectRoute(r.Context(), q.Target)
+		if err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+		out, err := route.Generate(ctx, q.Request)
 		if err != nil {
 			http.Error(w, "Cannot generate. Check context length, model availability, permissions and capacity.", 422)
 			return
@@ -264,14 +332,20 @@ func (a *service) dashboard(w http.ResponseWriter, r *http.Request) {
 		cluster.JSON(w, out)
 	case "/jobs":
 		var q struct {
-			Template string `json:"template"`
-			Replicas int    `json:"replicas"`
+			Target   destination `json:"target"`
+			Template string      `json:"template"`
+			Replicas int         `json:"replicas"`
 		}
-		if cluster.Decode(r.Body, &q) != nil || len(a.router.Names) == 0 {
-			http.Error(w, "select workers with --on first", 400)
+		if cluster.Decode(r.Body, &q) != nil {
+			http.Error(w, "invalid job", 400)
 			return
 		}
-		results, err := n.Run(r.Context(), a.router.Names, q.Template, q.Replicas)
+		ctx, route, err := a.selectRoute(r.Context(), q.Target)
+		if err != nil || len(route.Names) == 0 {
+			http.Error(w, "select a paired worker first", 400)
+			return
+		}
+		results, err := n.Run(ctx, route.Names, q.Template, q.Replicas)
 		if err != nil {
 			http.Error(w, "Template unavailable. Check worker permissions and capacity.", 409)
 			return

@@ -90,7 +90,7 @@ func Open(dir string, reserve func(cpus, memoryMiB int) (release func(), ok bool
 	}
 	for _, t := range w.cfg.Templates {
 		if !validName.MatchString(t.Name) || !validImage.MatchString(t.Image) || !validDigest.MatchString(t.ImageID) ||
-			t.CPUs < 1 || t.CPUs > 4096 || t.MemoryMiB < 1 || t.MemoryMiB > 1<<26 || t.TimeoutSeconds < 1 || t.TimeoutSeconds > 3600 ||
+			t.CPUs < 1 || t.CPUs > 4096 || t.MemoryMiB < 1 || t.MemoryMiB > 1<<26 || t.TimeoutSeconds < 1 || t.TimeoutSeconds > 120 ||
 			len(t.Argv) == 0 || len(t.Argv) > 128 || !filepath.IsAbs(t.Argv[0]) {
 			return nil, errors.New("invalid job template, image pin, resource limits or argv")
 		}

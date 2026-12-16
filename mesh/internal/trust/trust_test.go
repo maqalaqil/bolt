@@ -1,6 +1,7 @@
 package trust
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -193,5 +194,27 @@ func TestConcurrentPairing(t *testing.T) {
 	}
 	if len(s.Peers()) != count {
 		t.Fatal("lost concurrent peer update")
+	}
+}
+
+func TestDestinationScopeAndOutgoingPair(t *testing.T) {
+	a, b, c := device(t, t.TempDir()), device(t, t.TempDir()), device(t, t.TempDir())
+	addr := "127.0.0.1:9443"
+	check(t, a.Grant("worker", addr, b.Fingerprint(), []string{"status"}))
+	ctx := Scope(context.Background(), a.Peers())
+	if a.Pair("worker", addr, b.Fingerprint()) == nil || len(a.Peers()[0].Grants) != 1 {
+		t.Fatal("pair overwrote existing grants")
+	}
+	check(t, a.Revoke("worker"))
+	check(t, a.Pair("worker", addr, c.Fingerprint()))
+	if len(a.Peers()[0].Grants) != 0 {
+		t.Fatal("incoming permissions")
+	}
+	client, err := a.Client("worker")
+	check(t, err)
+	req, err := http.NewRequestWithContext(ctx, "GET", "https://"+addr+"/v1/status", nil)
+	check(t, err)
+	if _, err = client.Transport.RoundTrip(req); err != errDenied {
+		t.Fatal("stale selection did not fail before dial", err)
 	}
 }

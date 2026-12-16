@@ -1,5 +1,7 @@
 """Run two real processes with fresh identities and the embedded offline model."""
+import http.client
 import json
+from urllib.parse import urlsplit
 import os
 from pathlib import Path
 import subprocess
@@ -15,6 +17,61 @@ def run(home, *args, prompt='', expect=0):
     if done.returncode != expect:
         raise RuntimeError((args, done.returncode, done.stderr[:512]))
     return done.stdout.strip()
+
+def dashboard(root, home, address, pin, prompt, expected):
+    log = root / 'dashboard.log'
+    with log.open('wb') as stream:
+        ui = subprocess.Popen([binary, 'desktop', '--no-open'], stderr=stream,
+                              env=dict(os.environ, BOLT_MESH_HOME=str(home)))
+        try:
+            for _ in range(300):
+                lines = log.read_text().splitlines()
+                if lines and 'http://' in lines[0]:
+                    break
+                if ui.poll() is not None:
+                    raise RuntimeError('dashboard failed to start')
+                time.sleep(.05)
+            else:
+                raise TimeoutError('dashboard unavailable')
+            url = urlsplit(lines[0].split()[-1])
+            assert url.hostname == '127.0.0.1' and len(url.fragment) == 64
+            headers = {'X-Bolt-Ticket': url.fragment, 'Origin': 'http://' + url.netloc}
+
+            def call(path, body=None, code=200):
+                conn = http.client.HTTPConnection(url.hostname, url.port, timeout=25)
+                try:
+                    conn.request('GET' if body is None else 'POST', path,
+                                 None if body is None else json.dumps(body), headers)
+                    response = conn.getresponse()
+                    raw = response.read()
+                    assert response.status == code, (path, response.status)
+                    if code == 200:
+                        return json.loads(raw)
+                finally:
+                    conn.close()
+
+            key = call('/session', {})['key']
+            call('/session', {}, 403)
+            headers = {'Authorization': 'Bearer ' + key, 'Origin': 'http://' + url.netloc}
+            peer = dict(name='worker', address=address, fingerprint=pin)
+            call('/pair', dict(peer, grants=['jobs']), 400)
+            assert call('/pair', peer)
+            call('/pair', peer, 400)
+            assert call('/state')['peers'] == [dict(peer, grants=[])]
+            target = dict(mode='worker', name='worker', pin=pin)
+            assert call('/probe', target)['online']
+            job = dict(prompt=prompt, model='stories', max_tokens=32)
+            call('/generate', dict(job, target=dict(target, pin='0'*64)), 409)
+            for mode, label in [('local','local'), ('worker','worker'), ('split','local+worker')]:
+                dest = dict(mode=mode) if mode == 'local' else dict(target, mode=mode)
+                result = call('/generate', dict(job, target=dest))
+                assert result['text'] == expected and result['worker'] == label
+            assert call('/revoke', {'name': 'worker'})
+            call('/generate', dict(job, target=target), 409)
+        finally:
+            ui.terminate()
+            ui.wait(timeout=12)
+
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp).resolve()
@@ -46,6 +103,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert result['text']==expected and 'worker' in result['worker']
             model = run(a,'pull','worker','stories')
             assert model==json.loads(run(b,'models'))['stories']
+            run(a,'revoke','worker')
+            dashboard(root, a, address, server, prompt, expected)
+            run(a,'grant','worker',address,server)
             run(b,'revoke','client')
             run(a,'generate','--on','worker',prompt=prompt,expect=1)
             assert not json.loads(run(a,'status'))[0]['online']
@@ -53,4 +113,4 @@ with tempfile.TemporaryDirectory() as tmp:
             proc.terminate()
             proc.wait(timeout=12)
     assert prompt not in log.read_text() and expected not in log.read_text()
-print('Packaged CLI passed offline, mutual TLS, denial, routing, split, cache and revocation checks.')
+print('Packaged CLI passed offline, mutual TLS, denial, routing, split, cache, dashboard pairing and revocation checks.')

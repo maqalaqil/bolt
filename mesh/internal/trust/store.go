@@ -216,7 +216,7 @@ func (s *Store) validate(peers []Peer) error {
 	}
 	names, pins := map[string]bool{}, map[string]bool{}
 	for _, p := range peers {
-		if !label.MatchString(p.Name) || names[p.Name] {
+		if p.Name == "local" || !label.MatchString(p.Name) || names[p.Name] {
 			return errors.New("invalid or duplicate peer name")
 		}
 		if !validAddress(p.Address) {
@@ -274,6 +274,15 @@ func (s *Store) List() ([]Peer, error) {
 func (s *Store) Peers() []Peer { peers, _ := s.List(); return peers }
 
 func (s *Store) Grant(name, address, fingerprint string, grants []string) error {
+	return s.save(name, address, fingerprint, grants, false)
+}
+
+// Pair records a new outgoing destination and cannot modify incoming privileges.
+func (s *Store) Pair(name, address, fingerprint string) error {
+	return s.save(name, address, fingerprint, nil, true)
+}
+
+func (s *Store) save(name, address, fingerprint string, grants []string, createOnly bool) error {
 	p := Peer{name, address, strings.ToLower(fingerprint), append([]string{}, grants...)}
 	sort.Strings(p.Grants)
 	release, err := lock(s.dir)
@@ -288,6 +297,9 @@ func (s *Store) Grant(name, address, fingerprint string, grants []string) error 
 	var updated bool
 	for i, old := range peers {
 		if old.Name == name {
+			if createOnly {
+				return errors.New("device already exists")
+			}
 			if old.Fingerprint != p.Fingerprint {
 				return errors.New("revoke the existing identity before replacing it")
 			}

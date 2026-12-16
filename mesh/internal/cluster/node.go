@@ -88,7 +88,7 @@ func Open(c Config) (*Node, error) {
 		return nil, err
 	}
 	fi, err := os.Lstat(c.Dir)
-	if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 || runtime.GOOS != "windows" && fi.Mode().Perm()&0077 != 0 {
+	if err != nil || !trust.OwnedState(fi) {
 		return nil, errors.New("use a private state directory (0700 on Unix)")
 	}
 	ts, err := trust.Open(c.Dir)

@@ -43,6 +43,8 @@ printf 'Once upon a time' | bolt-mesh generate --split studio
 bolt-mesh desktop --on studio
 ```
 
+You can also add a worker in **Pair a worker and manage permissions** on the controller dashboard. Verify its entire fingerprint, then choose **Check status**. Use **Run on** to select local, whole-worker or split inference. Pairing here grants no incoming access and cannot change existing permissions. Start workers and approve incoming requests with the CLI. A revoked device cannot inherit a previous routing selection when you reuse its name. Restart a controller to refresh a group selected at launch.
+
 Use `bolt-mesh peers` to review trust. To withdraw access on the worker, run `bolt-mesh revoke laptop` there. Use `bolt-mesh revoke studio` on the controller to forget its outgoing trust. Recheck device fingerprints after a reinstall. Pairing never propagates to other devices.
 
 ## Select an execution mode
@@ -50,7 +52,7 @@ Use `bolt-mesh peers` to review trust. To withdraw access on the worker, run `bo
 - **Local.** Without a target, inference stays on this device. [Import a compatible model](docs/inference.md). The engine supports CPU FP32 tied-embedding llama2.c v0 checkpoints up to 4 GiB and binary tokenizers up to 8 MiB.
 - **Whole model.** With one `--on` target, prompts go only to that worker. With a list such as `--on studio,lab`, each candidate must permit status and inference. Mesh checks available slots, advertised model IDs and status latency, then accounts for work already assigned by this controller. A failed, non-streaming inference can restart on another selected host. Every selected device must be trusted with the prompt. No cloud fallback.
 - **[Split model](docs/sharding.md).** Use `--split studio` and optionally `--at 2`. Both devices need the full model on disk. They hold different layers in memory and exchange intermediate data. A lost connection ends the sequence. Restart from the prompt. Measure actual latency before choosing this mode.
-- **[Independent jobs](docs/jobs.md).** All three platforms can schedule jobs. Only native Linux workers with a trusted Bolt engine, delegated cgroups and an explicit job policy can execute containers. Use `bolt-mesh serve --jobs` on a prepared worker and `bolt-mesh run --on lab,studio --replicas 4 check` on the controller. A failed dispatch can have an unknown outcome. Check the worker before retrying.
+- **[Independent jobs](docs/jobs.md).** All three platforms can schedule jobs. Linux archives include the static Bolt engine. Only native Linux workers with delegated cgroups, a trusted local image and an explicit job policy can execute containers. Use `bolt-mesh serve --jobs` on a prepared worker and `bolt-mesh run --on lab,studio --replicas 4 check` on the controller. A failed dispatch can have an unknown outcome. Check the worker before retrying.
 - **[Model cache](docs/cache.md).** Use a trusted digest and the independent cache grant to copy model files. An interrupted transfer reuses fully verified components. Removing trust cannot erase copies already delivered.
 
 This release does not combine arbitrary processes’ address spaces, expose GPU memory, or support GPU acceleration, quantized GGUF models or training. CPU and MiB quotas are admission budgets for one Mesh process. They do not reserve physical hardware across other processes. The host OS and runtime require additional headroom. Each Linux container has separate kernel-enforced limits. Use one worker per allocated budget.
@@ -86,4 +88,6 @@ python3 scripts/smoke.py ./bolt-mesh
 python3 scripts/package.py ../target/mesh-packages darwin-arm64 --test
 ```
 
-Use the native target for --test. Supported package names include darwin-arm64, linux-amd64, linux-arm64 and windows-amd64. The [Mesh workflow](../.github/workflows/mesh.yml) builds and tests each in its own runner. See [Bolt's MIT license](../LICENSE) and [the sample model's license](internal/builtin/LICENSE).
+Use the native target for --test. Linux packaging also builds the locked Rust engine from the parent checkout. Install Rust 1.97.1 with rust-docs and the matching x86_64-unknown-linux-musl or aarch64-unknown-linux-musl target, plus the strings utility. No compiler or language runtime is needed on the destination machine.
+
+Supported package names include darwin-arm64, linux-amd64, linux-arm64 and windows-amd64. The [Mesh workflow](../.github/workflows/mesh.yml) builds and tests each in its own runner. See [Bolt's MIT license](../LICENSE) and [the sample model's license](internal/builtin/LICENSE).

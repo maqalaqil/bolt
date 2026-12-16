@@ -1,6 +1,7 @@
 package trust
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -61,6 +62,18 @@ func (s *Store) Authorize(r *http.Request, grant string) (string, bool) {
 	return "", false
 }
 
+type scopeKey struct{}
+
+// Scope fixes the permitted destinations for a request and its subrequests.
+// A revoked label cannot redirect pending work to a replacement certificate.
+func Scope(ctx context.Context, peers []Peer) context.Context {
+	pins := make(map[string]string, len(peers))
+	for _, p := range peers {
+		pins[p.Name] = p.Fingerprint
+	}
+	return context.WithValue(ctx, scopeKey{}, pins)
+}
+
 type transport struct {
 	base  *http.Transport
 	store *Store
@@ -77,7 +90,8 @@ func (t *transport) active() bool {
 }
 
 func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.Scheme != "https" || r.URL.Host != t.peer.Address || r.URL.User != nil || r.URL.Opaque != "" || (r.Host != "" && r.Host != t.peer.Address) || !t.active() {
+	pins, scoped := r.Context().Value(scopeKey{}).(map[string]string)
+	if scoped && pins[t.peer.Name] != t.peer.Fingerprint || r.URL.Scheme != "https" || r.URL.Host != t.peer.Address || r.URL.User != nil || r.URL.Opaque != "" || (r.Host != "" && r.Host != t.peer.Address) || !t.active() {
 		if r.Body != nil {
 			r.Body.Close()
 		}
