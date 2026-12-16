@@ -8,6 +8,7 @@
 - A foreground `bolt run` started from a terminal has its [own terminal](docs/security-options.md), so shells inside have working job control and resizing.
 - Set [desktop preferences and container defaults](docs/desktop.md#desktop-settings) on macOS, Linux and Windows. Adjust the managed Mac VM's CPU and memory at its next start.
 - Configure background jobs before launch and inspect their settings afterward. Change a running native service's [restart policy](docs/services.md#change-a-running-services-restart-policy) from Desktop or with `bolt update --id ID --restart POLICY NAME`.
+- Find known vulnerabilities in a local image with [`bolt scan`](docs/registry.md#scan-an-image-for-vulnerabilities), which runs Grype.
 - Manage API containers and networks [without the Docker CLI](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli): `bolt inspect`, `start`, `restart`, `kill`, `wait`, `rename`, `rm`, `container prune`, `network`, `events` and `info`.
 - Measure container starts on your own machine with [`bolt bench`](docs/benchmarking.md#measure-your-own-machine), alone or next to another engine.
 - `bolt compose` reads [the Docker Compose file format](docs/compose.md#compose-file-format): variables and `.env`, `name`, anchors and merges, `x-` fields, profiles, build settings, text commands, and short and long ports and volumes. New options are `-p`, `--env-file`, `--profile`, `--project-directory` and `config --format json`. `config` now accepts settings that Bolt cannot run yet and warns about them. `up` still refuses them.

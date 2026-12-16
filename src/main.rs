@@ -17,6 +17,7 @@ mod network;
 mod pool;
 mod registry;
 mod runtime;
+mod scan;
 mod snapshot;
 mod supervisor;
 use anyhow::{bail, ensure, Context, Result};
@@ -60,6 +61,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt network create [--internal] [--label KEY[=VALUE]]... NAME | ls [-q] | inspect NAME... | rm NAME...
   bolt events [--since TIME] [--until TIME] [--filter KEY=VALUE]... | info [-f FORMAT]
                              Manage containers of the Docker API server (bolt serve)
+  bolt scan [--json] [--only-fixed] [--fail-on SEVERITY] IMAGE
+                             Find known vulnerabilities in a local image with Grype
   bolt unshare PROGRAM [args...]         Run a host command with the container ID mapping
   bolt bench [--runs N] [--warmups N] [--network MODE] [--compare SOCKET]... [--json]
                              Measure container start on this machine
@@ -501,6 +504,7 @@ fn execute() -> Result<i32> {
             return runtime::run(&image, job);
         }
         Some("help" | "--help" | "-h") | None => println!("{HELP}"),
+        Some("scan") => return scan::execute(&store()?, args.collect()),
         Some(cmd) if cli::handles(cmd) => return cli::execute(&store()?, cmd, args.collect()),
         Some(cmd) => bail!("unknown command {cmd:?}. Try bolt --help"),
     }
