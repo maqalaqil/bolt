@@ -8,7 +8,9 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
 $env:QT_QPA_PLATFORM = 'offscreen'
 # By default the WSL VM may use every CPU and half the memory. Leave room for
 # the runner's own agent, which must keep answering GitHub during the check.
-[IO.File]::WriteAllText("$env:USERPROFILE\.wslconfig", "[wsl2]`nprocessors=2`nmemory=4GB`n", [Text.Encoding]::ASCII)
+# No swap: Bolt limits memory but not yet swap, so a job over its limit could
+# move to swap instead of being stopped.
+[IO.File]::WriteAllText("$env:USERPROFILE\.wslconfig", "[wsl2]`nprocessors=2`nmemory=4GB`nswap=0`n", [Text.Encoding]::ASCII)
 
 # Start-Process -Wait also waits for every descendant, including WSL services
 # that outlive the installer. Wait for one process with a deadline instead.
