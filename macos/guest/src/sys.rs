@@ -168,7 +168,6 @@ pub fn connect(port: u32) -> io::Result<File> {
     Ok(socket)
 }
 
-/// Drain dirty files, metadata and the journal of the filesystem at `path`.
 /// Start filling the page cache and return without waiting for the disk.
 pub fn read_ahead(path: &str) -> io::Result<()> {
     let file = File::open(path)?;
@@ -188,6 +187,7 @@ pub fn blocks(path: &str) -> io::Result<(u64, u64)> {
     Ok((found.f_blocks, found.f_bfree))
 }
 
+/// Drain dirty files, metadata and the journal of the filesystem at `path`.
 pub fn sync_filesystem(path: &str) -> io::Result<()> {
     let directory = File::open(path)?;
     // SAFETY: directory owns the descriptor until syncfs returns.
@@ -263,6 +263,12 @@ pub fn set_link_up(name: &str) -> io::Result<()> {
         libc::close(socket);
         result.map(drop)
     }
+}
+
+/// Make the current and every later receive call on this socket return.
+pub fn stop_receiving(socket: &std::net::UdpSocket) {
+    // SAFETY: the descriptor stays open while `socket` is borrowed.
+    unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_RDWR) };
 }
 
 pub fn power_off() -> ! {

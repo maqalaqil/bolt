@@ -562,10 +562,8 @@ static void listenForClients(void) {
     if (stopping) return NO;
     ++busy; // An open port keeps Linux awake.
     NSThread *thread = [[NSThread alloc] initWithBlock:^{
-        servePortClaim(connection.fileDescriptor, ^(int client, uint16_t number) {
-            uint16_t wire = htons(number);
-            NSData *target = [NSData dataWithBytes:&wire length:sizeof wire];
-            dispatch_async(dispatch_get_main_queue(), ^{ forward(client, dialPort, target); });
+        servePortClaim(connection.fileDescriptor, ^(int client, NSData *greeting) {
+            dispatch_async(dispatch_get_main_queue(), ^{ forward(client, dialPort, greeting); });
         });
         dispatch_async(dispatch_get_main_queue(), ^{ [connection close]; release(); });
     }];
