@@ -213,7 +213,7 @@ fn space(path: &Path) -> Result<Space> {
     let stat = unsafe { stat.assume_init() };
     const NETWORK: [i128; 4] = [0x6969, 0xff53_4d42, 0xfe53_4d42, 0x0102_1997];
     Ok(Space {
-        free_mib: (stat.f_bavail as u128 * stat.f_bsize as u128 >> 20) as u64,
+        free_mib: ((stat.f_bavail as u128 * stat.f_bsize as u128) >> 20) as u64,
         network: NETWORK.contains(&i128::from(stat.f_type as u32)),
     })
 }
