@@ -401,7 +401,6 @@ impl Launch<'_> {
             .iter()
             .map(|name| Ok((*name, self.definition(&root, name)?)))
             .collect::<Result<BTreeMap<_, _>>>()?;
-        self.create_sources(&definitions)?;
         let mut stack = BTreeMap::new();
         for (name, definition) in &definitions {
             let (image, image_id) = images.0[*name].clone();
@@ -448,29 +447,6 @@ impl Launch<'_> {
         };
         let started = stack.converge(existing)?;
         then(&stack, started)
-    }
-
-    /// Docker creates missing directories of short bind mounts.
-    fn create_sources(&self, definitions: &BTreeMap<&str, Mapping>) -> Result<()> {
-        let mounts = definitions
-            .values()
-            .filter_map(|service| service.get("volumes")?.as_sequence())
-            .flatten();
-        for mount in mounts {
-            let text = |key: &str| mount.get(key).and_then(Value::as_str);
-            let create = mount
-                .get("bind")
-                .and_then(|bind| bind.get("create_host_path"));
-            let (Some("bind"), Some(path)) = (text("type"), text("source")) else {
-                continue;
-            };
-            let path = Path::new(path);
-            if create.and_then(Value::as_bool) == Some(true) && !path.try_exists()? {
-                std::fs::create_dir_all(path)
-                    .with_context(|| format!("creating bind source {}", path.display()))?;
-            }
-        }
-        Ok(())
     }
 
     pub fn up(&self, args: Vec<String>, create: bool) -> Result<i32> {
