@@ -48,6 +48,7 @@ static void wake(void);
 static id delegate;
 static void sendChanges(void);
 static void awaitBoot(void);
+static void startLinux(void);
 
 static void fatal(NSString *message) __attribute__((noreturn));
 static void fatal(NSString *message) {
@@ -330,7 +331,18 @@ static void restore(CFAbsoluteTime start) {
                 return;
             }
             unlink(memoryName);
-            if (error) fatal([@"Linux could not wake up: " stringByAppendingString:error.localizedDescription]);
+            if (error) {
+                // Nothing ran when Linux fell asleep, and its files were on
+                // disk by then. A fresh start serves the waiting clients too.
+                fprintf(stderr, "Bolt Linux: could not continue from memory and starts again: %s\n",
+                        error.localizedDescription.UTF8String);
+                vm.delegate = nil;
+                device = nil;
+                vm = nil;
+                launched = CFAbsoluteTimeGetCurrent();
+                startLinux();
+                return;
+            }
             [vm resumeWithCompletionHandler:^(NSError *resumeError) {
                 if (resumeError) fatal(resumeError.localizedDescription);
                 setClock();
@@ -421,6 +433,10 @@ static void listenForClients(void) {
                fromSocketDevice:(VZVirtioSocketDevice *)source {
     (void)socket; (void)connection; (void)source;
     if (!ready && !stopping) listenForClients();
+    else if (rest == waking) {
+        sendChanges();
+        awakeAgain();
+    }
     return YES; // Releasing the connection closes it.
 }
 @end
@@ -521,7 +537,7 @@ static void startLinux(void) {
 // "bolt engine start" may already run the VM of this folder. The desktop app
 // then uses it and leaves it running. No data is touched here.
 static void attach(void) {
-    if (![askEngine("status")[@"state"] isEqual:@"running"]) return;
+    if (!serving(askEngine("status"))) return;
     puts("READY");
     fflush(stdout);
     while (getppid() == owner && askEngine("status")) sleep(1);

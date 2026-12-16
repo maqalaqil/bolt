@@ -49,6 +49,11 @@ NSDictionary *askEngine(const char *command) {
     return [value isKindOfClass:NSDictionary.class] ? value : nil;
 }
 
+BOOL serving(NSDictionary *status) {
+    // A sleeping engine accepts clients as well. They wake it.
+    return [@[@"running", @"sleeping"] containsObject:status[@"state"] ?: @""];
+}
+
 BOOL answerEngineCommand(int client, NSDictionary *status) {
     // Commands are a few bytes from the same user. Never wait for a slow one.
     char command[commandLimit + 1] = {0};
@@ -85,7 +90,7 @@ static int show(NSDictionary *status, BOOL json) {
 
 static int start(const char *folder) {
     NSDictionary *current = askEngine("status");
-    if ([current[@"state"] isEqual:@"running"]) return 0;
+    if (serving(current)) return 0;
     char program[PATH_MAX];
     uint32_t size = sizeof program;
     if (_NSGetExecutablePath(program, &size)) return fail(@"Cannot find this program.");
