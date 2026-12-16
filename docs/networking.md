@@ -46,7 +46,7 @@ The built-in modes `none` and `bolt-loopback` have no shared interfaces. `none` 
 
 `network inspect` accepts a network name, a full ID or at least 12 leading ID characters. The `Containers` map shows active endpoints. Container inspection keeps the configured network ID before start and after exit, with an empty endpoint ID. These two modes assign no peer IP, MAC address or gateway.
 
-`GET /networks` supports filters for `name` (substring with optional `^` and `$` anchors), `id` (prefix), `driver`, `scope`, `type` and `label`. Use `type=custom` to find the networks you created and `type=builtin` for the three built-ins. `GET /networks/{name-or-id}` accepts `scope=local` and `verbose=true`. The API does not expose native Bolt Compose networks or host interfaces.
+`GET /networks` supports filters for `name` (substring with optional `^` and `$` anchors), `id` (prefix), `driver`, `scope`, `type` and `label`. Use `type=custom` to find the networks you created and `type=builtin` for the four built-ins. `GET /networks/{name-or-id}` accepts `scope=local` and `verbose=true`. The API does not expose native Bolt Compose networks or host interfaces.
 
 ## Share an internal bridge with Docker
 
@@ -106,6 +106,12 @@ docker run --rm --network lab --link db:store local:demo nslookup store
 ### Reach a service on the host
 
 `host.docker.internal` and `gateway.docker.internal` name the host on the default bridge and on every network with outbound access, without an `--add-host` option. They resolve to the network’s gateway address, and Bolt connects to the host’s own network address from there. A service has to listen on `0.0.0.0` or on that address. **Services that listen only on the host’s loopback stay private.**
+
+### Share a network with the host or a container
+
+`docker run --network host` starts a container on the host’s own network, without isolation. It reaches every service that the host reaches, **including those on the host’s loopback** and abstract Unix sockets, and its ports are open on the host at once. Use it only for programs you trust. The container cannot change the host’s network settings. `/sys` is a read-only view of the host’s. Docker’s port options have no effect there and print a warning.
+
+`docker run --network container:NAME` joins the network of a running container. Both see the same addresses, loopback and ports, and the second one has the first one’s hostname and DNS settings. Publish ports on the first. Processes and files stay separate. If the first container stops, the second one keeps running with loopback only. It cannot start again until the first one runs.
 
 ### Join several networks
 

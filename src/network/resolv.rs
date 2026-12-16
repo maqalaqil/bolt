@@ -11,7 +11,7 @@ use std::{
     time::SystemTime,
 };
 
-const HOST_FILE: &str = "/etc/resolv.conf";
+pub(super) const HOST_FILE: &str = "/etc/resolv.conf";
 /// systemd-resolved lists here the servers that its local stub asks.
 const STUB_FILE: &str = "/run/systemd/resolve/resolv.conf";
 const STUB: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 53));
@@ -102,6 +102,30 @@ impl Config {
         }
         text
     }
+}
+
+/// The host's file with a container's own settings in place of its lines.
+pub(super) fn merge(file: &str, dns: &Dns) -> String {
+    if *dns == Dns::default() {
+        return file.to_owned();
+    }
+    let config = Config::parse(file).adjust(dns);
+    let mut text = String::new();
+    if dns.servers.is_empty() {
+        let servers = file
+            .lines()
+            .filter(|l| l.trim_start().starts_with("nameserver"));
+        servers.for_each(|line| text.push_str(&format!("{line}\n")));
+    }
+    for server in &dns.servers {
+        text.push_str(&format!("nameserver {server}\n"));
+    }
+    for (key, value) in [("search", &config.search), ("options", &config.options)] {
+        if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
+            text.push_str(&format!("{key} {value}\n"));
+        }
+    }
+    text
 }
 
 fn server(text: &str) -> Option<SocketAddr> {
@@ -224,6 +248,20 @@ mod tests {
         };
         let text = stub().adjust(&own).render([10, 0, 2, 1].into());
         assert_eq!(text, "nameserver 10.0.2.1\n");
+        let file = "# note\nnameserver 127.0.0.53\nsearch a.test\noptions edns0\n";
+        assert_eq!(merge(file, &Dns::default()), file);
+        let own = Dns {
+            search: vec!["x.test".into()],
+            ..Dns::default()
+        };
+        let merged = "nameserver 127.0.0.53\nsearch x.test\noptions edns0\n";
+        assert_eq!(merge(file, &own), merged);
+        let own = Dns {
+            servers: vec![[9, 9, 9, 9].into()],
+            ..Dns::default()
+        };
+        let merged = "nameserver 9.9.9.9\nsearch a.test\noptions edns0\n";
+        assert_eq!(merge(file, &own), merged);
         let empty = Config::parse("");
         assert!(empty.servers.is_empty());
         assert_eq!(empty.render([10, 0, 2, 1].into()), "nameserver 10.0.2.1\n");

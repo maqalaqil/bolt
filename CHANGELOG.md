@@ -14,6 +14,7 @@
 - Connect a container to [several networks](docs/networking.md#join-several-networks), also while it runs, with `docker network connect` and `disconnect`. Each API network now has its own subnet, and containers can share an alias.
 - Choose [addresses, names and DNS servers](docs/networking.md#choose-addresses-names-and-dns-servers) for Docker networks: `--subnet`, `--ip-range`, `--gateway`, `--aux-address`, `--ip`, `--mac-address`, `--link`, `--gw-priority`, `--dns`, `--dns-search`, `--dns-option`, `--add-host`, `--domainname` and Docker’s bridge options.
 - Containers reach services on the host as [`host.docker.internal`](docs/networking.md#reach-a-service-on-the-host). Services on the host’s loopback stay private.
+- Start a container on [the host’s network or that of another container](docs/networking.md#share-a-network-with-the-host-or-a-container) with `--network host` and `--network container:NAME`.
 
 ## 0.3.0-dev.20 · Prerelease
 
