@@ -24,7 +24,14 @@ trap cleanup EXIT
 mkdir "$work/content" "$work/mount"
 ditto "$app" "$work/content/Bolt.app"
 ln -s /Applications "$work/content/Applications"
-hdiutil create -quiet -fs HFS+ -volname Bolt -srcfolder "$work/content" -format UDZO "$work/Bolt.dmg"
+# macOS sometimes reports "Resource busy" here while it indexes the new volume.
+# Show the reason and try again. The finished image is checked in full below.
+for attempt in 1 2 3; do
+    rm -f "$work/Bolt.dmg"
+    hdiutil create -fs HFS+ -volname Bolt -srcfolder "$work/content" -format UDZO "$work/Bolt.dmg" && break
+    [[ $attempt != 3 ]] || { echo 'hdiutil could not create the disk image.' >&2; exit 1; }
+    sleep 5
+done
 hdiutil verify -quiet "$work/Bolt.dmg"
 hdiutil attach -readonly -nobrowse -quiet -mountpoint "$work/mount" "$work/Bolt.dmg"
 mounted=true
