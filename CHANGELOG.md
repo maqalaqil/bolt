@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0-dev.23 · Unreleased
+
+- Containers started through the Docker API join a [default bridge](docs/networking.md#use-the-default-bridge-with-docker) with outbound access unless they select a network. `docker network create` and Compose networks are outbound unless marked internal. Use `--network none` to stay offline.
+- Bridges and outbound networks no longer use iproute2 or slirp4netns. Bolt configures them itself. Outbound networks need the kernel’s [nf_tables modules](docs/networking.md#enable-outbound-access) instead of TUN.
+
 ## 0.3.0-dev.22 · Prerelease
 
 - Reduce long [offline API starts](docs/api.md#standby-workers-for-sustained-offline-jobs) on kernels where a fresh offline network has only loopback. After sustained demand and repeated costly starts, Bolt can prepare up to four single-use workers without pacing admission. It checks available resources before preparing workers. Use `bolt serve --no-standby` to opt out.
