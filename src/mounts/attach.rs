@@ -128,7 +128,7 @@ fn pin(path: &Path) -> Result<File> {
     Ok(source)
 }
 
-fn open_child(dir: &File, name: &OsStr, flags: i32) -> Result<File> {
+pub(super) fn open_child(dir: &File, name: &OsStr, flags: i32) -> Result<File> {
     let name = CString::new(name.as_bytes())?;
     let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: the parent is pinned and the name is a single component.
@@ -252,11 +252,35 @@ fn reserved(root: &File, target: &File) -> Result<bool> {
     }))
 }
 
-pub fn install(store: &Path, mounts: &[Mount]) -> Result<()> {
+/// Fill empty volumes while the image is still visible at every target.
+fn fill_volumes(store: &Path, mounts: &[Mount]) -> Result<()> {
+    let root = File::open(".")?;
+    for m in mounts.iter().filter(|m| m.copy) {
+        let Some(name) = m.volume_name() else {
+            continue;
+        };
+        let target = CString::new(m.target.as_os_str().as_bytes())?;
+        let image = match open_in_root(&root, &target) {
+            Ok(image) => Some(image).filter(|f| f.metadata().is_ok_and(|info| info.is_dir())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e).with_context(|| format!("opening {:?}", m.target)),
+        };
+        let volume = walk(File::open(store)?, &Path::new("/volumes").join(name), false)?;
+        super::fill::populate(&volume, image.as_ref())
+            .with_context(|| format!("preparing volume {name:?}"))?;
+    }
+    Ok(())
+}
+
+/// `fresh` is false when a container continues with its own files.
+pub fn install(store: &Path, mounts: &[Mount], fresh: bool) -> Result<()> {
     if mounts.is_empty() {
         return Ok(());
     }
     let store = store.canonicalize()?;
+    if fresh {
+        fill_volumes(&store, mounts)?;
+    }
     // A mount inside another one has to follow it, or it would be hidden.
     let mut ordered: Vec<&Mount> = mounts.iter().collect();
     ordered.sort_by_key(|m| m.target.components().count());

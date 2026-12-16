@@ -363,15 +363,17 @@ impl Service {
             };
             ensure!(!source.contains(':'), "colon in bind path");
             let mut rest = mount.rest.clone();
+            let mut mode = String::from(if mount.read_only { "ro" } else { "rw" });
             if let Some(Value::Mapping(options)) = rest.remove("volume") {
+                if mount.kind == "volume" && options.get("nocopy") == Some(&Value::Bool(true)) {
+                    mode.push_str(",nocopy");
+                }
                 let options = options
                     .iter()
                     .filter_map(|(k, v)| Some((k.as_str()?.to_owned(), v.clone())));
-                // Bolt never copies image files into a volume.
                 rest.extend(options.filter(|(name, _)| name != "nocopy"));
             }
             context.notes.check(&at, &rest, &["consistency"])?;
-            let mode = if mount.read_only { "ro" } else { "rw" };
             args.extend(["-v".into(), format!("{source}:{target}:{mode}").into()]);
         }
         Ok(args)
