@@ -437,6 +437,26 @@ fn print_project(loaded: &Loaded, literal: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// Entry point for the fuzz tests: everything `config` does except printing.
+#[cfg(test)]
+pub(crate) fn fuzz(base: &Path, file: &Path) -> Result<()> {
+    let options = Options {
+        file: Some(file.into()),
+        ..Options::default()
+    };
+    let mut source = Source::locate(&options)?;
+    let legacy = legacy(base, &source, &options)?;
+    let loaded = source.load(&options)?;
+    let project = Project::new(&loaded.root)?;
+    let environments = project.environments(&source)?;
+    let notes = Notes::default();
+    project.plan(&loaded, &environments, &legacy, &notes)?;
+    yaml_serde::to_string(&load::escape(&yaml_serde::Value::Mapping(load::used(
+        &loaded.root,
+    ))))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

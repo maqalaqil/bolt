@@ -13,7 +13,7 @@ cargo test --locked
 python3 -B -m unittest discover -s bench -p 'test_*.py'
 ```
 
-`cargo test` also feeds damaged archives and API requests to their parsers, always the same ones. Search longer with other inputs after changing a parser. A failure prints the seed that repeats it. Add new requests and archive entries to `src/fuzz/`.
+`cargo test` also feeds damaged archives, API requests and Compose files to their parsers, always the same ones. Search longer with other inputs after changing a parser. A failure prints the seed that repeats it. Add new requests, archive entries and Compose fields to `src/fuzz/`.
 
 ```sh
 BOLT_FUZZ_SEED=1000000 BOLT_FUZZ_ROUNDS=200000 cargo test --release fuzz

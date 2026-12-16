@@ -1,4 +1,4 @@
-use super::{damage, run, Random};
+use super::{damage, reached, run, Random};
 use crate::image;
 use std::{
     cell::Cell,
@@ -193,9 +193,7 @@ fn fuzz_archives_stay_inside_their_tree() {
         |random| entries(random, &canary),
         |entries| area.extract(&encode(entries)),
     );
-    eprintln!("{} trees received files", area.1.get());
-    // Archives that all fail at the first entry would prove nothing.
-    assert!(area.1.get() > 0);
+    reached(area.1.get(), "trees received files");
 }
 
 #[test]

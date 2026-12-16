@@ -1,4 +1,4 @@
-use super::{damage, distort, run, scalar, Random, TEXTS};
+use super::{damage, distort, reached, run, scalar, Random, TEXTS};
 use crate::api;
 use serde_json::{json, Value};
 use std::fs;
@@ -140,9 +140,7 @@ fn fuzz_api_operations_never_panic() {
         },
     );
     fs::remove_dir_all(&base).unwrap();
-    eprintln!("{accepted} operations accepted");
-    // Inputs that all fail at the first check would prove nothing.
-    assert!(accepted > 0 || std::env::var_os("BOLT_FUZZ_ROUNDS").is_some());
+    reached(accepted, "operations accepted");
 }
 
 #[test]

@@ -5,6 +5,7 @@
 //! with `BOLT_FUZZ_ROUNDS=200000 BOLT_FUZZ_SEED=7 cargo test --release fuzz`.
 //! Inputs are mutated at random, without guidance by code coverage.
 mod archive;
+mod compose;
 mod request;
 
 use serde_json::Value;
@@ -66,6 +67,13 @@ fn run<I: std::fmt::Debug>(
             );
         }
     }
+}
+
+/// Inputs that all fail at the first step would prove nothing. A repeated
+/// single failure is exempt.
+fn reached(count: u64, what: &str) {
+    eprintln!("{count} {what}");
+    assert!(count > 0 || env::var_os("BOLT_FUZZ_ROUNDS").is_some());
 }
 
 const TEXTS: [&str; 24] = [
