@@ -1,0 +1,50 @@
+name: Idle ARM64 comparison
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Bolt executable
+        type: choice
+        options: [dev.21, source]
+        default: dev.21
+      scope:
+        description: Trial selection
+        type: choice
+        options: [smoke, full]
+        default: smoke
+permissions:
+  contents: read
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        series: [short, kiri, docker]
+        trial: ${{ fromJSON(inputs.scope == 'full' && '[1,2,3]' || '[0]') }}
+    name: ${{ matrix.series }} · ${{ matrix.trial }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile candidate
+        if: inputs.build == 'source'
+        run: |
+          rustup target add aarch64-unknown-linux-musl
+          cargo build --locked --release --target aarch64-unknown-linux-musl --bin bolt
+      - name: Compare on a fresh runner
+        env:
+          BUILD: ${{ inputs.build }}
+          SERIES: ${{ matrix.series }}
+          TRIAL: ${{ matrix.trial }}
+        run: bash bench/idle/run.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ inputs.build }}-${{ matrix.series }}-${{ matrix.trial }}
+          path: |
+            measurements/*.json
+            measurements/bolt.sha256
+          if-no-files-found: error
+          retention-days: 14

@@ -19,6 +19,14 @@ These [140,400 observations](../results/0.3-dev.21/) came from the [published de
 
 The shared Apple M4 Max was busy. [Host load samples](../results/0.3-dev.21/host-load.csv) began during the first trial. A pooled lead can disappear in an individual run, particularly for the maximum, which is a single observation. The [dev.17 comparison](../results/0.3-dev.17/) used the same guest settings on a different date. The difference between series cannot isolate the impact of the code changes. [Review each round](https://boltrun.dev/benchmarks/) and run the commands below to validate the measurements.
 
+## Repeat on fresh ARM64 runners
+
+Use the [Idle ARM64 comparison workflow](../.github/workflows/idle-bench.yml) on master. It runs only on manual dispatch. Choose `dev.21` for the pinned release or `source` to compile the selected commit. Choose `smoke` to exercise all three paths with small samples. Only `full` runs three trials of each series, with one disposable Ubuntu VM for each of the nine trials. Each VM runs only its assigned series. Trial numbers group independent runners for comparison.
+
+The [preflight](../bench/idle/quiet.py) reads aggregate CPU counters after setup. It requires at least 95% idle time in a 30-second window, counting I/O wait and stolen CPU time as non-idle. It saves all windows and stops after six unsuccessful attempts. This measures guest activity before timing. The physical host may be shared and activity can change during a trial. Compare results only within matching environments.
+
+Each artifact includes the preflight record, executable digest and raw JSON timings. Keep every completed full trial, including outliers. The [runner script](../bench/idle/run.sh) starts privileged peer daemons in a disposable hosted VM. Use the workflow to run it. Never run it on a workstation or a shared Docker host.
+
 ## Measure your own machine
 
 `bolt bench` times container starts on the machine it runs on. It needs no image, network access or running server and works from a temporary store that it deletes afterwards.
