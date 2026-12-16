@@ -175,10 +175,11 @@ impl Link {
     pub fn attach(mut self, pid: libc::pid_t) -> Result<()> {
         drop(self.child);
         // The kernel removes a finished container's namespace some time after
-        // waitpid. Until then its interface has the same addresses and takes
-        // over traffic of the next container whenever it sends something.
-        let name = format!("veth{:08x}", u32::from(self.address));
-        netlink::remove(&name)?;
+        // waitpid. Until then its interface has the same IP and MAC as this
+        // one, answers for it and receives its traffic.
+        let prefix = format!("v{:08x}", u32::from(self.address));
+        netlink::silence(&prefix)?;
+        let name = format!("{prefix}{pid:x}");
         let mut batch = Batch::new();
         batch.cable(&name, pid, mac(self.address));
         netlink::configure(&batch)?;

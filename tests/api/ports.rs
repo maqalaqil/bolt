@@ -83,7 +83,7 @@ pub(super) fn wait_for_response(endpoint: SocketAddrV4, expected: &str) {
 fn busy_port_can_be_retried_and_natural_exit_releases_it() {
     use std::net::TcpListener;
     let mut server = Server::with_demo("port-retry");
-    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let held = super::port::hold();
     let endpoint = held.local_addr().unwrap();
     let body = binding(LOOPBACK, "tcp", "127.0.0.1", &endpoint.port().to_string());
     let job = server.create_body(&body);

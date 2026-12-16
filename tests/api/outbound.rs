@@ -5,7 +5,6 @@ use sha2::{Digest, Sha256};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{IpAddr, Ipv4Addr, TcpListener, UdpSocket},
-    process::{Command, Stdio},
     thread,
     time::Duration,
 };
@@ -38,7 +37,7 @@ fn serve(listener: TcpListener, body: Vec<u8>) {
 }
 
 /// Run a script in a new container and return its exit code and output.
-fn run(server: &Server, network: Option<&str>, script: &str) -> (i64, String) {
+pub(super) fn run(server: &Server, network: Option<&str>, script: &str) -> (i64, String) {
     let mut host = json!({});
     if let Some(network) = network {
         host["NetworkMode"] = json!(network);
@@ -94,16 +93,6 @@ fn the_default_bridge_carries_tcp_udp_and_refusals() {
         "{output}"
     );
 
-    // The host's own loopback stays private, also behind the gateway.
-    let local = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let port = local.local_addr().unwrap().port();
-    for target in ["10.0.2.1", "0.0.0.0", "127.0.0.1"] {
-        let script = format!("nc -w 1 {target} {port} </dev/null");
-        assert_ne!(run(&server, None, &script).0, 0, "{target}");
-    }
-    local.set_nonblocking(true).unwrap();
-    assert!(local.accept().is_err());
-
     let echo = UdpSocket::bind((address, 0)).unwrap();
     echo.set_read_timeout(Some(TIMEOUT)).unwrap();
     let port = echo.local_addr().unwrap().port();
@@ -118,45 +107,6 @@ fn the_default_bridge_carries_tcp_udp_and_refusals() {
     worker.join().unwrap();
     assert!(output.contains("re:ping"), "{output}");
     server.shutdown();
-}
-
-/// The kernel removes a network namespace some time after its last process has
-/// ended, on a busy machine seconds later.
-#[test]
-#[ignore = "requires rootless Linux bridges and BOLT_TEST_ROOTFS"]
-fn a_finished_container_cannot_take_traffic_of_the_next_one() {
-    let mut server = Server::with_demo("reused-address");
-    let path = server.create(&["sleep", "60"], json!({}));
-    server.call("POST", &format!("{path}/start"), 204);
-    let info = server.call("GET", &format!("{path}/json"), 200);
-    let address = info["NetworkSettings"]["Networks"]["bridge"]["IPAddress"].clone();
-    let pid = info["State"]["Pid"].to_string();
-    // Stay in the container's network after the container has gone.
-    let mut lasting = Command::new("nsenter")
-        .args(["-t", &pid, "-U", "-n", "--preserve-credentials"])
-        .args(["sh", "-c", "echo ready; exec sleep 60"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut ready = [0; 6];
-    let output = lasting.stdout.as_mut().unwrap();
-    output.read_exact(&mut ready).unwrap();
-    let devices = format!("/proc/{}/net/dev", lasting.id());
-    let connected = || std::fs::read_to_string(&devices).unwrap().contains("eth0");
-    assert!(connected());
-    server.call("DELETE", &format!("{path}?force=1"), 204);
-
-    let path = server.create(&["sleep", "60"], json!({}));
-    server.call("POST", &format!("{path}/start"), 204);
-    let info = server.call("GET", &format!("{path}/json"), 200);
-    let next = &info["NetworkSettings"]["Networks"]["bridge"]["IPAddress"];
-    let reused = *next == address;
-    let shared = connected();
-    let _ = lasting.kill();
-    let _ = lasting.wait();
-    server.call("DELETE", &format!("{path}?force=1"), 204);
-    server.shutdown();
-    assert!(!reused || !shared, "two interfaces answer for {address}");
 }
 
 #[test]

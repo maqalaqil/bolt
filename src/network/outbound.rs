@@ -107,6 +107,15 @@ fn transparent(kind: i32, address: SocketAddrV4) -> io::Result<OwnedFd> {
     }
 }
 
+/// A socket that connects to a closed port of this machine can get that same
+/// port as its own and then be connected to itself.
+fn refuse_itself(socket: &OwnedFd, server: SocketAddrV4) -> io::Result<()> {
+    if local(socket)? == server {
+        return Err(io::Error::from_raw_os_error(libc::ECONNREFUSED));
+    }
+    Ok(())
+}
+
 struct Attempt {
     flow: Flow,
     sequence: u32,
@@ -151,11 +160,13 @@ pub(super) struct Gateway {
 impl Gateway {
     /// Prepare everything in the project's namespace, then serve in a thread.
     pub(super) fn start(address: Ipv4Addr, prefix: u8, host: Host, relay: Relay) -> Result<()> {
-        let any = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
-        let streams = transparent(libc::SOCK_STREAM, any)?;
+        // Only diverted traffic arrives here. Containers cannot address the
+        // loopback of this namespace themselves.
+        let private = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+        let streams = transparent(libc::SOCK_STREAM, private)?;
         // SAFETY: a bound stream socket.
         check(unsafe { libc::listen(streams.as_raw_fd(), 4096) })?;
-        let datagrams = transparent(libc::SOCK_DGRAM, any)?;
+        let datagrams = transparent(libc::SOCK_DGRAM, private)?;
         set(&datagrams, libc::SOL_IP, libc::IP_RECVORIGDSTADDR, 1)?;
         let raw = unsafe {
             // SAFETY: socket returns a new descriptor on success.
@@ -185,9 +196,9 @@ impl Gateway {
                 &[
                     &[Rule::FromBridge(false), Rule::Accept],
                     &[inside(), Rule::Accept],
-                    &[Rule::Opens, Rule::Divert(local(&streams)?.port())],
+                    &[Rule::Opens, Rule::Divert(local(&streams)?)],
                     &[tcp(), Rule::Accept],
-                    &[udp, Rule::Divert(local(&datagrams)?.port())],
+                    &[udp, Rule::Divert(local(&datagrams)?)],
                     &[Rule::Drop],
                 ],
             ),
@@ -378,6 +389,7 @@ impl Gateway {
 
     fn settle(&mut self, attempt: Attempt, result: io::Result<()>) {
         let (flow, client) = (attempt.flow, *attempt.flow.client.ip());
+        let result = result.and_then(|()| refuse_itself(&attempt.socket, flow.server));
         let Err(error) = result else {
             // Notice a vanished server even if neither program sends data.
             for (level, name, value) in [
@@ -461,8 +473,18 @@ impl Gateway {
         }
         let kind = if udp { host::UDP } else { host::PING };
         let outside = self.host.socket(kind).ok()?;
-        if let Err(error) = connect(&outside, flow.server) {
-            let code = u8::from(error.raw_os_error() == Some(libc::EHOSTUNREACH));
+        let opened = connect(&outside, flow.server);
+        // Pings have no ports to mix up.
+        let opened = opened.and_then(|()| match udp {
+            true => refuse_itself(&outside, flow.server),
+            false => Ok(()),
+        });
+        if let Err(error) = opened {
+            let code = match error.raw_os_error() {
+                Some(libc::ECONNREFUSED) => 3,
+                Some(libc::EHOSTUNREACH) => 1,
+                _ => 0,
+            };
             if udp {
                 let reply = packet::unreachable(self.address, &flow, libc::IPPROTO_UDP, code);
                 self.inject(&reply, *flow.client.ip());
@@ -650,5 +672,37 @@ fn receive(socket: &OwnedFd, buffer: &mut [u8]) -> io::Result<Option<(usize, Opt
             server,
         });
         Ok(Some((size as usize, flow)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn a_connection_to_itself_counts_as_refused() {
+        let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+        // SAFETY: socket returns a new descriptor, bind reads a live address.
+        let socket = unsafe {
+            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+            check(fd).unwrap();
+            let socket = OwnedFd::from_raw_fd(fd);
+            let raw = sockaddr(address);
+            check(libc::bind(fd, (&raw const raw).cast(), ADDRESS)).unwrap();
+            socket
+        };
+        let own = local(&socket).unwrap();
+        // Nothing listens there, but the kernel reports success.
+        connect(&socket, own).unwrap();
+        let error = refuse_itself(&socket, own).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ECONNREFUSED));
+
+        let listener = TcpListener::bind(address).unwrap();
+        let SocketAddr::V4(server) = listener.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let client = TcpStream::connect(server).unwrap();
+        refuse_itself(&client.into(), server).unwrap();
     }
 }

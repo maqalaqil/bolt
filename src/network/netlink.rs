@@ -4,7 +4,7 @@ use anyhow::{ensure, Context, Result};
 use std::{
     ffi::CString,
     io,
-    net::Ipv4Addr,
+    net::{Ipv4Addr, SocketAddrV4},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
 
@@ -271,17 +271,27 @@ pub(super) fn configure(batch: &Batch) -> Result<()> {
         .context("configuring the private network")
 }
 
-/// Delete an interface and its peer, if it exists.
-pub(super) fn remove(name: &str) -> Result<()> {
-    let mut batch = Batch::new();
-    batch.message(libc::RTM_DELLINK, ACK, &link(0, false));
-    batch.text(libc::IFLA_IFNAME, name);
-    match Socket::open(libc::NETLINK_ROUTE).and_then(|socket| socket.run(&batch)) {
-        Err(error) if error.raw_os_error() != Some(libc::ENODEV) => {
-            Err(error).context("removing a finished container's network interface")
+/// Switch off every interface whose name starts with `prefix`. This silences
+/// it at once, while deleting it would wait much longer for the kernel.
+pub(super) fn silence(prefix: &str) -> Result<()> {
+    let devices = std::fs::read_to_string("/proc/thread-self/net/dev")
+        .context("listing network interfaces")?;
+    let names = devices.lines().filter_map(|line| line.split_once(':'));
+    for (name, _) in names.filter(|(name, _)| name.trim().starts_with(prefix)) {
+        let mut header = link(0, false);
+        header[12..16].copy_from_slice(&(libc::IFF_UP as u32).to_ne_bytes());
+        let mut batch = Batch::new();
+        batch.message(libc::RTM_NEWLINK, ACK, &header);
+        batch.text(libc::IFLA_IFNAME, name.trim());
+        match Socket::open(libc::NETLINK_ROUTE).and_then(|socket| socket.run(&batch)) {
+            // The kernel has removed it in the meantime.
+            Err(error) if error.raw_os_error() != Some(libc::ENODEV) => {
+                return Err(error).context("switching off a finished container's interface");
+            }
+            _ => (),
         }
-        _ => Ok(()),
     }
+    Ok(())
 }
 
 pub(super) fn index(name: &str) -> Result<u32> {
@@ -316,8 +326,8 @@ pub(super) enum Rule {
     /// An ICMP echo request.
     Echo,
     Hold,
-    /// Deliver to this local port and keep both original addresses.
-    Divert(u16),
+    /// Deliver to this local socket and keep both original addresses.
+    Divert(SocketAddrV4),
     Accept,
     Drop,
 }
@@ -367,6 +377,13 @@ impl Batch {
         });
     }
 
+    fn load_value(&mut self, register: u32, value: &[u8]) {
+        self.expression("immediate", |b| {
+            b.integer(1, register);
+            b.nest(2, |b| b.attribute(1, value));
+        });
+    }
+
     fn verdict(&mut self, code: u32) {
         self.expression("immediate", |b| {
             b.integer(1, 0);
@@ -405,14 +422,13 @@ impl Batch {
                 b.attribute(1, &0u16.to_be_bytes());
                 b.attribute(2, &1u16.to_be_bytes());
             }),
-            Rule::Divert(port) => {
-                self.expression("immediate", |b| {
-                    b.integer(1, REGISTER);
-                    b.nest(2, |b| b.attribute(1, &port.to_be_bytes()));
-                });
+            Rule::Divert(socket) => {
+                self.load_value(REGISTER, &socket.ip().octets());
+                self.load_value(REGISTER + 1, &socket.port().to_be_bytes());
                 self.expression("tproxy", |b| {
                     b.integer(1, libc::AF_INET as u32);
-                    b.integer(3, REGISTER);
+                    b.integer(2, REGISTER);
+                    b.integer(3, REGISTER + 1);
                 });
                 self.verdict(1);
             }

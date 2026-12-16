@@ -11,8 +11,12 @@ mod filters;
 mod image_list;
 #[path = "api/info.rs"]
 mod info;
+#[path = "api/isolation.rs"]
+mod isolation;
 #[path = "api/labels.rs"]
 mod labels;
+#[path = "api/leftover.rs"]
+mod leftover;
 #[path = "api/log_timestamps.rs"]
 mod log_timestamps;
 #[path = "api/mounts.rs"]
@@ -23,6 +27,8 @@ mod networks;
 mod offline;
 #[path = "api/outbound.rs"]
 mod outbound;
+#[path = "common/port.rs"]
+mod port;
 #[path = "api/ports.rs"]
 mod ports;
 #[path = "api/primary.rs"]
