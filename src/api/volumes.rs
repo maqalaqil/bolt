@@ -101,7 +101,7 @@ fn parse_filters<T: Default + serde::de::DeserializeOwned>(query: &str) -> Resul
     Ok(serde_json::from_str(&raw)?)
 }
 
-fn list(base: &Path, query: &str) -> Result<Reply> {
+pub(super) fn list(base: &Path, query: &str) -> Result<Reply> {
     let filters: Filters = parse_filters(query)?;
     let patterns = filters
         .name

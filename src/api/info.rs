@@ -33,7 +33,7 @@ impl State {
         let Ok(images) = images::count(base) else {
             return Ok(error(
                 500,
-                "could not count local images (limit 256 tags and 2 MiB of references)",
+                "could not count local images (limit 1024 tags and 8 MiB of references)",
             ));
         };
         let total = self.jobs.len();

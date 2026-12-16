@@ -2,18 +2,25 @@
 //! complete tree first and atomically change the tag last. Readers never lock.
 pub(crate) mod diff;
 pub(crate) mod digest;
+pub(crate) mod export;
+pub(crate) mod find;
+mod hold;
 #[allow(dead_code)] // For the build engine.
 pub(crate) mod layers;
 pub(crate) mod load;
 pub(crate) mod name;
 mod owners;
+pub(crate) mod remove;
+pub(crate) mod save;
 mod stacked;
 pub(crate) mod store;
 pub(crate) mod stream;
 mod unpack;
+pub(crate) mod usage;
 use crate::config::Defaults;
 use anyhow::{ensure, Context, Result};
 use flate2::read::MultiGzDecoder;
+pub use hold::Root;
 pub(crate) use owners::{archived_capability, claim as claim_owners};
 use sha2::{Digest, Sha256};
 use std::ffi::CStr;
@@ -118,6 +125,15 @@ impl Reference {
         serde_json::to_vec(self).expect("serializing image settings")
     }
 
+    /// The configuration that the image came with. Null if it had none.
+    pub(crate) fn document(&self, base: &Path) -> Result<serde_json::Value> {
+        let Some(id) = &self.id else {
+            return Ok(serde_json::Value::Null);
+        };
+        let bytes = fs::read(store::blob(base, id)).context("reading image configuration")?;
+        serde_json::from_slice(&bytes).context("invalid image configuration")
+    }
+
     pub(crate) fn id(&self) -> String {
         if let Some(id) = &self.id {
             return id.clone();
@@ -129,9 +145,17 @@ impl Reference {
     }
 }
 
+/// What a list of images shows.
+pub(crate) struct Facts {
+    /// Seconds since 1970.
+    pub created: Option<i64>,
+    pub size: Option<u64>,
+    pub labels: serde_json::Value,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Resolved {
-    pub root: PathBuf,
+    pub root: Root,
     reference: Reference,
 }
 
@@ -181,8 +205,32 @@ impl Resolved {
         .map(drop)
     }
 
+    /// Every name with the digest that its registry has for it.
+    pub(crate) fn digests(&self, names: &[String]) -> Vec<String> {
+        let digest = self.reference.digest.iter();
+        let one = |digest: &String| {
+            let repositories: std::collections::BTreeSet<_> =
+                names.iter().map(|name| name::repository(name)).collect();
+            let full = |name: &str| format!("{name}@sha256:{digest}");
+            repositories.into_iter().map(full).collect::<Vec<_>>()
+        };
+        digest.flat_map(one).collect()
+    }
+
+    pub(crate) fn facts(&self, base: &Path) -> Result<Facts> {
+        let document = self.reference.document(base)?;
+        let labels = &document["config"]["Labels"];
+        Ok(Facts {
+            created: usage::created(&document),
+            size: usage::known(base, &self.reference)?,
+            labels: match labels.is_object() {
+                true => labels.clone(),
+                false => serde_json::json!({}),
+            },
+        })
+    }
+
     /// The exact image config, if this image was published with one.
-    #[allow(dead_code)] // For the build engine.
     pub fn config_bytes(&self) -> Result<Option<Vec<u8>>> {
         const LIMIT: u64 = 4 << 20;
         let (Some(id), Some(images)) = (&self.reference.id, self.root.parent()) else {
@@ -265,13 +313,10 @@ pub fn resolve(base: &Path, tag: &str) -> Result<Resolved> {
         }
         exact => exact?,
     };
-    let root = absolute(base)?.join("images").join(&reference.rootfs);
-    let kind = root.symlink_metadata()?;
-    ensure!(
-        kind.is_dir() || (kind.is_file() && layers::is_stack(&root)),
-        "invalid image directory"
-    );
-    Ok(Resolved { root, reference })
+    Ok(Resolved {
+        root: Root::open(&absolute(base)?, &reference.rootfs)?,
+        reference,
+    })
 }
 
 fn missing(e: &anyhow::Error) -> bool {
@@ -283,6 +328,15 @@ fn missing(e: &anyhow::Error) -> bool {
 pub(crate) fn present(base: &Path, directory: &str, tag: &str) -> Result<bool> {
     match fs::symlink_metadata(name::entry(base, directory, tag)?) {
         Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Whether a complete record has this name.
+pub(crate) fn entry_is_file(base: &Path, tag: &str) -> Result<bool> {
+    match name::entry(base, "tags", tag)?.symlink_metadata() {
+        Ok(meta) => Ok(meta.is_file()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e.into()),
     }
@@ -443,6 +497,7 @@ pub(crate) fn import_in(
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
+    let _lease = layers::lease(base)?;
     let stage = Stage::new(scratch)?;
     let destination = images.join(&digest);
     let layer_ref = layers.join(&digest);
@@ -472,6 +527,7 @@ pub(crate) fn import_in(
             ensure!(e.kind() == io::ErrorKind::NotFound, e);
         }
         if new_tree {
+            usage::record(base, &stage.0, &digest, usage::space(&dir)?)?;
             fs::rename(dir, &destination)?;
         }
     }

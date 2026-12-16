@@ -424,7 +424,8 @@ pub(crate) fn pull(
     if let Some(id) = image::current(base, &name, &digest, &request.platform)? {
         return Ok(done(id, false));
     }
-    let stage = store::stage(scratch)?;
+    let work = store::work(base, scratch)?;
+    let stage = &work.stage;
     let manifest = select(&repository, top, &request.platform)?;
     let reference = fetch(
         base,

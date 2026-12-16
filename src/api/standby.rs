@@ -221,7 +221,7 @@ impl Reserve {
         }
     }
 
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         if let Some(mut batch) = self.batch.take() {
             let workers = batch.ready.drain(..).chain(batch.preparing.drain(..));
             self.retired.extend(workers.map(Worker::retire));

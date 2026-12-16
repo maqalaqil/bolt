@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::{collections::BTreeMap, rc::Rc};
 
 const MAX_BYTES: usize = 8 * 1024;
-type Map = BTreeMap<String, String>;
+pub(super) type Map = BTreeMap<String, String>;
 
 fn valid_key(key: &str) -> bool {
     (1..=256).contains(&key.len()) && !key.contains('=') && !key.chars().any(char::is_control)

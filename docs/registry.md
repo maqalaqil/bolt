@@ -69,9 +69,39 @@ bolt tag alpine:3.22.8 registry.example:5000/base/alpine:3.22.8
 bolt push registry.example:5000/base/alpine:3.22.8
 ```
 
-The image arrives with its original manifest, so its digest stays the same. Bolt sends only layers that the registry does not have, five at a time. The last line of output is the image with its digest.
+The image arrives with its original manifest, so its digest stays the same. Bolt sends only layers that the registry does not have, five at a time. The last line of output is the image with its digest. Plain layers of an archive from `docker save` are compressed for the push. Bolt remembers the result, so pushing an unchanged layer again does not pack it again.
 
-Bolt can push images that it pulled from a registry. Loaded, imported and built images are refused for now. A push covers one tag and the platform that is stored.
+A loaded image keeps the digests of its archive too. Bolt makes compressed layers for built and imported images, so the digest of their manifest exists only after a push. A push covers one tag and the platform that is stored.
+
+## Save and load images
+
+```sh
+bolt save -o images.tar alpine:3.22.8 app:v1
+bolt load -i images.tar
+bolt save app:v1 | gzip > app.tar.gz
+```
+
+The archive is an OCI layout that `docker load` and other tools also read. An image saved by name keeps that name, and a repository without a tag stands for all its tags. An image saved by ID has no name, and `bolt load` refuses it. Images that came with their layer files keep every digest. For others Bolt writes the layers again. If an image was imported, or pulled by a version that stored one merged tree, the saved image has another ID than the local one.
+
+Loading stores the layer files next to the extracted layers, as a pull does. That takes more disk space and makes a later save or push fast and exact.
+
+## Remove images and free disk space
+
+```sh
+bolt rmi app:v1
+bolt image prune
+bolt image prune --all
+bolt system df
+bolt history alpine:3.22.8
+```
+
+`bolt rmi` removes a name. With the last name of an image, its layers and files go too, except those that another image or a build cache needs. An ID stands for all names of an image and needs `--force` if there are several.
+
+An image stays while something uses it. Every container, stopped ones on the API server included, holds a lock on its image until it is removed. `--force` removes the name even so, and the files follow in a later prune. Docker clients cannot remove the image of a running container at all.
+
+`bolt image prune` removes files that no name needs, such as the layers of an image that a newer pull replaced and unfinished downloads. `--all` also removes every image that nothing uses at that moment. Pulls, loads and builds that run at the same time would lose files, so a prune stops with an error while one is active, and an `rmi` leaves files for the next prune. A damaged record in `$BOLT_HOME/tags` stops both.
+
+`bolt system df` asks the [API server](api.md) how much space images, containers and volumes take and what could be freed. Container sizes are not measured yet and show as zero.
 
 ## Search Docker Hub
 
@@ -81,7 +111,7 @@ bolt search --limit 5 --filter is-official=true nginx
 
 Filters are `is-official` and `stars`. Other registries offer no search.
 
-Docker clients use the same functions: `docker push`, `docker login` and `docker search` work through the [API](api.md).
+Docker clients use the same functions: `docker push`, `docker login`, `docker search`, `docker save`, `docker load`, `docker image rm` and `docker system df` work through the [API](api.md).
 
 ## Defer a download
 

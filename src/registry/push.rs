@@ -6,14 +6,17 @@ use super::{
     http::{Body, Client, Response, Url},
     pull::{Progress, ATTEMPTS},
 };
-use crate::image::{self, name::Remote, store};
-use anyhow::{bail, ensure, Context, Result};
-use serde_json::Value;
+use crate::image::{
+    self,
+    export::{Blob, Export},
+    name::Remote,
+    store,
+};
+use anyhow::{ensure, Context, Result};
 use std::{
-    collections::HashSet,
-    fs::{self, File},
+    fs::File,
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex,
@@ -23,76 +26,6 @@ use std::{
 };
 
 const PARALLEL: usize = 5;
-
-struct Blob {
-    hex: String,
-    size: u64,
-    path: PathBuf,
-}
-
-impl Blob {
-    fn find(base: &Path, descriptor: &Value) -> Result<Self> {
-        let digest = descriptor["digest"].as_str().unwrap_or_default();
-        let hex = image::digest::parse(digest)?.to_owned();
-        let path = store::blob(base, &hex);
-        let size = path
-            .metadata()
-            .with_context(|| format!("the store no longer has {digest}, pull the image again"))?
-            .len();
-        ensure!(
-            descriptor["size"].as_u64() == Some(size),
-            "stored blob {digest} is damaged, pull the image again"
-        );
-        Ok(Self { hex, size, path })
-    }
-
-    fn digest(&self) -> String {
-        format!("sha256:{}", self.hex)
-    }
-
-    fn short(&self) -> &str {
-        &self.hex[..12]
-    }
-}
-
-/// Everything that a registry needs for one image.
-struct Parts {
-    manifest: Vec<u8>,
-    kind: String,
-    config: Blob,
-    layers: Vec<Blob>,
-}
-
-impl Parts {
-    /// A pulled image goes back exactly as it came, with the same digest.
-    fn read(base: &Path, image: &image::Resolved) -> Result<Self> {
-        let Some(hex) = image.manifest() else {
-            bail!("only images that came from a registry can be pushed so far");
-        };
-        let manifest = fs::read(store::blob(base, hex)).context("reading the image manifest")?;
-        let json: Value = serde_json::from_slice(&manifest)?;
-        let kind = json["mediaType"]
-            .as_str()
-            .unwrap_or(super::client::MANIFEST[0])
-            .to_owned();
-        let mut seen = HashSet::new();
-        let layers = json["layers"]
-            .as_array()
-            .context("missing layers")?
-            .iter()
-            .map(|layer| Blob::find(base, layer))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self {
-            kind,
-            config: Blob::find(base, &json["config"])?,
-            layers: layers
-                .into_iter()
-                .filter(|blob| seen.insert(blob.hex.clone()))
-                .collect(),
-            manifest,
-        })
-    }
-}
 
 struct Counted<'a> {
     file: File,
@@ -176,7 +109,7 @@ impl Uploader<'_> {
         drop(reply);
         let reply = repository.follow(&at, &mut |client, url, headers| {
             let mut source = Counted {
-                file: File::open(&blob.path)?,
+                file: blob.open()?,
                 blob,
                 done: 0,
                 progress: self.progress,
@@ -242,7 +175,9 @@ pub(crate) fn push(
         remote.digest.is_none(),
         "push a tag, a digest cannot be chosen"
     );
-    let parts = Parts::read(base, image)?;
+    let work = store::stage(base)?;
+    let parts = Export::new(base, image, &work.0, true)?;
+    let layers = parts.unique_layers();
     let repository = Repository::new(client, remote, "pull,push", credentials)?;
     progress.message(&format!(
         "The push refers to repository [{}]",
@@ -254,10 +189,10 @@ pub(crate) fn push(
         progress,
         stop: &stop,
     };
-    for layer in &parts.layers {
+    for layer in &layers {
         progress.layer(layer.short(), "Preparing");
     }
-    uploader.all(&parts.layers)?;
+    uploader.all(&layers)?;
     uploader.send(&parts.config)?;
     let reference = remote.reference();
     let reply = repository.request(&format!("manifests/{reference}"), |client, url, headers| {

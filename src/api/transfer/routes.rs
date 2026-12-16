@@ -1,5 +1,5 @@
 //! Requests other than a pull that need a registry.
-use super::{Head, Invalid, Reply};
+use super::{local::Local, Head, Invalid, Reply};
 use crate::{
     api::{filters::decode_query_value, query_args},
     image::name::Remote,
@@ -16,9 +16,18 @@ pub(super) enum Route {
     Auth,
     Search,
     Distribution(String),
+    Local(Local),
 }
 
 impl Route {
+    pub fn streams(&self) -> bool {
+        matches!(self, Self::Local(route) if route.streams())
+    }
+
+    pub fn needs_state(&self) -> bool {
+        matches!(self, Self::Local(route) if route.needs_state())
+    }
+
     pub fn find(method: &str, path: &str) -> Option<Self> {
         let name = |start: &str, end: &str| {
             let encoded = path.strip_prefix(start)?.strip_suffix(end)?;
@@ -28,9 +37,11 @@ impl Route {
             ("POST", "/images/create") => Some(Self::Create),
             ("POST", "/auth") => Some(Self::Auth),
             ("GET", "/images/search") => Some(Self::Search),
-            ("POST", _) => name("/images/", "/push").map(Self::Push),
-            ("GET", _) => name("/distribution/", "/json").map(Self::Distribution),
-            _ => None,
+            ("POST", _) if path.ends_with("/push") => name("/images/", "/push").map(Self::Push),
+            ("GET", _) if path.starts_with("/distribution/") => {
+                name("/distribution/", "/json").map(Self::Distribution)
+            }
+            _ => Local::find(method, path).map(Self::Local),
         }
     }
 }
