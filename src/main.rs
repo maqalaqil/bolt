@@ -34,7 +34,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--pull] [--no-cache] CONTEXT
   bolt volume create [--label KEY[=VALUE]]... NAME | ls [--filter label=KEY[=VALUE]]...
   bolt volume inspect NAME | rm NAME
-  bolt pull [--lazy] SOURCE TAG
+  bolt pull [--lazy | --platform linux/ARCH] IMAGE [TAG] | docker-archive:FILE TAG
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
   bolt clone SOURCE NEW_TAG [--count N]
   bolt pool [--size N] [--parallel N] [--runs N] [run options] TAG [program [args...]]
@@ -62,6 +62,7 @@ Stop and down options
 
 Run options (before tag)
   -d, --detach          Run under a local supervisor, optionally --name NAME
+  --pull WHEN           missing (default), always or never
   --restart POLICY      Detached only. no, on-failure[:N], always or unless-stopped
   --health-cmd CMD      Detached only. Run CMD with /bin/sh -c in the service
   --health-interval D   Delay between checks, e.g. 10s
@@ -111,6 +112,7 @@ struct RunOptions {
     name: Option<String>,
     restart: Option<supervisor::Restart>,
     health: Option<health::Config>,
+    pull: Option<registry::Policy>,
 }
 
 impl RunOptions {
@@ -213,6 +215,17 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
                     None => (key, value()?),
                 };
                 opts.policy(key, raw)?;
+            }
+            key if key == "--pull" || key.starts_with("--pull=") => {
+                let policy = match key.split_once('=') {
+                    Some((_, policy)) => policy.to_owned(),
+                    None => value()?,
+                };
+                let opts = run.as_mut().context("--pull requires bolt run")?;
+                ensure!(
+                    opts.pull.replace(policy.parse()?).is_none(),
+                    "duplicate --pull"
+                );
             }
             "--name" => {
                 let name = value()?;
@@ -348,6 +361,7 @@ fn execute() -> Result<i32> {
             return runtime::identity::hold(path);
         }
         Some("unshare") => return runtime::identity::unshare(&store()?, args),
+        Some("__transfer") if args.next().is_none() => return api::transfer::run(&store()?),
         Some("__mount-cleanup") if args.next().is_none() => return api::cleanup::run(),
         Some("--resolve-pending") => {
             let tag = args
@@ -445,7 +459,7 @@ fn execute() -> Result<i32> {
             let (tag, mut job) = parse_job(args.collect(), Some(&mut opts))?;
             let health = opts.validate(&job)?;
             let base = store()?;
-            let image = registry::resolve(&base, &tag)?;
+            let image = registry::obtain(&base, &tag, opts.pull.unwrap_or_default())?;
             image.apply(&mut job, true)?;
             if opts.detach {
                 let name = opts

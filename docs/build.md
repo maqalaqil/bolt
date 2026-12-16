@@ -4,11 +4,10 @@
 
 ## Before building
 
-Install `buildctl` from the [BuildKit releases](https://github.com/moby/buildkit/releases) and [crane](registry.md) on the Linux machine running Bolt. Use a trusted BuildKit daemon. Set `BUILDKIT_HOST` if the daemon uses a different socket from the default. Verify both tools with the same unprivileged account that runs Bolt.
+Install `buildctl` from the [BuildKit releases](https://github.com/moby/buildkit/releases) on the Linux machine running Bolt. Use a trusted BuildKit daemon. Set `BUILDKIT_HOST` if the daemon uses a different socket from the default. Verify it with the same unprivileged account that runs Bolt.
 
 ```sh
 buildctl debug workers
-crane version
 ```
 
 The builder must support the native platform, either `linux/amd64` or `linux/arm64`. Bolt does not install or start the daemon. A Docker Engine socket alone does not provide a standalone BuildKit endpoint.
@@ -57,9 +56,9 @@ The three runs print `hello from Bolt`, the Alpine release and `/app`, respectiv
 
 Use `bolt build --pull --no-cache -t app:dev .` to [refresh base images and rebuild the stages](https://docs.docker.com/build/building/best-practices/#rebuild-your-images-often). Each switch defaults to off and accepts an explicit value such as `--pull=false`. The last setting for each switch wins. Without `--pull`, BuildKit uses its default image resolution policy and may still contact a registry.
 
-Bolt stages a single Docker archive in its private store, uses crane to validate and flatten it, and checks the target platform before publishing the local image. Allow disk space for the archive, uncompressed tar and extracted files. BuildKit manages its own cache separately. This command has no push or multi-platform export mode.
+Bolt stages a single Docker archive in its private store, checks every layer digest and the target platform before publishing the local image. Allow disk space for the archive and extracted files. BuildKit manages its own cache separately. This command has no push or multi-platform export mode.
 
-The same [image limitations](registry.md#work-offline) apply to builds and pulls. The image needs real `/dev`, `/proc`, `/tmp` directories and a `/bin` directory or symlink. Bolt keeps the Dockerfile's runtime defaults alongside the filesystem. Use `bolt image inspect TAG` to check them before launch.
+The same [image limitations](registry.md#work-offline) apply to builds and pulls. Bolt keeps the Dockerfile's runtime defaults alongside the filesystem. Use `bolt image inspect TAG` to check them before launch.
 
 * With no command, `bolt run TAG` runs the image's `ENTRYPOINT` and `CMD` together. Arguments after the tag replace `CMD` and keep the entrypoint.
 * `--entrypoint PROGRAM` selects another executable and clears the default arguments. Use `--entrypoint ''` with a command after the tag to clear the entrypoint entirely.

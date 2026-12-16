@@ -1,7 +1,12 @@
 //! Per-user store for trusted, flattened root filesystems. Imports publish a
 //! complete tree first and atomically change the tag last. Readers never lock.
+pub(crate) mod digest;
+pub(crate) mod load;
 pub(crate) mod name;
 mod owners;
+pub(crate) mod store;
+mod stream;
+mod unpack;
 use crate::config::Defaults;
 use anyhow::{ensure, Context, Result};
 use flate2::read::MultiGzDecoder;
@@ -13,23 +18,38 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{absolute, Path, PathBuf};
 
+const ARCH: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "amd64"
+};
+
 pub(crate) fn valid_digest(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 // A tag is either a legacy archive digest or one versioned record. The
 // filesystem and its execution settings must change in a single rename.
+//
+// Version 1 identifies an image by its own bytes. Version 2 also has the
+// digests of the original configuration and manifest, kept under blobs/.
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Reference {
+pub(crate) struct Reference {
     version: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manifest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digest: Option<String>,
     rootfs: String,
     config: Option<Defaults>,
 }
 
 impl Reference {
     fn read(base: &Path, tag: &str) -> Result<Self> {
-        const LIMIT: usize = crate::config::MAX_CONFIG + 256;
+        const LIMIT: usize = crate::config::MAX_CONFIG + 512;
         // The API event loop also reads these records. A malformed FIFO
         // or symlink in the store must not block it or redirect a lookup.
         let mut file = File::options()
@@ -52,13 +72,25 @@ impl Reference {
         if bytes.len() == 64 && bytes.iter().all(u8::is_ascii_hexdigit) {
             return Ok(Self {
                 version: 1,
+                id: None,
+                manifest: None,
+                digest: None,
                 rootfs: String::from_utf8(bytes)?,
                 config: None,
             });
         }
         let record: Self = serde_json::from_slice(&bytes)
             .with_context(|| format!("invalid image reference for {tag:?}"))?;
-        ensure!(record.version == 1, "unsupported image reference version");
+        ensure!(
+            matches!((record.version, &record.id), (1, None) | (2, Some(_))),
+            "unsupported image reference version"
+        );
+        for digest in [&record.id, &record.manifest, &record.digest] {
+            ensure!(
+                digest.as_deref().is_none_or(valid_digest),
+                "invalid digest in image reference for {tag:?}"
+            );
+        }
         ensure!(
             valid_digest(&record.rootfs),
             "invalid image digest for {tag:?}"
@@ -79,7 +111,10 @@ impl Reference {
         serde_json::to_vec(self).expect("serializing image settings")
     }
 
-    fn id(&self) -> String {
+    pub(crate) fn id(&self) -> String {
+        if let Some(id) = &self.id {
+            return id.clone();
+        }
         if self.config.is_none() {
             return self.rootfs.clone();
         }
@@ -133,6 +168,9 @@ impl Resolved {
             .parent()
             .and_then(Path::parent)
             .context("invalid image path")?;
+        if let Some(id) = &self.reference.id {
+            return self.inspect_original(base, id, tag);
+        }
         let digest = &self.reference.rootfs;
         let mut diff = String::with_capacity(65);
         File::open(base.join("layers").join(digest))?
@@ -149,6 +187,34 @@ impl Resolved {
             "RootFS":{"Type":"layers","Layers":[format!("sha256:{diff}")]},
             "BoltRootFSDigest":format!("sha256:{digest}")
         }))
+    }
+
+    fn inspect_original(&self, base: &Path, id: &str, tag: &str) -> Result<serde_json::Value> {
+        let bytes = fs::read(store::blob(base, id)).context("reading image configuration")?;
+        let original: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let repository = name::repository(tag);
+        let digests: Vec<_> = self
+            .reference
+            .digest
+            .iter()
+            .map(|digest| format!("{repository}@sha256:{digest}"))
+            .collect();
+        let mut details = serde_json::json!({
+            "Id": format!("sha256:{id}"),
+            "RepoTags": [tag],
+            "RepoDigests": digests,
+            "Config": self.defaults().unwrap_or(&Defaults::default()),
+            "RootFS": {"Type": "layers", "Layers": original["rootfs"]["diff_ids"]},
+            "Architecture": original["architecture"],
+            "Os": original["os"],
+            "BoltRootFSDigest": format!("sha256:{}", self.reference.rootfs),
+        });
+        for (key, value) in [("Created", "created"), ("Variant", "variant")] {
+            if original[value].is_string() {
+                details[key] = original[value].clone();
+            }
+        }
+        Ok(details)
     }
 }
 
@@ -194,6 +260,30 @@ pub(crate) fn stored_name(base: &Path, tag: &str) -> Result<String> {
     Ok(name::canonical(tag)?.into_owned())
 }
 
+/// The image ID, if a name already refers to this registry digest and the
+/// store has all of the image.
+pub(crate) fn current(
+    base: &Path,
+    tag: &str,
+    digest: &str,
+    platform: &store::Platform,
+) -> Result<Option<String>> {
+    let Ok(reference) = Reference::read(base, tag) else {
+        return Ok(None);
+    };
+    if reference.digest.as_deref() != Some(digest::parse(digest)?) {
+        return Ok(None);
+    }
+    let id = reference.id();
+    let Ok(bytes) = fs::read(store::blob(base, &id)) else {
+        return Ok(None);
+    };
+    Ok(match store::Config::parse(bytes, platform) {
+        Ok(config) if config.stored(base)? => Some(id),
+        _ => None,
+    })
+}
+
 pub fn list(base: &Path) -> Result<Vec<(String, String)>> {
     let tags = base.join("tags");
     if !tags.try_exists()? {
@@ -211,7 +301,7 @@ pub fn list(base: &Path) -> Result<Vec<(String, String)>> {
 
 // Allocate the private scratch directory on the same filesystem as the store.
 // A killed importer can leave a directory behind, so tolerate PID reuse.
-struct Stage(PathBuf);
+pub(crate) struct Stage(pub(crate) PathBuf);
 
 impl Stage {
     fn new(base: &Path) -> io::Result<Self> {
@@ -347,6 +437,9 @@ pub(crate) fn import_in(
     );
     let reference = Reference {
         version: 1,
+        id: None,
+        manifest: None,
+        digest: None,
         rootfs: digest,
         config: config.cloned(),
     };

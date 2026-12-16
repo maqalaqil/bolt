@@ -1,14 +1,21 @@
 //! Fetch a trusted Linux image once, then let the normal image store serve it.
-//! Crane handles registry auth, transport, layer verification and whiteouts.
 //! A deferred reference is intentionally separate from a materialized tag.
-use crate::image;
+mod auth;
+mod base64;
+pub(crate) use auth::Credentials;
+pub(crate) mod client;
+mod http;
+pub(crate) mod pull;
+mod settings;
+mod tls;
+use crate::image::{self, name::Remote, store::Platform};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{self, DirBuilder, File},
     io::{self, Read, Write},
     os::{
-        fd::AsRawFd,
+        fd::{AsFd, AsRawFd},
         unix::fs::{DirBuilderExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
@@ -16,12 +23,8 @@ use std::{
 };
 
 const ARCHIVE: &str = "docker-archive:";
-const ARCH: &str = if cfg!(target_arch = "aarch64") {
-    "arm64"
-} else {
-    "amd64"
-};
-const USAGE: &str = "usage: bolt pull [--lazy] REGISTRY_IMAGE|docker-archive:FILE LOCAL_TAG";
+const USAGE: &str =
+    "usage: bolt pull [--lazy | --platform linux/ARCH] IMAGE [LOCAL_NAME] | docker-archive:FILE LOCAL_NAME";
 
 fn source_name(raw: &str) -> Result<String> {
     if let Some(path) = raw.strip_prefix(ARCHIVE) {
@@ -33,29 +36,7 @@ fn source_name(raw: &str) -> Result<String> {
             path.to_str().context("non-UTF-8 archive path")?
         ));
     }
-    let (name, digest) = raw
-        .split_once('@')
-        .map_or((raw, None), |(n, d)| (n, Some(d)));
-    ensure!(
-        raw.len() <= 1024
-            && name
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
-            && name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"/_.:-".contains(&c))
-            && !name.contains("//")
-            && !name.contains(".."),
-        "expected a registry reference without URL scheme or credentials"
-    );
-    if let Some(d) = digest {
-        ensure!(
-            d.strip_prefix("sha256:")
-                .is_some_and(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())),
-            "expected @sha256: followed by 64 hex digits"
-        );
-    }
+    Remote::parse(raw)?;
     Ok(raw.into())
 }
 
@@ -115,55 +96,8 @@ impl Drop for Temp {
     }
 }
 
-fn crane(command: &mut Command, operation: &str) -> Result<()> {
-    let status = command
-        .stdout(Stdio::null())
-        .status()
-        .context("running crane (install google/go-containerregistry's crane on PATH)")?;
-    ensure!(status.success(), "crane {operation} failed ({status})");
-    Ok(())
-}
-
-// Check the selected image, including single-platform registry responses
-// that cannot be filtered by the manifest-list platform selector.
-fn json_member(path: &Path, name: &str) -> Result<serde_json::Value> {
-    let mut archive = tar::Archive::new(File::open(path)?);
-    for entry in archive.entries()? {
-        let entry = entry?;
-        if entry.path()?.as_ref() == Path::new(name) {
-            ensure!(entry.size() <= 16 * 1024 * 1024, "oversized image metadata");
-            return Ok(serde_json::from_reader(entry.take(16 * 1024 * 1024))?);
-        }
-    }
-    bail!("missing {name} in Docker save archive")
-}
-fn image_defaults(path: &Path) -> Result<crate::config::Defaults> {
-    let manifest = json_member(path, "manifest.json")?;
-    ensure!(
-        manifest.as_array().is_some_and(|a| a.len() == 1),
-        "expected a single image"
-    );
-    let config = json_member(
-        path,
-        manifest[0]["Config"].as_str().context("missing config")?,
-    )?;
-    ensure!(
-        config["os"] == "linux" && config["architecture"] == ARCH,
-        "expected linux/{ARCH}, found {}/{}",
-        config["os"],
-        config["architecture"]
-    );
-    crate::config::Defaults::from_oci(&config["config"])
-}
-
-fn publish(
-    base: &Path,
-    tag: &str,
-    archive: &Path,
-    scratch: &Path,
-    config: Option<&crate::config::Defaults>,
-) -> Result<String> {
-    let digest = image::import_in(base, tag, archive, scratch, config)?;
+fn publish(base: &Path, tag: &str, archive: &Path) -> Result<String> {
+    let digest = image::import_in(base, tag, archive, base, None)?;
     if let Err(e) = fs::remove_file(image::name::entry(base, "pending", tag)?) {
         if e.kind() != io::ErrorKind::NotFound {
             return Err(e.into());
@@ -172,38 +106,72 @@ fn publish(
     Ok(digest)
 }
 
-fn fetch(base: &Path, tag: &str, source: &str, scratch: &Path) -> Result<String> {
-    let temp = Temp::new(scratch)?;
-    let archive = if let Some(path) = source.strip_prefix(ARCHIVE) {
-        PathBuf::from(path)
-    } else {
-        let path = temp.0.join("image.tar");
-        crane(
-            Command::new("crane")
-                .args(["pull", "--platform", &format!("linux/{ARCH}"), source])
-                .arg(&path)
-                .stdin(Stdio::null()),
-            "pull",
-        )?;
-        path
+/// Pull lines for people. Scripts read the result from standard output.
+struct Terminal;
+
+impl pull::Progress for Terminal {
+    fn message(&self, text: &str) {
+        eprintln!("{text}");
+    }
+    fn layer(&self, id: &str, state: &str) {
+        if state != "Pulling fs layer" {
+            eprintln!("{id}: {state}");
+        }
+    }
+    fn bytes(&self, _: &str, _: u64, _: u64) {}
+}
+
+/// Saved credentials. A broken helper must not stop a pull of a public image.
+fn credentials(remote: &Remote) -> Option<auth::Credentials> {
+    auth::lookup(&remote.registry).unwrap_or_else(|e| {
+        eprintln!("bolt: continuing without saved credentials: {e:#}");
+        None
+    })
+}
+
+/// Pull under the image's own name, with the caller's credentials only.
+pub(crate) fn pull_remote(
+    base: &Path,
+    remote: &Remote,
+    platform: Platform,
+    credentials: Option<Credentials>,
+    progress: &dyn pull::Progress,
+) -> Result<pull::Pulled> {
+    let tag = &remote.local();
+    let _lock = lock(base, tag)?;
+    let client = http::Client::new(settings::Settings::load()?);
+    let request = pull::Request {
+        remote,
+        platform,
+        tag,
+        credentials,
     };
-    crane(
-        Command::new("crane")
-            .args(["validate", "--tarball"])
-            .arg(&archive)
-            .stdin(Stdio::null()),
-        "validate",
-    )?;
-    let config = image_defaults(&archive)?;
-    let rootfs = temp.0.join("rootfs.tar");
-    crane(
-        Command::new("crane")
-            .args(["export", "-"])
-            .arg(&rootfs)
-            .stdin(File::open(&archive)?),
-        "export",
-    )?;
-    publish(base, tag, &rootfs, &temp.0, Some(&config))
+    pull::pull(base, base, &client, &request, progress)
+}
+
+/// The caller holds the lock of the tag.
+fn fetch(
+    base: &Path,
+    tag: &str,
+    source: &str,
+    platform: Platform,
+    scratch: &Path,
+) -> Result<String> {
+    if let Some(path) = source.strip_prefix(ARCHIVE) {
+        let archive = File::open(path).with_context(|| format!("opening {path}"))?;
+        return Ok(image::load::load_as(base, archive, tag)?.id);
+    }
+    let remote = Remote::parse(source)?;
+    let client = http::Client::new(settings::Settings::load()?);
+    let request = pull::Request {
+        platform,
+        tag,
+        credentials: credentials(&remote),
+        remote: &remote,
+    };
+    Ok(pull::pull(base, scratch, &client, &request, &Terminal)?
+        .image
+        .id)
 }
 
 // Writers must hold the destination lock. Errors never authorize replacement.
@@ -218,7 +186,7 @@ pub fn import(base: &Path, tag: &str, archive: &Path, if_absent: bool) -> Result
     if if_absent && claimed(base, tag)? {
         return Ok(None);
     }
-    publish(base, tag, archive, base, None).map(Some)
+    publish(base, tag, archive).map(Some)
 }
 
 // Both interfaces pin a complete materialized reference before taking the
@@ -333,14 +301,40 @@ pub fn image_command(base: &Path, args: Vec<OsString>) -> Result<i32> {
 }
 
 pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
-    let lazy = args.first().is_some_and(|x| x == "--lazy");
-    let args = &args[usize::from(lazy)..];
-    ensure!(args.len() == 2, "{USAGE}");
-    let source = source_name(args[0].to_str().context(USAGE)?)?;
-    let tag = args[1].to_str().context(USAGE)?;
-    image::name::validate_new(tag)?;
+    let mut lazy = false;
+    let mut platform = None;
+    let mut names = Vec::new();
+    let mut args = args.iter().map(|arg| arg.to_str().context(USAGE));
+    while let Some(arg) = args.next() {
+        match arg? {
+            "--lazy" if !lazy => lazy = true,
+            "--platform" if platform.is_none() => {
+                platform = Some(Platform::parse(args.next().context(USAGE)??)?);
+            }
+            arg if arg.starts_with("--platform=") && platform.is_none() => {
+                platform = Some(Platform::parse(&arg["--platform=".len()..])?);
+            }
+            arg if arg.starts_with('-') => bail!("{USAGE}"),
+            arg => names.push(arg),
+        }
+    }
+    let (source, tag) = match names[..] {
+        [source, tag] => (source_name(source)?, tag.to_owned()),
+        [source] if !source.starts_with(ARCHIVE) => {
+            (source.to_owned(), Remote::parse(source)?.local())
+        }
+        _ => bail!("{USAGE}"),
+    };
+    if names.len() == 2 {
+        image::name::validate_new(&tag)?;
+    }
+    let tag = tag.as_str();
     let _lock = lock(base, tag)?;
     if lazy {
+        ensure!(
+            platform.is_none(),
+            "--lazy always uses the native platform, pull without it to choose another"
+        );
         ensure!(
             !image::present(base, "tags", tag)?,
             "tag {tag} is already materialized, use a new tag or pull without --lazy"
@@ -351,15 +345,96 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         fs::rename(meta, image::name::entry(base, "pending", tag)?)?;
         println!("{tag} pending (full pull on first use)");
     } else {
-        let digest = fetch(base, tag, &source, base)?;
+        let platform = platform.unwrap_or_else(Platform::native);
+        let digest = fetch(base, tag, &source, platform, base)?;
         println!("{tag} sha256:{digest}");
     }
     Ok(0)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Policy {
+    #[default]
+    Missing,
+    Always,
+    Never,
+}
+
+impl std::str::FromStr for Policy {
+    type Err = anyhow::Error;
+    fn from_str(text: &str) -> Result<Self> {
+        match text {
+            "missing" => Ok(Self::Missing),
+            "always" => Ok(Self::Always),
+            "never" => Ok(Self::Never),
+            _ => bail!("expected --pull always, missing or never"),
+        }
+    }
+}
+
+/// Downloads use threads. A process that still has to enter new namespaces
+/// must not, so they always run in a child.
+fn download(base: &Path, args: &[&OsStr]) -> Result<()> {
+    let status = Command::new("/proc/self/exe")
+        .args(args)
+        .env("BOLT_HOME", base)
+        .stdin(Stdio::null())
+        // Standard output belongs to the job that follows.
+        .stdout(io::stderr().as_fd().try_clone_to_owned()?)
+        .status()
+        .context("starting the image download")?;
+    ensure!(status.success(), "could not get the image");
+    Ok(())
+}
+
+/// The image of a new job, pulled first if the policy asks for that.
+pub(crate) fn obtain(base: &Path, tag: &str, policy: Policy) -> Result<image::Resolved> {
+    if policy != Policy::Always {
+        let error = match resolve(base, tag) {
+            Ok(image) => return Ok(image),
+            Err(e) => e,
+        };
+        let stored = image::stored_name(base, tag)?;
+        if policy == Policy::Never || claimed(base, &stored)? || Remote::parse(tag).is_err() {
+            return Err(error);
+        }
+        eprintln!("bolt: no local image {tag:?}, pulling it");
+    }
+    let base = std::path::absolute(base)?;
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&base)?;
+    download(&base, &["pull".as_ref(), tag.as_ref()])?;
+    image::resolve(&base, tag)
+}
+
 /// Keep the warm path identical to local images. No registry calls or locks.
 pub fn resolve(base: &Path, tag: &str) -> Result<image::Resolved> {
-    resolve_in(base, tag, base)
+    let initial = image::resolve(base, tag);
+    if initial.is_ok() || pending(base, tag)?.is_none() {
+        return initial;
+    }
+    let base = std::path::absolute(base)?;
+    let scratch = Temp::new(&base)?;
+    let args = [
+        "--resolve-pending".as_ref(),
+        tag.as_ref(),
+        scratch.0.as_os_str(),
+    ];
+    download(&base, &args)?;
+    image::resolve(&base, tag)
+}
+
+/// The spelling of a name under which a deferred pull is recorded.
+fn pending(base: &Path, tag: &str) -> Result<Option<String>> {
+    let other = image::name::alternate(tag);
+    for name in std::iter::once(tag).chain(other.as_deref()) {
+        if image::present(base, "pending", name)? {
+            return Ok(Some(name.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn resolve_in(base: &Path, tag: &str, scratch: &Path) -> Result<image::Resolved> {
@@ -367,25 +442,18 @@ pub(crate) fn resolve_in(base: &Path, tag: &str, scratch: &Path) -> Result<image
     if initial.is_ok() {
         return initial;
     }
-    let other = image::name::alternate(tag);
-    let mut deferred = None;
-    for name in std::iter::once(tag).chain(other.as_deref()) {
-        if image::present(base, "pending", name)? {
-            deferred = Some(name);
-            break;
-        }
-    }
-    let Some(tag) = deferred else {
+    let Some(tag) = pending(base, tag)? else {
         // A concurrent cold pull can complete between the two lookups.
         return image::resolve(base, tag);
     };
+    let tag = tag.as_str();
     let pending = image::name::entry(base, "pending", tag)?;
     let _lock = lock(base, tag)?;
     if let Ok(path) = image::resolve(base, tag) {
         return Ok(path);
     }
     let source = source_name(&fs::read_to_string(pending)?)?;
-    fetch(base, tag, &source, scratch)?;
+    fetch(base, tag, &source, Platform::native(), scratch)?;
     image::resolve(base, tag)
 }
 

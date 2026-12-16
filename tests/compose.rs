@@ -478,7 +478,7 @@ services:
 }
 
 #[test]
-#[ignore = "requires crane, a native Alpine rootfs and rootless namespaces"]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
 fn image_defaults_and_service_overrides_in_batch_and_supervised_jobs() {
     let store = Store::new();
     common::archive(

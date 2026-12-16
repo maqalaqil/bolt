@@ -30,6 +30,20 @@ const ARCHIVED: &str = "SCHILY.xattr.security.capability";
 const CAPABILITY: &CStr = c"security.capability";
 const MAX_CAPABILITY: usize = 24;
 
+/// Owner IDs, special mode bits and file capability of one archive entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Owner(pub u64, pub u64, pub u32, pub Vec<u8>);
+
+pub(super) fn of(entry: &tar::Entry<impl Read>, special: u32) -> Result<Owner> {
+    let header = entry.header();
+    Ok(Owner(
+        header.uid().unwrap_or(u64::MAX),
+        header.gid().unwrap_or(u64::MAX),
+        special,
+        Vec::new(),
+    ))
+}
+
 /// An index written by this version. Older ones are rebuilt on import.
 pub(super) fn current(index: &Path) -> bool {
     let mut magic = [0; 8];
@@ -90,7 +104,7 @@ pub(super) fn extract(reader: impl Read, root: Option<&Path>, index: &Path) -> R
         if (ids == (0, 0) && special == 0 && capability.is_empty()) || kind.is_hard_link() {
             owners.remove(&path);
         } else {
-            owners.insert(path, (ids.0, ids.1, special, capability));
+            owners.insert(path, Owner(ids.0, ids.1, special, capability));
         }
         if let Some(root) = root {
             // As in Archive::unpack, delay directory permissions until all
@@ -108,18 +122,22 @@ pub(super) fn extract(reader: impl Read, root: Option<&Path>, index: &Path) -> R
             entry.unpack_in(root)?;
         }
     }
+    write(index, root_mode, &owners)
+}
+
+pub(super) fn write(index: &Path, root_mode: u32, owners: &BTreeMap<PathBuf, Owner>) -> Result<()> {
     let mut file = BufWriter::new(File::create(index)?);
     file.write_all(MAGIC)?;
     file.write_all(&root_mode.to_le_bytes())?;
     file.write_all(&(owners.len() as u64).to_le_bytes())?;
-    for (name, (uid, gid, special, capability)) in owners {
+    for (name, Owner(uid, gid, special, capability)) in owners {
         let path = name.as_os_str().as_bytes();
         file.write_all(&u32::try_from(path.len())?.to_le_bytes())?;
         file.write_all(&uid.to_le_bytes())?;
         file.write_all(&gid.to_le_bytes())?;
         file.write_all(&(special | (capability.len() as u32) << 16).to_le_bytes())?;
         file.write_all(path)?;
-        file.write_all(&capability)?;
+        file.write_all(capability)?;
     }
     file.flush()?;
     Ok(())
@@ -253,7 +271,7 @@ fn apply(index: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn file_capability(entry: &mut tar::Entry<impl Read>) -> Result<Vec<u8>> {
+pub(super) fn file_capability(entry: &mut tar::Entry<impl Read>) -> Result<Vec<u8>> {
     let Some(extensions) = entry.pax_extensions()? else {
         return Ok(Vec::new());
     };
