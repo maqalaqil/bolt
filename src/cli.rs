@@ -7,6 +7,7 @@ mod events;
 mod format;
 mod networks;
 mod session;
+mod usage;
 use crate::client::Client;
 use anyhow::{bail, ensure, Context, Result};
 use args::{Args, Opt};
@@ -73,10 +74,11 @@ fn run(server: &mut Server, command: &str, args: Vec<String>) -> Result<i32> {
             }
         }
         "system" => {
-            let usage = "usage: bolt system events|info ...";
+            let usage = "usage: bolt system df|events|info ...";
             let (command, rest) = split(args, usage)?;
             match command.as_str() {
                 "events" | "info" => run(server, &command, rest),
+                "df" => usage::execute(server, rest),
                 _ => bail!(usage),
             }
         }

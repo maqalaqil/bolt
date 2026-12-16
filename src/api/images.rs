@@ -13,8 +13,8 @@ use std::{collections::BTreeMap, fs, io, path::Path};
 
 // Bound work in the single-threaded API loop, including configured images
 // whose references can be much larger than a flat archive's digest.
-const MAX_TAGS: usize = 256;
-const MAX_METADATA: u64 = 2 * 1024 * 1024;
+const MAX_TAGS: usize = 1024;
+const MAX_METADATA: u64 = 8 * 1024 * 1024;
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -146,11 +146,14 @@ fn scan(
     Ok(())
 }
 
-fn local_images(base: &Path, filters: &Filters) -> Result<BTreeMap<String, Vec<String>>> {
-    let mut images = BTreeMap::<String, Vec<String>>::new();
+type Images = BTreeMap<String, (image::Resolved, Vec<String>)>;
+
+fn local_images(base: &Path, filters: &Filters) -> Result<Images> {
+    let mut images = Images::new();
     scan(base, filters, |name, record| {
-        let id = record.id();
-        images.entry(format!("sha256:{id}")).or_default().push(name);
+        let id = format!("sha256:{}", record.id());
+        let image = images.entry(id);
+        image.or_insert((record, Vec::new())).1.push(name);
     })?;
     Ok(images)
 }
@@ -178,20 +181,35 @@ impl State {
                 eprintln!("bolt: listing local images: {e:#}");
                 return Ok(error(
                     500,
-                    "could not list local images (limit 256 tags and 2 MiB of references)",
+                    "could not list local images (limit 1024 tags and 8 MiB of references)",
                 ));
             }
         };
         let mut rows = Vec::with_capacity(images.len());
-        for (id, mut tags) in images {
+        for (id, (record, mut tags)) in images {
             tags.sort_unstable();
             let containers = self.jobs.values().filter(|c| c.image_id == id).count();
-            // The store has no upstream creation time or byte-size index.
-            // Leave these fields absent. SharedSize uses Docker's unknown sentinel.
-            rows.push(json!({
-                "Id": id, "RepoTags": tags, "RepoDigests": [], "ParentId": "",
-                "Containers": containers, "SharedSize": -1, "Labels": {}
-            }));
+            let facts = match record.facts(base) {
+                Ok(facts) => facts,
+                Err(e) => {
+                    eprintln!("bolt: listing {id}: {e:#}");
+                    return Ok(error(500, &format!("the store no longer has all of {id}")));
+                }
+            };
+            // SharedSize uses Docker's unknown sentinel.
+            let mut row = json!({
+                "Id": id, "RepoDigests": record.digests(&tags), "RepoTags": tags, "ParentId": "",
+                "Containers": containers, "SharedSize": -1, "Labels": facts.labels
+            });
+            // Imports and stores of earlier versions lack these. Leave them
+            // out instead of inventing a date or a size.
+            if let Some(created) = facts.created {
+                row["Created"] = json!(created);
+            }
+            if let Some(size) = facts.size {
+                row["Size"] = json!(size);
+            }
+            rows.push(row);
         }
         Ok(Http(200, Value::Array(rows)))
     }

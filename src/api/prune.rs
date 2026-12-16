@@ -10,16 +10,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Filters {
+pub(super) struct Filters {
     label: labels::Filter,
     #[serde(rename = "label!")]
     exclude: labels::Filter,
     #[serde(deserialize_with = "values")]
     until: Vec<String>,
+    #[serde(deserialize_with = "values")]
+    dangling: Vec<String>,
 }
 
 impl Filters {
-    fn parse(query: &str) -> Result<Self> {
+    pub(super) fn parse(query: &str) -> Result<Self> {
         let mut args = query_args(query)?;
         let filters = args.remove("filters");
         ensure!(args.is_empty(), "unsupported prune query");
@@ -33,7 +35,21 @@ impl Filters {
         Ok(serde_json::from_str(&raw)?)
     }
 
-    fn cutoff(&self, now: SystemTime) -> Result<Option<SystemTime>> {
+    /// Whether the labels match, and no excluded one does.
+    pub(super) fn accepts(&self, labels: &labels::Map) -> bool {
+        self.label.matches(labels) && (self.exclude.is_empty() || !self.exclude.matches(labels))
+    }
+
+    /// Whether named images stay, which is the default.
+    pub(super) fn dangling(&self) -> Result<bool> {
+        match self.dangling.as_slice() {
+            [] => Ok(true),
+            [value] => super::boolean(Some(value)),
+            _ => anyhow::bail!("expected one dangling filter"),
+        }
+    }
+
+    pub(super) fn cutoff(&self, now: SystemTime) -> Result<Option<SystemTime>> {
         let value = match self.until.as_slice() {
             [] => return Ok(None),
             [value] => value.as_str(),
@@ -72,6 +88,10 @@ impl State {
     pub(super) fn prune(&mut self, query: &str) -> Result<Reply> {
         // Validate the complete request before dropping any leases or records.
         let filters = Filters::parse(query)?;
+        ensure!(
+            filters.dangling.is_empty(),
+            "dangling is a filter for images"
+        );
         let now = SystemTime::now();
         let cutoff = filters.cutoff(now)?;
         let mut deleted = Vec::new();
@@ -82,10 +102,7 @@ impl State {
                 return true;
             };
             let labels = c.options.labels.map();
-            if cutoff.is_some_and(|at| c.created > at)
-                || !filters.label.matches(labels)
-                || (!filters.exclude.is_empty() && filters.exclude.matches(labels))
-            {
+            if cutoff.is_some_and(|at| c.created > at) || !filters.accepts(labels) {
                 return true;
             }
             if let Some(removed) = &c.removed {

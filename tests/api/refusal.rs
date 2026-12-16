@@ -2,11 +2,17 @@
 //! sends the rest, stops halfway or never stops. No other client waits.
 use super::*;
 
-/// The server process refuses the first two, a transfer process the last one.
+/// The server process refuses the first one, transfer processes the others.
 const UPLOADS: [(&str, &str); 3] = [
-    ("/images/load", "unsupported HTTP framing"),
     ("/containers/create?name=demo", "unsupported HTTP framing"),
-    ("/images/create?fromSrc=-&repo=demo", "use bolt import"),
+    (
+        "/images/load?platform=linux%2Fs390x",
+        "for the platform of this host",
+    ),
+    (
+        "/images/create?fromSrc=-&repo=demo&message=x",
+        "unsupported option message",
+    ),
 ];
 const CHUNK: usize = 0x8000;
 
@@ -136,20 +142,12 @@ fn docker_shows_why_an_upload_was_refused() {
     let archive = server.base.join("archive");
     fs::write(&archive, vec![0; 8 << 20]).unwrap();
     let archive = archive.to_str().unwrap();
-    for (args, reason) in [
-        (["import", archive], UPLOADS[2].1),
-        (["load", "--input"], UPLOADS[0].1),
-    ] {
-        let Some(mut command) = docker_command(&server, &args) else {
-            return;
-        };
-        if args[0] == "load" {
-            command.arg(archive);
-        }
+    let args = ["import", "--message", "x", archive, "demo"];
+    if let Some(mut command) = docker_command(&server, &args) {
         let output = command.output().unwrap();
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(
-            !output.status.success() && error.contains(reason),
+            !output.status.success() && error.contains(UPLOADS[2].1),
             "{error}"
         );
     }

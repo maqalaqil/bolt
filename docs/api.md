@@ -439,6 +439,17 @@ The daemon permits 32 simultaneous exec commands and retains up to 128 exec reco
 | `GET /info` | [Inspect this server](docker-cli.md#inspect-a-bolt-server) with Docker. Includes container counts by state, unique local images and Linux system measurements. |
 | `GET /images/json` | [List materialized local images](docker-cli.md#list-and-tag-local-images-through-the-docker-cli) by ID with matching tags and container counts. Supports `reference` and `dangling` filters. |
 | `POST /images/{name}/tag?repo=app&tag=dev` | [Tag a local image](docker-cli.md#tag-a-local-image) by name or unique ID. The destination tag defaults to `latest`. Conflicting destinations return 409. |
+| `POST /images/create?fromImage=app&tag=v1` | [Pull an image](registry.md) and stream its progress. `X-Registry-Auth` carries credentials. With `fromSrc=-`, `repo` and `tag`, the body is a root filesystem to import. |
+| `POST /images/{name}/push?tag=v1` | [Push an image](registry.md#push-an-image) and stream the progress. |
+| `POST /auth` | Check registry credentials without saving them. |
+| `GET /images/search?term=nginx` | [Search Docker Hub](registry.md#search-docker-hub). |
+| `GET /distribution/{name}/json` | Digest and platforms of an image in its registry. |
+| `POST /images/load` | [Load every image](registry.md#save-and-load-images) of a Docker or OCI archive. The body can have any size. |
+| `GET /images/{name}/get`, `GET /images/get?names=a&names=b` | Save images as one archive. |
+| `DELETE /images/{name}?force=1` | [Remove a name or image](registry.md#remove-images-and-free-disk-space). Returns 409 while a container uses it. `force` covers stopped containers only. |
+| `POST /images/prune` | Free files that no name needs. The `dangling=false` filter also removes unused images, which `label`, `label!` and `until` can narrow. |
+| `GET /images/{name}/history` | Steps of an image with the disk space of each layer. |
+| `GET /system/df` | Disk space of images and volumes. Repeat `type` to select `image`, `container`, `volume` or `build-cache`. Container sizes are missing. |
 | `GET /images/{name}/json` | Look up a local name or [unique image ID](docker-cli.md#tag-a-local-image). Returns the resolved ID, flattened root filesystem layer digest and saved execution defaults in `Config`. |
 | `POST /containers/prune` | [Remove completed records](#remove-completed-containers) with optional label and age filters. |
 | `GET /containers/json` | Running jobs, newest first. Set `all=1` for all records and `limit=N` for the newest N. |

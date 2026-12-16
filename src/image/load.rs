@@ -2,17 +2,20 @@
 //! pipes too, so each file waits in a private directory until the index, which
 //! is usually last, says what it is.
 use super::{
-    digest, name,
+    digest,
+    export::{self, LayerFile},
+    name,
     store::{self, Config, Loaded, Origin, Platform},
     stream, Reference,
 };
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    fs::File,
+    fs::{self, File},
     io::{self, Read},
     path::{Component, Path, PathBuf},
+    thread,
 };
 
 const MAX_DOCUMENT: u64 = 16 * 1024 * 1024;
@@ -71,11 +74,11 @@ impl Members {
         Ok(members)
     }
 
-    fn open(&self, path: &str) -> Result<File> {
+    fn find(&self, path: &str) -> Result<PathBuf> {
         let mut path = normalize(Path::new(path));
         for _ in 0..8 {
             if let Some(number) = self.files.get(&path) {
-                return Ok(File::open(self.directory.join(format!("file-{number}")))?);
+                return Ok(self.directory.join(format!("file-{number}")));
             }
             match self.links.get(&path) {
                 Some(target) => path.clone_from(target),
@@ -83,6 +86,10 @@ impl Members {
             }
         }
         bail!("image archive has no {}", path.display())
+    }
+
+    fn open(&self, path: &str) -> Result<File> {
+        Ok(File::open(self.find(path)?)?)
     }
 
     fn has(&self, path: &str) -> bool {
@@ -255,10 +262,65 @@ fn add(
         .enumerate()
         .map(|(number, image)| {
             let work = stage.join(format!("image-{number}"));
-            std::fs::create_dir(&work)?;
+            fs::create_dir(&work)?;
             add_one(base, &work, &members, image, as_name, &platform)
         })
         .collect()
+}
+
+/// The digest of every layer file, which is not always in the archive.
+fn files(members: &Members, layers: &[String], diffs: &[String]) -> Result<Vec<LayerFile>> {
+    layers
+        .iter()
+        .zip(diffs)
+        .map(|(path, diff)| {
+            let mut file = members.open(path)?;
+            let mut hash = digest::Hasher::new();
+            let mut buffer = vec![0; 256 * 1024];
+            let (mut size, mut suffix) = (0, "");
+            loop {
+                let count = file.read(&mut buffer)?;
+                if size == 0 {
+                    suffix = stream::suffix(&buffer[..count]);
+                }
+                if count == 0 {
+                    break;
+                }
+                hash.update(&buffer[..count]);
+                size += count as u64;
+            }
+            let hex = hash.finish();
+            // Layers that are stored already are not extracted again, so
+            // nobody else would notice a damaged file.
+            let intact = match path.strip_prefix("blobs/sha256/") {
+                Some(name) => name == hex,
+                None if suffix.is_empty() => hex == *diff,
+                None => {
+                    let check = |reader: &mut dyn Read| Ok(io::copy(reader, &mut io::sink())?);
+                    stream::digested(members.open(path)?, check)?.1 == *diff
+                }
+            };
+            ensure!(
+                intact,
+                "damaged archive: layer {path} does not match its digest"
+            );
+            Ok(LayerFile { hex, size, suffix })
+        })
+        .collect()
+}
+
+/// Keep the layer files, so that the image can be saved and pushed unchanged.
+/// Another image of the archive may still need them here.
+fn keep(base: &Path, members: &Members, paths: &[String], files: &[LayerFile]) -> Result<()> {
+    for (path, file) in paths.iter().zip(files) {
+        match fs::hard_link(members.find(path)?, store::blob(base, &file.hex)) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                return Err(e).context("keeping a layer file");
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn add_one(
@@ -291,16 +353,22 @@ fn add_one(
         image.layers.len(),
         config.layers.len()
     );
-    let origin = Origin {
-        manifest: image
-            .manifest
-            .map(|bytes| store::write_blob(base, stage, &bytes))
-            .transpose()?,
-        digest: None,
-    };
-    let reference = store::add(base, stage, &config, origin, |index| {
-        members.open(&image.layers[index])
+    let (files, reference) = thread::scope(|scope| {
+        let files = scope.spawn(|| files(members, &image.layers, &config.layers));
+        let reference = store::add(base, stage, &config, Origin::default(), |index| {
+            members.open(&image.layers[index])
+        });
+        let files = files.join().map_err(|_| anyhow!("reading layers failed"))?;
+        anyhow::Ok((files?, reference?))
     })?;
+    let manifest = image
+        .manifest
+        .unwrap_or_else(|| export::describe(&config.bytes, &files));
+    keep(base, members, &image.layers, &files)?;
+    let reference = Reference {
+        manifest: Some(store::write_blob(base, stage, &manifest)?),
+        ..reference
+    };
     Ok((reference, names))
 }
 
@@ -314,7 +382,8 @@ pub(crate) fn load(
 ) -> Result<Vec<Loaded>> {
     as_name.map_or(Ok(()), name::validate_new)?;
     store::prepare(base)?;
-    let stage = store::stage(base)?;
+    let work = store::work(base, base)?;
+    let stage = &work.stage;
     let images = add(base, &stage.0, input, as_name)?;
     for (reference, names) in &images {
         for name in names {
@@ -335,7 +404,8 @@ pub(crate) fn load(
 pub(crate) fn load_as(base: &Path, input: impl Read + Send, tag: &str) -> Result<Loaded> {
     name::validate_new(tag)?;
     store::prepare(base)?;
-    let stage = store::stage(base)?;
+    let work = store::work(base, base)?;
+    let stage = &work.stage;
     let (reference, names) = add(base, &stage.0, input, Some(tag))?
         .pop()
         .context("the image archive is empty")?;

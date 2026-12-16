@@ -48,6 +48,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt image inspect TAG
   bolt image check TAG [TAG ...]
   bolt [image] tag SOURCE TARGET
+  bolt rmi [-f] IMAGE... | image prune [-a]
+  bolt save [-o FILE] IMAGE... | history IMAGE
   bolt build -t TAG [-f FILE] [--build-arg NAME[=VALUE]] [--target STAGE] [--platform linux/ARCH]
              [--secret id=ID,src=FILE] [--ssh default] [--label NAME=VALUE] [--network default|none]
              [--cache-from type=local,src=DIR] [--cache-to type=local,dest=DIR] [--pull]
@@ -539,8 +541,12 @@ fn execute() -> Result<i32> {
             }
         }
         Some("image") => return registry::image_command(&store()?, args.collect()),
-        Some(command @ ("tag" | "images")) => {
-            let op = if command == "images" { "ls" } else { command };
+        Some(command @ ("tag" | "images" | "rmi" | "save" | "history")) => {
+            let op = match command {
+                "images" => "ls",
+                "rmi" => "rm",
+                other => other,
+            };
             return registry::image_command(
                 &store()?,
                 std::iter::once(OsString::from(op)).chain(args).collect(),

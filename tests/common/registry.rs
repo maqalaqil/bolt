@@ -470,11 +470,39 @@ impl<'a> Server<'a> {
     }
 
     pub fn post(&self, url: &str, header: &str) -> String {
+        String::from_utf8(self.send("POST", url, header, &[])).unwrap()
+    }
+
+    /// The whole reply. `body` goes out in pieces, as from a pipe.
+    pub fn send(&self, method: &str, url: &str, header: &str, body: &[u8]) -> Vec<u8> {
         let mut stream = UnixStream::connect(&self.1).unwrap();
-        write!(stream, "POST {url} HTTP/1.1\r\nHost: x\r\n{header}\r\n").unwrap();
-        let mut reply = String::new();
-        stream.read_to_string(&mut reply).unwrap();
+        let close = "Connection: close\r\n";
+        write!(
+            stream,
+            "{method} {url} HTTP/1.1\r\nHost: x\r\n{close}{header}\r\n"
+        )
+        .unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reply = Vec::new();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                for part in body.chunks(100_000) {
+                    if writer.write_all(part).is_err() {
+                        return;
+                    }
+                }
+            });
+            stream.read_to_end(&mut reply).unwrap();
+        });
         reply
+    }
+
+    /// The status and the JSON document of a reply.
+    pub fn json(&self, method: &str, url: &str) -> (u16, Value) {
+        let reply = String::from_utf8(self.send(method, url, "", &[])).unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, serde_json::from_str(body).unwrap())
     }
 }
 
