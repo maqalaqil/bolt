@@ -16,7 +16,7 @@ On a matching Linux machine, extract the archive into an empty directory, enter 
 
 ## Mac distribution
 
-Build and test on Apple Silicon using the [macOS guide](macos.md). The default signature supports local development. To prepare a distributable build, configure an Apple Developer ID Application certificate and a [notarytool keychain profile](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). Never commit a certificate, credential, team secret or notary profile.
+Build and test on Apple Silicon using the [macOS guide](macos.md). With Xcode 27 or later, the Rust toolchain needs `rustup component add llvm-tools` once. The build stops and says so if it is missing. The default signature supports local development. To prepare a distributable build, configure an Apple Developer ID Application certificate and a [notarytool keychain profile](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). Never commit a certificate, credential, team secret or notary profile.
 
 ```bash
 export BOLT_SIGN_IDENTITY='Developer ID Application: YOUR REGISTERED IDENTITY'
