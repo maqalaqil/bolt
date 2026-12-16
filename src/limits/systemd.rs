@@ -2,12 +2,16 @@
 //! its private socket needs neither a message bus nor a D-Bus library.
 use anyhow::{bail, ensure, Context, Result};
 use std::{
-    io::{Read, Write},
-    os::unix::net::UnixStream,
-    path::PathBuf,
-    time::Duration,
+    io::{self, Read, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{ffi::OsStrExt, net::UnixStream},
+    },
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
+/// For the whole exchange, from the connection to the finished move.
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REPLY: usize = 1 << 20;
 
@@ -159,69 +163,199 @@ fn explanation(message: &[u8]) -> String {
     )
 }
 
-/// Move this process into a new unit that its account may subdivide. The
-/// move has finished, and /proc/self/cgroup shows the unit, on success.
-pub(super) fn delegate(unit: &str) -> Result<()> {
-    let path = session()?;
-    let mut stream =
-        UnixStream::connect(&path).with_context(|| format!("connecting to {}", path.display()))?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
-    // The socket already proves who we are, so leave the identity out.
-    stream.write_all(b"\0AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n")?;
-    stream.write_all(&request(unit, std::process::id()))?;
-    let mut data = Vec::new();
-    let mut chunk = [0; 4096];
-    let mut greeted = false;
-    let mut read = |data: &mut Vec<u8>| -> Result<()> {
-        let n = stream
-            .read(&mut chunk)
-            .context("waiting for the systemd user manager")?;
-        ensure!(n != 0, "the systemd user manager closed the connection");
-        data.extend(&chunk[..n]);
-        ensure!(data.len() <= MAX_REPLY, "oversized reply from systemd");
-        Ok(())
+/// Connect without waiting, even if the manager's queue is full.
+fn connect(path: &Path) -> Result<Option<UnixStream>> {
+    // SAFETY: zero is valid for every field of this plain C structure.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as _;
+    let name = path.as_os_str().as_bytes();
+    ensure!(
+        name.len() < address.sun_path.len(),
+        "{} is too long for a socket",
+        path.display()
+    );
+    for (to, from) in address.sun_path.iter_mut().zip(name) {
+        *to = *from as _;
+    }
+    // SAFETY: the new descriptor has no other owner, and the address lives
+    // on the stack with the given size.
+    let (stream, connected) = unsafe {
+        let kind = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+        let fd = libc::socket(libc::AF_UNIX, kind, 0);
+        if fd < 0 {
+            return Err(io::Error::last_os_error()).context("creating a socket");
+        }
+        let stream = UnixStream::from_raw_fd(fd);
+        let size = size_of_val(&address) as libc::socklen_t;
+        let address = std::ptr::from_ref(&address).cast();
+        (stream, libc::connect(fd, address, size) == 0)
     };
-    loop {
-        if !greeted {
-            // The server answers DATA and then OK, each on its own line.
-            match data.windows(3).position(|w| w == b"OK ") {
-                Some(at) => {
-                    if let Some(end) = data[at..].windows(2).position(|w| w == b"\r\n") {
-                        data.drain(..at + end + 2);
-                        greeted = true;
-                        continue;
-                    }
-                }
-                None => ensure!(
-                    !data.starts_with(b"REJECTED") && !data.starts_with(b"ERROR"),
-                    "the systemd user manager refused this account"
-                ),
-            }
-        } else if let Some((size, kind)) = frame(&data)? {
-            if data.len() >= size {
-                match kind {
-                    // The job to start the unit now exists.
-                    2 => break,
-                    3 => bail!("systemd: {}", explanation(&data[..size])),
-                    _ => {
-                        data.drain(..size);
-                        continue;
-                    }
-                }
+    if connected {
+        return Ok(Some(stream));
+    }
+    let error = io::Error::last_os_error();
+    match error.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(None),
+        _ => Err(error).with_context(|| format!("connecting to {}", path.display())),
+    }
+}
+
+/// One request to the manager. No step waits, because a server has other
+/// clients, and a manager can hang.
+struct Call {
+    stream: Option<UnixStream>,
+    output: Vec<u8>,
+    sent: usize,
+    input: Vec<u8>,
+    greeted: bool,
+}
+
+impl Call {
+    fn new(request: &[u8]) -> Self {
+        // The socket already proves who we are, so leave the identity out.
+        let mut output = b"\0AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n".to_vec();
+        output.extend(request);
+        Self {
+            stream: None,
+            output,
+            sent: 0,
+            input: Vec::new(),
+            greeted: false,
+        }
+    }
+
+    /// Go on as far as possible. Returns true once systemd accepted.
+    fn advance(&mut self) -> Result<bool> {
+        if self.stream.is_none() {
+            self.stream = connect(&session()?)?;
+        }
+        let Some(mut stream) = self.stream.as_ref() else {
+            return Ok(false);
+        };
+        while self.sent < self.output.len() {
+            match stream.write(&self.output[self.sent..]) {
+                Ok(n) => self.sent += n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e).context("asking the systemd user manager"),
             }
         }
-        read(&mut data)?;
+        let mut chunk = [0; 4096];
+        loop {
+            if accepted(&mut self.input, &mut self.greeted)? {
+                return Ok(true);
+            }
+            match stream.read(&mut chunk) {
+                Ok(0) => bail!("the systemd user manager closed the connection"),
+                Ok(n) => self.input.extend(&chunk[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e).context("reading from the systemd user manager"),
+            }
+            ensure!(
+                self.input.len() <= MAX_REPLY,
+                "oversized reply from systemd"
+            );
+        }
     }
-    let deadline = std::time::Instant::now() + TIMEOUT;
-    while !super::parent::own_cgroup()?.ends_with(unit) {
+}
+
+/// Whether the data so far holds the answer to the request.
+fn accepted(data: &mut Vec<u8>, greeted: &mut bool) -> Result<bool> {
+    if !*greeted {
+        // The server answers DATA and then OK, each on its own line.
+        let Some(at) = data.windows(3).position(|w| w == b"OK ") else {
+            ensure!(
+                !data.starts_with(b"REJECTED") && !data.starts_with(b"ERROR"),
+                "the systemd user manager refused this account"
+            );
+            return Ok(false);
+        };
+        let Some(end) = data[at..].windows(2).position(|w| w == b"\r\n") else {
+            return Ok(false);
+        };
+        data.drain(..at + end + 2);
+        *greeted = true;
+    }
+    while let Some((size, kind)) = frame(data)? {
+        if data.len() < size {
+            break;
+        }
+        match kind {
+            2 => return Ok(true),
+            3 => bail!("systemd: {}", explanation(&data[..size])),
+            _ => drop(data.drain(..size)),
+        }
+    }
+    Ok(false)
+}
+
+const LOOK: Duration = Duration::from_micros(100);
+
+/// A new unit for this process that its account may subdivide.
+pub(super) struct Scope {
+    unit: String,
+    /// Open until the end. systemd would handle a closed connection before it
+    /// starts the unit.
+    call: Call,
+    accepted: bool,
+    since: Instant,
+}
+
+impl Scope {
+    pub(super) fn new(unit: String) -> Self {
+        Self {
+            call: Call::new(&request(&unit, std::process::id())),
+            accepted: false,
+            unit,
+            since: Instant::now(),
+        }
+    }
+
+    /// Returns true once this process is in the unit. Never waits.
+    pub(super) fn advance(&mut self) -> Result<bool> {
+        self.accepted = self.accepted || self.call.advance()?;
+        // The answer only says that systemd queued the job to start the unit.
+        if self.accepted && super::parent::own_cgroup()?.ends_with(&self.unit) {
+            return Ok(true);
+        }
         ensure!(
-            std::time::Instant::now() < deadline,
-            "systemd did not start {unit} in time"
+            self.since.elapsed() < TIMEOUT,
+            "the systemd user manager did not set up a cgroup within {} seconds, check: systemctl --user status",
+            TIMEOUT.as_secs()
         );
-        std::thread::sleep(Duration::from_micros(100));
+        Ok(false)
     }
-    Ok(())
+
+    /// How long a server can leave this request alone.
+    pub(super) fn pause(&self) -> Duration {
+        // systemd usually needs a few milliseconds. Look less often later.
+        let elapsed = self.since.elapsed();
+        if elapsed < Duration::from_millis(10) {
+            return LOOK;
+        }
+        (elapsed / 4).min(Duration::from_millis(20))
+    }
+
+    /// For a command that has nothing else to do.
+    pub(super) fn finish(mut self) -> Result<()> {
+        while !self.advance()? {
+            let stream = self.call.stream.as_ref().filter(|_| !self.accepted);
+            let Some(stream) = stream else {
+                std::thread::sleep(LOOK);
+                continue;
+            };
+            let mut event = libc::pollfd {
+                fd: stream.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: the stream stays open and event is the only entry. An
+            // error or a signal only means an earlier look.
+            unsafe { libc::poll(&mut event, 1, 20) };
+        }
+        Ok(())
+    }
 }
 
 /// Where the user manager keeps its units, if it is running.
@@ -252,6 +386,25 @@ mod tests {
         other[0] = b'l';
         other[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(frame(&other).is_err());
+    }
+
+    #[test]
+    fn a_full_queue_is_no_reason_to_wait() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("bolt-queue-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path)?;
+        // SAFETY: a live listening socket. Linux applies the shorter queue.
+        ensure!(unsafe { libc::listen(listener.as_raw_fd(), 0) } == 0);
+        let mut waiting = Vec::new();
+        while let Some(stream) = connect(&path)? {
+            waiting.push(stream);
+            ensure!(waiting.len() < 8, "the queue never filled up");
+        }
+        drop(listener.accept()?);
+        assert!(connect(&path)?.is_some());
+        std::fs::remove_file(&path)?;
+        assert!(connect(&path).is_err());
+        Ok(())
     }
 
     #[test]

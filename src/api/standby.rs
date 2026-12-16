@@ -209,16 +209,13 @@ impl Reserve {
 
     // A millisecond poll rounds a sub-millisecond launch deadline up to
     // a whole tick. Bound the precise wait by the other clients' timers.
-    pub(super) fn poll_timeout(&self, timeout: i32) -> libc::timespec {
+    pub(super) fn poll_timeout(&self, timeout: i32) -> Duration {
         let mut wait = Duration::from_millis(timeout as u64);
         if self.clock.front.is_some() {
             let now = Instant::now();
             wait = wait.min(self.clock.due.unwrap_or(now).saturating_duration_since(now));
         }
-        libc::timespec {
-            tv_sec: wait.as_secs() as _,
-            tv_nsec: wait.subsec_nanos() as _,
-        }
+        wait
     }
 
     fn clear(&mut self) {

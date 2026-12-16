@@ -549,12 +549,22 @@ fn handle(
 }
 
 fn poll(fds: &mut [libc::pollfd], wake: Instant) -> Result<bool> {
-    let timeout = wake
-        .saturating_duration_since(Instant::now())
-        .as_nanos()
-        .div_ceil(1_000_000) as i32;
-    // SAFETY: all watched descriptors stay open across this poll.
-    if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) } < 0 {
+    let wait = wake.saturating_duration_since(Instant::now());
+    let interval = libc::timespec {
+        tv_sec: wait.as_secs() as _,
+        tv_nsec: wait.subsec_nanos() as _,
+    };
+    // SAFETY: all watched descriptors and the interval stay live across this
+    // poll.
+    let result = unsafe {
+        libc::ppoll(
+            fds.as_mut_ptr(),
+            fds.len() as _,
+            &interval,
+            std::ptr::null(),
+        )
+    };
+    if result < 0 {
         let e = io::Error::last_os_error();
         if e.kind() == io::ErrorKind::Interrupted {
             return Ok(false);
@@ -598,6 +608,7 @@ fn run<'a>(
         .map(|t| (t.name, Service::new(t)))
         .collect();
     let mut commands = Vec::<Invocation>::new();
+    let mut cgroups = crate::limits::Setup::default();
     let mut shutdown = None;
     let mut fds = Vec::new();
     let result = loop {
@@ -614,9 +625,21 @@ fn run<'a>(
                 budget.as_secs()
             );
         }
+        // The supervisor checks network helpers at least once per second.
+        let mut wake = now + Duration::from_secs(1);
         // Keep independent services moving during checks and restart delays.
         for &name in &order {
             if jobs[name].due(&jobs, now)? {
+                if jobs[name].task.job.limits.controlled() {
+                    let when = cgroups
+                        .advance()
+                        .context(crate::limits::Refused)
+                        .with_context(|| format!("starting service {name}"))?;
+                    if let Some(when) = when {
+                        wake = wake.min(when);
+                        continue;
+                    }
+                }
                 jobs.get_mut(name)
                     .unwrap()
                     .launch(detached)
@@ -629,8 +652,6 @@ fn run<'a>(
             events: libc::POLLIN,
             revents: 0,
         });
-        // The supervisor checks network helpers at least once per second.
-        let mut wake = Instant::now() + Duration::from_secs(1);
         if let Some(starter) = notify.as_ref() {
             wake = wake.min(deadline);
             fds.push(libc::pollfd {
