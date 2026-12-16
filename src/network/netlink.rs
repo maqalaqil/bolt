@@ -213,9 +213,9 @@ impl Batch {
         self.nest(libc::IFLA_LINKINFO, |b| b.text(IFLA_INFO_KIND, "bridge"));
     }
 
-    /// Create one end on the bridge and the other, named eth0, in the network
-    /// namespace of `pid`.
-    pub(super) fn cable(&mut self, name: &str, pid: libc::pid_t, mac: [u8; 6]) {
+    /// Create one end on the bridge and the other, named `peer`, in the
+    /// network namespace of `pid`.
+    pub(super) fn cable(&mut self, name: &str, pid: libc::pid_t, peer: &str, mac: [u8; 6]) {
         self.message(libc::RTM_NEWLINK, CREATE | EXCLUSIVE | ACK, &link(0, true));
         self.text(libc::IFLA_IFNAME, name);
         self.attribute(libc::IFLA_MASTER, &BRIDGE_INDEX.to_ne_bytes());
@@ -224,7 +224,7 @@ impl Batch {
             b.nest(IFLA_INFO_DATA, |b| {
                 b.nest(VETH_INFO_PEER, |b| {
                     b.bytes.extend(link(0, false));
-                    b.text(libc::IFLA_IFNAME, "eth0");
+                    b.text(libc::IFLA_IFNAME, peer);
                     b.attribute(libc::IFLA_ADDRESS, &mac);
                     b.attribute(libc::IFLA_NET_NS_PID, &pid.to_ne_bytes());
                 });
@@ -247,6 +247,41 @@ impl Batch {
         self.attribute(libc::IFA_BROADCAST, &broadcast.to_be_bytes());
     }
 
+    /// Remove a device and, for a cable, its other end.
+    pub(super) fn remove(&mut self, index: u32) {
+        self.message(libc::RTM_DELLINK, ACK, &link(index, false));
+    }
+
+    pub(super) fn forget_host_route(&mut self, to: Ipv4Addr) {
+        let scope = libc::RT_SCOPE_NOWHERE;
+        let header = [libc::AF_INET as u8, 32, 0, 0, 254, 0, scope, 0, 0, 0, 0, 0];
+        self.message(libc::RTM_DELROUTE, ACK, &header);
+        self.attribute(libc::RTA_DST, &to.octets());
+    }
+
+    /// Reach one address through a neighbor.
+    pub(super) fn host_route(&mut self, index: u32, to: Ipv4Addr, via: Ipv4Addr) {
+        let (family, scope) = (libc::AF_INET as u8, libc::RT_SCOPE_UNIVERSE);
+        let header = [
+            family,
+            32,
+            0,
+            0,
+            254,
+            4,
+            scope,
+            libc::RTN_UNICAST,
+            0,
+            0,
+            0,
+            0,
+        ];
+        self.message(libc::RTM_NEWROUTE, CREATE | ACK, &header);
+        self.attribute(libc::RTA_DST, &to.octets());
+        self.attribute(libc::RTA_GATEWAY, &via.octets());
+        self.attribute(libc::RTA_OIF, &index.to_ne_bytes());
+    }
+
     pub(super) fn default_route(&mut self, index: u32, route: Route) {
         // struct rtmsg: table main, static protocol.
         let (scope, kind) = match route {
@@ -266,6 +301,11 @@ impl Batch {
 
 /// Apply interface, address and route changes in the current namespace.
 pub(super) fn configure(batch: &Batch) -> Result<()> {
+    // The kernel refuses an empty request, for example when a container
+    // leaves its last network and no route remains to be set.
+    if batch.bytes.is_empty() {
+        return Ok(());
+    }
     Socket::open(libc::NETLINK_ROUTE)
         .and_then(|socket| socket.run(batch))
         .context("configuring the private network")

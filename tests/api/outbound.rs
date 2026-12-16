@@ -96,7 +96,8 @@ fn the_default_bridge_carries_tcp_udp_and_refusals() {
     // The host's own loopback stays private, also behind the gateway.
     let local = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = local.local_addr().unwrap().port();
-    for target in ["10.0.2.1", "0.0.0.0", "127.0.0.1"] {
+    let gateway = "$(ip route | sed -n 's/^default via \\([^ ]*\\).*/\\1/p')";
+    for target in [gateway, "192.0.0.53", "0.0.0.0", "127.0.0.1"] {
         let script = format!("nc -w 1 {target} {port} </dev/null");
         assert_ne!(run(&server, None, &script).0, 0, "{target}");
     }
@@ -133,7 +134,7 @@ fn default_bridge_members_share_addresses_but_no_names() {
     server.call("POST", &format!("{path}/start"), 204);
     let info = server.call("GET", &format!("{path}/json"), 200);
     let endpoint = &info["NetworkSettings"]["Networks"]["bridge"];
-    assert_eq!(endpoint["Gateway"], "10.0.2.1");
+    assert!(endpoint["Gateway"].as_str().unwrap().ends_with(".1"));
     let address = endpoint["IPAddress"].as_str().unwrap();
     let script = format!(
         "for i in 1 2 3 4 5 6 7 8 9; do nc -w 1 {address} 80 </dev/null && exit; sleep .1; done; exit 1"
@@ -167,7 +168,7 @@ fn plain_docker_run_and_created_networks_are_connected() {
         &server,
         &["run", "--rm", "--pull=never", "demo", "ip", "route"],
     );
-    assert!(out.contains("default via 10.0.2.1"), "{out}");
+    assert!(out.contains("default via 1"), "{out}");
     docker(&server, &["network", "create", "app"]);
     docker(
         &server,
@@ -184,7 +185,7 @@ fn plain_docker_run_and_created_networks_are_connected() {
             "60",
         ],
     );
-    let script = "ping -c 1 -W 2 db | grep -q 10.0.2.32 && ip route | grep -q ^default && echo ok";
+    let script = "ping -c 1 -W 2 db >/dev/null && ip route | grep -q ^default && echo ok";
     let out = docker(
         &server,
         &[

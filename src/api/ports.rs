@@ -38,7 +38,7 @@ type Port = (u16, Protocol);
 #[derive(Debug, Default)]
 pub(super) struct Config {
     loopback: bool,
-    project: Option<(String, Vec<String>)>,
+    networks: Vec<network::NetworkRequest>,
     exposed: BTreeSet<Port>,
     requested: Vec<Request>,
     /// The client's bindings, for inspection.
@@ -91,22 +91,22 @@ impl Config {
             mode => mode.as_str().context("NetworkMode must be a string")?,
         };
         let loopback = mode == MODE;
-        let project = if loopback || mode == "none" {
+        let networks = if loopback || mode == "none" {
             ensure!(
                 body.get("NetworkingConfig").is_none(),
                 "built-in modes have no configurable endpoints"
             );
-            None
-        } else if matches!(mode, "" | "default" | DEFAULT) {
-            let aliases = super::networks::endpoint_aliases(body, DEFAULT)?;
-            Some((DEFAULT.to_owned(), aliases))
+            Vec::new()
         } else {
-            super::networks::validate_project(mode)
-                .context("unsupported HostConfig.NetworkMode")?;
-            Some((
-                mode.to_owned(),
-                super::networks::endpoint_aliases(body, mode)?,
-            ))
+            let mode = match mode {
+                "" | "default" => DEFAULT,
+                mode => mode,
+            };
+            ensure!(
+                super::networks::bridged(mode) && crate::mounts::validate_name(mode).is_ok(),
+                "unsupported HostConfig.NetworkMode"
+            );
+            super::networks::endpoints(body, mode)?
         };
         let exposed = body.get("ExposedPorts");
         let bindings = host.get("PortBindings");
@@ -114,14 +114,14 @@ impl Config {
             Value::Null => false,
             all => all.as_bool().context("PublishAllPorts must be a boolean")?,
         };
-        let connected = loopback || project.is_some();
+        let connected = loopback || !networks.is_empty();
         if !connected && exposed.is_none() && bindings.is_none() && !all {
             return Ok(None);
         }
         ensure!(!all || connected, NEEDS_NETWORK);
         let mut config = Self {
             loopback,
-            project,
+            networks,
             all,
             ..Self::default()
         };
@@ -174,8 +174,8 @@ impl Config {
     pub(super) fn configure(&self, mode: &mut network::Mode) -> Result<()> {
         if self.loopback {
             mode.enable_api_loopback()?;
-        } else if let Some((name, aliases)) = &self.project {
-            mode.request_project(name, aliases)?;
+        } else if !self.networks.is_empty() {
+            mode.request_networks(&self.networks)?;
         }
         Ok(())
     }
@@ -248,7 +248,8 @@ impl Active {
         mode: &network::Mode,
     ) -> Result<Option<Box<Self>>> {
         let requests = config.map(Config::requests).unwrap_or_default();
-        if requests.is_empty() {
+        let alone = mode.api_network().is_some() && mode.networks().is_empty();
+        if requests.is_empty() || alone {
             return Ok(None);
         }
         let bindings = network::bind_api_ports(&requests, mode)?;
@@ -265,6 +266,25 @@ impl Active {
             anyhow::bail!("port relay already started")
         };
         let pidfd = pidfd.context("publishing requires a pidfd")?;
+        self.phase = Some(Phase::Serving(bindings.start(mode, pidfd)?));
+        Ok(())
+    }
+
+    /// Serve the same ports in the container's new main network.
+    pub(super) fn renew(&mut self, mode: &network::Mode, pidfd: &OwnedFd) -> Result<()> {
+        let request = |a: &Assigned| Request {
+            address: Some(a.host.ip()),
+            host: (a.host.port(), a.host.port()),
+            target: a.target,
+            protocol: a.protocol,
+        };
+        let requests: Vec<Request> = self.assigned.iter().map(request).collect();
+        self.phase = None;
+        if mode.networks().is_empty() {
+            self.assigned.clear();
+            return Ok(());
+        }
+        let bindings = network::bind_api_ports(&requests, mode)?;
         self.phase = Some(Phase::Serving(bindings.start(mode, pidfd)?));
         Ok(())
     }
@@ -296,8 +316,8 @@ impl Container {
             self.child.is_some() && self.exit.get().is_none(),
             "the container is not running"
         );
-        let address = match self.job.network.api_endpoint() {
-            Some((address, _)) => address,
+        let address = match self.job.network.main_address() {
+            Some(address) => address,
             None if self.network_mode() == MODE => std::net::Ipv4Addr::LOCALHOST,
             None => anyhow::bail!("the container has no network"),
         };

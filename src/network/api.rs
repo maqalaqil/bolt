@@ -83,7 +83,7 @@ impl Bindings {
             crate::runtime::drop_capabilities()?;
             guard_parent(parent)?;
             // Never consume a byte of host input until all checks passed.
-            publish::serve(vec![(Ipv4Addr::LOCALHOST, self.0)], false)
+            publish::serve(vec![(Ipv4Addr::LOCALHOST, self.0)], None)
         })?;
         session.check()?;
         Ok(session)
