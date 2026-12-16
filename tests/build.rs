@@ -84,7 +84,7 @@ fn reject_bad_requests_before_contacting_the_builder() {
     for args in [
         &["app source"][..],
         &["-t", "demo", "-t", "two", "app source"],
-        &["-t", "bad/name", "app source"],
+        &["-t", "bad/Name", "app source"],
         &["-t", "demo", "app source", "--push"],
         &["--tag=demo", "app source", "--build-arg", "TOKEN"],
         &["--tag=demo", "app source", "--build-arg", "bad.key=1"],

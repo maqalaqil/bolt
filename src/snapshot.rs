@@ -23,8 +23,7 @@ pub fn branch(base: &Path, args: Vec<OsString>) -> Result<i32> {
         (1..=10000).contains(&count.unwrap_or(1)),
         "count must be in 1..=10000"
     );
-    image::validate_tag(stem)?;
-    let tags = base.join("tags");
+    image::name::validate_new(stem)?;
     let targets = if let Some(n) = count {
         (1..=n).map(|i| format!("{stem}-{i}")).collect::<Vec<_>>()
     } else {
@@ -42,19 +41,16 @@ pub fn branch(base: &Path, args: Vec<OsString>) -> Result<i32> {
     for tag in targets {
         let _guard = registry::lock(base, &tag)?;
         available(base, &tag)?;
-        fs::hard_link(&tmp.0, tags.join(&tag)).with_context(|| format!("creating {tag}"))?;
+        fs::hard_link(&tmp.0, image::name::entry(base, "tags", &tag)?)
+            .with_context(|| format!("creating {tag}"))?;
         println!("{tag} sha256:{digest}");
     }
     Ok(0)
 }
 
 fn available(base: &Path, tag: &str) -> Result<()> {
-    image::validate_tag(tag)?;
-    ensure!(
-        !base.join("tags").join(tag).try_exists()?
-            && !base.join("pending").join(tag).try_exists()?,
-        "tag {tag} already exists"
-    );
+    image::name::validate_new(tag)?;
+    ensure!(!registry::claimed(base, tag)?, "tag {tag} already exists");
     Ok(())
 }
 

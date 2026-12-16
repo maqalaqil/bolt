@@ -48,33 +48,69 @@ impl Filters {
         ensure!(args.is_empty(), "unsupported image list option");
         for pattern in &filters.reference {
             ensure!(
-                (1..=128).contains(&pattern.len())
+                (1..=512).contains(&pattern.len())
                     && pattern
                         .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_.:-*".contains(&b))
-                    && pattern.matches('*').count() <= 1,
-                "expected a local reference pattern with at most one '*'"
+                        .all(|b| b.is_ascii_alphanumeric() || b"_.:/@-*?".contains(&b)),
+                "expected an image name pattern with optional '*' and '?'"
             );
         }
         Ok(filters)
     }
 
+    // Compare with the stored name, its repository and, as Docker does for
+    // patterns that name Docker Hub, the fully spelled reference.
     fn matches(&self, name: &str) -> bool {
-        let repository = name.split_once(':').map_or(name, |(repo, _)| repo);
         self.reference.is_empty()
             || self.reference.iter().any(|pattern| {
-                // Match the repository or the full local reference. A single
-                // wildcard keeps the matcher linear with no backtracking.
-                [name, repository]
-                    .iter()
-                    .any(|&s| match pattern.split_once('*') {
-                        Some((start, end)) => s
-                            .strip_prefix(start)
-                            .is_some_and(|tail| tail.ends_with(end)),
-                        None => s == pattern,
-                    })
+                let pattern = pattern
+                    .strip_prefix("docker.io/library/")
+                    .or_else(|| pattern.strip_prefix("docker.io/"))
+                    .unwrap_or(pattern);
+                glob(pattern.as_bytes(), name.as_bytes())
+                    || glob(pattern.as_bytes(), image::name::repository(name).as_bytes())
             })
     }
+}
+
+/// Shell-style matching within path components. `*` and `?` never match a
+/// slash. Only the last `*` is retried, so the work stays quadratic at most.
+fn glob(pattern: &[u8], text: &[u8]) -> bool {
+    let (mut p, mut t) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while t < text.len() {
+        match pattern.get(p) {
+            Some(b'*') => {
+                star = Some((p, t));
+                p += 1;
+                continue;
+            }
+            Some(b'?') if text[t] != b'/' => {
+                p += 1;
+                t += 1;
+                continue;
+            }
+            Some(&c) if c == text[t] => {
+                // A star cannot reach past a slash that it would need to eat.
+                if c == b'/' {
+                    star = None;
+                }
+                p += 1;
+                t += 1;
+                continue;
+            }
+            _ => {}
+        }
+        match star {
+            Some((at, from)) if text[from] != b'/' => {
+                star = Some((at, from + 1));
+                p = at + 1;
+                t = from + 1;
+            }
+            _ => return false,
+        }
+    }
+    pattern[p..].iter().all(|c| *c == b'*')
 }
 
 fn scan(
@@ -91,11 +127,7 @@ fn scan(
     for (index, entry) in entries.enumerate() {
         ensure!(index < MAX_TAGS, "too many local tags");
         let entry = entry?;
-        let name = entry
-            .file_name()
-            .into_string()
-            .ok()
-            .context("invalid tag")?;
+        let name = image::name::from_entry(entry.file_name())?;
         if !filters.matches(&name) {
             continue;
         }
@@ -162,13 +194,8 @@ impl State {
 }
 
 pub(super) fn tag(base: &Path, path: &str, query: &str) -> Result<Reply> {
-    let source = path
-        .strip_prefix("images/")
-        .and_then(|s| s.strip_suffix("/tag"))
-        .context("missing source image")?;
-    let source = decode_query_value(source)?;
-    let source = local_name(&source);
-    image::validate_tag(source)?;
+    let source = &path_name(path, "/tag")?;
+    image::name::validate(source)?;
     let target = target_name(query)?;
 
     // Resolve and pin locally. The normal API lookup may start a lazy pull.
@@ -198,40 +225,28 @@ pub(super) fn tag(base: &Path, path: &str, query: &str) -> Result<Reply> {
     )
 }
 
-// Docker normalizes a single-component repository to docker.io/library/NAME.
-// No other registry or namespace can be flattened without a name collision.
-fn local_name(name: &str) -> &str {
-    name.strip_prefix("docker.io/library/").unwrap_or(name)
+/// The image name in a request path. Docker sends slashes unescaped.
+pub(super) fn path_name(path: &str, action: &str) -> Result<String> {
+    let name = path
+        .strip_prefix("images/")
+        .and_then(|s| s.strip_suffix(action))
+        .context("missing image name")?;
+    decode_query_value(name)
 }
 
 fn target_name(query: &str) -> Result<String> {
     let mut args = query_args(query)?;
     let repo = decode_query_value(args.remove("repo").context("missing image repository")?)?;
-    let repo = local_name(&repo);
     let tag = decode_query_value(args.remove("tag").unwrap_or("latest"))?;
     ensure!(args.is_empty(), "unknown image tag option");
     ensure!(
-        repo.as_bytes()
-            .last()
-            .is_some_and(u8::is_ascii_alphanumeric)
-            && repo
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
-            && repo.split(|c: char| c.is_ascii_alphanumeric()).all(|sep| {
-                matches!(sep, "" | "." | "_" | "__") || sep.bytes().all(|c| c == b'-')
-            }),
-        "expected a local image repository"
+        image::name::is_repository(&repo),
+        "invalid image repository"
     );
-    ensure!(
-        tag.as_bytes()
-            .first()
-            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
-            && !tag.contains(':'),
-        "invalid image tag"
-    );
+    ensure!(image::name::valid_label(&tag), "invalid image tag");
     let target = format!("{repo}:{tag}");
-    image::validate_tag(&target)?;
-    Ok(target)
+    image::name::validate_new(&target)?;
+    Ok(image::name::canonical(&target)?.into_owned())
 }
 
 pub(super) enum Source {
@@ -240,30 +255,16 @@ pub(super) enum Source {
     Ambiguous,
 }
 
-fn present(base: &Path, directory: &str, tag: &str) -> Result<bool> {
-    match fs::symlink_metadata(base.join(directory).join(tag)) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e.into()),
-    }
-}
-
 pub(super) fn local_source(base: &Path, source: &str) -> Result<Source> {
-    image::validate_tag(source)?;
+    image::name::validate(source)?;
     // An exact local name wins even when it looks like an ID. A pending
     // source must never silently resolve to another image or start a pull.
-    if present(base, "tags", source)? {
-        return Ok(Source::Found(
-            image::resolve(base, source)?,
-            vec![source.into()],
-        ));
-    }
-    if present(base, "pending", source)? {
+    if image::present(base, "pending", source)? && !image::present(base, "tags", source)? {
         return Ok(Source::Missing);
     }
-
-    if let Some(image) = latest_candidate(base, source)? {
-        return Ok(Source::Found(image, vec![format!("{source}:latest")]));
+    let stored = image::stored_name(base, source)?;
+    if image::present(base, "tags", &stored)? {
+        return Ok(Source::Found(image::resolve(base, source)?, vec![stored]));
     }
 
     let prefix = source.strip_prefix("sha256:").unwrap_or(source);
@@ -290,15 +291,48 @@ pub(super) fn local_source(base: &Path, source: &str) -> Result<Source> {
     Ok(Source::Missing)
 }
 
-// Only after excluding both an exact tag and an exact pending pull. Docker
-// tag stores an omitted target suffix as :latest, while native Bolt keeps
-// the original spelling of a bare tag.
-pub(super) fn latest_candidate(base: &Path, name: &str) -> Result<Option<image::Resolved>> {
-    if name.contains(':') || name.len() + ":latest".len() > 128 {
-        return Ok(None);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patterns_match_like_docker_and_stop_at_slashes() {
+        for (pattern, name, expected) in [
+            ("local", "local", true),
+            ("*:test", "alias:test", true),
+            ("al*a*:t?st", "alpha:test", true),
+            ("a*b*c", "a-b-b-c", true),
+            ("*", "team/app", false),
+            ("*/app", "team/app", true),
+            ("*/*", "team/app", true),
+            ("team/a*", "team/app/x", false),
+            ("example.com/*/app", "example.com/team/app", true),
+            ("a?c", "a/c", false),
+            ("a*", "a", true),
+            ("*a", "b", false),
+            ("a", "", false),
+        ] {
+            assert_eq!(
+                glob(pattern.as_bytes(), name.as_bytes()),
+                expected,
+                "{pattern} {name}"
+            );
+        }
     }
-    let tag = format!("{name}:latest");
-    present(base, "tags", &tag)?
-        .then(|| image::resolve(base, &tag))
-        .transpose()
+
+    #[test]
+    fn filters_accept_a_repository_or_a_full_reference() {
+        let matches = |pattern: &str, name: &str| {
+            Filters {
+                reference: vec![pattern.into()],
+                ..Filters::default()
+            }
+            .matches(name)
+        };
+        assert!(matches("alpine", "alpine:3.22"));
+        assert!(matches("docker.io/library/alpine", "alpine:3.22"));
+        assert!(matches("docker.io/team/*", "team/app:v1"));
+        assert!(matches("localhost:5000/app", "localhost:5000/app:v1"));
+        assert!(!matches("app", "localhost:5000/app:v1"));
+    }
 }
