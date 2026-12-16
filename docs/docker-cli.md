@@ -10,6 +10,7 @@ These `bolt` commands send the same requests as their Docker counterparts to the
 | --- | --- |
 | `bolt inspect [-f FORMAT] NAME...` | One JSON array, or one formatted line per container. |
 | `bolt start NAME...`, `bolt restart [-t SECONDS] NAME...` | Keep the [writable layer](api.md#restart-a-container). |
+| `bolt attach [--no-stdin] [--sig-proxy=false] [--detach-keys KEYS] NAME` | Connects this terminal or pipe to a running container and exits with its status. Ctrl-P Ctrl-Q leaves a container with a terminal running. |
 | `bolt kill [-s SIGNAL] NAME...` | Sends SIGKILL unless you name another signal. |
 | `bolt wait NAME...` | Prints each exit code once the container has stopped. |
 | `bolt rename NAME NEW_NAME`, `bolt rm [-f] [-v] NAME...` | `-f` also stops a running container. |

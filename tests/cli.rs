@@ -1,5 +1,7 @@
 //! Docker-style `bolt` commands against a live `bolt serve`, created through
 //! the API: BOLT_TEST_ROOTFS=/path/alpine.tgz cargo test --test cli -- --ignored
+#[path = "common/tty.rs"]
+mod tty;
 use serde_json::{json, Value};
 use std::{
     env, fs,
@@ -75,10 +77,17 @@ impl Server {
     }
 
     fn create(&self, name: &str, command: &[&str]) {
-        let body = json!({
+        self.create_with(name, command, json!({}));
+    }
+
+    fn create_with(&self, name: &str, command: &[&str], options: Value) {
+        let mut body = json!({
             "Image": "test:alpine", "Cmd": command, "HostConfig": {"NetworkMode": "none"}
-        })
-        .to_string();
+        });
+        for (key, value) in options.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        let body = body.to_string();
         let mut stream = UnixStream::connect(self.base.join("run/bolt.sock")).unwrap();
         write!(
             stream,
@@ -211,4 +220,90 @@ fn explains_a_server_that_cannot_start_and_bad_usage() {
         assert_eq!(out.status.code(), Some(125), "{args:?}: {out:?}");
         assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
     }
+}
+
+fn signal(process: &Child, number: i32) {
+    // SAFETY: the unreaped child owns this PID.
+    unsafe { libc::kill(process.id() as i32, number) };
+}
+
+#[test]
+#[ignore = "set BOLT_TEST_ROOTFS"]
+fn attach_connects_pipes_and_keeps_the_exit_status() {
+    let server = Server::start("cli-attach");
+    let options = json!({"OpenStdin": true, "StdinOnce": true, "AttachStdin": true,
+                         "HostConfig": {"NetworkMode": "none", "AutoRemove": true}});
+    let script = "cat; echo done >&2; exit 7";
+    server.create_with("copy", &["/bin/sh", "-c", script], options);
+    server.ok(&["start", "copy"]);
+    // More than any buffer on the way holds, so both directions must move.
+    let data: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let mut client = server
+        .command(&["attach", "copy"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = client.stdin.take().unwrap();
+    let sent = data.clone();
+    let writer = std::thread::spawn(move || input.write_all(&sent).unwrap());
+    let out = client.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert_eq!(out.status.code(), Some(7), "{:?}", out.stderr);
+    assert!(out.stdout == data, "{} of {}", out.stdout.len(), data.len());
+    assert_eq!(out.stderr, b"done\n");
+
+    // Signals reach the container, or end only the client.
+    let script = "trap 'echo caught; exit 3' TERM; echo ready; while :; do sleep 0.05; done";
+    for (options, code) in [(&[][..], 3), (&["--sig-proxy=false"][..], 143)] {
+        server.create("loop", &["/bin/sh", "-c", script]);
+        server.ok(&["start", "loop"]);
+        let mut command = server.command(&["attach"]);
+        let mut client = command.args(options).arg("loop").spawn().unwrap();
+        sleep(Duration::from_millis(500));
+        signal(&client, libc::SIGTERM);
+        assert_eq!(client.wait().unwrap().code(), Some(code));
+        let state = server.ok(&["inspect", "-f", "{{.State.Running}}", "loop"]);
+        assert_eq!(state, format!("{}\n", code == 143));
+        server.ok(&["rm", "-f", "loop"]);
+    }
+    let out = server.bolt(&["attach", "missing"]);
+    assert_eq!(out.status.code(), Some(125), "{out:?}");
+}
+
+#[test]
+#[ignore = "set BOLT_TEST_ROOTFS"]
+fn attach_uses_the_terminal_and_detaches() {
+    let server = Server::start("cli-attach-tty");
+    let options = json!({"Tty": true, "OpenStdin": true, "AttachStdin": true,
+                         "Env": ["PS1=ready>"]});
+    server.create_with("shell", &["/bin/sh"], options);
+    server.ok(&["start", "shell"]);
+    let (mut master, slave) = tty::pty();
+    let before = tty::attributes(&slave);
+    let attach = |slave: &fs::File| {
+        tty::Client::interactive(&mut server.command(&["attach", "shell"]), slave)
+    };
+
+    let mut client = attach(&slave);
+    master.write_all(b"\n").unwrap();
+    tty::read_until(&mut master, "ready>");
+    master.write_all(b"stty size\n").unwrap();
+    tty::read_until(&mut master, "37 101");
+    tty::resize(&master, 40, 120);
+    sleep(Duration::from_millis(300));
+    master.write_all(b"stty size\n").unwrap();
+    tty::read_until(&mut master, "40 120");
+    master.write_all(b"\x10\x11").unwrap();
+    assert_eq!(client.wait().unwrap().code(), Some(0));
+    assert_eq!(tty::attributes(&slave).c_lflag, before.c_lflag);
+
+    // The shell goes on and a second client reaches the same one.
+    let mut client = attach(&slave);
+    master.write_all(b"\nexit 5\n").unwrap();
+    assert_eq!(client.wait().unwrap().code(), Some(5));
+    assert_eq!(tty::attributes(&slave).c_lflag, before.c_lflag);
+
+    server.ok(&["rm", "shell"]);
 }

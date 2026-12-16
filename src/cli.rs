@@ -2,20 +2,28 @@
 //! one is a single Engine API request, so the server stays the only owner of
 //! container state and both interfaces always agree.
 mod args;
+mod attach;
 mod events;
 mod format;
 mod networks;
+mod session;
 use crate::client::Client;
 use anyhow::{bail, ensure, Context, Result};
 use args::{Args, Opt};
 use format::Format;
 use serde_json::{json, Value};
-use std::{ffi::OsString, io::Write, path::Path, time::Duration};
+use std::{
+    ffi::OsString,
+    io::Write,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 pub fn handles(command: &str) -> bool {
     matches!(
         command,
-        "inspect"
+        "attach"
+            | "inspect"
             | "start"
             | "restart"
             | "kill"
@@ -41,6 +49,7 @@ pub fn execute(store: &Path, command: &str, args: Vec<OsString>) -> Result<i32> 
 
 fn run(server: &mut Server, command: &str, args: Vec<String>) -> Result<i32> {
     match command {
+        "attach" => attach::execute(server, args),
         "inspect" => inspect(server, args),
         "start" => start(server, args),
         "restart" => restart(server, args),
@@ -52,11 +61,12 @@ fn run(server: &mut Server, command: &str, args: Vec<String>) -> Result<i32> {
         "events" => events::execute(server, args),
         "network" => networks::execute(server, args),
         "container" => {
-            let usage = "usage: bolt container inspect|kill|prune|rename|restart|rm|start|wait ...";
+            let usage =
+                "usage: bolt container attach|inspect|kill|prune|rename|restart|rm|start|wait ...";
             let (command, rest) = split(args, usage)?;
             match command.as_str() {
                 "prune" => prune(server, rest),
-                "inspect" | "kill" | "rename" | "restart" | "rm" | "start" | "wait" => {
+                "attach" | "inspect" | "kill" | "rename" | "restart" | "rm" | "start" | "wait" => {
                     run(server, &command, rest)
                 }
                 _ => bail!(usage),
@@ -82,6 +92,7 @@ fn split(args: Vec<String>, usage: &'static str) -> Result<(String, Vec<String>)
 
 struct Server {
     client: Client,
+    store: PathBuf,
 }
 
 impl Server {
@@ -89,7 +100,13 @@ impl Server {
         // Waiting for a container has no deadline.
         Self {
             client: Client::of_store(store),
+            store: store.to_owned(),
         }
+    }
+
+    /// A second connection, for requests beside one that is still open.
+    fn another(&self) -> Self {
+        Self::new(&self.store)
     }
 
     fn call(&mut self, method: &str, target: &str, body: Option<&Value>) -> Result<Value> {
