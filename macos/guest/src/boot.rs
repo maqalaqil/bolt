@@ -41,6 +41,8 @@ pub fn run() -> io::Result<()> {
     sys::mount("/dev", "/newroot/dev", "", libc::MS_MOVE, "")?;
     release_ramdisk();
     sys::switch_root("/newroot")?;
+    // Every request runs this program. Read it while the store is mounted.
+    let _ = sys::read_ahead("/bin/bolt");
     if !managed {
         // One disposable VM per job. Its script owns the rest of the boot.
         return Err(Command::new("/init").exec());

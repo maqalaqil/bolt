@@ -159,6 +159,15 @@ pub fn connect(port: u32) -> io::Result<File> {
 }
 
 /// Drain dirty files, metadata and the journal of the filesystem at `path`.
+/// Start filling the page cache and return without waiting for the disk.
+pub fn read_ahead(path: &str) -> io::Result<()> {
+    let file = File::open(path)?;
+    let size = file.metadata()?.len() as libc::off_t;
+    // SAFETY: the descriptor is open for this call, which is only a hint.
+    unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, size, libc::POSIX_FADV_WILLNEED) };
+    Ok(())
+}
+
 pub fn sync_filesystem(path: &str) -> io::Result<()> {
     let directory = File::open(path)?;
     // SAFETY: directory owns the descriptor until syncfs returns.
