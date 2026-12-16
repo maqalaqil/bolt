@@ -46,7 +46,7 @@ The three runs print `hello from Bolt`, the Alpine release and `/app`, respectiv
 | `--target STAGE` | Build a selected stage of a multi-stage Dockerfile. |
 | `--platform linux/ARCH` | Build for [another platform](#other-platforms). One per build. |
 | `--label NAME=VALUE` | Add a label to the image. |
-| `--build-context NAME=SOURCE` | Use a directory or `docker-image://IMAGE` wherever the Dockerfile says `NAME`, as a stage, a base image or in `--from`. It can be repeated. Other sources need BuildKit. |
+| `--build-context NAME=SOURCE` | Use a directory, `docker-image://IMAGE`, an archive's address or a Git repository wherever the Dockerfile says `NAME`, as a stage, a base image or in `--from`. It can be repeated. Other sources need BuildKit. |
 | `--add-host NAME:ADDRESS` | Add a name to `/etc/hosts` of every `RUN` step. The image does not keep it. `host-gateway` is refused, because build steps cannot reach this machine. |
 | `--secret`, `--ssh` | Lend [secrets and SSH keys](#secrets-and-ssh-keys) to the steps that ask for them. |
 | `--network default`, `none` | With `none`, no step has network access. |
@@ -143,11 +143,26 @@ docker buildx build --builder bolt --load -t app:dev .
 
 The builder has to run when Buildx connects, so repeat `bolt builder start` after a pause.
 
+## Build without a local directory
+
+`bolt build -` reads a context from standard input, and an address takes the place of the directory too:
+
+```sh
+git archive HEAD | bolt build -t app:dev -
+bolt build -t app:dev https://example.com/app.tar.gz
+bolt build -t app:dev https://example.com/team/app.git#v1.2:server
+printf 'FROM alpine\nRUN apk add curl\n' | bolt build -t curl:dev -
+```
+
+An archive can be plain or compressed with gzip, bzip2, xz or zstd. Anything else is read as a Dockerfile without any other files. `-f` names a Dockerfile inside the archive or repository, and `-f -` reads it from standard input while the rest comes from the address. After a repository's address, `#v1.2:server` selects a branch, tag or commit and a directory.
+
+Bolt runs the host's `git` without your settings and credentials, so clone a private repository first. `docker build` accepts the same through [Bolt's endpoint](docker-cli.md#build-an-image-through-the-docker-api), and the API's `remote` parameter takes an address. The received files are deleted after the build. Unchanged steps still come from the cache, because it compares content.
+
 ## Compared with Docker
 
 Twelve Dockerfiles were built with Docker 29 and with Bolt on Linux ARM64: projects in Node.js, Go, Python, Rust, Java and PHP, and six that cover edge cases of `COPY`, `ADD`, `ARG`, `USER`, `WORKDIR`, heredocs and deletions. The final images had the same file names, content, owners, modes and links, the same startup settings and the same history text. The comparison leaves out what commands write differently on every build: package manager caches and databases, logs, account files in `/etc` and root's home directory. File times of commands and image IDs differ too.
 
-There is no command to build for several platforms at once or to clear the build cache yet, and a context cannot come from standard input.
+There is no command to build for several platforms at once or to clear the build cache yet.
 
 The same [image limitations](registry.md#work-offline) apply to builds and pulls. Bolt keeps the Dockerfile's runtime defaults alongside the filesystem. Use `bolt image inspect TAG` to check them before launch.
 

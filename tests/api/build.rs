@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::{
     env, fs,
     io::{Read, Write},
-    os::unix::net::UnixStream,
+    os::unix::{net::UnixStream, process::CommandExt},
     process::Command,
     time::{Duration, Instant},
 };
@@ -256,6 +256,31 @@ fn a_client_that_leaves_stops_its_build() {
 }
 
 #[test]
+#[ignore = "needs BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn a_client_that_leaves_stops_its_download() {
+    let Some(builder) = Builder::new("build-download") else {
+        return;
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let query = format!("t=late&remote=http%3A%2F%2F127.0.0.1%3A{port}%2Fc.tar");
+    let stream = post(&builder.0, &query, b"");
+    // This server accepts the request and never answers it.
+    let (mut download, _) = listener.accept().unwrap();
+    let limit = Duration::from_secs(10);
+    download.set_read_timeout(Some(limit)).unwrap();
+    let mut part = [0; 4096];
+    assert!(download.read(&mut part).unwrap() > 0);
+    drop(stream);
+    while download.read(&mut part).unwrap() > 0 {}
+    let deadline = Instant::now() + limit;
+    while builder.contexts() != 0 {
+        assert!(Instant::now() < deadline, "the context is still there");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 #[ignore = "needs the Docker CLI, BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
 fn the_docker_command_builds_without_buildkit() {
     let Some(builder) = Builder::new("build-cli") else {
@@ -405,6 +430,149 @@ fn the_docker_command_builds_through_its_session() {
     );
     let (worked, text) = build(&options);
     assert!(worked && text.matches("CACHED").count() >= 3, "{text}");
+
+    // The same command with its context on standard input.
+    let pipe = |extra: &[&str], input: &[u8]| {
+        let args = [&["build", "--progress=plain", "-t", "x:1"], extra, &["-"]].concat();
+        let mut command = docker_command(server, &args).unwrap();
+        let piped = std::process::Stdio::piped;
+        command.env("DOCKER_BUILDKIT", "1").stdin(piped());
+        let mut child = command.stderr(piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let output = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{text}");
+    };
+    let archive = self::context(&[
+        ("sub/Dockerfile", "FROM demo\nCOPY . /piped\n"),
+        ("sub/Dockerfile.dockerignore", "sub\nno\n"),
+        ("yes", "piped"),
+        ("no", ""),
+    ]);
+    pipe(&["-f", "sub/Dockerfile"], &archive);
+    let script = "ls -A /piped; cat /piped/yes";
+    assert_eq!(
+        builder.bolt(&["run", "x:1", "/bin/sh", "-c", script]),
+        "yes\npiped"
+    );
+    pipe(&[], b"FROM demo\nRUN echo alone > /alone\n");
+    assert_eq!(
+        builder.bolt(&["run", "x:1", "/bin/cat", "/alone"]),
+        "alone\n"
+    );
+
+    // An address for the context, with the Dockerfile from here.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/c.tar", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request).unwrap();
+            let length = archive.len();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&archive).unwrap();
+        }
+    });
+    let more = format!("--build-context=more={address}");
+    let args = ["build", "--progress=plain", "-t", "x:1", &more, &address];
+    let dockerfile = "FROM demo\nCOPY yes /one\nCOPY --from=more /yes /two\n";
+    for local in [false, true] {
+        let mut args = args.to_vec();
+        args.extend(if local {
+            ["-f", "-"]
+        } else {
+            ["-f", "sub/Dockerfile"]
+        });
+        let piped = std::process::Stdio::piped;
+        let mut command = docker_command(server, &args).unwrap();
+        command.env("DOCKER_BUILDKIT", "1").stdin(piped());
+        let mut child = command.stderr(piped()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(dockerfile.as_bytes()).unwrap();
+        drop(input);
+        let output = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{text}");
+        let script = if local {
+            "cat /one /two"
+        } else {
+            "cat /piped/yes"
+        };
+        let expected = if local { "pipedpiped" } else { "piped" };
+        let seen = builder.bolt(&["run", "x:1", "/bin/sh", "-c", script]);
+        assert_eq!(seen, expected);
+    }
+    // Buildx looks for a policy in the context first. The build uses that same
+    // copy, so each of the two builds has asked once for each context.
+    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 4);
+
+    // A directory of a tag in a Git repository.
+    let served = project.with_file_name("served");
+    let repository = served.join("r.git");
+    fs::create_dir_all(repository.join("app")).unwrap();
+    let git = |args: &[&str]| {
+        let done = Command::new("git")
+            .current_dir(&repository)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    };
+    git(&["init", "-q", "-b", "main"]);
+    let text = "FROM demo\nCOPY file /cloned\n";
+    fs::write(repository.join("app/Dockerfile"), text).unwrap();
+    fs::write(repository.join("app/file"), "tagged").unwrap();
+    fs::write(repository.join(".git/git-daemon-export-ok"), "").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "one"]);
+    git(&["tag", "v1"]);
+    fs::write(repository.join("app/file"), "later").unwrap();
+    git(&["commit", "-q", "-a", "-m", "two"]);
+    // Ask the system for a free port. The server cannot do that itself.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let mut daemon = Command::new("git")
+        .arg("daemon")
+        .arg(format!("--base-path={}", served.display()))
+        .args(["--listen=127.0.0.1", "--reuseaddr"])
+        .arg(format!("--port={port}"))
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let ready = (0..500).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    });
+    let address = format!("git://127.0.0.1:{port}/r.git#v1:app");
+    let args = ["build", "--progress=plain", "-t", "x:1", &address];
+    let mut command = docker_command(server, &args).unwrap();
+    let output = command.env("DOCKER_BUILDKIT", "1").output().unwrap();
+    // SAFETY: the server's own process group, which is not reaped yet.
+    unsafe { libc::kill(-(daemon.id() as i32), libc::SIGTERM) };
+    daemon.wait().unwrap();
+    assert!(ready);
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}");
+    let seen = builder.bolt(&["run", "x:1", "/bin/cat", "/cloned"]);
+    assert_eq!(seen, "tagged");
+
+    // Bolt cannot check sources, so it must not build as if it had.
+    write("Dockerfile", "FROM demo\n");
+    write(
+        "Dockerfile.rego",
+        "package docker\ndecision := {\"allow\": true}\n",
+    );
+    let (done, text) = build(&[]);
+    assert!(!done && text.contains("source policies"), "{text}");
+    fs::remove_file(project.join("Dockerfile.rego")).unwrap();
 
     write("Dockerfile", "FROM demo\nRUN echo before; exit 3\n");
     let (worked, text) = build(&[]);

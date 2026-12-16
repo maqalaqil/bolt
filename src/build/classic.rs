@@ -11,6 +11,7 @@ use super::{
     ignore::{clean, Ignore},
     mount::{self, Loan},
     plan::{Plan, Unsupported},
+    remote::{Files, Remote as Address, Source},
     worker::{self, Worker},
     write::Writer,
 };
@@ -40,6 +41,8 @@ use std::{
 pub(crate) struct Options {
     pub tags: Vec<String>,
     pub dockerfile: String,
+    /// The address of the context, instead of files from the client.
+    pub remote: Option<String>,
     pub args: Vec<(String, String)>,
     pub labels: Vec<(String, String)>,
     pub target: Option<String>,
@@ -61,7 +64,9 @@ pub(crate) struct Options {
     /// `Build::add` has received its files.
     pub contexts: Vec<(String, Named)>,
     /// The Dockerfile and its ignore rules, if they are not in the context.
-    pub files: Option<(String, String)>,
+    pub files: Option<(String, Option<String>)>,
+    /// Extra contexts from addresses, by their place in `contexts`.
+    pub wanted: Vec<(usize, String)>,
 }
 
 /// What a Dockerfile needs from the client before its build starts.
@@ -313,6 +318,20 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
     present(fs::remove_file(path)).map(drop)
 }
 
+impl Options {
+    /// Get a context from an address that the client sent. It is complete
+    /// once the worker has ended.
+    pub fn fetch(&self, base: &Path, address: &str, files: &Files) -> Result<(Address, Worker)> {
+        Address::start(base, &Source::address(address)?, files, self.keeps_git())
+    }
+
+    pub fn keeps_git(&self) -> bool {
+        self.args.iter().any(|(name, value)| {
+            name == "BUILDKIT_CONTEXT_KEEP_GIT_DIR" && matches!(value.as_str(), "1" | "true")
+        })
+    }
+}
+
 /// Kept contexts have this in front of their name.
 const KEPT: &str = "kept-";
 /// Without a build, they go after a week.
@@ -320,9 +339,9 @@ const KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// A private directory for one uploaded context. The lock tells later builds
 /// whether its owner is still alive.
-struct Upload {
+pub(super) struct Upload {
     base: PathBuf,
-    path: PathBuf,
+    pub(super) path: PathBuf,
     _lock: File,
     keep: bool,
 }
@@ -359,7 +378,7 @@ fn unused(parent: &Path) -> Result<(Vec<PathBuf>, Vec<File>)> {
 }
 
 impl Upload {
-    fn create(base: &Path) -> Result<Self> {
+    pub(super) fn create(base: &Path) -> Result<Self> {
         let parent = base.join("build").join("contexts");
         DirBuilder::new()
             .recursive(true)
@@ -387,14 +406,42 @@ impl Upload {
         })
     }
 
-    fn context(&self) -> PathBuf {
+    pub(super) fn context(&self) -> PathBuf {
         self.path.join("context")
     }
 
-    fn write(&self, (text, ignore): &(String, String)) -> Result<()> {
+    /// Run something as the owner of all files in the context.
+    pub(super) fn inside<T: Serialize + serde::de::DeserializeOwned>(
+        &self,
+        work: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        run(|| {
+            identity::enter(&self.base)?;
+            worker::follow_parent()?;
+            // SAFETY: umask has no failure mode.
+            unsafe { libc::umask(0o022) };
+            work()
+        })
+    }
+
+    fn write(&self, (text, ignore): &(String, Option<String>)) -> Result<()> {
         fs::write(self.path.join("Dockerfile"), text)?;
-        fs::write(self.path.join("Dockerfile.dockerignore"), ignore)?;
+        let place = self.path.join("Dockerfile.dockerignore");
+        match ignore {
+            Some(ignore) => fs::write(place, ignore)?,
+            None => remove_if_present(&place)?,
+        }
         Ok(())
+    }
+
+    /// Use it without removing it. The original has to live longer.
+    fn borrowed(&self) -> Result<Self> {
+        Ok(Self {
+            base: self.base.clone(),
+            path: self.path.clone(),
+            _lock: self._lock.try_clone()?,
+            keep: true,
+        })
     }
 }
 
@@ -423,7 +470,9 @@ fn remove(base: &Path, paths: &[PathBuf]) -> Result<()> {
 }
 
 /// Run something that changes the identity of its process.
-fn run<T: Serialize + serde::de::DeserializeOwned>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+pub(super) fn run<T: Serialize + serde::de::DeserializeOwned>(
+    work: impl FnOnce() -> Result<T>,
+) -> Result<T> {
     Ok(worker::wait_any(&mut vec![Worker::start(0, work)?])?.1)
 }
 
@@ -471,28 +520,28 @@ fn kept(base: &Path, shared: Shared, update: &Update, body: impl Read) -> Result
 }
 
 /// Unpack a context that only this build uses. `then` sees its files.
-fn unpacked(
-    base: &Path,
+pub(super) fn unpacked(
+    upload: &Upload,
     mut body: impl Read,
     drain: bool,
-    then: impl FnOnce(&Upload, &File) -> Result<()>,
-) -> Result<Upload> {
-    let upload = Upload::create(base)?;
-    run(|| {
-        identity::enter(base)?;
-        worker::follow_parent()?;
-        // SAFETY: umask has no failure mode.
-        unsafe { libc::umask(0o022) };
-        let path = upload.context();
-        DirBuilder::new().mode(0o755).create(&path)?;
-        let root = File::open(&path)?;
-        Writer::upload(&root, &mut body).context("reading the build context")?;
+    then: impl FnOnce(&File) -> Result<()>,
+) -> Result<()> {
+    prepared(upload, |root| {
+        Writer::upload(root, &mut body).context("reading the build context")?;
         if drain {
             io::copy(&mut body, &mut io::sink()).context("reading the build context")?;
         }
-        then(&upload, &root)
-    })?;
-    Ok(upload)
+        then(root)
+    })
+}
+
+/// Let `fill` write a context that only this build uses, as its owner.
+pub(super) fn prepared(upload: &Upload, fill: impl FnOnce(&File) -> Result<()>) -> Result<()> {
+    upload.inside(|| {
+        let path = upload.context();
+        DirBuilder::new().mode(0o755).create(&path)?;
+        fill(&File::open(&path)?)
+    })
 }
 
 impl<'a> Build<'a> {
@@ -505,7 +554,8 @@ impl<'a> Build<'a> {
         body: impl Read,
         drain: bool,
     ) -> Result<Self> {
-        let upload = unpacked(base, body, drain, |upload, root| {
+        let upload = Upload::create(base)?;
+        unpacked(&upload, body, drain, |root| {
             if let Some(files) = &options.files {
                 return upload.write(files);
             }
@@ -522,6 +572,26 @@ impl<'a> Build<'a> {
             upload,
             extra: Vec::new(),
         })
+    }
+
+    /// The same for a context that is here already. It stays with its owner.
+    pub fn fetched(base: &'a Path, options: &'a Options, context: &Address) -> Result<Self> {
+        let upload = &context.0;
+        if let Some(files) = &options.files {
+            upload.write(files)?;
+        }
+        Ok(Self {
+            base,
+            options,
+            upload: upload.borrowed()?,
+            extra: Vec::new(),
+        })
+    }
+
+    /// Use a fetched directory as the next of the extra contexts.
+    pub fn add_fetched(&mut self, context: &Address) -> Result<()> {
+        self.extra.push(context.0.borrowed()?);
+        Ok(())
     }
 
     /// The same for a context that is kept. `body` has only the changes.
@@ -548,7 +618,11 @@ impl<'a> Build<'a> {
     pub fn add(&mut self, shared: Option<Shared>, update: &Update, body: impl Read) -> Result<()> {
         self.extra.push(match shared {
             Some(shared) => kept(self.base, shared, update, body)?,
-            None => unpacked(self.base, body, false, |_, _| Ok(()))?,
+            None => {
+                let upload = Upload::create(self.base)?;
+                unpacked(&upload, body, false, |_| Ok(()))?;
+                upload
+            }
         });
         Ok(())
     }

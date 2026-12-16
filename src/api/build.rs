@@ -6,6 +6,7 @@ use crate::{
     build::{
         self,
         classic::{Build, Options},
+        remote::Files,
     },
     image::name,
     registry::{base64, Credentials},
@@ -248,6 +249,7 @@ impl Request {
         match name {
             "dockerfile" if !value.is_empty() => options.dockerfile = value.into(),
             "dockerfile" => {}
+            "remote" if !value.is_empty() => options.remote = Some(value.into()),
             "q" => self.quiet = switch()?,
             "nocache" => options.no_cache = switch()?,
             "pull" => options.pull = switch()?,
@@ -422,10 +424,21 @@ pub(crate) fn run(base: &Path) -> Result<i32> {
     }
     let body = Cursor::new(input.split_off(head.size)).chain(&stream);
     let mut body = Body::new(body, &head.length);
+    let options = &request.options;
+    let mut fetched = None;
     // A tar archive can end before the body does. Some clients only read the
     // answer once everything is sent, so the rest is read too.
-    let received = unpacked(&mut body)
-        .and_then(|context| Build::receive(base, &request.options, context, true));
+    let received = match &options.remote {
+        Some(address) => options
+            .fetch(base, address, &Files::named(&options.dockerfile))
+            .and_then(|(remote, worker)| {
+                worker.attended::<()>(&stream)?;
+                Build::fetched(base, options, fetched.insert(remote))
+            }),
+        None => {
+            unpacked(&mut body).and_then(|context| Build::receive(base, options, context, true))
+        }
+    };
     let build = match received {
         Ok(build) => build,
         Err(error) => {
@@ -441,7 +454,7 @@ pub(crate) fn run(base: &Path) -> Result<i32> {
     let result = build.run(&stream, |bytes| reply.output(bytes));
     let failed = result.is_err();
     // The context is gone before the client knows that the build is over.
-    drop(build);
+    drop((build, fetched));
     reply.finish(result, &request.options.tags);
     Ok(i32::from(failed))
 }
@@ -475,11 +488,12 @@ mod tests {
         assert_eq!(request.options.hosts.len(), 2);
         let request = parse("platform=linux%2Friscv64").unwrap();
         assert_eq!(request.options.platform.unwrap().architecture, "riscv64");
+        let request = parse("remote=https%3A%2F%2Fx%2Fr.git").unwrap();
+        assert_eq!(request.options.remote.as_deref(), Some("https://x/r.git"));
         for bad in [
             "version=2",
             "memory=1000",
             "squash=1",
-            "remote=https%3A%2F%2Fx",
             "networkmode=host",
             "platform=windows%2Famd64",
             "extrahosts=a%3Ahost-gateway",

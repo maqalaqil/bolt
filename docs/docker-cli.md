@@ -61,7 +61,7 @@ The Docker CLI builds through Buildx, which talks to a BuildKit endpoint. Bolt a
 
 Bolt keeps the files of a project for a week after its last build, in `BOLT_HOME/build/contexts`, so that the next build only transfers what has changed. A file counts as unchanged if its path, mode, size and modification time are the same. Files with a modification time in whole seconds, which is typical for unpacked archives, are always sent again.
 
-Bolt refuses the rest by name instead of ignoring it: `--output` to anything but local images, `--push`, `--cache-to`, source policies such as a `Dockerfile.rego`, `--build-context` with a URL, several platforms at once, and custom `# syntax` frontends. Images get no attestations. For those, create a separate builder with `docker buildx create`, or use BuildKit directly.
+Bolt refuses the rest by name instead of ignoring it: `--output` to anything but local images, `--push`, `--cache-to`, source policies such as a `Dockerfile.rego`, several platforms at once, and custom `# syntax` frontends. Images get no attestations. For those, create a separate builder with `docker buildx create`, or use BuildKit directly.
 
 ### The classic endpoint
 
