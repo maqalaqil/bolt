@@ -25,6 +25,7 @@ use crate::{image::Resolved, job_from, registry, runtime};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+pub(crate) use signals::signal as signal_number;
 use std::{
     borrow::Cow,
     cell::Cell,

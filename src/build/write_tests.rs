@@ -1,0 +1,127 @@
+use super::{super::hashes::Hashes, super::ignore::Ignore, *};
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("bolt-write-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(path.join("ctx")).unwrap();
+        fs::create_dir_all(path.join("out/root")).unwrap();
+        Self(path)
+    }
+
+    fn path(&self, path: &str) -> PathBuf {
+        self.0.join(path)
+    }
+
+    // Tests run as an ordinary user, who can only give files to itself.
+    fn copy(&self, add: bool, sources: &[&str], target: &str) -> Result<()> {
+        let tree = Tree::context(&self.path("ctx"), Ignore::default())?;
+        let copy = Copy {
+            add,
+            from: None,
+            sources: sources.iter().map(|s| s.to_string()).collect(),
+            target: target.into(),
+            chown: None,
+            chmod: None,
+            link: false,
+            inline: Vec::new(),
+        };
+        let items = tree.select(&copy.sources, &mut Hashes::none())?;
+        let root = File::open(self.path("out/root"))?;
+        let meta = root.metadata()?;
+        let mut writer = Writer::new(&root, None, None)?;
+        writer.owner = Some(Owner {
+            uid: meta.uid(),
+            gid: meta.gid(),
+        });
+        writer.copy(&tree, &copy, &items)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn targets_cannot_leave_the_stage() {
+    let dir = Dir::new("escape");
+    fs::write(dir.path("ctx/f"), "new").unwrap();
+    fs::write(dir.path("out/victim"), "old").unwrap();
+    symlink("../..", dir.path("out/root/up")).unwrap();
+    symlink("../victim", dir.path("out/root/file")).unwrap();
+    dir.copy(false, &["f"], "/up/victim").unwrap();
+    dir.copy(false, &["f"], "/file").unwrap();
+    assert_eq!(fs::read_to_string(dir.path("out/victim")).unwrap(), "old");
+    assert_eq!(
+        fs::read_to_string(dir.path("out/root/victim")).unwrap(),
+        "new"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path("out/root/file")).unwrap(),
+        "new"
+    );
+}
+
+#[test]
+fn files_links_and_directories_are_copied() {
+    let dir = Dir::new("kinds");
+    fs::create_dir_all(dir.path("ctx/d/sub")).unwrap();
+    fs::write(dir.path("ctx/d/a"), "a").unwrap();
+    fs::hard_link(dir.path("ctx/d/a"), dir.path("ctx/d/sub/b")).unwrap();
+    symlink("a", dir.path("ctx/d/link")).unwrap();
+    dir.copy(false, &["d"], "/x/y").unwrap();
+    let a = fs::metadata(dir.path("out/root/x/y/a")).unwrap();
+    let b = fs::metadata(dir.path("out/root/x/y/sub/b")).unwrap();
+    assert_eq!((a.ino(), a.nlink()), (b.ino(), 2));
+    assert_eq!(
+        fs::read_link(dir.path("out/root/x/y/link")).unwrap(),
+        Path::new("a")
+    );
+    let source = fs::metadata(dir.path("ctx/d/a")).unwrap();
+    assert_eq!(a.mtime_nsec(), source.mtime_nsec());
+    // An existing directory receives a single file.
+    dir.copy(false, &["d/a"], "/x").unwrap();
+    assert!(dir.path("out/root/x/a").is_file());
+    assert!(dir.copy(false, &["d/a"], "/x/a/b").is_err());
+    fs::create_dir(dir.path("out/root/x/d")).unwrap();
+    fs::write(dir.path("ctx/x"), "x").unwrap();
+    fs::create_dir(dir.path("out/root/x/x")).unwrap();
+    assert!(dir.copy(false, &["x"], "/x/").is_err());
+}
+
+#[test]
+fn archives_unpack_only_below_the_target() {
+    let dir = Dir::new("archive");
+    let pack = |name: &str| {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o640);
+        header.set_size(2);
+        header.set_mtime(5);
+        header.set_uid(0);
+        header.set_gid(0);
+        let bytes = name.as_bytes();
+        header.as_mut_bytes()[..bytes.len()].copy_from_slice(bytes);
+        header.set_cksum();
+        builder.append(&header, &b"hi"[..]).unwrap();
+        builder.into_inner().unwrap()
+    };
+    fs::write(dir.path("ctx/good.tar"), pack("t/x")).unwrap();
+    fs::write(dir.path("ctx/bad.tar"), pack("../x")).unwrap();
+    fs::write(dir.path("ctx/text"), "no archive").unwrap();
+    dir.copy(true, &["good.tar"], "/a").unwrap();
+    let meta = fs::metadata(dir.path("out/root/a/t/x")).unwrap();
+    assert_eq!((meta.mode() & 0o7777, meta.mtime()), (0o640, 5));
+    assert!(dir.copy(true, &["bad.tar"], "/a").is_err());
+    assert!(!dir.path("out/root/x").exists());
+    dir.copy(true, &["text"], "/a/").unwrap();
+    assert!(dir.path("out/root/a/text").is_file());
+    dir.copy(false, &["good.tar"], "/a/").unwrap();
+    assert!(dir.path("out/root/a/good.tar").is_file());
+}

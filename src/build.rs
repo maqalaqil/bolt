@@ -1,5 +1,23 @@
 //! Build a single native image with an existing BuildKit daemon. Only a
 //! completed, validated Docker archive can replace the selected local tag.
+#[allow(dead_code)]
+mod beneath;
+#[allow(dead_code)]
+mod dockerfile;
+#[allow(dead_code)]
+mod expand;
+#[allow(dead_code)]
+mod hashes;
+#[allow(dead_code)]
+mod ignore;
+#[allow(dead_code)]
+mod plan;
+#[allow(dead_code)]
+mod state;
+#[allow(dead_code)]
+mod tree;
+#[allow(dead_code)]
+mod write;
 use crate::{image, registry};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
