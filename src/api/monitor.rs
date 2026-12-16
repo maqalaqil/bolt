@@ -66,7 +66,7 @@ impl Container {
             };
             format!("{state} ({code}) {} seconds ago", elapsed(finished))
         } else if let Some(started) = self.started {
-            format!("Up {} seconds", elapsed(started))
+            format!("Up {} seconds{}", elapsed(started), self.health_note())
         } else {
             "Created".into()
         }
@@ -187,6 +187,7 @@ impl State {
                 if before.is_some_and(|upper| c.sequence >= upper)
                     || since.is_some_and(|lower| c.sequence <= lower)
                     || !filters.matches_exit(c.exit.get())
+                    || !filters.matches_health(c.health.as_ref().map(|health| health.status()))
                     || !filters.matches_labels(&c.options.labels)
                     || !filters.matches_mounts(&c.job.mounts)
                     || images
