@@ -4,6 +4,7 @@ The goal is to let developers replace Docker for local development and CI. The [
 
 | Area | Current behavior | Next acceptance test |
 | --- | --- | --- |
+| Remote management | [Environments](remote.md) uses outbound SSH, host roles, approval requests and a per-host audit trail | Verify interactive sessions on physical Windows hosts, large inventories, key rotation and recovery after interrupted approval |
 | Agent integration | Bundled [MCP Code Mode](mcp.md) with read-only registration on three platforms | Verify upgrades and removal across client versions and physical Windows hosts |
 | Launch latency | Fresh containers, parallel pools and atomic process handles with clone3 where available | Measure queue latency, complete lifecycle, peak memory and refill throughput at multiple concurrency levels on native x86-64 and arm64 |
 | Images | [Check local image settings](registry.md#check-image-compatibility-offline), pull with crane, defer a full pull until first use, [tag by exact name in Bolt](registry.md#tag-a-local-image) and [list or tag local images through the Docker CLI](docker-cli.md#list-and-tag-local-images-through-the-docker-cli) | Start from a remote indexed layer before every byte arrives, verify chunk integrity and report bytes read by application readiness |

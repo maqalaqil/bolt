@@ -7,6 +7,10 @@ Use the Model Context Protocol (MCP) to let a local agent inspect Bolt, run jobs
 | `search` | `catalog`, an array of operation names, argument schemas, descriptions and permissions. No engine access. | `() => catalog.filter(op => op.enabled).map(op => op.name)` |
 | `execute` | `bolt`, an object with async methods. Pass one object per call and await each result. | `async () => (await bolt.images.list()).map(i => i.tag)` |
 
+## Connect to a remote environment
+
+Dev.19 builds support [remote Code Mode](remote.md#remote-code-mode) through a dedicated SSH profile and agent principal. `bolt-mcp --remote PROFILE` exposes only `bolt.remote` metadata methods by default. Adding `--allow-run` lets an agent request an offline job from the host’s allowed image list. A human administrator must approve every job. Desktop’s standard registration below stays local.
+
 ## Connect your agent
 
 Bolt 0.3.0-dev.18 includes the server, its JavaScript runtime and the QuickJS sandbox in the desktop packages and Linux CLI archives. You can use it offline without installing Node.js, npm or an MCP plugin. Earlier downloads do not include it.

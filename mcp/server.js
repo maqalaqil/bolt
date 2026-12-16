@@ -8,8 +8,23 @@ import { isSea } from 'node:sea';
 import { configure } from './connect.js';
 import { evaluate } from './sandbox.js';
 
+import { desktop, remoteOperations, shell } from './remote-client.js';
+import { gateway, readInput } from './remote-host.js';
+
 async function main() {
   const [action, client] = process.argv.slice(2);
+  if (action === '--remote-gateway' && process.argv.length === 5) return gateway(client, process.argv[4]);
+  if (action === '--remote-shell' && process.argv.length === 6) return shell(...process.argv.slice(3));
+  if (action === '--remote-client' && process.argv.length === 3) {
+    try { console.log(JSON.stringify(await desktop(await readInput()))); }
+    catch (error) {
+      const message = error instanceof z.ZodError ? 'Check the profile fields or action arguments.' :
+        error.code === 'EEXIST' ? 'Profile already exists. Choose a unique name.' :
+        error.code ? 'Check the profile and key file in ~/.ssh.' : error.message;
+      console.log(JSON.stringify({ error: message }));
+    }
+    return;
+  }
   if (action === '--connect' || action === '--disconnect') {
     if (!isSea() || process.argv.length !== 4) throw new Error('Use the packaged bolt-mcp with one client name');
     console.log(configure(client, action === '--connect'));
@@ -17,7 +32,7 @@ async function main() {
   }
   const options = settings(process.argv.slice(2));
   let adapter;
-  const { catalog, invoke } = operations(options, (args, signal) => {
+  const { catalog, invoke } = options.remote !== undefined ? remoteOperations(options) : operations(options, (args, signal) => {
     adapter ??= engine(options);
     return adapter(args, signal);
   });
@@ -50,7 +65,7 @@ async function main() {
     return { isError: true, content: [{ type: 'text', text: text || 'Code Mode failed' }] };
   }
   tool('search', 'Run a JS function over catalog (name, description, permission, enabled, properties, required). No engine access. Example: () => catalog.filter(op => op.name.startsWith("containers."))', true);
-  tool('execute', 'Run a JS function with the bolt object. Await each operation, pass one object, return JSON. Example: async () => (await bolt.containers.list()).map(c => c.name). No host globals or imports. 32 calls, 15 seconds, 64 KiB result. Effects persist on error.', false);
+  tool('execute', 'Run a JS function with the bolt object. Await each operation, pass one object, return JSON. Use the names discovered through search. No host globals or imports. 32 calls, 15 seconds, 64 KiB result. Effects persist on error.', false);
   const transport = new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: 128 * 1024 });
   server.server.onclose = () => shutdown.abort();
   process.stdin.once('end', () => { shutdown.abort(); void server.close(); });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -114,4 +114,70 @@ test('bolt mcp controls real native, API and Compose workloads in a fresh Linux 
     }
     finally { await bolt.compose.down() }
   }`), /demo/);
+});
+
+test('packaged gateway enforces host roles and executes one independently reviewed agent job', {
+  skip: !(bin && fixture && process.platform === 'linux'), timeout: 60000
+}, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bolt-remote-'));
+  const home = join(dir, 'store');
+  const socket = join(home, 'run', 'bolt.sock');
+  const policy = join(dir, 'policy.json');
+  const env = { ...process.env, BOLT_HOME: home };
+  mkdirSync(join(home, 'run'), { mode: 0o700, recursive: true });
+  const project = join(dir, 'compose.yaml');
+  writeFileSync(project, 'name: remote-check\nservices:\n  demo:\n    image: demo\n    command: [sh, -c, "exec sleep 90"]\n');
+  writeFileSync(policy, JSON.stringify({ version: 1, environment: 'test', home, projects: { web: project }, members: {
+    reader: {}, ops: { role: 'operator' }, admin: { role: 'admin', logs: true }, robot: { role: 'agent', jobImages: ['demo'] }
+  } }), { mode: 0o600 });
+  execFileSync(bin, ['import', 'demo', fixture], { env, stdio: 'pipe' });
+  const daemon = spawn(bin, ['serve','--socket',socket], { env, stdio: 'ignore' });
+  t.after(async () => {
+    if (daemon.exitCode === null && !daemon.signalCode) {
+      const exited = once(daemon, 'exit');
+      daemon.kill();
+      await exited;
+    }
+    rmSync(dir, { recursive: true });
+  });
+  for (let n = 0; n < 100 && !existsSync(socket); n++) await delay(20);
+  assert.ok(existsSync(socket));
+  function call(actor, op, args = {}, session) {
+    // Reproduce the two environment fields provided by the forced SSH command.
+    const input = JSON.stringify({ environment: 'test', client: actor === 'robot' ? 'agent' : 'desktop',
+      op, args, session, confirmed: !!session });
+    return JSON.parse(execFileSync(bin, ['mcp','--remote-gateway',policy,actor], {
+      env: { ...env, SSH_CONNECTION: '127.0.0.1 12345 127.0.0.1 22', SSH_ORIGINAL_COMMAND: 'bolt-remote-v1' },
+      input, timeout: 10000
+    }));
+  }
+  const reader = call('reader','containers');
+  assert.equal(reader.role, 'viewer');
+  assert.deepEqual(call('reader','createVolume',{ name: 'denied' },reader.session), { error: true });
+  const robot = call('robot','containers');
+  const admin = call('admin','containers');
+  const job = { name: 'reviewed', image: 'demo', script: 'echo remote-ok' };
+  const request = call('robot','run',job,robot.session).data.pending;
+  assert.deepEqual(call('admin','containers').data, []);
+  const review = call('admin','approvals').data[0];
+  assert.equal(review.request, request);
+  assert.deepEqual(review.args, job);
+  assert.match(review.fingerprint, /^image sha256:/);
+  assert.equal(call('admin','approve',{ request },admin.session).data.executed, request);
+  assert.deepEqual(call('admin','approve',{ request },admin.session), { error: true });
+  const [row] = call('admin','containers').data;
+  assert.equal(row.name, 'reviewed');
+  assert.match(call('admin','logs',{ id: row.id }).data, /remote-ok/);
+  const ops = call('ops','projects');
+  assert.deepEqual(ops.data, ['web']);
+  function projectChange(op) {
+    const pending = call('ops',op,{ project: 'web' },ops.session).data.pending;
+    assert.equal(call('admin','approve',{ request: pending },admin.session).data.executed, pending);
+  }
+  projectChange('deploy');
+  try {
+    assert.match(call('reader','status',{ project: 'web' }).data, /demo/);
+  } finally {
+    projectChange('down');
+  }
 });

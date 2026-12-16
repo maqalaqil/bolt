@@ -30,6 +30,8 @@ def validate(root):
             required.update({"docs/networking.md", "examples/bridge.yaml", "docs/compose.md"})
         if version.startswith("0.3.0-dev.") and int(version.split(".")[-1]) >= 18:
             required.update({"bolt-mcp", "docs/mcp.md", "MCP-NOTICES.txt"})
+        if version.startswith("0.3.0-dev.") and int(version.split(".")[-1]) >= 19:
+            required.add("docs/remote.md")
         names = set()
         files = set()
         with tarfile.open(path, mode="r:gz") as archive:

@@ -16,7 +16,7 @@ export function logs(body, headers) {
   return { stdout: Buffer.concat(output[0]).toString(), stderr: Buffer.concat(output[1]).toString(), truncated };
 }
 
-function http(socketPath, signal, method, path, body, decode) {
+export function http(socketPath, signal, method, path, body, decode) {
   signal.throwIfAborted();
   const data = body && JSON.stringify(body);
   return new Promise((resolve, reject) => {

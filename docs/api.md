@@ -4,6 +4,8 @@ The server manages foreground jobs and long-running containers until they exit o
 
 Use a dedicated, unprivileged Linux account and trusted callers. Anyone who can connect can start jobs, run commands inside them, stop or remove any container, read event history and mount the store’s volumes and any shared host directories. Keep the Unix socket in a private directory. The control API listens only on the Unix socket. There is no user authentication or per-client ownership. Clients can publish a job’s TCP service to other users of this Linux host.
 
+To manage API containers from another machine, use [Environments](remote.md) with a restricted SSH key. The gateway checks typed operations against a host policy. Keep the socket private to its Linux account.
+
 ## Run a job
 
 Import a trusted Alpine root filesystem as `local:demo` in the same store first. In one terminal, start the server in the foreground.

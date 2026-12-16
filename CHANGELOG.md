@@ -2,6 +2,7 @@
 
 ## 0.3.0-dev.19 · Unreleased
 
+- Manage [remote Linux environments](docs/remote.md) from all three desktop apps. Use restricted SSH keys, per-person roles, production approvals, remote Code Mode and a shared audit log.
 - Check a host with [`bolt doctor`](docs/operations.md#check-the-host-with-bolt-doctor), which prints the fix for each missing part, and save a report without secrets for a bug with `bolt diag report`.
 - Containers now run with Docker's default [system call filter](docs/security-options.md#system-call-filter). Choose another profile or none with `--security-opt seccomp=`.
 - A foreground `bolt run` started from a terminal has its [own terminal](docs/security-options.md), so shells inside have working job control and resizing.

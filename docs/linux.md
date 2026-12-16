@@ -1,5 +1,7 @@
 # Install Bolt Desktop on Ubuntu
 
+For [remote management](remote.md) in dev.19, open **Environments**. The client uses `/usr/bin/ssh`. The installer grants no inbound access. Provision a separate Linux runtime account to host a shared environment.
+
 In dev.19, open [Settings](desktop.md#desktop-settings) with Ctrl+, to set desktop defaults. Select a container for [configuration and live restart policy changes](desktop.md#container-settings).
 
 Use the Debian package for a desktop installation with an offline Alpine image and a launcher in the applications menu. The package uses the same Qt app and Linux engine as the [portable archive](https://github.com/maqalaqil/bolt/blob/master/docs/desktop.md). Bolt runs as your regular user. It does not install a daemon, start a web server or replace an existing `bolt` command.

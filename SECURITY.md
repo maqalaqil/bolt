@@ -2,6 +2,10 @@
 
 Report a security concern using [GitHub private vulnerability reporting](https://github.com/maqalaqil/bolt/security/advisories/new). Give the Bolt version or commit, operating system, CPU architecture, kernel, the affected command or endpoint and the impact. Remove credentials, customer content and private paths. Keep security reports out of public issues.
 
+## Remote environments
+
+[Remote access](docs/remote.md) is opt-in. Use a dedicated unprivileged Linux account and a unique restricted SSH key with a forced gateway command for each person or agent. Require independently verified SSH host keys. A normal login as the runtime account, direct socket access or writable mounts into its private files can bypass the gateway. Keep terminal and log grants off unless essential. Use separate stores and accounts for different trust boundaries. Production changes and all agent jobs require an independent administrator. Audit data belongs to the runtime account and needs protected external retention for tamper resistance.
+
 ## MCP Code Mode
 
 The [bundled local stdio server](docs/mcp.md#choose-permissions) runs agent JavaScript in a fresh QuickJS WebAssembly instance. Only expose it to trusted clients. Review code before execution, especially when it consumes untrusted log lines or image metadata. Keep host credentials out of its environment. A run grant can access secrets and change persistent data through an existing container, image or Compose project. Use a dedicated store and account. Never forward MCP stdio or the engine socket to a public endpoint. A timeout does not roll back effects.

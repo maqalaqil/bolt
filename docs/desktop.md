@@ -1,5 +1,7 @@
 # Bolt Desktop for Linux and Windows
 
+In dev.19 builds, choose **Environments** to [manage a remote Linux host](remote.md). Profiles, log access and permissions are separate from local runtime settings. Connections use outbound SSH and require a host administrator to provision access.
+
 Use **Containers** for long-running applications. Select a running container to inspect it, read logs or stop it. Use Scripts for short shell jobs and History for their output. The desktop opens no web server and needs no account. On Apple silicon, use the [native Mac app](https://github.com/maqalaqil/bolt/blob/master/docs/macos.md).
 
 ## Open the app

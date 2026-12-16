@@ -18,6 +18,18 @@ def smoke(binary, engine=False, run=False):
                            env=dict(env, CODEX_HOME=str(config_dir)), stdout=subprocess.PIPE)
             text = (config_dir / "config.toml").read_text(encoding="utf-8")
             assert ("[mcp_servers.bolt]" in text) == (action == "--connect"), text
+        # Check the desktop protocol without contacting a host or reading the user's profiles.
+        def remote(op, **fields):
+            output = subprocess.check_output([binary, "--remote-client"], text=True, timeout=15,
+                                             input=json.dumps(dict(op=op, **fields)), cwd=home,
+                                             env=dict(env, HOME=home, USERPROFILE=home))
+            return json.loads(output)
+
+        profile = dict(name="test", host="example.invalid", user="bolt", port="22", environment="lab", key="test_key")
+        assert remote("profiles") == {"profiles": []}
+        assert remote("save", args=profile) == {"profiles": ["test"]}
+        assert "error" in remote("restart", profile="test", args={"id": "a" * 64})
+        assert remote("forget", profile="test", confirmed=True) == {"profiles": []}
         if not engine:
             env.update(HOME=home, USERPROFILE=home, APPDATA=home, CODEX_HOME=home)
         with subprocess.Popen([binary, *(["--allow-run"] if run else [])], env=env, cwd=home,

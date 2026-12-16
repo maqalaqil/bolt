@@ -10,6 +10,8 @@ const help = `bolt-mcp [--bolt /absolute/path/to/bolt] [--socket /absolute/bolt.
          [--compose-file /absolute/compose.yaml] [--allow-sensitive]
          [--allow-write] [--allow-run]
 
+bolt-mcp --remote PROFILE [--allow-run]    Remote Code Mode with a dedicated agent key
+bolt-mcp --remote-gateway POLICY PRINCIPAL  Linux SSH forced command only
 bolt-mcp --connect|--disconnect codex|cursor|claude|vscode
 
 Serve Bolt Code Mode over MCP stdio. Read-only by default.
@@ -21,7 +23,7 @@ Serve Bolt Code Mode over MCP stdio. Read-only by default.
 On macOS use the managed Bolt Linux guest. On Windows finish Bolt Desktop setup first.`;
 
 export function settings(args) {
-  const options = Object.fromEntries(['bolt', 'socket', 'compose-file'].map(k => [k, { type: 'string' }]));
+  const options = Object.fromEntries(['remote', 'bolt', 'socket', 'compose-file'].map(k => [k, { type: 'string' }]));
   for (const key of ['help', 'allow-run', 'allow-write', 'allow-sensitive']) options[key] = { type: 'boolean' };
   const { values, tokens } = parseArgs({ args, options, tokens: true });
   const seen = new Set();

@@ -31,6 +31,7 @@ use std::{
 const HELP: &str = "Bolt — rootless Linux containers for long-running applications and one-off jobs
   bolt import [--if-absent] <tag> <rootfs.tar|rootfs.tar.gz>
   bolt mcp [options]         Start the bundled Code Mode server over MCP stdio
+  bolt mcp --remote PROFILE  Use a dedicated SSH agent profile (read-only by default)
   bolt images | image ls
   bolt image inspect TAG
   bolt image check TAG [TAG ...]

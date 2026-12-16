@@ -1,4 +1,4 @@
-"""Bolt Desktop for Linux and Windows. No listener or remote UI."""
+"""Bolt Desktop for Linux and Windows. Remote sessions use outbound SSH."""
 from __future__ import annotations
 
 import os
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 import engine
 import windows_runtime
+from remote_view import RemoteDialog
 from containers import ContainerPage
 from run_dialog import RunDialog
 from style import ART, STYLE, Selector, ShellColors, box, button, code_font, editor, icon, label, line, row
@@ -91,6 +92,7 @@ class Window(QMainWindow):
         for n, (title, glyph, _) in enumerate(NAVIGATION):
             if n == RUNTIME:
                 sidebar.addStretch()
+                sidebar.addWidget(button("  Environments", self.open_remote, "server", "railButton"))
                 sidebar.addWidget(button("  Settings", self.open_preferences, "settings", "railButton"))
                 sidebar.addWidget(button("  Quick start", self.help, "book", "railButton"))
             item = button("  " + title, lambda i=n: self.go(i), glyph, "railButton")
@@ -877,6 +879,11 @@ class Window(QMainWindow):
             self.filter_history()
         page.render_output()
 
+    def open_remote(self):
+        sheet = RemoteDialog(self)
+        sheet.exec()
+        sheet.deleteLater()
+
     def open_preferences(self):
         sheet = Preferences(self, self.prefs)
         if sheet.exec():
@@ -977,7 +984,7 @@ class Window(QMainWindow):
 
 
 def application():
-    app = QApplication([sys.argv[0]])
+    app = QApplication.instance() or QApplication([sys.argv[0]])
     app.setApplicationName("Bolt")
     if sys.platform.startswith("linux"):
         app.setDesktopFileName("io.github.maqalaqil.Bolt")

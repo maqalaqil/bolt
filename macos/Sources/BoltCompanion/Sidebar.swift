@@ -33,6 +33,7 @@ private struct RailButton: View {
 }
 
 struct Sidebar: View {
+    @State private var showRemote = false
     @AppStorage("bolt.lima.instance") private var instance = "bolt"
     @ObservedObject var session: Session
     @Binding var page: Page
@@ -54,6 +55,8 @@ struct Sidebar: View {
                     }
                 }
             }
+            RailButton(text: "Environments", icon: "network") { showRemote = true }
+                .sheet(isPresented: $showRemote) { RemoteEnvironments() }
             RailButton(text: "Quick start", icon: "book", action: help)
                 .padding(.vertical, 5)
             Text("RUNTIME").font(.system(size: 10.5, weight: .semibold)).tracking(1.1)

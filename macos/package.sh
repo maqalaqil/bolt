@@ -31,7 +31,7 @@ version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
     echo 'BoltEngineVersion does not match Cargo.toml.' >&2
     exit 1
 }
-cp LICENSE THIRD_PARTY.md docs/mcp.md "$res/"
+cp LICENSE THIRD_PARTY.md docs/mcp.md docs/remote.md "$res/"
 python3 mcp/package.py "$bin/bolt-mcp"
 mv "$bin/MCP-NOTICES.txt" "$res/"
 python3 mcp/smoke.py "$bin/bolt-mcp"

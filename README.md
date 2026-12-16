@@ -37,6 +37,7 @@ Closing the window leaves background services running while their Linux host sta
 
 These features are available in [source builds](#linux-quick-start) and [current CI builds](https://github.com/maqalaqil/bolt/actions/workflows/ci.yml?query=branch%3Amaster). The dev.18 downloads predate them.
 
+- **[Remote environments](docs/remote.md)** let you inspect and manage Linux containers over SSH from Mac, Linux or Windows. Review production changes and AI jobs with a second team member.
 - **[Desktop settings](docs/desktop.md#desktop-settings)** let you choose the opening screen, log preferences and defaults for new containers. [Change a running service’s restart policy](docs/services.md#change-a-running-services-restart-policy) without interrupting it.
 - **[`bolt doctor`](docs/operations.md#check-the-host-with-bolt-doctor)** checks the Linux host before your first run. `bolt diag report` writes a local diagnostic file that omits logs, command lines and environment values.
 - **[Container isolation](docs/security-options.md)** now includes a default seccomp filter and a private terminal for foreground runs launched from a terminal.

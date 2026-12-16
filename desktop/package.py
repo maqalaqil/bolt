@@ -120,6 +120,7 @@ def main():
         subprocess.run([sys.executable, ROOT / "mcp/package.py", server], check=True)
         subprocess.run([sys.executable, ROOT / "mcp/smoke.py", server], check=True)
         shutil.copy2(ROOT / "docs/mcp.md", package / "mcp.md")
+        shutil.copy2(ROOT / "docs/remote.md", package / "remote.md")
         binary = package / ("Bolt.exe" if WINDOWS else "Bolt")
         subprocess.run([str(binary), "--smoke-test"], cwd=work, timeout=45, check=True)
         name = "Bolt-windows-x86_64.zip" if WINDOWS else f"Bolt-linux-{arch}.tar.gz"
