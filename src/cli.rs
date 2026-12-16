@@ -1,9 +1,9 @@
 //! Docker-style commands for containers and networks on the Bolt server. Each
 //! one is a single Engine API request, so the server stays the only owner of
 //! container state and both interfaces always agree.
-mod args;
+pub(crate) mod args;
 mod events;
-mod format;
+pub(crate) mod format;
 mod networks;
 use crate::client::Client;
 use anyhow::{bail, ensure, Context, Result};

@@ -67,7 +67,7 @@ impl Choice {
 }
 
 /// Replace `seccomp=FILE` by the contents of the file, like the Docker CLI.
-fn load(option: &str) -> Result<String> {
+pub(crate) fn load(option: &str) -> Result<String> {
     let path = match option.split_once(['=', ':']) {
         Some(("seccomp", path)) if !["builtin", "unconfined"].contains(&path) => path,
         _ => return Ok(option.into()),

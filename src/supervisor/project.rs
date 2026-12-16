@@ -60,7 +60,7 @@ fn other_owner(base: &Path, key: &str, file: &Path) -> Result<Option<PathBuf>> {
 
 /// The key of the running project that a command such as `down` means. Only
 /// an explicit `-p` may select a project that another file started.
-pub fn select(base: &Path, name: &str, file: &Path, explicit: bool) -> Result<String> {
+pub fn select(base: &Path, name: &str, file: &Path, explicit: bool) -> Result<Option<String>> {
     let key = project_key(name);
     if running(base, &key)? {
         if let Some(owner) = other_owner(base, &key, file)?.filter(|_| !explicit) {
@@ -69,7 +69,7 @@ pub fn select(base: &Path, name: &str, file: &Path, explicit: bool) -> Result<St
                 owner.display()
             );
         }
-        return Ok(key);
+        return Ok(Some(key));
     }
     let old = path_key(file);
     if running(base, &old)? {
@@ -77,9 +77,9 @@ pub fn select(base: &Path, name: &str, file: &Path, explicit: bool) -> Result<St
             !explicit,
             "an earlier version of Bolt started the project of this file, without a name. Run the command without -p"
         );
-        return Ok(old);
+        return Ok(Some(old));
     }
-    Ok(key)
+    Ok(None)
 }
 
 /// Refuse a second copy of a running project. Keep the result until the

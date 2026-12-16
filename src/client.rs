@@ -5,7 +5,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, BufWriter, Read, Write},
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     time::Duration,
@@ -18,6 +18,26 @@ enum Target {
     Socket(PathBuf),
     /// The server of this store, which starts when it is needed.
     Store(PathBuf),
+}
+
+/// An error status from the engine, with the message that came with it.
+#[derive(Debug)]
+pub(crate) struct Refusal {
+    pub(crate) status: u16,
+    message: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} (HTTP {})", self.message, self.status)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// The status of a refused request, to tell a missing object from a failure.
+pub(crate) fn refused(error: &anyhow::Error) -> Option<u16> {
+    error.downcast_ref::<Refusal>().map(|e| e.status)
 }
 
 pub(crate) struct Client {
@@ -66,7 +86,6 @@ impl Client {
 
     /// Let the server of the store mount these host files for the next request.
     /// Open them with `mounts::bind_source`, the server compares the files.
-    #[expect(dead_code, reason = "for bolt run -d and bolt compose")]
     pub(crate) fn share(&mut self, sources: Vec<File>) -> Result<()> {
         self.files.clear();
         if !sources.is_empty() {
@@ -95,12 +114,22 @@ impl Client {
         target: &str,
         body: Option<(&str, &[u8])>,
     ) -> Result<Reply<'_>> {
+        self.request(method, target, "", body)
+    }
+
+    fn request(
+        &mut self,
+        method: &str,
+        target: &str,
+        headers: &str,
+        body: Option<(&str, &[u8])>,
+    ) -> Result<Reply<'_>> {
         ensure!(
             target.starts_with('/') && target.bytes().all(|b| b.is_ascii_graphic()),
             "invalid request target"
         );
         let mut stream = self.connect()?;
-        let mut head = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n");
+        let mut head = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n{headers}");
         if let Some((kind, _)) = body {
             head.push_str(&format!("Content-Type: {kind}\r\n"));
         }
@@ -117,14 +146,99 @@ impl Client {
             false => handover::send(stream.get_ref(), &message, &files)?,
         };
         stream.get_mut().write_all(&message[sent..])?;
-        let (status, framing, reusable) = read_head(&mut stream, method)?;
+        let (status, framing, reusable, head) = read_head(&mut stream, method)?;
         Ok(Reply {
             client: self,
             stream: Some(stream),
             status,
             framing,
             reusable,
+            head,
         })
+    }
+
+    /// One header of the reply to a HEAD request.
+    pub(crate) fn head(&mut self, target: &str, header: &'static str) -> Result<Option<String>> {
+        // The reply has no body, so an error has no message of its own.
+        let mut reply = self.request("HEAD", target, "", None)?;
+        let found = std::mem::take(&mut reply.head);
+        if !(200..400).contains(&reply.status) {
+            let message = format!("the engine refused to look at {target}");
+            let status = reply.status;
+            bail!(Refusal { status, message });
+        }
+        let mut headers = [httparse::EMPTY_HEADER; 64];
+        let mut parsed = httparse::Response::new(&mut headers);
+        parsed.parse(&found)?;
+        let value = parsed
+            .headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case(header));
+        Ok(value.map(|h| String::from_utf8_lossy(h.value).into_owned()))
+    }
+
+    /// Send a body of unknown length while `write` produces it.
+    pub(crate) fn upload(
+        &mut self,
+        target: &str,
+        kind: &str,
+        write: &mut dyn FnMut(&mut dyn Write) -> Result<()>,
+    ) -> Result<()> {
+        ensure!(
+            target.starts_with('/') && target.bytes().all(|b| b.is_ascii_graphic()),
+            "invalid request target"
+        );
+        let mut stream = self.connect()?;
+        let head = format!(
+            "PUT {target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: {kind}\r\nTransfer-Encoding: chunked\r\n\r\n"
+        );
+        stream.get_mut().write_all(head.as_bytes())?;
+        let mut chunks = BufWriter::with_capacity(64 * 1024, Chunks(stream.get_mut()));
+        let sent = write(&mut chunks).and_then(|()| Ok(chunks.flush()?));
+        // Without this, dropping the buffer would write again after an error.
+        let (_, _) = chunks.into_parts();
+        let sent = sent.and_then(|()| Ok(stream.get_mut().write_all(b"0\r\n\r\n")?));
+        if let Err(error) = sent {
+            // A server that refuses early closes its side. Its reply says why.
+            let broken = error.downcast_ref::<io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                )
+            });
+            if !broken {
+                return Err(error);
+            }
+        }
+        let (status, framing, reusable, head) = read_head(&mut stream, "PUT")?;
+        let mut reply = Reply {
+            client: self,
+            stream: Some(stream),
+            status,
+            framing,
+            reusable,
+            head,
+        }
+        .success()?;
+        io::copy(&mut reply, &mut io::sink())?;
+        Ok(())
+    }
+
+    /// Turn a request into a raw connection in both directions, for attach and
+    /// exec. Bytes that arrived with the reply are in the buffer.
+    pub(crate) fn upgrade(
+        &mut self,
+        target: &str,
+        body: Option<&Value>,
+    ) -> Result<BufReader<UnixStream>> {
+        let body = body.map(Value::to_string);
+        let body = body.as_ref().map(|s| ("application/json", s.as_bytes()));
+        let headers = "Connection: Upgrade\r\nUpgrade: tcp\r\n";
+        let mut reply = self.request("POST", target, headers, body)?.success()?;
+        let stream = reply.stream.take().expect("stream until drop");
+        stream.get_ref().set_read_timeout(None)?;
+        stream.get_ref().set_write_timeout(None)?;
+        Ok(stream)
     }
 
     /// Send a request and read its JSON reply. An empty reply is null.
@@ -162,12 +276,33 @@ pub(crate) struct Reply<'a> {
     status: u16,
     framing: Framing,
     reusable: bool,
+    head: Vec<u8>,
+}
+
+/// Frames what is written to it for a body of unknown length.
+struct Chunks<'a>(&'a mut UnixStream);
+
+impl Write for Chunks<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        // An empty chunk would end the body.
+        if !data.is_empty() {
+            self.0
+                .write_all(format!("{:x}\r\n", data.len()).as_bytes())?;
+            self.0.write_all(data)?;
+            self.0.write_all(b"\r\n")?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 
 impl Reply<'_> {
     /// Turn an error status into the message that the engine sent with it.
     pub(crate) fn success(mut self) -> Result<Self> {
-        if (200..400).contains(&self.status) {
+        if (200..400).contains(&self.status) || self.status == 101 {
             return Ok(self);
         }
         let mut text = Vec::new();
@@ -176,7 +311,10 @@ impl Reply<'_> {
             .ok()
             .and_then(|v| v["message"].as_str().map(str::to_owned))
             .unwrap_or_else(|| String::from_utf8_lossy(&text).trim().to_owned());
-        bail!("{message} (HTTP {})", self.status)
+        bail!(Refusal {
+            status: self.status,
+            message,
+        })
     }
 
     fn step(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -232,7 +370,7 @@ impl Read for Reply<'_> {
 impl Drop for Reply<'_> {
     fn drop(&mut self) {
         let finished = matches!(self.framing, Framing::Done | Framing::Length(0));
-        if self.reusable && finished {
+        if self.reusable && finished && self.stream.is_some() {
             self.client.stream = self.stream.take();
         }
     }
@@ -266,7 +404,9 @@ fn chunk_size(stream: &mut impl BufRead) -> io::Result<u64> {
     }
 }
 
-fn read_head(stream: &mut impl BufRead, method: &str) -> Result<(u16, Framing, bool)> {
+type Head = (u16, Framing, bool, Vec<u8>);
+
+fn read_head(stream: &mut impl BufRead, method: &str) -> Result<Head> {
     let mut head = Vec::new();
     loop {
         let line = line(stream, MAX_HEAD).context("the engine closed the connection")?;
@@ -287,7 +427,7 @@ fn read_head(stream: &mut impl BufRead, method: &str) -> Result<(u16, Framing, b
             .find(|h| h.name.eq_ignore_ascii_case(name))
             .and_then(|h| std::str::from_utf8(h.value).ok())
     };
-    let framing = if method == "HEAD" || status == 204 || status == 304 {
+    let framing = if method == "HEAD" || matches!(status, 101 | 204 | 304) {
         Framing::Done
     } else if find("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
         Framing::Size
@@ -298,7 +438,7 @@ fn read_head(stream: &mut impl BufRead, method: &str) -> Result<(u16, Framing, b
     };
     let reusable = framing != Framing::Close
         && !find("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
-    Ok((status, framing, reusable))
+    Ok((status, framing, reusable, head))
 }
 
 #[cfg(test)]
