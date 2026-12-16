@@ -67,6 +67,22 @@ impl Raw {
         }
     }
 
+    /// Read an address that the C library or the kernel allocated.
+    ///
+    /// # Safety
+    /// The pointer has to refer to a complete address of its stated family.
+    pub(super) unsafe fn read(address: *const libc::sockaddr) -> Option<SocketAddr> {
+        let mut raw = Self::empty();
+        let size = match i32::from((*address).sa_family) {
+            libc::AF_INET => size_of::<libc::sockaddr_in>(),
+            libc::AF_INET6 => size_of::<libc::sockaddr_in6>(),
+            _ => return None,
+        };
+        let to = (&raw mut raw.storage).cast::<u8>();
+        std::ptr::copy_nonoverlapping(address.cast::<u8>(), to, size);
+        raw.get()
+    }
+
     pub(super) fn as_ptr(&self) -> *const libc::sockaddr {
         (&raw const self.storage).cast()
     }
@@ -113,6 +129,15 @@ pub(super) fn local(socket: &impl AsRawFd) -> io::Result<SocketAddr> {
     let (address, size) = raw.parts();
     // SAFETY: the kernel writes at most the stated size.
     check(unsafe { libc::getsockname(socket.as_raw_fd(), address, size) })?;
+    raw.get().ok_or_else(|| io::ErrorKind::Unsupported.into())
+}
+
+/// The other end of a connected socket.
+pub(super) fn peer(socket: &impl AsRawFd) -> io::Result<SocketAddr> {
+    let mut raw = Raw::empty();
+    let (address, size) = raw.parts();
+    // SAFETY: the kernel writes at most the stated size.
+    check(unsafe { libc::getpeername(socket.as_raw_fd(), address, size) })?;
     raw.get().ok_or_else(|| io::ErrorKind::Unsupported.into())
 }
 

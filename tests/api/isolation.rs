@@ -1,30 +1,35 @@
 //! Containers reach neither the host's loopback nor the sockets that the
 //! network helper keeps for itself. Every listener on the host sends a random
 //! token and records who connected, so a failure names the one that answered.
-use super::{outbound::run, Server};
+//! The gateway leads to the host's network address, where the test listens on
+//! the same ports. Its token there is the only answer that is allowed.
+use super::{
+    outbound::{own_address, run},
+    Server,
+};
 use serde_json::json;
 use std::{
     fs,
     io::Write,
-    net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
     process::Command,
     sync::{Arc, Mutex},
     thread,
 };
 
-/// TCP and UDP services on one port of the host's loopback.
-struct Private {
+/// TCP and UDP services on one port of a host address.
+struct Service {
     port: u16,
     token: String,
     visitors: Arc<Mutex<Vec<(&'static str, SocketAddr)>>>,
 }
 
-impl Private {
+impl Service {
     /// Port 0 selects any free one. None if a program has this port.
-    fn listen(port: u16) -> Option<Self> {
-        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
+    fn listen(address: Ipv4Addr, port: u16) -> Option<Self> {
+        let tcp = TcpListener::bind((address, port)).ok()?;
         let port = tcp.local_addr().unwrap().port();
-        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
+        let udp = UdpSocket::bind((address, port)).ok()?;
         let token = fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap();
         let token = token.trim().to_owned();
         let visitors = Arc::new(Mutex::new(Vec::new()));
@@ -96,32 +101,39 @@ fn containers_reach_neither_host_loopback_nor_helper_sockets() {
         assert!(own.iter().any(|s| s.0 == kind), "no {kind} in {helper:?}");
     }
 
-    let mut ports: Vec<_> = own.iter().map(|(_, _, _, port)| *port).collect();
-    let mut private: Vec<_> = ports.iter().filter_map(|p| Private::listen(*p)).collect();
-    private.push(Private::listen(0).unwrap());
-    ports.push(private.last().unwrap().port);
+    // Another program can have a port on one of the two addresses.
+    let Some(IpAddr::V4(address)) = own_address() else {
+        panic!("the host has no network address");
+    };
+    let pair = |port| {
+        let private = Service::listen(Ipv4Addr::LOCALHOST, port)?;
+        Some((Service::listen(address, private.port)?, private))
+    };
+    let mut pairs: Vec<_> = own.iter().filter_map(|(.., port)| pair(*port)).collect();
+    pairs.extend((0..20).find_map(|_| pair(0)));
+    assert!(pairs.len() > 1, "no port of the helper is free on the host");
     let gateway = "$(ip route | sed -n 's/^default via \\([^ ]*\\).*/\\1/p')";
-    for port in ports {
+    for (public, private) in &pairs {
         // On its own loopback a container can only meet itself, where the
         // kernel may connect a closed port to itself. The token decides.
+        let (port, token) = (public.port, &public.token);
         let script = format!(
             "for t in {gateway} 10.0.2.1 192.0.0.53 0.0.0.0 127.0.0.1; do \
-               echo hello | nc -w 2 $t {port} && netstat -tn && \
-                 case $t in 0.*|127.*) ;; *) echo \"ANSWERED tcp $t\";; esac; \
+               if r=$(echo hello | nc -w 2 $t {port}); then \
+                 echo \"$t: $r\"; netstat -tn; case $t-$r in \
+                   0.*|127.*|*-{token}) ;; *) echo \"ANSWERED tcp $t\";; esac; fi; \
                echo hello | nc -u -w 1 $t {port}; done; netstat -rn"
         );
         let (_, output) = run(&server, None, &script);
-        let mut visits = private
-            .iter()
-            .flat_map(|p| p.visitors.lock().unwrap().clone());
-        let reached = private.iter().any(|p| output.contains(&p.token));
+        let visits = private.visitors.lock().unwrap().clone();
+        let reached = output.contains(&private.token) || !visits.is_empty();
+        let found = output.contains(&format!(": {token}"));
         assert!(
-            !reached && !output.contains("ANSWERED") && visits.next().is_none(),
-            "port {port}\ncontainer: {output}\nhelper: {helper:?}\nhost: {:?}",
-            private
-                .iter()
-                .map(|p| (p.port, &p.token, p.visitors.lock().unwrap().clone()))
-                .collect::<Vec<_>>()
+            found && !reached && !output.contains("ANSWERED"),
+            "port {port}, public {token}, private {}\ncontainer: {output}\n\
+             helper: {helper:?}\nvisits to loopback: {visits:?}\nto {address}: {:?}",
+            private.token,
+            public.visitors.lock().unwrap()
         );
     }
     server.call("DELETE", &format!("{keeper}?force=1"), 204);

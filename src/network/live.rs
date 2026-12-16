@@ -11,6 +11,7 @@ use super::{
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     io::{self, Read, Write},
+    net::Ipv4Addr,
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::net::UnixStream,
@@ -61,8 +62,10 @@ fn errand(keep: &[&OwnedFd], task: impl FnOnce() -> Result<()>) -> Result<()> {
 
 /// Where the container's outside traffic and DNS queries go.
 fn same_home(before: &[Cable], after: &[Cable]) -> bool {
-    let number = |cables| bridge::home(cables, |c: &Cable| c.outbound).map(|c| c.number);
-    number(before) == number(after)
+    fn device(cables: &[Cable]) -> Option<&str> {
+        bridge::home(cables, Cable::rank).map(|cable| cable.device.as_str())
+    }
+    device(before) == device(after)
 }
 
 fn enter(network: &OwnedFd, container: &OwnedFd, plug: impl FnOnce() -> Result<()>) -> Result<()> {
@@ -72,22 +75,29 @@ fn enter(network: &OwnedFd, container: &OwnedFd, plug: impl FnOnce() -> Result<(
     bridge::join(container, libc::CLONE_NEWNET).context("joining the container's network")
 }
 
+/// Remove what `bridge::route` added. Usually only one of them exists.
+fn forget_routes() {
+    for remove in [
+        |batch: &mut Batch| batch.forget_route(RESOLVER, 32),
+        |batch: &mut Batch| batch.forget_route(Ipv4Addr::UNSPECIFIED, 0),
+    ] {
+        let mut batch = Batch::new();
+        remove(&mut batch);
+        let _ = netlink::configure(&batch);
+    }
+}
+
 impl Mode {
     /// Join a network to which `endpoint` is already assigned. Returns true
     /// if the container's published ports have to move there.
-    pub(crate) fn connect(
-        &mut self,
-        mut endpoint: Endpoint,
-        running: Option<&Target>,
-    ) -> Result<bool> {
-        let used: Vec<u8> = self.networks().iter().map(Endpoint::number).collect();
-        let number = (0..=u8::MAX).find(|n| !used.contains(n));
-        endpoint.set_number(number.context("too many networks")?);
+    pub(crate) fn connect(&mut self, endpoint: Endpoint, running: Option<&Target>) -> Result<bool> {
         let before = self.cables()?;
         if running.is_some() {
+            endpoint.claim()?;
             self.look_away();
         }
         self.networks_mut().push(endpoint);
+        self.name_devices();
         self.refresh_kind();
         let Some(target) = running else {
             return Ok(false);
@@ -101,10 +111,7 @@ impl Mode {
             cable.enable(&mut batch)?;
             netlink::configure(&batch)?;
             if moved {
-                // Only a network without outbound access set this route.
-                let mut old = Batch::new();
-                old.forget_host_route(RESOLVER);
-                let _ = netlink::configure(&old);
+                forget_routes();
                 let mut batch = Batch::new();
                 bridge::route(&mut batch, &after, true)?;
                 netlink::configure(&batch)?;
@@ -143,6 +150,7 @@ impl Mode {
             enter(&owner, target.handle, || Ok(()))?;
             cable.unplug()?;
             if moved {
+                forget_routes();
                 let mut batch = Batch::new();
                 bridge::route(&mut batch, &after, true)?;
                 netlink::configure(&batch)?;
@@ -159,10 +167,10 @@ impl Mode {
     }
 
     fn withdraw(&self, before: &[Cable]) {
-        let Some(home) = bridge::home(before, |c| c.outbound) else {
+        let Some(home) = bridge::home(before, Cable::rank) else {
             return;
         };
-        let old = self.networks().iter().find(|e| e.number() == home.number);
+        let old = self.networks().iter().find(|e| e.device() == home.device);
         let Some((project, address)) = old.and_then(Endpoint::membership) else {
             return;
         };

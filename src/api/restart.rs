@@ -136,6 +136,7 @@ impl State {
     }
 
     pub(super) fn start_container(&mut self, id: &str, restart: bool) -> Result<Reply> {
+        let linked = self.resolve_links(id);
         let Some(c) = self.jobs.get_mut(id) else {
             return Ok(error(404, "container removed"));
         };
@@ -165,6 +166,8 @@ impl State {
         let child = match crate::pool::Gate::immediate().and_then(|(mut gate, ack)| {
             delegated?;
             // Reserve first so a collision can never run the user's command.
+            linked?;
+            c.job.network.claim_addresses()?;
             let ports = ports::Active::reserve(c.options.ports.as_deref(), &c.job.network)?;
             // The relay's pidfd and bridge DNS activation can fail after
             // clone. A retryable start error must never run the payload.

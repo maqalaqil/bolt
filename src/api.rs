@@ -1,6 +1,7 @@
 //! Small Unix-only Docker lifecycle API for trusted, local batch clients.
 //! One nonblocking HTTP/1.1 loop owns all child processes, terminal I/O,
 //! local port reservations and the in-memory container table.
+mod bridges;
 pub(crate) mod cleanup;
 mod docker;
 mod events;
@@ -21,6 +22,7 @@ mod ports;
 mod prune;
 mod purge;
 mod refusal;
+mod resolver;
 mod resources;
 mod restart;
 mod retirement;
@@ -447,6 +449,8 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "Env"
                 | "Labels"
                 | "Hostname"
+                | "Domainname"
+                | "MacAddress"
                 | "StopSignal"
                 | "StopTimeout"
                 | "AttachStdout"
@@ -478,6 +482,11 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "VolumeDriver"
                 | "PortBindings"
                 | "PublishAllPorts"
+                | "Dns"
+                | "DnsSearch"
+                | "DnsOptions"
+                | "ExtraHosts"
+                | "Links"
                 | "GroupAdd"
                 | "CapAdd"
                 | "CapDrop"
@@ -541,6 +550,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     if let Some(config) = &options.ports {
         config.configure(&mut job.network)?;
     }
+    resolver::configure(&v, &mut job.network)?;
     if host.len() == 1 && !obj.contains_key("Volumes") {
         return Ok((tag, job, options));
     }
