@@ -168,6 +168,8 @@ Commands such as `ps` and `down` find a running project by this name. Two projec
 
 Earlier versions identified a project by the path of its Compose file and stored volumes as `compose-<hash>_KEY`. If one of them still runs your project, `ps`, `logs`, `port`, `exec` and `down` control it without `-p`. `up` asks you to run `down` first. Run these commands from the same Compose file path as before. Bolt keeps using an old volume when it exists and the new name does not, unless `-p` selects another name.
 
+If you moved or renamed the Compose file while an earlier version still runs it, Bolt cannot connect the two. `up` then refuses to start when the old project uses one of the same volumes or bind sources, or when one of its services is restarting and Bolt cannot tell. It warns otherwise. The message contains the command that stops the old project.
+
 ### Variables
 
 Bolt replaces variables in values, not in keys. They come from the environment of the `bolt` command and then from `.env` in the project directory. If you run a command from a directory below the project, a `.env` there wins over the project’s. Use `--env-file` to read other files instead.

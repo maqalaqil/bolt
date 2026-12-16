@@ -1,5 +1,6 @@
 //! One local, single-threaded supervisor per project. Control uses a private
 //! Unix socket, never a PID read from disk. Services do not survive teardown.
+mod earlier;
 mod logs;
 mod project;
 mod service;
@@ -7,6 +8,7 @@ mod shutdown;
 mod standalone;
 use crate::{health, network, runtime};
 use anyhow::{ensure, Context, Result};
+pub use earlier::check_earlier;
 pub use logs::compose_logs;
 pub use project::{path_key, project_key, select, vacant, Key};
 pub use service::Restart;
