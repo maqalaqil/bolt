@@ -11,7 +11,8 @@ use std::io;
 // Capabilities added after the oldest supported kernel.
 const UNCERTAIN: u64 = ALL & !((1 << 38) - 1);
 
-fn known() -> u64 {
+/// The capabilities of the running kernel.
+pub(crate) fn known() -> u64 {
     // SAFETY: documented integer arguments.
     let supported = |cap: &u32| unsafe { libc::prctl(libc::PR_CAPBSET_READ, *cap, 0, 0, 0) } >= 0;
     (0..64)
@@ -19,7 +20,7 @@ fn known() -> u64 {
         .fold(0, |set, cap| set | 1 << cap)
 }
 
-fn bounding(keep: u64) -> Result<()> {
+pub(crate) fn bounding(keep: u64) -> Result<()> {
     for cap in 0..64 {
         if keep & (1 << cap) != 0 {
             continue;
@@ -37,6 +38,10 @@ fn bounding(keep: u64) -> Result<()> {
 
 // Linux capabilities v3: effective, permitted and inheritable, low word first.
 fn set_capabilities(set: u64) -> Result<()> {
+    set_capability_sets(set, set, 0)
+}
+
+pub(crate) fn set_capability_sets(effective: u64, permitted: u64, inherit: u64) -> Result<()> {
     #[repr(C)]
     struct Header {
         version: u32,
@@ -46,8 +51,11 @@ fn set_capabilities(set: u64) -> Result<()> {
         version: 0x20080522,
         pid: 0,
     };
-    let (low, high) = (set as u32, (set >> 32) as u32);
-    let data = [[low, low, 0], [high, high, 0]];
+    let sets = [effective, permitted, inherit];
+    let data = [
+        sets.map(|set| set as u32),
+        sets.map(|set| (set >> 32) as u32),
+    ];
     // SAFETY: the kernel reads the header and two three-word records.
     check(unsafe { libc::syscall(libc::SYS_capset, &header, data.as_ptr()) } as i32)
         .context("setting capabilities")?;

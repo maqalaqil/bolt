@@ -14,6 +14,7 @@ mod image;
 mod limits;
 mod mounts;
 mod network;
+mod oci;
 mod pool;
 mod registry;
 mod relay;
@@ -65,6 +66,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
                              Manage containers of the Docker API server (bolt serve)
   bolt scan [--json] [--only-fixed] [--fail-on SEVERITY] IMAGE
                              Find known vulnerabilities in a local image with Grype
+  bolt oci create|start|state|kill|delete|run ...
+                             Run OCI bundles for tools that call runc (bolt oci --help)
   bolt unshare PROGRAM [args...]         Run a host command with the container ID mapping
   bolt bench [--runs N] [--warmups N] [--network MODE] [--compare SOCKET]... [--json]
                              Measure container start on this machine
@@ -381,7 +384,11 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
 }
 
 fn execute() -> Result<i32> {
-    let mut args = env::args_os().skip(1);
+    let mut args = env::args_os();
+    let program = args.next();
+    if program.is_some_and(|path| Path::new(&path).file_name() == Some(oci::PROGRAM.as_ref())) {
+        return oci::execute(args.collect());
+    }
     match args.next().as_deref().and_then(|s| s.to_str()) {
         Some("--version" | "-V" | "version") => println!("bolt {}", env!("CARGO_PKG_VERSION")),
         // Private subprocess entry point for the API. Keeping a separate
@@ -474,6 +481,7 @@ fn execute() -> Result<i32> {
             api::serve(&store()?, Path::new(&socket), args)?;
         }
         Some("relay") => relay::execute(args.collect())?,
+        Some("oci") => return oci::execute(args.collect()),
         Some("bench") => return bench::execute(args.collect()),
         Some("doctor") => return doctor::execute(&store()?, args.collect()),
         Some("diag") => return doctor::diag::execute(&store()?, args.collect()),

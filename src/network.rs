@@ -320,7 +320,7 @@ pub(crate) fn allow_low_ports() -> Result<()> {
         .context("allowing low ports in the private network")
 }
 
-fn bring_up_loopback() -> Result<()> {
+pub(crate) fn bring_up_loopback() -> Result<()> {
     let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     // SAFETY: the kernel reads a NUL-terminated interface name and returns
     // flags in the ifreq union. No other interface is brought up.

@@ -125,7 +125,7 @@ The tests covered 140,400 timed jobs in nine LinuxKit guests on one Apple M4 Max
 | --- | --- |
 | Prepare images | [Registries](docs/registry.md) · [Dockerfiles](docs/build.md) · [Snapshots](docs/snapshots.md) |
 | Run workloads | [Services](docs/services.md) · [Networking](docs/networking.md) · [Storage](docs/mounts.md) · [Parallel workers](docs/pool.md) |
-| Operate Bolt | [Host checks](docs/operations.md) · [Resource limits](docs/limits.md) · [Isolation](docs/security-options.md) |
+| Operate Bolt | [Host checks](docs/operations.md) · [Resource limits](docs/limits.md) · [Isolation](docs/security-options.md) · [OCI bundles](docs/oci.md) |
 | Contribute | [Development](CONTRIBUTING.md) · [Roadmap](docs/roadmap.md) · [Releases](docs/releasing.md) |
 
 Use trusted images and a dedicated unprivileged account. Bolt has no independent isolation audit and sets no CPU, memory or process quotas by default. Read the [security policy](SECURITY.md) before deploying.
