@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::{json, Value as Json};
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{BufReader, Write},
     os::unix::{fs::OpenOptionsExt, net::UnixStream},
     path::Path,
@@ -79,10 +79,14 @@ pub(super) fn status(error: &anyhow::Error) -> Option<u16> {
 
 /// Encode text for a query string or a path segment.
 /// Open the source of every host mount, and name each by its real path as the
-/// engine follows no links.
+/// engine follows no links. Docker creates missing folders of short mounts,
+/// and so does this, as the user who runs the command.
 fn open_sources(base: &Path, body: &mut Json) -> Result<Vec<File>> {
     let mut files = Vec::new();
-    let mut open = |source: &str| -> Result<String> {
+    let mut open = |source: &str, create: bool| -> Result<String> {
+        if create && !Path::new(source).try_exists()? {
+            fs::create_dir_all(source).with_context(|| format!("creating bind source {source}"))?;
+        }
         let real = Path::new(source)
             .canonicalize()
             .with_context(|| format!("bind source {source}"))?;
@@ -101,13 +105,14 @@ fn open_sources(base: &Path, body: &mut Json) -> Result<Vec<File>> {
     for mount in host["Mounts"].as_array_mut().into_iter().flatten() {
         if mount["Type"] == "bind" {
             let source = mount["Source"].as_str().unwrap_or_default();
-            mount["Source"] = open(source)?.into();
+            let create = mount["BindOptions"]["CreateMountpoint"] == true;
+            mount["Source"] = open(source, create)?.into();
         }
     }
     for bind in host["Binds"].as_array_mut().into_iter().flatten() {
         let text = bind.as_str().unwrap_or_default();
         if let Some((source, rest)) = text.split_once(':').filter(|_| text.starts_with('/')) {
-            *bind = format!("{}:{rest}", open(source)?).into();
+            *bind = format!("{}:{rest}", open(source, true)?).into();
         }
     }
     Ok(files)
