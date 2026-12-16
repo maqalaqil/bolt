@@ -43,9 +43,16 @@ impl Project {
 
     fn ok(&self, args: &[&str]) -> String {
         let out = self.run(args);
-        let log = || fs::read_to_string(self.0.join("store/run/serve.log"));
+        let log = || fs::read_to_string(self.0.join("store/run/server.log"));
         assert!(out.status.success(), "{args:?}: {out:?}\n{:?}", log());
         String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn ids(&self, services: &[&str]) -> Vec<String> {
+        let args: Vec<&str> = ["ps", "-q"].iter().chain(services).copied().collect();
+        let mut ids: Vec<String> = self.ok(&args).lines().map(str::to_owned).collect();
+        ids.sort();
+        ids
     }
 
     fn write(&self, name: &str, text: &str) {
@@ -91,6 +98,36 @@ impl Drop for Project {
     }
 }
 
+/// A database, a job that checks it and two replicas that wait for the job.
+fn yaml(value: u32) -> String {
+    format!(
+        r#"services:
+  db:
+    image: demo
+    command: [sh, -c, "echo start >> /data/starts; touch /tmp/ok; echo ready $X; exec sleep 300"]
+    environment: {{X: "{value}"}}
+    init: true
+    stop_grace_period: 1s
+    healthcheck: {{test: [CMD, test, -f, /tmp/ok], interval: 200ms, timeout: 2s, retries: 20}}
+    volumes: ["data:/data"]
+  once:
+    image: demo
+    command: [sh, -c, "test -f /data/starts"]
+    volumes: ["data:/data"]
+    depends_on: {{db: {{condition: service_healthy}}}}
+  web:
+    image: demo
+    command: [sleep, "300"]
+    init: true
+    stop_grace_period: 1s
+    scale: 2
+    depends_on: {{once: {{condition: service_completed_successfully}}}}
+volumes: {{data: }}
+"#
+    )
+    .replace("$X", "$$X")
+}
+
 #[test]
 #[ignore = "requires a native Alpine rootfs and rootless namespaces"]
 fn host_folders_reach_containers_of_the_shared_server() {
@@ -130,57 +167,14 @@ volumes: {data: }
 #[test]
 #[ignore = "requires a native Alpine rootfs and rootless namespaces"]
 fn a_project_lives_on_the_shared_server() {
-    let yaml = |value: u32| {
-        format!(
-            r#"services:
-  db:
-    image: demo
-    command: [sh, -c, "echo start >> /data/starts; touch /tmp/ok; echo ready $X; exec sleep 300"]
-    environment: {{X: "{value}"}}
-    init: true
-    stop_grace_period: 1s
-    healthcheck: {{test: [CMD, test, -f, /tmp/ok], interval: 200ms, timeout: 2s, retries: 20}}
-    volumes: ["data:/data"]
-  once:
-    image: demo
-    command: [sh, -c, "test -f /data/starts"]
-    volumes: ["data:/data"]
-    depends_on: {{db: {{condition: service_healthy}}}}
-  web:
-    image: demo
-    command: [sleep, "300"]
-    init: true
-    stop_grace_period: 1s
-    scale: 2
-    depends_on: {{once: {{condition: service_completed_successfully}}}}
-volumes: {{data: }}
-"#
-        )
-        .replace("$X", "$$X")
-    };
     let project = Project::new("life", &yaml(1));
     project.ok(&["up", "-d", "--wait"]);
-    let ids = |services: &[&str]| {
-        let args: Vec<&str> = ["ps", "-q"].iter().chain(services).copied().collect();
-        let mut ids: Vec<String> = project.ok(&args).lines().map(str::to_owned).collect();
-        ids.sort();
-        ids
-    };
-    let (all, web) = (ids(&[]), ids(&["web"]));
+    let (all, web) = (project.ids(&[]), project.ids(&["web"]));
     assert_eq!((all.len(), web.len()), (3, 2));
     project.wait_for(&["logs", "--no-color", "db"], "ready 1");
 
     project.ok(&["up", "-d", "--wait"]);
-    assert_eq!(ids(&[]), all, "nothing changed");
-
-    // Only the changed service gets a new container. Its data stays.
-    project.write("compose.yaml", &yaml(2));
-    project.ok(&["up", "-d", "--wait"]);
-    assert_ne!(ids(&["db"]), all);
-    assert_eq!(ids(&["web"]), web);
-    project.wait_for(&["logs", "--no-color", "db"], "ready 2");
-    let starts = project.ok(&["exec", "-T", "db", "cat", "/data/starts"]);
-    assert_eq!(starts.lines().count(), 2, "{starts}");
+    assert_eq!(project.ids(&[]), all, "nothing changed");
 
     project.write("sent", "hello");
     project.ok(&["cp", "sent", "web:/tmp/sent"]);
@@ -190,16 +184,32 @@ volumes: {{data: }}
     assert_eq!(fs::read(project.0.join("back")).unwrap(), b"hello");
 
     project.ok(&["stop", "-t", "1", "web"]);
-    assert_eq!(ids(&["web"]).len(), 0);
+    assert_eq!(project.ids(&["web"]).len(), 0);
     project.ok(&["start", "web"]);
-    assert_eq!(ids(&["web"]), web);
+    assert_eq!(project.ids(&["web"]), web);
     let out = project.ok(&["run", "--rm", "-T", "--no-deps", "once", "echo", "single"]);
     assert_eq!(out, "single\n");
 
     project.ok(&["down", "-t", "1"]);
     assert!(project.ok(&["ps", "-aq"]).is_empty());
     project.ok(&["up", "-d", "db"]);
-    project.wait_for(&["exec", "-T", "db", "wc", "-l", "/data/starts"], "3");
+    project.wait_for(&["exec", "-T", "db", "wc", "-l", "/data/starts"], "2");
     project.ok(&["down", "-v", "-t", "1"]);
     assert!(project.ok(&["volumes", "-q"]).is_empty());
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
+fn a_changed_service_is_replaced_and_keeps_its_data() {
+    let project = Project::new("change", &yaml(1));
+    project.ok(&["up", "-d", "--wait"]);
+    let (db, web) = (project.ids(&["db"]), project.ids(&["web"]));
+    project.write("compose.yaml", &yaml(2));
+    project.ok(&["up", "-d", "--wait"]);
+    assert_ne!(project.ids(&["db"]), db);
+    assert_eq!(project.ids(&["web"]), web);
+    project.wait_for(&["logs", "--no-color", "db"], "ready 2");
+    let starts = project.ok(&["exec", "-T", "db", "cat", "/data/starts"]);
+    assert_eq!(starts.lines().count(), 2, "{starts}");
+    assert!(project.ok(&["ps"]).contains("p-db-1"));
 }
