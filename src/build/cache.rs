@@ -1,8 +1,7 @@
 //! What earlier builds produced. A key covers everything that can change a
 //! step's result, so a hit needs no further comparison.
-use crate::image::layers::Layer;
+use crate::image::{digest::Hasher, layers::Layer};
 use anyhow::{Context, Result};
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, DirBuilder, File},
     io::Read,
@@ -17,22 +16,22 @@ const MAX_RECORD: u64 = 4096;
 
 /// A key under construction. Every part is length-prefixed, so different
 /// lists of parts never meet in one key.
-pub struct Key(Sha256);
+pub struct Key(Hasher);
 
 impl Key {
     pub fn new(kind: &str) -> Self {
-        Self(Sha256::new()).part(VERSION).part(kind)
+        Self(Hasher::new()).part(VERSION).part(kind)
     }
 
     pub fn part(mut self, bytes: impl AsRef<[u8]>) -> Self {
         let bytes = bytes.as_ref();
-        self.0.update((bytes.len() as u64).to_le_bytes());
+        self.0.update(&(bytes.len() as u64).to_le_bytes());
         self.0.update(bytes);
         self
     }
 
     pub fn finish(self) -> String {
-        format!("{:x}", self.0.finalize())
+        self.0.finish()
     }
 }
 

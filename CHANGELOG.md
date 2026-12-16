@@ -5,7 +5,10 @@
 - Add [MCP Code Mode](docs/mcp.md) for local agents. Discover operations with `search` and run JavaScript workflows with `execute`.
 - Connect and disconnect supported clients from Desktop with read-only defaults. The server and sandbox ship in the Mac app, Linux and Windows packages and Linux CLI archives. No external Node.js installation is needed.
 
+- Offer an ad-hoc signed, unnotarized [Apple Silicon preview](docs/macos.md) with a local build alternative. macOS may block the download.
 - Run unmodified service images such as Redis, PostgreSQL, MySQL, MongoDB and ClickHouse with their default entrypoints on [hosts with delegated IDs](docs/registry.md#run-as-a-non-root-user). Select users and groups by name, add groups with `--group-add` and pick a user for `exec`. File owners survive imports, builds, snapshots and volumes.
+- Pull images without crane. `bolt pull`, `docker pull` and the first run of a missing image [download directly](docs/registry.md), with parallel layers, resumed downloads, Docker's credentials, mirrors, proxies and private certificates.
+- Use [full image names](docs/registry.md#name-an-image) such as `registry.example:5000/team/app:v1` in every command, Compose file and Docker client. Docker Hub spellings share one entry.
 - Container root now has Docker's default capabilities inside its own namespaces. Containers also see a read-only `/sys`.
 - Explain a missing `uidmap` package when a container needs several users, without a warning on every other launch.
 - Write as much as the machine allows instead of 128 MiB per container. Set a limit with [`--scratch-mb`](docs/limits.md#limit-the-writable-layer).

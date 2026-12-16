@@ -34,8 +34,9 @@ digest=$(shasum -a 256 <"$iso" | cut -d' ' -f1)
 /usr/bin/tar -xf "$iso" -C "$work" boot/vmlinuz-virt boot/initramfs-virt boot/modloop-virt
 python3 "$here/Offline/prepare-kernel.py" "$work/boot" "$res"
 if [[ -z ${BOLT_BIN:-} ]]; then
+    export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build/home"$'\x1f'"--remap-path-prefix=$PWD=/bolt"
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --locked --release --target aarch64-unknown-linux-musl
-    BOLT_BIN="$repo/target/aarch64-unknown-linux-musl/release/bolt"
+    BOLT_BIN="${CARGO_TARGET_DIR:-$repo/target}/aarch64-unknown-linux-musl/release/bolt"
 fi
 file "$BOLT_BIN" | grep -q 'ELF 64-bit.*ARM aarch64' || { echo 'Expected ARM64 Linux Bolt.' >&2; exit 1; }
 if [[ -z ${BOLT_COMPANION:-} ]]; then
@@ -62,6 +63,7 @@ mke2fs -q -F -t ext4 -E lazy_itable_init=1,lazy_journal_init=1 "$work/store.img"
 python3 "$here/Offline/prepare-store.py" "$work" "$res"
 mke2fs -q -t ext4 -O ^has_journal -F -d "$work/root" "$res/guest.img" 32M
 install -m 755 "$BOLT_COMPANION" "$bin/Bolt"
+/usr/bin/strip -S "$bin/Bolt"
 clang -Wall -Wextra -Werror -mmacosx-version-min=13.0 -fobjc-arc -framework Foundation \
     -framework Virtualization "$here/Offline/Guest.m" "$here/Offline/Managed.m" -o "$bin/BoltGuest"
 mkdir "$work/Bolt.iconset"

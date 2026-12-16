@@ -5,8 +5,8 @@ use super::{
     hashes::Hashes,
     ignore::{clean, Glob, Ignore, Parent},
 };
+use crate::image::digest::Hasher;
 use anyhow::{bail, ensure, Context, Result};
-use sha2::{Digest, Sha256};
 use std::{
     ffi::{CStr, CString, OsStr, OsString},
     fs::File,
@@ -289,9 +289,9 @@ impl Tree {
 /// Identify what a COPY would write. Times are left out, as in Docker, so a
 /// fresh checkout of the same files still finds the cache.
 pub fn digest(items: &[Item]) -> [u8; 32] {
-    let mut hash = Sha256::new();
+    let mut hash = Hasher::new();
     let mut field = |bytes: &[u8]| {
-        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(&(bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     };
     for item in items {
@@ -319,7 +319,7 @@ pub fn digest(items: &[Item]) -> [u8; 32] {
             field(&entry.content);
         }
     }
-    hash.finalize().into()
+    hash.bytes()
 }
 
 // Hard links between copied files are part of the result.

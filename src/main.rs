@@ -34,7 +34,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--pull] [--no-cache] CONTEXT
   bolt volume create [--label KEY[=VALUE]]... NAME | ls [--filter label=KEY[=VALUE]]...
   bolt volume inspect NAME | rm NAME
-  bolt pull [--lazy] SOURCE TAG
+  bolt pull [--lazy | --platform linux/ARCH] IMAGE [TAG] | docker-archive:FILE TAG
+  bolt load [-i FILE]        Load images from a docker save or OCI archive
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
   bolt clone SOURCE NEW_TAG [--count N]
   bolt pool [--size N] [--parallel N] [--runs N] [run options] TAG [program [args...]]
@@ -62,6 +63,7 @@ Stop and down options
 
 Run options (before tag)
   -d, --detach          Run under a local supervisor, optionally --name NAME
+  --pull WHEN           missing (default), always or never
   --restart POLICY      Detached only. no, on-failure[:N], always or unless-stopped
   --health-cmd CMD      Detached only. Run CMD with /bin/sh -c in the service
   --health-interval D   Delay between checks, e.g. 10s
@@ -111,6 +113,7 @@ struct RunOptions {
     name: Option<String>,
     restart: Option<supervisor::Restart>,
     health: Option<health::Config>,
+    pull: Option<registry::Policy>,
 }
 
 impl RunOptions {
@@ -215,6 +218,17 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
                 };
                 opts.policy(key, raw)?;
             }
+            key if key == "--pull" || key.starts_with("--pull=") => {
+                let policy = match key.split_once('=') {
+                    Some((_, policy)) => policy.to_owned(),
+                    None => value()?,
+                };
+                let opts = run.as_mut().context("--pull requires bolt run")?;
+                ensure!(
+                    opts.pull.replace(policy.parse()?).is_none(),
+                    "duplicate --pull"
+                );
+            }
             "--name" => {
                 let name = value()?;
                 mounts::validate_name(&name)?;
@@ -252,7 +266,7 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
             "--trace" => job.trace = true,
             "--snapshot" => {
                 let name = value()?;
-                image::validate_tag(&name)?;
+                image::name::validate_new(&name)?;
                 job.snapshot = Some(name);
             }
             "--cpus" => {
@@ -317,7 +331,7 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
             }
             flag if flag.starts_with('-') => bail!("unsupported option {flag}"),
             _ => {
-                image::validate_tag(&flag)?;
+                image::name::validate(&flag)?;
                 job.args = args.collect();
                 ensure!(
                     job.args.first().is_none_or(|s| !s.is_empty()),
@@ -350,6 +364,7 @@ fn execute() -> Result<i32> {
             return runtime::identity::hold(path);
         }
         Some("unshare") => return runtime::identity::unshare(&store()?, args),
+        Some("__transfer") if args.next().is_none() => return api::transfer::run(&store()?),
         Some("__mount-cleanup") if args.next().is_none() => return api::cleanup::run(),
         Some("--resolve-pending") => {
             let tag = args
@@ -362,13 +377,14 @@ fn execute() -> Result<i32> {
         }
         Some("build") => return build::execute(&store()?, args.collect()),
         Some("volume") => return mounts::execute(&store()?, args.collect()),
+        Some("load") => return registry::load(&store()?, args.collect()),
         Some("pull") => return registry::execute(&store()?, args.collect()),
         Some("compose") => return compose::execute(&store()?, args.collect()),
         Some("pool") => return pool::execute(&store()?, args.collect()),
         Some("clone") => return snapshot::branch(&store()?, args.collect()),
         Some("snapshot") => {
             let src = args.next().context("expected source tag")?;
-            image::validate_tag(src.to_str().context("expected UTF-8 source tag")?)?;
+            image::name::validate(src.to_str().context("expected UTF-8 source tag")?)?;
             let dst = args.next().context("expected new tag")?;
             let rest: Vec<_> = args.collect();
             ensure!(
@@ -447,7 +463,7 @@ fn execute() -> Result<i32> {
             let (tag, mut job) = parse_job(args.collect(), Some(&mut opts))?;
             let health = opts.validate(&job)?;
             let base = store()?;
-            let image = registry::resolve(&base, &tag)?;
+            let image = registry::obtain(&base, &tag, opts.pull.unwrap_or_default())?;
             image.apply(&mut job, true)?;
             if opts.detach {
                 let name = opts
@@ -576,7 +592,7 @@ mod tests {
             "--pids-limit 2147483648 foo",
             "--cpus 0.001 foo",
             "--cpus 100001 foo",
-            "not/a/tag",
+            "not/a/Tag",
             "--env foo",
             "-w relative foo",
             "--rm",

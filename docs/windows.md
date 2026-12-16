@@ -81,9 +81,13 @@ that installer in a path containing spaces, invokes the installed app on an
 empty Bolt profile, and requires a real job in WSL 2. It then reconnects
 through Qt, runs the four examples, exercises container logs and guarded stop,
 and checks that uninstall preserves the guest. It runs only on a disposable
-GitHub-hosted Windows x64 machine. The Windows administrator prompt and
-post-restart sign-in flow require separate testing on a clean Windows host.
+GitHub-hosted Windows x64 machine, in its own CI job after the packages are
+uploaded. Hosted machines have occasionally frozen while WSL 2 was running.
+When that job ends without a log, repeat only that job with
+`gh run rerun RUN --failed`. A check that ran and failed prints its reason.
+The Windows administrator prompt and post-restart sign-in flow require
+separate testing on a clean Windows host.
 
 ## MCP Code Mode
 
-Once the managed guest is ready, open **Runtime → [MCP Code Mode](mcp.md)** and choose **Connect agent**. The bundled Windows executable verifies the managed guest identity and runs Bolt as the regular `bolt` user. It never picks a different WSL distribution. No separate Node.js installation is needed.
+Once the managed guest is ready, open **Runtime → [MCP Code Mode](mcp.md)** and choose **Connect agent**. The bundled Windows executable verifies the managed guest identity and runs Bolt as the regular `bolt` user. It never picks a different WSL distribution. WSL starts in the guest home directory and does not inherit a lock on your editor’s workspace. No separate Node.js installation is needed.

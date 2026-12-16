@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { socketOperations } from './socket.js';
 
 export const name = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/);
-export const image = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/);
+export const image = z.string().regex(/^[a-zA-Z0-9[][a-zA-Z0-9_.:@/[\]-]{0,511}$/);
 const service = { name, id: z.string().regex(/^[a-f0-9]{32}$/) };
 const script = z.string().min(1).max(16384).refine(v => !v.includes('\0') && Buffer.byteLength(v) <= 16384);
 const lines = text => text.trim().split(/\r?\n/).filter(Boolean);
@@ -46,7 +46,7 @@ export function operations(options, run, platform = process.platform) {
   cli('containers.stop', 'write', 'Stop that exact native service and discard logs and scratch files.',
     service, a => ['stop', '--id', a.id, a.name]);
   const job = { image, script, readOnly: z.boolean().default(true) };
-  const command = (a, prefix) => ['run', ...prefix, '--network', 'none', ...(a.readOnly ? ['--read-only'] : []),
+  const command = (a, prefix) => ['run', ...prefix, '--pull', 'never', '--network', 'none', ...(a.readOnly ? ['--read-only'] : []),
     ...(a.script === undefined ? [a.image] : ['--entrypoint', '/bin/sh', a.image, '-ec', a.script])];
   cli('jobs.run', 'run', 'Offline container shell job. Returns {exitCode,stdout,stderr}. Mac combines output.',
     job, a => command(a, ['--rm']), null);

@@ -156,7 +156,10 @@ impl<'a> Writer<'a> {
             // SAFETY: a live descriptor and name.
             check(unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o755) })
                 .with_context(|| format!("creating {path:?}"))?;
-            self.finish(&parent, &name, self.owner.unwrap_or(ROOT), Some(0o755))?;
+            // Like mkdir, keep the group and mode of a setgid parent.
+            if let Some(owner) = self.owner {
+                self.finish(&parent, &name, owner, None)?;
+            }
         }
         Ok(())
     }
@@ -299,16 +302,20 @@ impl<'a> Writer<'a> {
             match entry.kind {
                 Type::Directory if entry.name.is_empty() => {
                     // Docker gives the destination itself the source's time,
-                    // and the mode only when the build asks for one.
+                    // the mode only when the build asks for one, and the
+                    // owner only when it creates the directory.
                     let path = Path::new(
                         path.to_str()
                             .map_or(path, |p| OsStr::new(p.trim_end_matches('/'))),
                     )
                     .as_os_str()
                     .to_owned();
-                    if !path.is_empty() && (self.mode.is_some() || self.owner.is_some()) {
+                    if let (false, Some(mode)) = (path.is_empty(), self.mode) {
                         let (parent, name) = self.parent(&path)?;
-                        self.finish(&parent, &name, self.owner.unwrap_or(from), self.mode)?;
+                        // SAFETY: a live descriptor and name.
+                        check(unsafe {
+                            libc::fchmodat(parent.as_raw_fd(), name.as_ptr(), mode, 0)
+                        })?;
                     }
                     self.times.push((path, entry.mtime));
                     Ok(())

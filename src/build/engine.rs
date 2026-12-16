@@ -18,6 +18,7 @@ use crate::{
         layers::{self, ImageConfig, Layer, Snapshot},
     },
     network,
+    registry::{self, Policy},
     runtime::{self, identity, Job},
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -38,6 +39,8 @@ const ARCH: &str = if cfg!(target_arch = "aarch64") {
 
 /// More stages than this wait for a free process.
 const MAX_WORKERS: usize = 8;
+/// Digests of smaller layers are not worth a process of their own.
+const LARGE: u64 = 1 << 20;
 
 pub struct Request<'a> {
     pub context: &'a Path,
@@ -71,6 +74,8 @@ struct Engine<'a> {
     hashing: Vec<libc::pid_t>,
     /// Stop at the first step that the cache does not have.
     probing: bool,
+    /// The layers of the current stage become part of the image.
+    published: bool,
 }
 
 /// A stage between two of its steps.
@@ -125,9 +130,14 @@ pub fn build(base: &Path, request: &Request) -> Result<String> {
     let context = Tree::context(request.context, ignore_rules(request)?)?;
     // Pulls run as the calling user, before this process changes identity.
     let names = plan.images()?;
+    let policy = if request.pull {
+        Policy::Always
+    } else {
+        Policy::Missing
+    };
     let mut resolved = Vec::new();
     for name in names {
-        let image = super::base_image(base, &name, request.pull)
+        let image = registry::obtain(base, &name, policy)
             .with_context(|| format!("loading base image {name}"))?;
         resolved.push((name, image));
     }
@@ -139,6 +149,9 @@ pub fn build(base: &Path, request: &Request) -> Result<String> {
     // The change of identity cleared this setting.
     worker::follow_parent()?;
     private_mounts()?;
+    // New directories get the same mode for every user.
+    // SAFETY: umask has no failure mode.
+    unsafe { libc::umask(0o022) };
     let cache = Cache::open(base)?;
     let _lease = layers::lease(base)?;
     let mut engine = Engine {
@@ -153,6 +166,7 @@ pub fn build(base: &Path, request: &Request) -> Result<String> {
         network: None,
         hashing: Vec::new(),
         probing: false,
+        published: false,
     };
     for (name, image) in resolved {
         let stage = engine.load(&image)?;
@@ -385,6 +399,7 @@ impl Engine<'_> {
             .clone()
             .unwrap_or_else(|| format!("stage-{index}"));
         let count = progress.steps.len();
+        self.published = plan.publishes(index);
         while let Some(step) = progress.steps.get(progress.next) {
             let stage = &mut progress.stage;
             let before = self.probing.then(|| stage.state.clone());
@@ -431,13 +446,17 @@ impl Engine<'_> {
         Some(hit)
     }
 
-    fn commit(&mut self, snapshot: Snapshot, keys: &[&str]) -> Result<Hit> {
+    fn commit(&mut self, snapshot: Snapshot, keys: &[&str], size: u64) -> Result<Hit> {
         let hit = Hit {
             layer: snapshot.commit()?,
             created: now(),
         };
         for key in keys {
             self.cache.put(key, &hit)?;
+        }
+        // The next step does not need the digest, so compute it beside it.
+        if self.published && size >= LARGE {
+            self.hash_in_background(&hit.layer)?;
         }
         Ok(hit)
     }
@@ -463,7 +482,7 @@ impl Engine<'_> {
         let root = snapshot.open(&self.mount_point())?;
         Writer::workdir(&root, path, stage.state.user())?;
         drop(root);
-        self.commit(snapshot, &[&key]).map(Some)
+        self.commit(snapshot, &[&key], 0).map(Some)
     }
 
     fn copy(
@@ -532,6 +551,11 @@ impl Engine<'_> {
             return Ok(None);
         }
         eprintln!("{title}");
+        let size = items
+            .iter()
+            .flat_map(|item| &item.entries)
+            .map(|entry| entry.size)
+            .sum();
         let snapshot = Snapshot::create(self.base, below)?;
         let root = snapshot.open(&mount_point)?;
         if copy.link && copy.chown.as_ref().is_some_and(|user| !numeric(user)) {
@@ -545,7 +569,7 @@ impl Engine<'_> {
             .flatten()
             .map(String::as_str)
             .collect();
-        self.commit(snapshot, &keys).map(Some)
+        self.commit(snapshot, &keys, size).map(Some)
     }
 
     fn run(&mut self, stage: &Stage, run: &Run, title: &str) -> Result<Option<Hit>> {
@@ -603,8 +627,7 @@ impl Engine<'_> {
         drop(job);
         ensure!(code == 0, "{title}: exit code {code}");
         remove_stubs(&snapshot.upper(), &root)?;
-        let hit = self.commit(snapshot, &[&key])?;
-        self.hash_in_background(&hit.layer)?;
+        let hit = self.commit(snapshot, &[&key], LARGE)?;
         Ok(Some(hit))
     }
 
@@ -628,7 +651,6 @@ impl Engine<'_> {
         Ok(())
     }
 
-    /// The next step does not need the digest, so compute it beside it.
     fn hash_in_background(&mut self, layer: &Layer) -> Result<()> {
         // SAFETY: the launcher is single threaded. The child never returns.
         match unsafe { libc::fork() } {
@@ -664,11 +686,17 @@ impl Engine<'_> {
         if stage.layers.is_empty() {
             return Err(Unsupported("an image without files".into()).into());
         }
-        let digests = stage
-            .layers
-            .iter()
-            .map(|layer| Ok(json!(format!("sha256:{}", layer.diff_id(self.base)?))))
-            .collect::<Result<Vec<Value>>>()?;
+        // The configuration lists every layer. Those of this build still need
+        // their digests, and sit on top of the ones from the base image.
+        let mut digests = match stage.config.value()["rootfs"]["diff_ids"].take() {
+            Value::Array(digests) => digests,
+            _ => bail!("the image config has no layer list"),
+        };
+        for (digest, layer) in digests.iter_mut().rev().zip(stage.layers.iter().rev()) {
+            if digest == "sha256:" {
+                *digest = json!(format!("sha256:{}", layer.diff_id(self.base)?));
+            }
+        }
         let value = stage.config.value();
         value["rootfs"]["diff_ids"] = json!(digests);
         value["config"] = Value::Object(stage.state.config.clone());

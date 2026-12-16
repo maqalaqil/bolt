@@ -1,29 +1,80 @@
 # Registry images and deferred downloads
 
-Bolt accepts Docker Hub names, private registry references and single-image Docker save archives. Pulling requires [crane](https://github.com/google/go-containerregistry/tree/main/cmd/crane) on PATH. The integration was tested with v0.22.1 on Linux x86-64 and ARM64. With a current Go installation, install it as your regular user.
-
-```sh
-go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
-export PATH="$(go env GOPATH)/bin:$PATH"
-crane version
-```
-
-Alternatively, use the matching Linux binary and checksum from the [upstream release](https://github.com/google/go-containerregistry/releases/tag/v0.22.1). Install it in the environment running Bolt. For a service, configure the service account's PATH and credential helper.
+Bolt pulls from Docker Hub and other registries itself. No extra program is needed.
 
 ## Start with Alpine
 
 ```sh
+bolt pull alpine:3.22.8
+bolt run alpine:3.22.8 /bin/cat /etc/alpine-release
 bolt pull alpine:3.22.8 base
-bolt run base /bin/cat /etc/alpine-release
+bolt run base /bin/sh -ec 'echo "$$"'
+```
+
+The first argument is the image. An optional second one stores it under a [name of your choice](#name-an-image). For reproducible deployments pull by digest, such as `alpine@sha256:…`. A repeated pull asks the registry for the current digest and downloads nothing if the image is complete.
+
+Layers download in parallel, and extraction starts before they are complete. Each layer is checked against its digest twice, compressed and uncompressed, before any name changes. An interrupted download continues where it stopped, also in a later `bolt pull`, if the registry supports byte ranges. gzip, zstd and uncompressed layers work.
+
+Bolt picks the image for this machine's architecture. `bolt pull --platform linux/amd64 IMAGE` stores another one. Running it needs a matching processor or an emulator that the host provides.
+
+### Pull on first use
+
+`bolt run IMAGE` pulls an image that is not in the store, as Docker does. `--pull never` fails instead, and `--pull always` asks the registry before every start. Local images never need a network. `bolt pool`, `snapshot` and `clone` only use local images and deferred pulls.
+
+### Private registries
+
+Bolt reads the credentials that `docker login` stores: `auths`, `credHelpers` and `credsStore` in `~/.docker/config.json`, or in the directory named by `DOCKER_CONFIG`. Credential helpers must be on PATH. A failed helper prints a warning and the pull continues without credentials. Keep passwords and tokens out of image names.
+
+Credentials go only to the registry and to the token server that it names, never to the storage host that it redirects to. Bolt refuses a token server or a redirect without encryption if the registry itself uses HTTPS.
+
+### Connections
+
+| Setting | Effect |
+| --- | --- |
+| System certificates | Trusted from the usual bundle of the distribution, including roots added by your organization. `SSL_CERT_FILE` and `SSL_CERT_DIR` choose others. Systems without a bundle use Mozilla's roots built into Bolt. |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | HTTP and HTTPS proxies, with optional `user:password@`. Registries on this machine are always reached directly. |
+| Registries on `localhost` or a loopback address | HTTPS with any certificate, then plain HTTP, as in Docker |
+
+`~/.config/bolt/daemon.json` accepts these keys of Docker's file with the same name. Bolt reads it on every pull. An unknown key is an error.
+
+```json
+{
+  "insecure-registries": ["registry.lan:5000", "10.0.0.0/8"],
+  "registry-mirrors": ["https://mirror.example"],
+  "proxies": {
+    "https-proxy": "http://proxy.lan:3128",
+    "no-proxy": "registry.lan,.corp.example"
+  },
+  "certificates": ["/etc/company/ca.pem"]
+}
+```
+
+Mirrors serve Docker Hub images only and are asked in order before Docker Hub itself. `certificates` adds trusted roots for all registries. For one registry, put `*.crt`, `client.cert` and `client.key` files in `~/.config/bolt/certs.d/HOST:PORT/` or `/etc/docker/certs.d/HOST:PORT/`.
+
+## Defer a download
+
+```sh
 bolt pull --lazy alpine:3.22.8 test
 bolt run test /bin/sh -ec 'echo "$$"'
 ```
 
-The first argument identifies the source and the second is a local tag. For reproducible deployments use a trusted digest, such as the output of `crane digest --full-ref alpine:3.22.8`. Crane handles authentication through its normal Docker credential configuration. Keep access tokens and passwords out of references.
-
 `--lazy` records the source with no registry request. The first lookup downloads and verifies the **whole image** before starting the job. No per-file streaming is implemented. The first use of a mutable registry tag resolves its then-current content. A deferred local archive uses its canonical path and must remain available and unchanged until that lookup. A lookup includes a run, clone, pool, Compose pull, API container creation or image inspection through either the CLI or API. The [API daemon](api.md#scheduling-and-cleanup) runs up to four first-use pulls in separate processes. Each has a five-minute deadline. CLI pulls run in the foreground without that deadline.
 
-Pending tags live under `$BOLT_HOME/pending`. The image listing shows materialized tags. Concurrent first users of a tag share one successful download. Warm runs use the image store and require no crane installation or registry access. If a fetch fails, a later lookup can retry. A successful explicit import or eager pull supersedes the pending reference. A lazy registration refuses to replace a materialized tag.
+Pending tags live under `$BOLT_HOME/pending`. The image listing shows materialized tags. Concurrent first users of a tag share one successful download. Warm runs use the image store and need no registry access. If a fetch fails, a later lookup can retry. A successful explicit import or eager pull supersedes the pending reference. A lazy registration refuses to replace a materialized tag.
+
+## Name an image
+
+Every command that takes a local image accepts a short name such as `base` or `app:v1` and the full reference that Docker uses.
+
+| Name | Refers to |
+| --- | --- |
+| `alpine`, `alpine:latest` | The same image, unless you stored both names yourself |
+| `docker.io/library/alpine:3.22`, `library/alpine:3.22`, `alpine:3.22` | One entry, listed as `alpine:3.22` |
+| `docker.io/team/app:v1`, `team/app:v1` | One entry, listed as `team/app:v1` |
+| `registry.example:5000/team/app:v1` | An image from another registry |
+| `team/app@sha256:…` | Exact content. A tag next to a digest is ignored, as in Docker. You cannot assign a digest to an image. |
+
+Use lowercase letters, digits and the separators `.`, `_`, `__` and `-` in a path. Short names also accept uppercase letters. A short name has at most 128 bytes, a full one 255. Names are offline. Adding a registry to a name does not contact it.
 
 ## Tag a local image
 
@@ -38,7 +89,7 @@ bolt image inspect app:stable
 
 `bolt tag` and `bolt image tag` pin the source image ID and its startup settings under a new local name. Both names share the immutable files. Importing or pulling a different image into the original name later leaves the new name unchanged. Concurrent writers to the same new name can publish only one alias.
 
-Use an existing materialized source and a fresh target. Bolt rejects occupied targets, including pending downloads. Tagging and listing stay offline. To fetch a pending source first, run `bolt image inspect SOURCE`, or use [`bolt clone`](snapshots.md) to fetch and create one or more names. The source and target are Bolt local tags, up to 128 ASCII characters. Start with a letter or digit and use letters, digits, periods, underscores, colons or hyphens. Registry paths containing slashes are unsupported as local names.
+Use an existing materialized source and a fresh target. Bolt rejects occupied targets, including pending downloads. Tagging and listing stay offline. To fetch a pending source first, run `bolt image inspect SOURCE`, or use [`bolt clone`](snapshots.md) to fetch and create one or more names. The source and target are [image names](#name-an-image).
 
 `bolt image ls` and `bolt images` both show one line per materialized tag with its image ID, sorted by tag.
 
@@ -51,9 +102,11 @@ bolt image inspect app
 bolt run app
 ```
 
-Use `bolt import TAG FILE` instead when FILE is already a flattened rootfs tar, such as a container export. Images built from scratch need no directories of their own. Pull validates a single-image archive with crane, checks Linux and the current architecture, then uses crane to merge layers before importing the result. Plan disk space for the compressed image, flattened tar and extracted tree. The flattened tree and startup settings become visible together. A failed validation leaves the existing tag in place.
+`bolt load -i app.tar`, or `bolt load < app.tar`, loads every image of an archive under the names it contains.
 
-Use trusted content only. Format and digest checks do not authenticate the publisher. Bolt requires /dev, /proc and /tmp directories and /bin as a directory or symlink. Some minimal images lack those paths. Keep local archives unchanged throughout a pull.
+Use `bolt import TAG FILE` instead when FILE is already a flattened rootfs tar, such as a container export. `docker-archive:` accepts the output of `docker save` and OCI layout archives with one image, compressed or not. Bolt checks the platform and every layer digest before the name changes. A failed validation leaves the existing image in place. Plan disk space for the archive and the extracted tree.
+
+Use trusted content only. Format and digest checks do not authenticate the publisher. Imported root filesystems need /dev, /proc and /tmp directories and /bin as a directory or symlink. Keep local archives unchanged throughout a pull.
 
 ## Check image compatibility offline
 
@@ -164,7 +217,7 @@ docker -H "unix://$socket" run --rm --pull never --network none \
 
 ## Offline integration test
 
-With a trusted Alpine x86-64 minirootfs at `alpine.tgz` and crane installed, run from the project root on x86-64 Linux.
+With a trusted Alpine x86-64 minirootfs at `alpine.tgz`, run from the project root on x86-64 Linux.
 
 ```sh
 python3 bench/mkimage.py alpine.tgz alpine.tar

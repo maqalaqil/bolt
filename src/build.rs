@@ -93,7 +93,7 @@ impl Build {
             match flag {
                 "-t" | "--tag" => {
                     let name = value()?;
-                    image::validate_tag(name)?;
+                    image::name::validate_new(name)?;
                     ensure!(
                         tag.replace(name.to_owned()).is_none(),
                         "specify one local tag"
@@ -268,23 +268,6 @@ fn replace(from: BorrowedFd, to: i32) -> io::Result<()> {
     Ok(())
 }
 
-/// Find a base image locally, or pull it under a name of its own.
-fn base_image(base: &Path, name: &str, pull: bool) -> Result<image::Resolved> {
-    if !pull && image::validate_tag(name).is_ok() {
-        if let Ok(found) = registry::resolve(base, name) {
-            return Ok(found);
-        }
-    }
-    let tag = format!(
-        "build-base-{}",
-        &cache::Key::new("base").part(name).finish()[..32]
-    );
-    if pull || image::resolve(base, &tag).is_err() {
-        registry::execute(base, vec![name.into(), tag.clone().into()])?;
-    }
-    image::resolve(base, &tag)
-}
-
 pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     let build = Build::parse(args)?;
     DirBuilder::new().recursive(true).mode(0o700).create(base)?;
@@ -312,5 +295,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         archive.to_str().context("expected UTF-8 store path")?
     );
     build.export(&scratch.0, &archive)?;
-    registry::execute(&store, vec![source.into(), build.tag.into()])
+    let code = registry::execute(&store, vec![source.into(), build.tag.into()])?;
+    image::stream::settle()?;
+    Ok(code)
 }

@@ -7,8 +7,8 @@ use super::{
     beneath,
     tree::{Entry, Item, Type},
 };
+use crate::image::digest::Hasher;
 use anyhow::{Context, Result};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -38,6 +38,12 @@ fn key(entry: &Entry) -> Key {
         entry.ctime.0,
         entry.ctime.1,
     ]
+}
+
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    let mut hash = Hasher::new();
+    hash.update(bytes);
+    hash.bytes()
 }
 
 #[derive(Default)]
@@ -71,7 +77,7 @@ impl Hashes {
             return hashes;
         };
         let (records, sum) = records.split_at(records.len().saturating_sub(32));
-        if records.len() % RECORD != 0 || Sha256::digest(records).as_slice() != sum {
+        if records.len() % RECORD != 0 || digest(records) != sum {
             return hashes;
         }
         for record in records.chunks_exact(RECORD) {
@@ -167,7 +173,7 @@ impl Hashes {
                 .for_each(|n| bytes.extend_from_slice(&n.to_le_bytes()));
             bytes.extend_from_slice(digest);
         }
-        let sum = Sha256::digest(&bytes[MAGIC.len()..]);
+        let sum = digest(&bytes[MAGIC.len()..]);
         bytes.extend_from_slice(&sum);
         let staged = path.with_extension(format!("new-{}", std::process::id()));
         File::create(&staged)?.write_all(&bytes)?;
@@ -185,7 +191,7 @@ fn hash(root: &File, entry: &Entry, buffer: &mut [u8]) -> Result<(Key, [u8; 32])
         &entry.source,
         libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
     )??;
-    let mut hash = Sha256::new();
+    let mut hash = Hasher::new();
     loop {
         match file.read(buffer) {
             Ok(0) => break,
@@ -204,5 +210,5 @@ fn hash(root: &File, entry: &Entry, buffer: &mut [u8]) -> Result<(Key, [u8; 32])
         meta.ctime(),
         meta.ctime_nsec(),
     ];
-    Ok((key, hash.finalize().into()))
+    Ok((key, hash.bytes()))
 }

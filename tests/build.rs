@@ -1,6 +1,7 @@
 //! Verify the external buildctl contract without needing a daemon in normal CI.
 //! The optional live test builds an offline image and runs it through Bolt.
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, Permissions},
     os::unix::fs::{symlink, DirBuilderExt, PermissionsExt},
@@ -84,7 +85,7 @@ fn reject_bad_requests_before_contacting_the_builder() {
     for args in [
         &["app source"][..],
         &["-t", "demo", "-t", "two", "app source"],
-        &["-t", "bad/name", "app source"],
+        &["-t", "bad/Name", "app source"],
         &["-t", "demo", "app source", "--push"],
         &["--tag=demo", "app source", "--build-arg", "TOKEN"],
         &["--tag=demo", "app source", "--build-arg", "bad.key=1"],
@@ -154,7 +155,6 @@ fn failed_build_or_validation_keeps_old_image_and_cleans_scratch() {
         .unwrap());
     let old = p.inspect("demo");
     p.helper("buildctl", "echo incomplete; exit 23");
-    p.helper("crane", "> validated; exit 17");
     let args = ["-t", "demo", "app source"];
     for validation in [false, true] {
         if validation {
@@ -162,7 +162,8 @@ fn failed_build_or_validation_keeps_old_image_and_cleans_scratch() {
         }
         let out = p.build(&args).output().unwrap();
         assert_eq!(out.status.code(), Some(125), "{out:?}");
-        assert_eq!(p.0.join("validated").exists(), validation);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(error.contains("archive"), validation, "{error}");
         assert_eq!(p.inspect("demo"), old);
         p.check_cleanup();
     }
@@ -185,15 +186,6 @@ done
 [ ! -e "$dir/private" ]
 /bin/cat image.tar"#,
     );
-    p.helper(
-        "crane",
-        r#"
-case "$1" in
-    validate) [ "$2" = "--tarball" ]; [ -s "$3" ]; echo ok > checked ;;
-    export) [ -f checked ]; [ "$2" = "-" ]; /bin/cat root.tar > "$3" ;;
-    *) exit 1 ;;
-esac"#,
-    );
     fs::write(p.0.join("private"), "keep separate").unwrap();
     fs::write(p.0.join("Customfile"), "FROM scratch AS final").unwrap();
     fs::write(p.0.join("Customfile.dockerignore"), "private").unwrap();
@@ -202,14 +194,20 @@ esac"#,
     } else {
         "amd64"
     };
+    p.layer();
+    let layer = fs::read(p.0.join("root.tar")).unwrap();
     let mut image = tar::Builder::new(File::create(p.0.join("image.tar")).unwrap());
     for (name, text) in [
-        ("manifest.json", r#"[{"Config":"config.json"}]"#.to_string()),
+        (
+            "manifest.json",
+            r#"[{"Config":"config.json","Layers":["layer.tar"]}]"#.to_string(),
+        ),
         (
             "config.json",
             json!({
                 "os": "linux", "architecture": arch,
-                "config": {"Entrypoint": ["/bin/cat"], "Cmd": ["/built"], "WorkingDir": "/tmp"}
+                "config": {"Entrypoint": ["/bin/cat"], "Cmd": ["/built"], "WorkingDir": "/tmp"},
+                "rootfs": {"diff_ids": [format!("sha256:{:x}", Sha256::digest(&layer))]}
             })
             .to_string(),
         ),
@@ -221,8 +219,10 @@ esac"#,
             .append_data(&mut header, name, text.as_bytes())
             .unwrap();
     }
+    image
+        .append_path_with_name(p.0.join("root.tar"), "layer.tar")
+        .unwrap();
     image.finish().unwrap();
-    p.layer();
     ok(p.cli()
         .args(["pull", "--lazy", "invalid.invalid/source", "demo:v1"])
         .output()
@@ -277,7 +277,6 @@ esac"#,
             "type=docker,name=bolt-build:local"
         ]
     );
-    assert!(p.0.join("checked").is_file());
     assert!(!p.0.join("store/pending/demo:v1").exists());
     let image = p.inspect("demo:v1");
     assert_eq!(image["Config"]["Entrypoint"], json!(["/bin/cat"]));
@@ -296,7 +295,7 @@ esac"#,
 }
 
 #[test]
-#[ignore = "Set BOLT_TEST_BUILDKIT=1 with a trusted buildkitd, buildctl, crane and native BOLT_TEST_ROOTFS"]
+#[ignore = "Set BOLT_TEST_BUILDKIT=1 with a trusted buildkitd, buildctl and native BOLT_TEST_ROOTFS"]
 fn build_and_run_real_dockerfile_offline() {
     if std::env::var("BOLT_TEST_BUILDKIT").as_deref() != Ok("1") {
         eprintln!("skipping the live BuildKit check, set BOLT_TEST_BUILDKIT=1 to enable it");

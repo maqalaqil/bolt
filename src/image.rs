@@ -1,8 +1,14 @@
 //! Per-user store for trusted, flattened root filesystems. Imports publish a
 //! complete tree first and atomically change the tag last. Readers never lock.
 pub(crate) mod diff;
+pub(crate) mod digest;
 pub(crate) mod layers;
+pub(crate) mod load;
+pub(crate) mod name;
 mod owners;
+pub(crate) mod store;
+pub(crate) mod stream;
+mod unpack;
 use crate::config::Defaults;
 use anyhow::{ensure, Context, Result};
 use flate2::read::MultiGzDecoder;
@@ -16,15 +22,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{absolute, Path, PathBuf};
 
-pub(crate) fn validate_tag(tag: &str) -> Result<()> {
-    ensure!(
-        tag.len() <= 128
-            && tag.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-            && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b)),
-        "invalid local tag {tag:?}: start with a letter or digit, then use letters, digits, '_', '.', ':' or '-' (128 bytes max)"
-    );
-    Ok(())
-}
+const ARCH: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "amd64"
+};
 
 pub(crate) fn valid_digest(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
@@ -32,27 +34,32 @@ pub(crate) fn valid_digest(digest: &str) -> bool {
 
 // A tag is either a legacy archive digest or one versioned record. The
 // filesystem and its execution settings must change in a single rename.
+//
+// Version 1 identifies an image by its own bytes. Version 2 also has the
+// digests of the original configuration and manifest, kept under blobs/.
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Reference {
+pub(crate) struct Reference {
     version: u8,
-    /// Version 2 names an image config in `blobs`, whose digest is the ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manifest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digest: Option<String>,
     rootfs: String,
     config: Option<Defaults>,
 }
 
 impl Reference {
     fn read(base: &Path, tag: &str) -> Result<Self> {
-        validate_tag(tag)?;
-        const LIMIT: usize = crate::config::MAX_CONFIG + 256;
+        const LIMIT: usize = crate::config::MAX_CONFIG + 512;
         // The API event loop also reads these records. A malformed FIFO
         // or symlink in the store must not block it or redirect a lookup.
         let mut file = File::options()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(base.join("tags").join(tag))
+            .open(name::entry(base, "tags", tag)?)
             .with_context(|| format!("cannot read local image {tag:?}, import it first"))?;
         // Most records fit in one short read. Only the rest grow a buffer.
         let mut first = [0; 4096];
@@ -70,6 +77,8 @@ impl Reference {
             return Ok(Self {
                 version: 1,
                 id: None,
+                manifest: None,
+                digest: None,
                 rootfs: String::from_utf8(bytes)?,
                 config: None,
             });
@@ -80,11 +89,17 @@ impl Reference {
             matches!((record.version, &record.id), (1, None) | (2, Some(_))),
             "unsupported image reference version"
         );
-        let valid = match &record.id {
-            Some(id) => valid_digest(id) && layers::valid_root(&record.rootfs),
-            None => valid_digest(&record.rootfs),
-        };
-        ensure!(valid, "invalid image digest for {tag:?}");
+        for digest in [&record.id, &record.manifest, &record.digest] {
+            ensure!(
+                digest.as_deref().is_none_or(valid_digest),
+                "invalid digest in image reference for {tag:?}"
+            );
+        }
+        let stacked = record.id.is_some() && layers::valid_root(&record.rootfs);
+        ensure!(
+            stacked || valid_digest(&record.rootfs),
+            "invalid image digest for {tag:?}"
+        );
         record
             .config
             .as_ref()
@@ -101,7 +116,7 @@ impl Reference {
         serde_json::to_vec(self).expect("serializing image settings")
     }
 
-    fn id(&self) -> String {
+    pub(crate) fn id(&self) -> String {
         if let Some(id) = &self.id {
             return id.clone();
         }
@@ -165,13 +180,10 @@ impl Resolved {
         let (Some(id), Some(images)) = (&self.reference.id, self.root.parent()) else {
             return Ok(None);
         };
-        let path = images.with_file_name("blobs").join("sha256").join(id);
+        let path = store::blob(images.parent().context("invalid image path")?, id);
         let mut bytes = Vec::new();
         File::open(path)?.take(LIMIT).read_to_end(&mut bytes)?;
-        ensure!(
-            format!("{:x}", Sha256::digest(&bytes)) == *id,
-            "damaged image config"
-        );
+        ensure!(digest::of(&bytes) == *id, "damaged image config");
         Ok(Some(bytes))
     }
 
@@ -185,6 +197,9 @@ impl Resolved {
             .parent()
             .and_then(Path::parent)
             .context("invalid image path")?;
+        if let Some(id) = &self.reference.id {
+            return self.inspect_original(base, id, tag);
+        }
         let digest = &self.reference.rootfs;
         let diffs = layers::of_root(&self.root)?
             .iter()
@@ -199,10 +214,49 @@ impl Resolved {
             "BoltRootFSDigest":format!("sha256:{digest}")
         }))
     }
+
+    fn inspect_original(&self, base: &Path, id: &str, tag: &str) -> Result<serde_json::Value> {
+        let bytes = fs::read(store::blob(base, id)).context("reading image configuration")?;
+        let original: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let repository = name::repository(tag);
+        let digests: Vec<_> = self
+            .reference
+            .digest
+            .iter()
+            .map(|digest| format!("{repository}@sha256:{digest}"))
+            .collect();
+        let mut details = serde_json::json!({
+            "Id": format!("sha256:{id}"),
+            "RepoTags": [tag],
+            "RepoDigests": digests,
+            "Config": self.defaults().unwrap_or(&Defaults::default()),
+            "RootFS": {"Type": "layers", "Layers": original["rootfs"]["diff_ids"]},
+            "Architecture": original["architecture"],
+            "Os": original["os"],
+            "BoltRootFSDigest": format!("sha256:{}", self.reference.rootfs),
+        });
+        for (key, value) in [("Created", "created"), ("Variant", "variant")] {
+            if original[value].is_string() {
+                details[key] = original[value].clone();
+            }
+        }
+        Ok(details)
+    }
 }
 
+/// Local images only. `demo` also finds `demo:latest` and the reverse, but
+/// never past an entry with the exact name, even a broken or pending one.
 pub fn resolve(base: &Path, tag: &str) -> Result<Resolved> {
-    let reference = Reference::read(base, tag)?;
+    let reference = match Reference::read(base, tag) {
+        Err(e) if missing(&e) && !present(base, "pending", tag)? => {
+            match name::alternate(tag).map(|other| Reference::read(base, &other)) {
+                Some(Err(other)) if missing(&other) => return Err(e),
+                Some(other) => other?,
+                None => return Err(e),
+            }
+        }
+        exact => exact?,
+    };
     let root = absolute(base)?.join("images").join(&reference.rootfs);
     let kind = root.symlink_metadata()?;
     ensure!(
@@ -212,6 +266,54 @@ pub fn resolve(base: &Path, tag: &str) -> Result<Resolved> {
     Ok(Resolved { root, reference })
 }
 
+fn missing(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<io::Error>()
+        .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+/// Even a dangling symlink counts as an existing entry.
+pub(crate) fn present(base: &Path, directory: &str, tag: &str) -> Result<bool> {
+    match fs::symlink_metadata(name::entry(base, directory, tag)?) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The spelling under which a resolvable name is stored.
+pub(crate) fn stored_name(base: &Path, tag: &str) -> Result<String> {
+    if !present(base, "tags", tag)? {
+        if let Some(other) = name::alternate(tag) {
+            return Ok(name::canonical(&other)?.into_owned());
+        }
+    }
+    Ok(name::canonical(tag)?.into_owned())
+}
+
+/// The image ID, if a name already refers to this registry digest and the
+/// store has all of the image.
+pub(crate) fn current(
+    base: &Path,
+    tag: &str,
+    digest: &str,
+    platform: &store::Platform,
+) -> Result<Option<String>> {
+    let Ok(reference) = Reference::read(base, tag) else {
+        return Ok(None);
+    };
+    if reference.digest.as_deref() != Some(digest::parse(digest)?) {
+        return Ok(None);
+    }
+    let id = reference.id();
+    let Ok(bytes) = fs::read(store::blob(base, &id)) else {
+        return Ok(None);
+    };
+    Ok(match store::Config::parse(bytes, platform) {
+        Ok(config) if config.stored(base)? => Some(id),
+        _ => None,
+    })
+}
+
 pub fn list(base: &Path) -> Result<Vec<(String, String)>> {
     let tags = base.join("tags");
     if !tags.try_exists()? {
@@ -219,10 +321,7 @@ pub fn list(base: &Path) -> Result<Vec<(String, String)>> {
     }
     let mut result = Vec::new();
     for entry in fs::read_dir(tags)? {
-        let name = entry?
-            .file_name()
-            .into_string()
-            .map_err(|_| anyhow::anyhow!("invalid tag filename"))?;
+        let name = name::from_entry(entry?.file_name())?;
         let digest = Reference::read(base, &name)?.id();
         result.push((name, digest));
     }
@@ -232,7 +331,7 @@ pub fn list(base: &Path) -> Result<Vec<(String, String)>> {
 
 // Allocate the private scratch directory on the same filesystem as the store.
 // A killed importer can leave a directory behind, so tolerate PID reuse.
-struct Stage(PathBuf);
+pub(crate) struct Stage(pub(crate) PathBuf);
 
 impl Stage {
     fn new(base: &Path) -> io::Result<Self> {
@@ -311,7 +410,7 @@ pub(crate) fn import_in(
     scratch: &Path,
     config: Option<&Defaults>,
 ) -> Result<String> {
-    validate_tag(tag)?;
+    name::validate_new(tag)?;
     let mut input = BufReader::new(
         File::open(archive).with_context(|| format!("opening {}", archive.display()))?,
     );
@@ -375,12 +474,14 @@ pub(crate) fn import_in(
     let reference = Reference {
         version: 1,
         id: None,
+        manifest: None,
+        digest: None,
         rootfs: digest,
         config: config.cloned(),
     };
     let path = stage.0.join("tag");
     fs::write(&path, reference.bytes())?;
-    fs::rename(path, tags.join(tag))?;
+    fs::rename(path, name::entry(base, "tags", tag)?)?;
     Ok(reference.id())
 }
 
@@ -547,19 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn reject_tag_and_digest_traversal() -> Result<()> {
-        for tag in [
-            "",
-            ".",
-            "..",
-            "../x",
-            "/tmp/foo",
-            "a/b",
-            "x\n",
-            &"a".repeat(129),
-        ] {
-            assert!(validate_tag(tag).is_err());
-        }
+    fn reject_digest_traversal() -> Result<()> {
         let stage = Stage::new(&std::env::temp_dir())?;
         fs::create_dir(stage.0.join("tags"))?;
         fs::write(stage.0.join("tags/x"), "../".repeat(21) + "a")?;

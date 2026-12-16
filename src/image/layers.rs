@@ -1,11 +1,10 @@
 //! Images as stacks of immutable layers. Builds add layers by writing into an
 //! overlay's upper directory and renaming it into the store, so a layer is
 //! never packed, unpacked or copied to become part of an image.
-use super::{diff, valid_digest, Reference};
+use super::{diff, digest, store, valid_digest, Reference};
 use crate::runtime::scratch::Directory;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     ffi::CString,
     fs::{self, DirBuilder, File},
@@ -50,7 +49,7 @@ fn digest_file(path: &Path) -> Result<Option<String>> {
     Ok(Some(text))
 }
 
-struct Hasher(Sha256);
+struct Hasher(digest::Hasher);
 
 impl Write for Hasher {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -87,10 +86,10 @@ impl Layer {
         if let Some(digest) = digest_file(&saved)? {
             return Ok(digest);
         }
-        let mut output = BufWriter::with_capacity(256 * 1024, Hasher(Sha256::new()));
+        let mut output = BufWriter::with_capacity(256 * 1024, Hasher(digest::Hasher::new()));
         diff::write(&self.path(base), &mut output)?;
         let hasher = output.into_inner().map_err(|error| error.into_error())?;
-        let digest = format!("{:x}", hasher.0.finalize());
+        let digest = hasher.0.finish();
         if digest != self.key {
             private(&base.join("diffs"))?;
             record(&base.join("diffs").join(&digest), self.key.as_bytes())?;
@@ -271,7 +270,8 @@ pub fn open(base: &Path, layers: &[Layer], mount_point: &Path) -> Result<File> {
     }
 }
 
-// Imported trees are complete. Committed ones can contain overlay markers.
+// Imported and pulled trees are complete. Committed ones can contain overlay
+// markers, and their digest is that of this one layer.
 fn has_parents(base: &Path, layer: &Layer) -> Result<bool> {
     Ok(!base.join("owners").join(&layer.key).try_exists()?)
 }
@@ -296,7 +296,7 @@ pub fn stack(base: &Path, layers: &[Layer]) -> Result<PathBuf> {
         _ => {
             ensure!(layers.len() <= MAX_LAYERS, "too many image layers");
             let text: String = layers.iter().rev().map(|l| l.key.clone() + "\n").collect();
-            let name = format!("{:x}{STACK}", Sha256::digest(&text));
+            let name = format!("{}{STACK}", digest::of(text.as_bytes()));
             let path = images.join(name);
             if !path.try_exists()? {
                 record(&path, text.as_bytes())?;
@@ -416,28 +416,29 @@ pub fn publish(base: &Path, config: &[u8], layers: &[Layer], names: &[&str]) -> 
         .as_array()
         .context("missing layer digests in the image config")?;
     ensure!(
-        wanted.len() == layers.len(),
+        !layers.is_empty() && wanted.len() >= layers.len(),
         "the image config lists {} layers instead of {}",
         wanted.len(),
         layers.len()
     );
-    for (wanted, layer) in wanted.iter().zip(layers) {
+    for (wanted, layer) in wanted.iter().rev().zip(layers.iter().rev()) {
+        // A pulled image has all its layers in one tree, at the bottom.
         ensure!(
-            wanted.as_str() == Some(&format!("sha256:{}", layer.diff_id(base)?)),
+            !has_parents(base, layer)?
+                || wanted.as_str() == Some(&format!("sha256:{}", layer.diff_id(base)?)),
             "the image config does not match its layers"
         );
     }
     let defaults = crate::config::Defaults::from_oci(&value["config"])?;
     let root = stack(base, layers)?;
-    let id = format!("{:x}", Sha256::digest(config));
-    let blobs = base.join("blobs/sha256");
-    private(&blobs)?;
-    if !blobs.join(&id).try_exists()? {
-        record(&blobs.join(&id), config)?;
-    }
+    store::prepare(base)?;
+    let stage = store::stage(base)?;
+    let id = store::write_blob(base, &stage.0, config)?;
     let reference = Reference {
         version: 2,
         id: Some(id.clone()),
+        manifest: None,
+        digest: None,
         rootfs: root
             .file_name()
             .and_then(|name| name.to_str())
@@ -445,26 +446,12 @@ pub fn publish(base: &Path, config: &[u8], layers: &[Layer], names: &[&str]) -> 
             .to_owned(),
         config: Some(defaults),
     };
-    private(&base.join("tags"))?;
     for name in names {
-        super::validate_tag(name)?;
+        super::name::validate_new(name)?;
         let _guard = crate::registry::lock(base, name)?;
-        record_tag(base, name, &reference)?;
+        store::assign(base, &stage.0, &reference, name)?;
     }
     Ok(id)
-}
-
-// Tags may contain dots, so a staged file needs a name outside `tags`.
-fn record_tag(base: &Path, name: &str, reference: &Reference) -> Result<()> {
-    let stage = super::Stage::new(base)?;
-    let path = stage.0.join("tag");
-    fs::write(&path, reference.bytes())?;
-    fs::rename(path, base.join("tags").join(name))?;
-    // An explicit build replaces a deferred pull of the same name.
-    match fs::remove_file(base.join("pending").join(name)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
-    }
 }
 
 /// Keep these layers from being pruned, under one name per owner.

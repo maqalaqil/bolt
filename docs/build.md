@@ -4,7 +4,7 @@
 
 ## Before building
 
-Use a regular Linux account with [delegated user and group IDs](registry.md#run-as-a-non-root-user). Base images that are not in the local store are pulled with [crane](registry.md), and `RUN` steps reach the network through [slirp4netns](networking.md).
+Use a regular Linux account with [delegated user and group IDs](registry.md#run-as-a-non-root-user). Base images that are not in the local store are [pulled](registry.md), and `RUN` steps reach the network through [slirp4netns](networking.md).
 
 **Only build projects that you would also run.** A `RUN` step is as isolated as a Bolt container. It cannot see your files, processes or local services, but it has outbound network access. Exclude private files with `.dockerignore`. Build arguments appear in the image history, so keep secrets out of them.
 
@@ -69,7 +69,7 @@ BuildKit needs a running daemon and `buildctl` from its [releases](https://githu
 
 There is no command to push, to build for several platforms or to clear the build cache yet.
 
-The same [image limitations](registry.md#work-offline) apply to builds and pulls. The image needs real `/dev`, `/proc`, `/tmp` directories and a `/bin` directory or symlink. Bolt keeps the Dockerfile's runtime defaults alongside the filesystem. Use `bolt image inspect TAG` to check them before launch.
+The same [image limitations](registry.md#work-offline) apply to builds and pulls. Bolt keeps the Dockerfile's runtime defaults alongside the filesystem. Use `bolt image inspect TAG` to check them before launch.
 
 * With no command, `bolt run TAG` runs the image's `ENTRYPOINT` and `CMD` together. Arguments after the tag replace `CMD` and keep the entrypoint.
 * `--entrypoint PROGRAM` selects another executable and clears the default arguments. Use `--entrypoint ''` with a command after the tag to clear the entrypoint entirely.
@@ -87,7 +87,7 @@ BOLT_TEST_USERMAP=1 BOLT_TEST_ROOTFS=/path/to/alpine.tar.gz \
   cargo test --locked --test native_build -- --ignored
 ```
 
-For the BuildKit fallback, with `buildctl` and crane on the path and a working daemon, run the following test. It builds a multi-stage Dockerfile from scratch with `ADD`, `COPY`, an ignore rule, a build argument and a `RUN` step. It runs the image through Bolt with its Dockerfile defaults and then with explicit overrides. This test needs neither Docker Engine nor a base image pull.
+For the BuildKit fallback, with `buildctl` on the path and a working daemon, run the following test. It builds a multi-stage Dockerfile from scratch with `ADD`, `COPY`, an ignore rule, a build argument and a `RUN` step. It runs the image through Bolt with its Dockerfile defaults and then with explicit overrides. This test needs neither Docker Engine nor a base image pull.
 
 ```sh
 BOLT_TEST_BUILDKIT=1 BOLT_TEST_ROOTFS=/path/to/alpine.tar.gz \

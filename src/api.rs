@@ -20,6 +20,7 @@ mod retirement;
 mod signals;
 mod standby;
 mod stdio;
+pub(crate) mod transfer;
 mod volumes;
 use crate::{image::Resolved, job_from, registry, runtime};
 use anyhow::{ensure, Context, Result};
@@ -386,7 +387,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
         anyhow::bail!("unsupported HostConfig option {field:?}");
     }
     let tag = v["Image"].as_str().context("missing image")?;
-    crate::image::validate_tag(tag)?;
+    crate::image::name::validate(tag)?;
     let mut argv = vec![];
     let mut opt = |key: &str, val: &Value| -> Result<()> {
         argv.push(OsString::from(key));
@@ -497,8 +498,8 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     Ok((tag, job, options))
 }
 
-// A first-use image pull can wait on a separate process's tag lock, run
-// crane, or unpack a large tar. Never perform that work on the event loop.
+// A first-use image pull can wait on a separate process's tag lock, the
+// network, or a large layer. Never perform that work on the event loop.
 const MAX_PULLS: usize = 4;
 const PULL_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -512,7 +513,7 @@ struct Pull {
 impl Pull {
     fn start(base: &Path, tag: &str) -> Result<Self> {
         let scratch = registry::Temp::new(base)?;
-        // The child gets its own process group, including any crane helpers.
+        // The child gets its own process group, including any credential helpers.
         // /proc/self/exe pins this daemon version across an on-disk upgrade.
         let child = Command::new("/proc/self/exe")
             .args(["--resolve-pending", tag])
@@ -569,6 +570,7 @@ struct State {
     auto_remove: Vec<(String, Exit)>,
     restarts: Vec<restart::Request>,
     pulls: HashMap<String, Pull>,
+    transfers: transfer::Transfers,
     next: u64,
 }
 impl State {
@@ -658,12 +660,11 @@ impl State {
         base: &Path,
         tag: &str,
     ) -> std::result::Result<(Resolved, Vec<String>), Reply> {
-        crate::image::validate_tag(tag).map_err(|_| error(400, "invalid local tag"))?;
+        crate::image::name::validate(tag).map_err(|e| error(400, &e.to_string()))?;
         if let Ok(image) = crate::image::resolve(base, tag) {
             return Ok((image, Vec::new()));
         }
-        let absent = |dir: &str| matches!(base.join(dir).join(tag).try_exists(), Ok(false));
-        if !absent("pending") {
+        if !matches!(crate::image::present(base, "pending", tag), Ok(false)) {
             if let Some(pull) = self.pulls.get(tag) {
                 return Err(Reply::Wait(Pending::Pull(pull.status.clone())));
             }
@@ -681,8 +682,8 @@ impl State {
         // Retry exact lookup in case another process just published it,
         // then consider a materialized :latest or a unique image ID.
         match images::local_source(base, tag) {
-            Ok(images::Source::Found(image, names)) => Ok((image, names)),
-            Ok(images::Source::Missing) => Err(error(404, "unknown image")),
+            Ok(images::Source::Found(image, names)) => Ok((*image, names)),
+            Ok(images::Source::Missing) => Err(error(404, &format!("No such image: {tag}"))),
             Ok(images::Source::Ambiguous) => Err(error(409, "ambiguous image ID")),
             Err(e) => {
                 eprintln!("bolt: resolving image {tag}: {e:#}");
@@ -763,21 +764,18 @@ impl State {
             }
             ("GET", p) if p.starts_with("images/") && p.ends_with("/json") => {
                 ensure!(query.is_empty(), "unsupported image query");
-                let Some(name) = p
-                    .strip_prefix("images/")
-                    .and_then(|s| s.strip_suffix("/json"))
-                else {
-                    return Ok(error(404, "unknown image"));
-                };
+                let name = &images::path_name(p, "/json")?;
                 let (image, names) = match self.lookup(base, name) {
                     Ok(p) => p,
                     Err(reply) => return Ok(reply),
                 };
                 return Ok(match image.inspect(name) {
                     Ok(mut details) => {
-                        if !names.is_empty() {
-                            details["RepoTags"] = json!(names);
-                        }
+                        details["RepoTags"] = if names.is_empty() {
+                            json!([crate::image::stored_name(base, name)?])
+                        } else {
+                            json!(names)
+                        };
                         Http(200, details)
                     }
                     Err(e) => {
@@ -1407,6 +1405,15 @@ impl Client {
                     Err(e) => return Err(e),
                 }
             }
+            match state.transfers.take(base, &self.input, &self.stream) {
+                Ok(false) => {}
+                Ok(true) => return Ok(false),
+                Err(e) => {
+                    self.close = true;
+                    self.respond(error(503, &format!("{e:#}")))?;
+                    return Ok(true);
+                }
+            }
             let reply = match parse(&self.input) {
                 Ok(None) => return Ok(true),
                 Ok(Some(r)) => {
@@ -1631,6 +1638,7 @@ fn run_loop(
         if STOP.load(Ordering::Relaxed) {
             break;
         }
+        state.transfers.reap();
         if !state.pulls.is_empty() {
             let now = Instant::now();
             state.pulls.retain(|tag, pull| pull.running(tag, now));

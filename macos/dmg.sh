@@ -9,6 +9,11 @@ codesign --verify --deep --strict "$app"
 for asset in store.seed guest.img vmlinuz initramfs; do
     test -s "$app/Contents/Resources/$asset"
 done
+# Reject local build paths in the app and its Linux engine before distribution.
+if LC_ALL=C grep -aFq -- "$HOME/" "$app/Contents/MacOS/Bolt" "$app/Contents/Resources/guest.img"; then
+    echo "Found a local home directory in the Mac or guest executable. Rebuild with macos/package.sh." >&2
+    exit 1
+fi
 work=$(mktemp -d)
 mounted=false
 cleanup() {

@@ -66,7 +66,7 @@ fn equal_trees_have_one_diff_id_and_unpack_again() {
     assert_eq!(found.diff_id(&store.0).unwrap(), id);
     let mut bytes = Vec::new();
     diff::write(&a.path(&store.0), &mut bytes).unwrap();
-    assert_eq!(format!("{:x}", Sha256::digest(&bytes)), id);
+    assert_eq!(digest::of(&bytes), id);
     let names: Vec<String> = tar::Archive::new(&bytes[..])
         .entries()
         .unwrap()

@@ -156,6 +156,18 @@ impl Plan {
         }
     }
 
+    /// Whether the layers of this stage are part of the final image.
+    pub fn publishes(&self, stage: usize) -> bool {
+        let mut at = self.target;
+        while at != stage {
+            match self.stages[at].from {
+                Source::Stage(next) => at = next,
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// Names of the images that the needed stages start or copy from.
     pub fn images(&self) -> Result<Vec<String>> {
         let mut names = Vec::new();

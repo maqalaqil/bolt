@@ -33,7 +33,7 @@ docker -H "unix://$socket" image ls --filter 'reference=local:*' --quiet --no-tr
 
 `GET /images/json` groups matching tags in `RepoTags` by the [immutable local image ID](registry.md#image-settings-and-identity). The `Containers` count includes all records in this daemon that reference that ID, even if a tag has changed since the container was created. A deferred pull appears only after it has published the local tag. Use `bolt images` for exact local names when a tag does not follow Docker naming conventions.
 
-- `reference` accepts a local name, a repository with its tag, or a pattern containing one `*`. Multiple patterns are alternatives. For example, `local` matches both `local:demo` and `local:test`. A matching image lists only the tags that passed the filter.
+- `reference` accepts a repository, a full name, or a pattern with `*` and `?`, which never match a slash. Character ranges in brackets are unsupported. Multiple patterns are alternatives. For example, `local` matches both `local:demo` and `local:test`. A matching image lists only the tags that passed the filter.
 - `dangling=true` returns an empty array. Only tagged images are available. `all=1` lists the same images because Bolt has no intermediate build stages.
 - Use the [same filter encoding as container lists](api.md#names-and-list-filters). Unknown filters, invalid patterns and requests for shared byte counts return HTTP 400.
 
@@ -56,7 +56,7 @@ Both new names pin the same image ID, files and startup settings. Replacing `loc
 
 When the Docker API receives a bare name such as `worker` for inspect, container creation, tagging or an `ancestor` filter, an exact local name takes precedence. An exact pending download also blocks fallback. Otherwise Bolt can use an already downloaded `worker:latest`. Specify `worker:latest` explicitly to select it when both names exist. [Native Bolt tagging](registry.md#tag-a-local-image) uses the exact names you supply.
 
-`POST /images/{source}/tag?repo=worker&tag=review` returns HTTP 201 on success. Use a single lowercase repository component. Bolt accepts Docker’s `docker.io/library/` prefix and rejects other registry or namespace paths. The complete local name, including the colon and tag, must fit in 128 ASCII characters.
+`POST /images/{source}/tag?repo=worker&tag=review` returns HTTP 201 on success. The repository can include a registry and namespaces, for example `registry.example:5000/team/worker`. See [image names](registry.md#name-an-image) for the spellings that share one entry and the length limits.
 
 Tagging, inspecting and creating a container also accept a local image ID or an unambiguous prefix of 12 to 64 hexadecimal digits, optionally prefixed with `sha256:`. An ID lookup scans all local tags under the same limits as the list request. Multiple tags for one ID count as one match. Inspecting by ID returns all matching local names in `RepoTags`. Inspecting by name returns the matched name, including an implicit `:latest` when applicable.
 

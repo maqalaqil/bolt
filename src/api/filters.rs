@@ -212,7 +212,7 @@ impl Filters {
         ensure!(raw.trim_start().starts_with('{'), "expected filters object");
         let query: Query = serde_json::from_str(&raw)?;
         for value in &query.ancestor {
-            crate::image::validate_tag(value)?;
+            crate::image::name::validate(value)?;
         }
         for value in &query.network {
             crate::mounts::validate_name(value).context("invalid network filter")?;
@@ -294,10 +294,6 @@ impl Filters {
             }
             if crate::registry::claimed(base, value)? {
                 // A pending or broken exact tag must not match an unrelated ID.
-                continue;
-            }
-            if let Some(image) = super::images::latest_candidate(base, value)? {
-                selected.insert(format!("sha256:{}", image.id()));
                 continue;
             }
             let prefix = if let Some(id) = value.strip_prefix("sha256:") {
