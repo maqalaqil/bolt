@@ -4,6 +4,7 @@
 mod address;
 mod api;
 mod bridge;
+mod claim;
 mod control;
 mod datagram;
 mod dial;
@@ -433,7 +434,11 @@ impl AsRawFd for Watch {
 }
 
 #[derive(Default)]
-pub struct Session(Vec<(libc::pid_t, &'static str)>);
+pub struct Session(
+    Vec<(libc::pid_t, &'static str)>,
+    /// Ports on another system, closed after the helpers have ended.
+    Vec<claim::Claim>,
+);
 
 impl Session {
     pub fn start<'a>(jobs: impl IntoIterator<Item = &'a mut crate::runtime::Job>) -> Result<Self> {
@@ -457,6 +462,9 @@ impl Session {
             for (port, opened) in mode.ports.iter_mut().zip(bound.by_ref()) {
                 port.host = opened.first().map(|b| b.address);
                 sockets.extend(opened);
+            }
+            for port in &mut sockets {
+                session.1.extend(port.claim.take());
             }
             if !sockets.is_empty() {
                 services.push((address, sockets));
