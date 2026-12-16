@@ -267,6 +267,9 @@ impl Tree {
                     let parent = self.parent(&above)?;
                     // SAFETY: as above.
                     check(unsafe { libc::mkdirat(parent, target.as_ptr(), early) })?;
+                } else {
+                    // SAFETY: as above. The entry is a directory, not a link.
+                    check(unsafe { libc::fchmodat(parent, target.as_ptr(), early, 0) })?;
                 }
             }
             self.directories.insert(
@@ -625,6 +628,9 @@ mod tests {
                 ("lib/a.so", File("so", 0o755)),
                 (".wh..wh.plnk", File("", 0o644)),
                 ("a/b/c", File("implicit", 0o644)),
+                // The last entry decides about the mode of a directory.
+                ("a/b/", Dir(0o701)),
+                ("etc/", Dir(0o711)),
             ]),
         ])?;
         let read = |path: &str| fs::read_to_string(dir.root(path)).unwrap_or_default();
@@ -647,6 +653,8 @@ mod tests {
         assert_eq!(dir.root("file").metadata()?.mtime(), 1_000_000_000);
         assert_eq!(read("usr/lib/a.so"), "so");
         assert_eq!(read("a/b/c"), "implicit");
+        assert_eq!(dir.root("a/b").metadata()?.mode() & 0o777, 0o701);
+        assert_eq!(dir.root("etc").metadata()?.mode() & 0o777, 0o711);
         assert_eq!(dir.root("etc/new").metadata()?.mtime(), 1_000_000_000);
         assert!(fs::read_dir(dir.root(""))?.all(|e| !e
             .unwrap()

@@ -681,7 +681,7 @@ impl State {
         // Retry exact lookup in case another process just published it,
         // then consider a materialized :latest or a unique image ID.
         match images::local_source(base, tag) {
-            Ok(images::Source::Found(image, names)) => Ok((image, names)),
+            Ok(images::Source::Found(image, names)) => Ok((*image, names)),
             Ok(images::Source::Missing) => Err(error(404, &format!("No such image: {tag}"))),
             Ok(images::Source::Ambiguous) => Err(error(409, "ambiguous image ID")),
             Err(e) => {

@@ -13,7 +13,7 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, DirBuilder, File},
-    io::{self, Read, Write},
+    io::{self, Write},
     os::{
         fd::{AsFd, AsRawFd},
         unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -348,6 +348,44 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         let platform = platform.unwrap_or_else(Platform::native);
         let digest = fetch(base, tag, &source, platform, base)?;
         println!("{tag} sha256:{digest}");
+    }
+    Ok(0)
+}
+
+/// `bolt load [-i FILE]`, with the archive on standard input by default.
+pub fn load(base: &Path, args: Vec<OsString>) -> Result<i32> {
+    const USAGE: &str = "usage: bolt load [-i FILE]";
+    let file = match args.as_slice() {
+        [] => None,
+        [flag, path] if flag == "-i" || flag == "--input" => Some(Path::new(path).to_owned()),
+        [arg] => {
+            let arg = arg.to_str().context(USAGE)?;
+            Some(PathBuf::from(arg.strip_prefix("--input=").context(USAGE)?))
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let loaded = match &file {
+        Some(path) => {
+            let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+            image::load::load(base, file, None)?
+        }
+        None => {
+            let input = io::stdin();
+            ensure!(
+                !io::IsTerminal::is_terminal(&input),
+                "expected an image archive on standard input, or {USAGE}"
+            );
+            image::load::load(
+                base,
+                input.as_fd().try_clone_to_owned().map(File::from)?,
+                None,
+            )?
+        }
+    };
+    for image in loaded {
+        for name in image.names {
+            println!("{name} sha256:{}", image.id);
+        }
     }
     Ok(0)
 }

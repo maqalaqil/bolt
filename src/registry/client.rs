@@ -123,7 +123,7 @@ impl<'a> Repository<'a> {
     pub fn request(
         &self,
         tail: &str,
-        mut send: impl FnMut(&Client, &Url, &[(&str, &str)]) -> Result<Response<'a>>,
+        mut send: impl FnMut(&'a Client, &Url, &[(&str, &str)]) -> Result<Response<'a>>,
     ) -> Result<Response<'a>> {
         if let Some(origin) = self.active.get() {
             return self.authorized(&self.url(origin, tail), &mut send);
@@ -146,7 +146,7 @@ impl<'a> Repository<'a> {
     pub fn authorized(
         &self,
         url: &Url,
-        send: &mut impl FnMut(&Client, &Url, &[(&str, &str)]) -> Result<Response<'a>>,
+        send: &mut impl FnMut(&'a Client, &Url, &[(&str, &str)]) -> Result<Response<'a>>,
     ) -> Result<Response<'a>> {
         let mut header = self.authorization.lock().unwrap().clone();
         for attempt in 0.. {
@@ -158,7 +158,7 @@ impl<'a> Repository<'a> {
             if reply.status != 401 || attempt == 2 {
                 return Ok(reply);
             }
-            let _ = reply.bytes(64 * 1024);
+            let _ = reply.body(64 * 1024);
             // Another thread may have renewed an expired token meanwhile.
             let mut shared = self.authorization.lock().unwrap();
             if shared.is_some() && *shared != header {
@@ -178,7 +178,7 @@ impl<'a> Repository<'a> {
 
     /// Turn a refused request into an error that names the image.
     pub fn failure(&self, mut reply: Response, what: &str) -> anyhow::Error {
-        let body = reply.bytes(64 * 1024).unwrap_or_default();
+        let body = reply.body(64 * 1024).unwrap_or_default();
         let details: Value = serde_json::from_slice(&body).unwrap_or_default();
         let message = details["errors"][0]["message"].as_str().unwrap_or_default();
         // Registries are outside our control. Keep terminal codes out.
@@ -229,7 +229,7 @@ impl<'a> Repository<'a> {
         if reply.status != 200 {
             return Err(self.failure(reply, &format!("manifest {reference}")));
         }
-        let bytes = reply.bytes(MAX_MANIFEST)?;
+        let bytes = reply.body(MAX_MANIFEST)?;
         let found = format!("sha256:{}", digest::of(&bytes));
         ensure!(
             !reference.starts_with("sha256:") || reference == found,
@@ -276,7 +276,7 @@ impl<'a> Repository<'a> {
 
     /// Small documents such as an image configuration.
     pub fn small_blob(&self, digest: &str, limit: usize) -> Result<Vec<u8>> {
-        let bytes = self.blob(digest, 0)?.0.bytes(limit)?;
+        let bytes = self.blob(digest, 0)?.0.body(limit)?;
         ensure!(
             digest == format!("sha256:{}", digest::of(&bytes)),
             "registry returned different content for {digest}"

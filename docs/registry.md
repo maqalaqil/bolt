@@ -102,6 +102,8 @@ bolt image inspect app
 bolt run app
 ```
 
+`bolt load -i app.tar`, or `bolt load < app.tar`, loads every image of an archive under the names it contains.
+
 Use `bolt import TAG FILE` instead when FILE is already a flattened rootfs tar, such as a container export. `docker-archive:` accepts the output of `docker save` and OCI layout archives with one image, compressed or not. Bolt checks the platform and every layer digest before the name changes. A failed validation leaves the existing image in place. Plan disk space for the archive and the extracted tree.
 
 Use trusted content only. Format and digest checks do not authenticate the publisher. Imported root filesystems need /dev, /proc and /tmp directories and /bin as a directory or symlink. Keep local archives unchanged throughout a pull.

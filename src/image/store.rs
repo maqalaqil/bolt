@@ -107,7 +107,7 @@ pub(crate) fn blob(base: &Path, hex: &str) -> PathBuf {
 pub(crate) fn write_blob(base: &Path, stage: &Path, data: &[u8]) -> Result<String> {
     let hex = digest::of(data);
     let path = blob(base, &hex);
-    if !path.try_exists()? {
+    if fs::read(&path).ok().as_deref() != Some(data) {
         let temporary = stage.join(&hex);
         fs::write(&temporary, data)?;
         fs::rename(temporary, path)?;
@@ -215,19 +215,23 @@ fn publish_tree(base: &Path, stage: &Path, key: &str, tree: &Path, index: &Path)
         return Err(io::Error::last_os_error().into());
     }
     let destination = base.join("images").join(key);
-    if destination.try_exists()? {
+    let record = base.join("owners").join(key);
+    let exists = destination.try_exists()?;
+    if exists && owners::current(&record) {
         // Another process stored the same layers meanwhile.
         return Ok(());
     }
     let layer = stage.join("layer");
     fs::write(&layer, key)?;
     fs::rename(layer, base.join("layers").join(key))?;
-    fs::rename(index, base.join("owners").join(key))?;
-    // Left over if the images directory was emptied by hand.
+    fs::rename(index, record)?;
+    // Apply a rebuilt record on the next launch, even to an older tree.
     if let Err(e) = fs::remove_file(base.join("owners").join(format!("{key}.applied"))) {
         ensure!(e.kind() == io::ErrorKind::NotFound, e);
     }
-    fs::rename(tree, destination)?;
+    if !exists {
+        fs::rename(tree, destination)?;
+    }
     Ok(())
 }
 

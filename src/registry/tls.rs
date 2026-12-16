@@ -69,9 +69,15 @@ fn system() -> Result<RootCertStore> {
     Ok(roots)
 }
 
+/// ring builds without cmake or a C library. It has no hybrid post-quantum
+/// key exchange, which is why rustls marks its provider as deprecated.
+#[allow(deprecated)]
+fn provider() -> CryptoProvider {
+    ring::default_provider()
+}
+
 fn builder() -> Result<rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier>, rustls::Error> {
-    ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
-        .with_safe_default_protocol_versions()
+    ClientConfig::builder_with_provider(Arc::new(provider())).with_safe_default_protocol_versions()
 }
 
 pub(super) fn verified(settings: &Settings) -> Result<Arc<ClientConfig>> {
@@ -198,7 +204,7 @@ pub(super) fn unverified() -> Arc<ClientConfig> {
         builder()
             .expect("built-in TLS versions")
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(AcceptAny(ring::default_provider())))
+            .with_custom_certificate_verifier(Arc::new(AcceptAny(provider())))
             .with_no_client_auth(),
     )
 }

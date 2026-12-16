@@ -326,7 +326,7 @@ fn token(
             .collect();
         client.get(&url, &headers)?
     };
-    let body = reply.bytes(MAX_REPLY)?;
+    let body = reply.body(MAX_REPLY)?;
     if matches!(reply.status, 400 | 401 | 403) {
         return Err(super::client::Denied(match credentials {
             Some(_) => "incorrect username or password".into(),

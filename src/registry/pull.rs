@@ -219,11 +219,10 @@ impl Fetcher<'_> {
 
     fn complete(&self, layer: &Layer, download: &Download, file: File) -> Result<()> {
         let size = file.metadata()?.len();
-        ensure!(
-            size == layer.size,
-            "stored layer {} has the wrong size",
-            layer.short()
-        );
+        if size != layer.size {
+            let _ = fs::remove_file(store::blob(self.base, &layer.hex));
+            bail!("stored layer {} was damaged, pull again", layer.short());
+        }
         *download.file.lock().unwrap() = Some(file);
         download.update(|s| {
             s.written = size;
@@ -291,6 +290,21 @@ fn resume(file: &mut File, size: u64) -> Result<(digest::Hasher, u64)> {
         }
         hasher.update(&buffer[..count]);
         at += count as u64;
+    }
+}
+
+/// After a failed extraction, forget layers that changed on disk, so that
+/// the next pull downloads them again.
+fn discard_damaged(base: &Path, layers: &[Layer]) {
+    for layer in layers {
+        let path = store::blob(base, &layer.hex);
+        let intact = File::open(&path)
+            .map_err(anyhow::Error::from)
+            .and_then(|mut file| resume(&mut file, u64::MAX))
+            .is_ok_and(|(hasher, _)| hasher.finish() == layer.hex);
+        if !intact {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -517,6 +531,9 @@ fn fetch(
     });
     if let Some(e) = failure.into_inner().unwrap() {
         return Err(e);
+    }
+    if result.is_err() {
+        discard_damaged(base, &layers);
     }
     if let Some(last) = layers.last() {
         progress.layer(last.short(), "Pull complete");

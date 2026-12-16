@@ -148,6 +148,7 @@ type Connection = BufReader<Box<dyn Stream>>;
 pub(crate) enum Body<'a> {
     None,
     Bytes(&'a [u8]),
+    #[cfg_attr(not(test), allow(dead_code))] // Uploads follow with push.
     Stream(&'a mut dyn Read, u64),
 }
 
@@ -550,7 +551,7 @@ impl<'a> Response<'a> {
     }
 
     /// The whole body, which must fit in the given limit.
-    pub fn bytes(&mut self, limit: usize) -> Result<Vec<u8>> {
+    pub fn body(&mut self, limit: usize) -> Result<Vec<u8>> {
         let mut data = Vec::new();
         self.by_ref()
             .take(limit as u64 + 1)
@@ -705,7 +706,7 @@ mod tests {
         ]);
         let client = Client::new(Settings::default());
         let mut reply = client.get(&origin.url("/v2/"), &[("Accept", "x")])?;
-        assert_eq!(reply.bytes(7)?, b"abcdefg");
+        assert_eq!(reply.body(7)?, b"abcdefg");
         drop(reply);
         let reply = client.send("PUT", &origin.url("/up/load"), &[], Body::Bytes(b"data"))?;
         assert_eq!(reply.status, 201);
@@ -714,7 +715,7 @@ mod tests {
             .join(reply.header("location").unwrap())?;
         assert_eq!(next.path, "/up/next?a=b");
         let mut reply = client.send("PUT", &next, &[], Body::Bytes(b"last"))?;
-        assert!(reply.bytes(2).is_err());
+        assert!(reply.body(2).is_err());
         let seen = server.join().unwrap();
         assert!(seen[0].starts_with("GET /v2/ HTTP/1.1\r\nHost: 127.0.0.1:"));
         assert!(seen[1].ends_with("\r\n\r\ndata"));
@@ -729,7 +730,7 @@ mod tests {
         let mut body = &b"streamed"[..];
         let mut reply = client.send("PUT", &origin.url("/"), &[], Body::Stream(&mut body, 8))?;
         assert!(server.join().unwrap()[0].ends_with("\r\n\r\nstreamed"));
-        assert_eq!(reply.bytes(100)?, b"until close");
+        assert_eq!(reply.body(100)?, b"until close");
         Ok(())
     }
 

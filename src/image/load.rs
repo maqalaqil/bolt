@@ -307,7 +307,6 @@ fn add_one(
 /// Load every image of an archive, compressed or not. `as_name` replaces the
 /// names in an archive with a single image. All content is checked and stored
 /// before the first name changes.
-#[allow(dead_code)] // The load command and API follow.
 pub(crate) fn load(
     base: &Path,
     input: impl Read + Send,

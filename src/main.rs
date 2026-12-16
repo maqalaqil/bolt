@@ -35,6 +35,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt volume create [--label KEY[=VALUE]]... NAME | ls [--filter label=KEY[=VALUE]]...
   bolt volume inspect NAME | rm NAME
   bolt pull [--lazy | --platform linux/ARCH] IMAGE [TAG] | docker-archive:FILE TAG
+  bolt load [-i FILE]        Load images from a docker save or OCI archive
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
   bolt clone SOURCE NEW_TAG [--count N]
   bolt pool [--size N] [--parallel N] [--runs N] [run options] TAG [program [args...]]
@@ -374,6 +375,7 @@ fn execute() -> Result<i32> {
         }
         Some("build") => return build::execute(&store()?, args.collect()),
         Some("volume") => return mounts::execute(&store()?, args.collect()),
+        Some("load") => return registry::load(&store()?, args.collect()),
         Some("pull") => return registry::execute(&store()?, args.collect()),
         Some("compose") => return compose::execute(&store()?, args.collect()),
         Some("pool") => return pool::execute(&store()?, args.collect()),

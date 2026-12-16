@@ -349,6 +349,34 @@ fn pull_stores_layers_settings_and_digests_once() {
 }
 
 #[test]
+fn a_layer_damaged_on_disk_is_downloaded_again() {
+    let (store, registry) = (Store::new(), Registry::new());
+    let id = registry.image("app", "1", &[tar(&[("data", &noise(50_000))])]);
+    let name = format!("{}/app:1", registry.host);
+    store.ok(&["pull", &name]);
+    let root = store.root(&name);
+    for (short, position) in [(false, 20_000), (true, 100)] {
+        // Force a new extraction from the stored layer.
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(store.0.join("store/tags")).unwrap();
+        let blob = fs::read_dir(store.0.join("store/blobs/sha256"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.metadata().unwrap().len() > 40_000)
+            .unwrap();
+        let mut data = fs::read(&blob).unwrap();
+        data[position] ^= 1;
+        if short {
+            data.truncate(45_000);
+        }
+        fs::write(&blob, data).unwrap();
+        store.fails(&["pull", &name]);
+        assert_eq!(store.ok(&["pull", &name]), format!("{name} {id}\n"));
+        assert_eq!(fs::read(root.join("data")).unwrap(), noise(50_000));
+    }
+}
+
+#[test]
 fn interrupted_layers_resume_and_damaged_ones_are_refused() {
     let (store, registry) = (Store::new(), Registry::new());
     registry.image("big", "1", &[tar(&[("data", &noise(900_000))])]);
@@ -462,6 +490,98 @@ fn missing_images_platforms_and_options_have_clear_errors() {
         assert!(error.contains(message), "{args:?}: {error}");
     }
     assert_eq!(store.ok(&["images"]), "");
+}
+
+fn archive(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let files: Vec<_> = files
+        .iter()
+        .map(|(n, d)| (n.as_str(), d.as_slice()))
+        .collect();
+    tar(&files)
+}
+
+#[test]
+fn load_accepts_docker_and_oci_archives_on_standard_input() {
+    let store = Store::new();
+    let (base, top) = (tar(&[("a", b"1"), ("b", b"1")]), tar(&[("b", b"2")]));
+    let config = json!({
+        "architecture": ARCH, "os": "linux", "config": {},
+        "rootfs": {"diff_ids": [sha(&base), sha(&top)]}
+    })
+    .to_string()
+    .into_bytes();
+    let blob = |data: &[u8]| format!("blobs/{}", sha(data).replace(':', "/"));
+    let docker = archive(&[
+        ("base/layer.tar".into(), base.clone()),
+        ("top/layer.tar".into(), top.clone()),
+        ("config.json".into(), config.clone()),
+        (
+            "manifest.json".into(),
+            json!([{"Config": "config.json", "RepoTags": ["app:1", "docker.io/library/app:2"],
+                    "Layers": ["base/layer.tar", "top/layer.tar"]}])
+            .to_string()
+            .into_bytes(),
+        ),
+    ]);
+    let packed = gzip(&top);
+    let describe = |data: &[u8]| json!({"digest": sha(data), "size": data.len()});
+    let manifest = json!({
+        "schemaVersion": 2, "config": describe(&config),
+        "layers": [describe(&base), describe(&packed)]
+    })
+    .to_string()
+    .into_bytes();
+    let mut entry = describe(&manifest);
+    entry["annotations"] = json!({"io.containerd.image.name": "docker.io/team/oci:1"});
+    let index = json!({"schemaVersion": 2, "manifests": [entry]});
+    let oci = archive(&[
+        ("index.json".into(), index.to_string().into_bytes()),
+        (blob(&base), base.clone()),
+        (blob(&packed), packed.clone()),
+        (blob(&config), config.clone()),
+        (blob(&manifest), manifest.clone()),
+    ]);
+    let load = |data: &[u8]| {
+        let mut child = store
+            .command(&["load"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(data);
+        child.wait_with_output().unwrap()
+    };
+    let id = sha(&config);
+    let out = load(&gzip(&docker));
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("app:1 {id}\napp:2 {id}\n")
+    );
+    assert_eq!(fs::read(store.root("app:1").join("b")).unwrap(), b"2");
+    let out = load(&oci);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(store.inspect("team/oci:1")["Id"], id);
+    assert_eq!(store.root("team/oci:1"), store.root("app:2"));
+    let names = store.ok(&["images"]);
+
+    // A damaged layer or an unrelated tar changes nothing.
+    let mut damaged = docker.clone();
+    let at = damaged.windows(2).position(|w| w == b"1\0").unwrap();
+    damaged[at] = b'3';
+    fs::remove_dir_all(store.root("app:1")).unwrap();
+    for (data, message) in [
+        (&damaged[..], "does not match"),
+        (&base[..], "expected a docker save or OCI"),
+        (&docker[..docker.len() / 2], "bolt: "),
+    ] {
+        let out = load(data);
+        assert_eq!(out.status.code(), Some(125));
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(error.contains(message), "{error}");
+    }
+    assert_eq!(store.ok(&["images"]).lines().count(), names.lines().count());
 }
 
 struct Server<'a>(std::process::Child, PathBuf, &'a Store);
