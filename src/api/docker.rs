@@ -118,7 +118,7 @@ mod tests {
         web["HostConfig"]["PortBindings"] =
             json!({"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]});
         assert!(parse(&web).is_ok());
-        web["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostIp"] = json!("0.0.0.0");
+        web["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostIp"] = json!("example.test");
         assert!(parse(&web).is_err());
         web["HostConfig"]["NetworkMode"] = json!("none");
         web["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostIp"] = json!("127.0.0.1");

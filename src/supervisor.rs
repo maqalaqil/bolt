@@ -5,7 +5,11 @@ mod project;
 mod service;
 mod shutdown;
 mod standalone;
-use crate::{health, network, runtime};
+use crate::{
+    health,
+    network::{self, ports::Protocol},
+    runtime,
+};
 use anyhow::{ensure, Context, Result};
 pub use logs::compose_logs;
 pub use project::{path_key, project_key, select, vacant, Key};
@@ -189,9 +193,9 @@ pub fn port(
     mut args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Result<i32> {
     let usage = if project.is_some() {
-        "usage: bolt compose port SERVICE CONTAINER_PORT[/tcp]"
+        "usage: bolt compose port SERVICE CONTAINER_PORT[/tcp|/udp]"
     } else {
-        "usage: bolt port NAME [CONTAINER_PORT[/tcp]]"
+        "usage: bolt port NAME [CONTAINER_PORT[/tcp|/udp]]"
     };
     let name = args
         .next()
@@ -199,7 +203,11 @@ pub fn port(
         .context(usage)?;
     crate::mounts::validate_name(&name).context("invalid port lookup target")?;
     let target = match args.next() {
-        Some(s) => network::container_port(s.to_str().context(usage)?)?.to_string(),
+        // A supervisor of an earlier release knows plain TCP ports only.
+        Some(s) => match network::ports::service(s.to_str().context(usage)?)? {
+            (port, Protocol::Tcp) => port.to_string(),
+            (port, protocol) => format!("{port}/{protocol}"),
+        },
         None if project.is_none() => "*".to_owned(),
         None => anyhow::bail!(usage),
     };
@@ -222,7 +230,7 @@ fn published(filter: &str, jobs: &BTreeMap<&str, Service<'_>>) -> Result<String>
     let service = jobs.get(name).context("unknown service")?;
     let port = match target {
         "*" => None,
-        s => Some(network::container_port(s)?),
+        s => Some(network::ports::service(s)?),
     };
     service.task.job.network.published(port)
 }
