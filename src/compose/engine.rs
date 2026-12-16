@@ -77,7 +77,6 @@ pub(super) fn status(error: &anyhow::Error) -> Option<u16> {
     refused(error)
 }
 
-/// Encode text for a query string or a path segment.
 /// Open the source of every host mount, and name each by its real path as the
 /// engine follows no links. Docker creates missing folders of short mounts,
 /// and so does this, as the user who runs the command.
@@ -123,6 +122,7 @@ fn open_sources(base: &Path, body: &mut Json) -> Result<Vec<File>> {
     Ok(files)
 }
 
+/// Encode text for a query string or a path segment.
 pub(super) fn encode(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
