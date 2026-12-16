@@ -464,6 +464,50 @@ fn up_changes_only_what_differs_and_down_removes_it() {
 }
 
 #[test]
+fn volumes_and_networks_are_shared_with_docker_compose() {
+    const DOCKERS: &str = "com.docker.compose.config-hash";
+    let yaml = |internal: bool| {
+        format!("services:\n  a: {{image: i, volumes: ['data:/d']}}\nvolumes: {{data: }}\nnetworks: {{default: {{internal: {internal}}}}}\n")
+    };
+    let engine = Engine::new(&yaml(true));
+    engine.requests(&["up", "-d"]);
+    {
+        // Docker Compose asks whether to delete a volume with another hash.
+        let mut state = engine.state.lock().unwrap();
+        assert_eq!((state.volumes.len(), state.networks.len()), (1, 1));
+        let State {
+            volumes, networks, ..
+        } = &mut *state;
+        for object in volumes.iter_mut().chain(networks) {
+            assert!(object["Labels"][DOCKERS].is_null(), "{object}");
+            assert!(object["Labels"]["com.docker.compose.project"] == "p");
+        }
+    }
+    // Bolt still notices its own changes.
+    fs::write(engine.dir.join("compose.yaml"), yaml(false)).unwrap();
+    let requests = engine.requests(&["up", "-d"]);
+    assert!(posts(&requests).contains(&"DELETE /v1.44/networks/p_default"));
+
+    // Objects that Docker Compose made stay as they are.
+    {
+        let mut state = engine.state.lock().unwrap();
+        let State {
+            volumes, networks, ..
+        } = &mut *state;
+        for object in volumes.iter_mut().chain(networks) {
+            object["Labels"] = json!({"com.docker.compose.project": "p", DOCKERS: "other"});
+        }
+    }
+    let out = engine.run(&["up", "-d"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("warning"));
+    let state = engine.state.lock().unwrap();
+    for object in state.volumes.iter().chain(&state.networks) {
+        assert_eq!(object["Labels"][DOCKERS], "other");
+    }
+}
+
+#[test]
 fn another_directory_needs_an_explicit_name_to_control_a_project() {
     let yaml = "name: p\nservices: {a: {image: i}}\n";
     let engine = Engine::new(yaml);
