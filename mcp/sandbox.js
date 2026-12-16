@@ -6,7 +6,9 @@ export function evaluate({ code, search, catalog, invoke, signal, timeout = 1500
   const mailbox = new SharedArrayBuffer(1024 * 1024 + 4);
   const state = new Int32Array(mailbox, 0, 1);
   const controller = new AbortController();
-  const worker = new Worker(new URL('./worker.js', import.meta.url), {
+  const bundled = typeof BOLT_WORKER_SOURCE === 'string';
+  const worker = new Worker(bundled ? BOLT_WORKER_SOURCE : new URL('./worker.js', import.meta.url), {
+    eval: bundled,
     workerData: { code, search, catalog, mailbox, deadline: Date.now() + timeout },
     env: {}, execArgv: [], stdout: true, stderr: true,
     resourceLimits: { maxOldGenerationSizeMb: 64, stackSizeMb: 4 }

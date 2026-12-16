@@ -28,6 +28,8 @@ def validate(root):
                              "examples/stack/counter.py", "examples/stack/check.py"})
         if version.startswith("0.3.0-dev.") and int(version.split(".")[-1]) >= 4:
             required.update({"docs/networking.md", "examples/bridge.yaml", "docs/compose.md"})
+        if version.startswith("0.3.0-dev.") and int(version.split(".")[-1]) >= 18:
+            required.update({"bolt-mcp", "docs/mcp.md", "MCP-NOTICES.txt"})
         names = set()
         files = set()
         with tarfile.open(path, mode="r:gz") as archive:
@@ -48,7 +50,7 @@ def validate(root):
                 # Historical standalone demos did not import a metadata helper.
                 if relative == "bench/compare.py" and b"from host_info import" in data:
                     required.add("bench/host_info.py")
-                if relative == "bolt":
+                if relative in ("bolt", "bolt-mcp"):
                     machine = int.from_bytes(data[18:20], "little")
                     if (data[:6] != b"\x7fELF\x02\x01" or item.mode != 0o755 or
                             machine != {"aarch64": 183, "x86_64": 62}[arch]):

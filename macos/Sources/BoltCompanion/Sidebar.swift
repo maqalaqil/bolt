@@ -146,6 +146,10 @@ struct RuntimeSettings: View {
                         .disabled(instance.isEmpty)
                 }.disabled(session.busy || changes.busy)
             }
+            if session.backend == .managed {
+                Divider()
+                AgentConnection()
+            }
             if let notice = session.notice {
                 Text(notice).foregroundColor(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 if !session.available && session.backend != .managed { Button("Check again") { session.reset() } }

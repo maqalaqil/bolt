@@ -116,6 +116,10 @@ def main():
             raise SystemExit("Set BOLT_BIN to a packaged Linux engine with its license notices.")
         stage_engine(Path(path), package)
         stage_starter(package, arch)
+        server = package / ("bolt-mcp.exe" if WINDOWS else "engine/bolt-mcp")
+        subprocess.run([sys.executable, ROOT / "mcp/package.py", server], check=True)
+        subprocess.run([sys.executable, ROOT / "mcp/smoke.py", server], check=True)
+        shutil.copy2(ROOT / "docs/mcp.md", package / "mcp.md")
         binary = package / ("Bolt.exe" if WINDOWS else "Bolt")
         subprocess.run([str(binary), "--smoke-test"], cwd=work, timeout=45, check=True)
         name = "Bolt-windows-x86_64.zip" if WINDOWS else f"Bolt-linux-{arch}.tar.gz"

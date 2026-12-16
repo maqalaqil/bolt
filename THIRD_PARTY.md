@@ -2,9 +2,9 @@
 
 Bolt's own code and original artwork use the [MIT license](LICENSE). Other components retain their upstream copyrights and licenses.
 
-## Optional MCP companion
+## Bundled MCP server
 
-The separate [MCP server](docs/mcp.md) uses the MIT-licensed Model Context Protocol TypeScript SDK, Zod and quickjs-emscripten with QuickJS in WebAssembly. The npm lockfile in `mcp/` records the dependency versions, licenses and integrity hashes. Preserve the upstream notices when redistributing a populated install. The static Rust executable does not link these packages.
+The bundled [MCP server](docs/mcp.md) uses the MIT-licensed Model Context Protocol TypeScript SDK, Zod and quickjs-emscripten with QuickJS in WebAssembly. The npm lockfile in `mcp/` records the dependency versions, licenses and integrity hashes. The single executable embeds Node.js, the SDK, the sandbox and client settings parsers. Preserve the generated `MCP-NOTICES.txt` with the runtime and dependency license texts when redistributing it. The static Rust executable does not link these packages.
 
 ## Linux executable
 

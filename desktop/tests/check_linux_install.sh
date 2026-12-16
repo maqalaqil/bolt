@@ -22,7 +22,7 @@ if dpkg-query -W bolt-desktop >/dev/null 2>&1; then
     echo "A pre-existing Bolt package would invalidate a fresh installation." >&2
     exit 1
 fi
-for path in "$base" /usr/bin/bolt-desktop "$desktop" "$policy"; do
+for path in "$base" /usr/bin/bolt-mcp /usr/bin/bolt-desktop "$desktop" "$policy"; do
     if [[ -e $path || -L $path ]]; then echo "Already present: $path" >&2; exit 1; fi
 done
 work=$(mktemp -d)
@@ -52,6 +52,7 @@ under_xvfb() {
         timeout 90s xvfb-run -a "$@"
 }
 under_xvfb /usr/bin/python3 desktop/tests/live_linux_install.py
+under_xvfb /usr/bin/python3 mcp/smoke.py /usr/bin/bolt-mcp --run
 # A package upgrade must not reset the user's store or duplicate AppArmor rules.
 images=$(HOME="$work/home" env -u BOLT_HOME "$base/engine/bolt" images)
 sudo dpkg --install "$deb"

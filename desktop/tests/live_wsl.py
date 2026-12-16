@@ -82,7 +82,7 @@ def main():
         raise SystemExit("Requires a GitHub-hosted Windows x64 runner.")
     package = Path(sys.argv[1]).resolve(strict=True)
     with zipfile.ZipFile(DESKTOP.parent / "target/desktop/Bolt-windows-x86_64.zip") as archive:
-        for item in ("Bolt.exe", "engine/bolt", "engine/alpine.tar.gz", "engine/SHA256SUMS"):
+        for item in ("Bolt.exe", "bolt-mcp.exe", "MCP-NOTICES.txt", "engine/bolt", "engine/alpine.tar.gz", "engine/SHA256SUMS"):
             if (package / item).read_bytes() != archive.read("Bolt/" + item):
                 raise RuntimeError(f"Installer changed the package contents at {item}.")
     runtime = Path(os.environ["LOCALAPPDATA"]) / "Bolt/Runtime"
@@ -100,6 +100,8 @@ def main():
             version = tomllib.load(cargo)["package"]["version"]
         if first.returncode or status != f"bolt {version}\nalpine:demo OK":
             raise RuntimeError("The actual installed application could not initialize WSL 2 and run a job.")
+    subprocess.run([sys.executable, DESKTOP.parent / "mcp/smoke.py", package / "bolt-mcp.exe", "--run"],
+                   check=True, timeout=90)
     before = json.loads(record.read_text(encoding="ascii"))
     if before["ready"] is not True:
         raise RuntimeError("The first launch did not finish setup.")

@@ -34,4 +34,4 @@ Verify the exact commit, author, committer and authenticated publishing account.
 
 ## MCP Code Mode
 
-The [Code Mode companion](mcp.md) is a separate source install. Run the MCP live suite before publishing CLI builds. Do not advertise a bundled server unless the package includes and tests its runtime and dependencies.
+Building a complete package requires Python 3, curl and Node.js 22 or newer with npm on the build machine. `mcp/package.py` verifies the pinned runtime, installs locked dependencies and embeds the server and sandbox. Include the generated notices. Run `BOLT_TEST_MCP=1 bash scripts/check-linux.sh` and test each packaged server with `python3 mcp/smoke.py /path/to/bolt-mcp`. Add `--run` on a provisioned test host with `alpine:demo` to exercise a real container. Check [client registration](mcp.md) using a disposable account.

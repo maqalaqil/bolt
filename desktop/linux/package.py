@@ -53,11 +53,11 @@ def unpack(archive: Path, directory: Path) -> Path:
 
 def validate(app: Path, arch: str) -> None:
     engine = app / "engine"
-    for file in [app / "Bolt", engine / "bolt", engine / "alpine.tar.gz", engine / "SHA256SUMS",
+    for file in [app / "Bolt", engine / "bolt", engine / "alpine.tar.gz", engine / "SHA256SUMS", engine / "MCP-NOTICES.txt", engine / "bolt-mcp",
                  app / "LICENSE", app / "NOTICES.md", app / "licenses/engine/Cargo.txt"]:
         if not file.is_file() or file.is_symlink() or engine.is_symlink():
             raise ValueError(f"Expected bundled file: {file}")
-    for executable in (app / "Bolt", engine / "bolt"):
+    for executable in (app / "Bolt", engine / "bolt", engine / "bolt-mcp"):
         with executable.open("rb") as src:
             header = src.read(20)
         if (not header.startswith(b"\x7fELF\x02\x01\x01") or int.from_bytes(header[18:20], "little") != TARGETS[arch][2]
@@ -87,7 +87,7 @@ Installed-Size: {size}
 Depends: {', '.join(deps)}
 Description: Rootless Linux containers for services and one-off jobs
  Run scripts, inspect logs and manage containers locally with Bolt.
- Includes the native engine and a verified offline Alpine image.
+ Includes MCP Code Mode, the native engine and a verified offline Alpine image.
 """
 
 
@@ -104,6 +104,7 @@ def stage(app: Path, root: Path, arch: str) -> None:
     app.rename(root / "usr/lib/bolt-desktop")
     (root / "usr/bin").mkdir()
     (root / "usr/bin/bolt-desktop").symlink_to("../lib/bolt-desktop/Bolt")
+    (root / "usr/bin/bolt-mcp").symlink_to("../lib/bolt-desktop/engine/bolt-mcp")
     install(HERE / "bolt.desktop", f"usr/share/applications/{APP_ID}.desktop")
     install(ROOT / "assets/bolt.svg", f"usr/share/icons/hicolor/scalable/apps/{APP_ID}.svg")
     install(HERE / "bolt-desktop-engine", "usr/lib/bolt-desktop/bolt-desktop-engine")

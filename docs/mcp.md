@@ -7,58 +7,39 @@ Use the Model Context Protocol (MCP) to let a local agent inspect Bolt, run jobs
 | `search` | `catalog`, an array of operation names, argument schemas, descriptions and permissions. No engine access. | `() => catalog.filter(op => op.enabled).map(op => op.name)` |
 | `execute` | `bolt`, an object with async methods. Pass one object per call and await each result. | `async () => (await bolt.images.list()).map(i => i.tag)` |
 
-## Install the companion
+## Connect your agent
 
-This is a separate source install. The v0.3.0-dev.17 downloads do not bundle the MCP server. Install Node.js 22 or later with npm on the computer running your MCP client. Use a trusted checkout of the [Code Mode source](https://github.com/maqalaqil/bolt/tree/mcp-code-mode/mcp).
+Bolt 0.3.0-dev.18 includes the server, its JavaScript runtime and the QuickJS sandbox in the desktop packages and Linux CLI archives. You can use it offline without installing Node.js, npm or an MCP plugin. Earlier downloads do not include it.
 
-```sh
-git clone --branch mcp-code-mode https://github.com/maqalaqil/bolt.git bolt-code-mode
-cd bolt-code-mode
-npm ci --prefix mcp --ignore-scripts
-node mcp/server.js --help
-node -p "require('node:path').resolve('mcp/server.js')"
-```
+1. Open Bolt and wait for the engine to be ready. On a Mac, choose **Bolt Linux** in the runtime card. Windows uses the managed WSL 2 guest.
+2. Open **Runtime** and find **MCP Code Mode**. Choose Codex, Cursor, VS Code or, on macOS and Windows, Claude Desktop. Select **Connect** on macOS or **Connect agent** on Linux and Windows.
+3. Restart your client and ask it to list your local Bolt images. Allow the connection if your client asks. The default connection is read-only.
 
-Keep the checkout and its installed dependencies together. Copy the printed absolute path into your client configuration. With a client that uses `mcpServers`, start with the following configuration. Replace the example path and use an absolute Node executable path if the app cannot find Node. Windows JSON paths can use forward slashes.
+Bolt registers the executable in the chosen client’s user settings. It leaves other clients alone. Choose **Disconnect** and restart the client to remove that entry. If Bolt finds a different or customized entry named `bolt`, it leaves it in place. Remove the old entry in that client before reconnecting. Disconnect before moving or uninstalling the app.
+
+## Choose the engine
+
+| Platform | Engine and requirements | Server location |
+| --- | --- | --- |
+| [Linux](linux.md) | The adjacent engine and your regular user’s store. Keep the two executables together. The server requires a glibc distribution. The static Rust engine can run on its own. | `/usr/bin/bolt-mcp` with the Debian installer, `engine/bolt-mcp` in portable Desktop or `./bolt-mcp` in the CLI archive |
+| [macOS](macos.md) | Apple Silicon, macOS 13.5 or later for MCP. The server opens the enclosing app when needed. Quitting Bolt stops the managed guest. Lima and disposable VMs use separate stores. | `/Applications/Bolt.app/Contents/MacOS/bolt-mcp` for a system install |
+| [Windows](windows.md) | Bolt checks the managed WSL guest identity before each command and runs as the regular `bolt` user. Let Desktop finish provisioning first. | `%LOCALAPPDATA%\Programs\Bolt\bolt-mcp.exe` by default |
+
+## CLI and other clients
+
+In the extracted Linux CLI archive, run `./bolt-mcp --connect codex` to register the server or `./bolt-mcp --disconnect codex` to remove it. Use `cursor` or `vscode` for those clients. The CLI also accepts `./bolt mcp --help`. For a custom store, set `BOLT_HOME` in the client’s environment. A bare Cargo build only builds the Rust engine.
+
+For another stdio client, select the absolute server path from the table and leave arguments empty. For example, a Linux client using JSON can use this configuration.
 
 ```json
 {
   "mcpServers": {
-    "bolt": {
-      "command": "node",
-      "args": ["/absolute/path/to/bolt-code-mode/mcp/server.js"]
-    }
+    "bolt": { "command": "/usr/bin/bolt-mcp", "args": [] }
   }
 }
 ```
 
-For clients using TOML, the equivalent entry is:
-
-```toml
-[mcp_servers.bolt]
-command = "node"
-args = ["/absolute/path/to/bolt-code-mode/mcp/server.js"]
-```
-
-Restart the client after changing the configuration. It launches one local server over standard input and output. There is no public URL, web port or separate Bolt account. The MCP SDK negotiates the protocol with the client. The tested client and server use revision `2025-11-25`.
-
-## Select the engine
-
-- **[Linux](linux.md)** uses `bolt` from the client’s PATH. For the Ubuntu desktop package, append `"--bolt", "/usr/lib/bolt-desktop/engine/bolt"` to the Node argument list. Set the client’s `BOLT_HOME` to match your store if you changed it. Use a regular account.
-- **[macOS](macos.md)** uses the managed Bolt Linux guest. Open Bolt.app in your user or system Applications folder and wait for **Ready**. The companion uses the app’s private helper. Isolated Linux and Lima are separate runtimes. Quitting Bolt shuts down the managed guest.
-- **[Windows](windows.md)** uses the dedicated WSL 2 guest after Bolt Desktop completes setup. The companion checks its registration and guest identity before each command and runs as the `bolt` user. The adapter still needs a live Windows verification pass.
-
-On Linux, a CLI built from the Code Mode source also provides `bolt mcp`. Put the companion on PATH first. From the checkout, run the following in a shell with Node and Rust available.
-
-```sh
-cargo build --locked --release
-mkdir -p "$HOME/.local/bin"
-ln -s "$PWD/mcp/server.js" "$HOME/.local/bin/bolt-mcp"
-export PATH="$HOME/.local/bin:$PWD/target/release:$PATH"
-bolt mcp --help
-```
-
-With this setup, set your client command to the absolute path of the new `bolt` executable and its arguments to `["mcp"]`. Ensure the client can find `node` and `bolt-mcp`. The launcher selects its own Linux engine automatically. Older engines can use the direct Node configuration.
+The client launches a local process over standard input and output. There is no public URL, listening web port or separate Bolt account. The SDK negotiates the protocol with the client. The packaged smoke test uses revision `2025-11-25`.
 
 ## Try a read-only workflow
 

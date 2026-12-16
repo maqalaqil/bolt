@@ -74,7 +74,10 @@ version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
     echo 'BoltEngineVersion does not match Cargo.toml.' >&2
     exit 1
 }
-cp LICENSE THIRD_PARTY.md "$res/"
+cp LICENSE THIRD_PARTY.md docs/mcp.md "$res/"
+python3 mcp/package.py "$bin/bolt-mcp"
+mv "$bin/MCP-NOTICES.txt" "$res/"
+python3 mcp/smoke.py "$bin/bolt-mcp"
 rustdocs="$(rustc --print sysroot)/share/doc/rust"
 [[ -s "$rustdocs/COPYRIGHT-library.html" ]] || { echo 'Install rust-docs for the toolchain notices.' >&2; exit 1; }
 mkdir -p "$res/licenses"
@@ -89,6 +92,7 @@ if [[ -n ${BOLT_SIGN_IDENTITY:-} ]]; then
     }
     sign=(--force --timestamp --options runtime --sign "$BOLT_SIGN_IDENTITY")
 fi
+codesign "${sign[@]}" --entitlements "$here/Offline/mcp-entitlements.plist" "$bin/bolt-mcp"
 codesign "${sign[@]}" --entitlements "$here/Offline/entitlements.plist" "$bin/BoltGuest"
 codesign "${sign[@]}" "$app"
 codesign --verify --deep --strict "$app"

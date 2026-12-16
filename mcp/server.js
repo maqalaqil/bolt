@@ -4,9 +4,17 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { engine, settings } from './engine.js';
 import { operations } from './catalog.js';
+import { isSea } from 'node:sea';
+import { configure } from './connect.js';
 import { evaluate } from './sandbox.js';
 
 async function main() {
+  const [action, client] = process.argv.slice(2);
+  if (action === '--connect' || action === '--disconnect') {
+    if (!isSea() || process.argv.length !== 4) throw new Error('Use the packaged bolt-mcp with one client name');
+    console.log(configure(client, action === '--connect'));
+    return;
+  }
   const options = settings(process.argv.slice(2));
   let adapter;
   const { catalog, invoke } = operations(options, (args, signal) => {

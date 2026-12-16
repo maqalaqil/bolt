@@ -47,4 +47,4 @@ The [hosted installation check](https://github.com/maqalaqil/bolt/blob/master/de
 
 ## MCP Code Mode
 
-The optional [MCP Code Mode server](mcp.md) needs Node.js 22 or later. Point it at your Linux engine and use the same store as the desktop app.
+Open **Runtime → [MCP Code Mode](mcp.md)** and choose **Connect agent**. The Debian installer also provides `/usr/bin/bolt-mcp`. The server uses the included engine. In the Linux CLI archive keep `bolt-mcp` next to `bolt` and use `./bolt-mcp --connect codex` to register it. The server needs glibc and its runtime libraries. The engine remains static.

@@ -106,6 +106,8 @@ The standard bundle contains `Contents/Resources/vmlinuz` and a matching `Conten
 
 ## Build the local app
 
+For a full package, install Node.js 22 or newer with npm and curl on the build machine. The [bundled server](mcp.md) runs without those tools on the user’s computer.
+
 Use Apple Silicon, macOS 13 or later, Xcode command line tools with Swift 5.9 or later, Python 3, Rust with rustup and an ext4 image builder. Install e2fsprogs if `mke2fs` is unavailable. The build needs no Docker service, sudo or persistent VM. From the repository root, choose an unused output path.
 
 ```bash
@@ -176,4 +178,4 @@ The Foundation bridge tests run on Linux and macOS. They cover argument boundari
 
 ## MCP Code Mode
 
-For [MCP Code Mode](mcp.md), keep **Bolt Linux** running. The separate companion uses the existing BoltGuest helper and the same image store and containers shown in Desktop.
+Open the runtime card at the bottom of the sidebar, choose **Bolt Linux** and use **[MCP Code Mode](mcp.md) → Connect**. Restart the selected client. The bundled server requires macOS 13.5 or newer and uses the same managed VM, images and containers as the app. The server can launch Bolt on demand. Quitting Bolt shuts down the guest.

@@ -87,7 +87,8 @@ cli_version=$("$bolt" --version)
 [[ $cli_version == "bolt $version" ]]
 "$bolt" --help
 if [[ ${BOLT_TEST_MCP:-} == 1 ]]; then
-    ln -s "$PWD/mcp/server.js" "$work/bolt-mcp"
+    python3 mcp/package.py "$(dirname "$bolt")/bolt-mcp"
+    python3 mcp/smoke.py "$(dirname "$bolt")/bolt-mcp" --engine
     BOLT_BIN="$(realpath "$bolt")" npm test --prefix mcp
 fi
 export BOLT_HOME="$work/store"

@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QIODevice, QSaveFile, QSignalBlocker, QSize, Qt, QTimer
+from PySide6.QtCore import QProcess, QIODevice, QSaveFile, QSignalBlocker, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QHeaderView, QInputDialog,
@@ -424,6 +424,27 @@ class Window(QMainWindow):
         self.connection_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self.connection_info)
         line(layout)
+        if packaged:
+            layout.addWidget(label("MCP Code Mode", "strong"))
+            layout.addWidget(label("Connect an agent to the included engine with read-only access. "
+                                   "Bolt updates the selected client’s settings.", "caption", True))
+            agents = row(layout)
+            self.agent = QComboBox()
+            self.agent.setAccessibleName("MCP client")
+            for title, key in [("Codex", "codex"), ("Cursor", "cursor"),
+                               ("Claude Desktop", "claude"), ("VS Code", "vscode")]:
+                if key != "claude" or windows:
+                    self.agent.addItem(title, key)
+            agents.addWidget(self.agent, 1)
+            self.agent_connect = button("Connect agent", lambda: self.update_agent(True), kind="surface")
+            self.agent_disconnect = button("Disconnect", lambda: self.update_agent(False))
+            agents.addWidget(self.agent_connect)
+            agents.addWidget(self.agent_disconnect)
+            self.agent_process = QProcess(self)
+            self.agent_process.setProcessChannelMode(QProcess.MergedChannels)
+            self.agent_process.finished.connect(self.agent_result)
+            self.agent_process.errorOccurred.connect(self.agent_error)
+            line(layout)
         layout.addWidget(label("Local data", "strong"))
         layout.addWidget(label("Each engine has its own images and containers. Switching engines leaves "
                                "running containers in place. Clear the field and reconnect to use the default.",
@@ -432,6 +453,22 @@ class Window(QMainWindow):
         layout.addWidget(self.show_images, 0, Qt.AlignLeft)
         layout.addStretch()
         layout.addWidget(label("Use trusted images and scripts. Keep secrets out of command arguments and logs.", "small", True))
+
+    def update_agent(self, enable):
+        binary = engine.APP_DIR / ("bolt-mcp.exe" if engine.WINDOWS else "engine/bolt-mcp")
+        for widget in (self.agent, self.agent_connect, self.agent_disconnect):
+            widget.setEnabled(False)
+        self.agent_process.start(str(binary), ["--connect" if enable else "--disconnect", self.agent.currentData()])
+
+    def agent_error(self, reason):
+        if reason == QProcess.FailedToStart:
+            self.agent_result()
+
+    def agent_result(self, *_):
+        for widget in (self.agent, self.agent_connect, self.agent_disconnect):
+            widget.setEnabled(True)
+        message = bytes(self.agent_process.readAllStandardOutput()).decode("utf-8", "replace").strip()
+        dialog(self, "MCP Code Mode", message[:400] or "Could not start the included MCP server.")
 
     def go(self, index):
         if self.task:

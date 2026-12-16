@@ -86,4 +86,4 @@ post-restart sign-in flow require separate testing on a clean Windows host.
 
 ## MCP Code Mode
 
-After initial setup, the optional [MCP Code Mode companion](mcp.md) checks the registered guest identity and runs Bolt as the ordinary `bolt` user. It never selects the default WSL distribution.
+Once the managed guest is ready, open **Runtime → [MCP Code Mode](mcp.md)** and choose **Connect agent**. The bundled Windows executable verifies the managed guest identity and runs Bolt as the regular `bolt` user. It never picks a different WSL distribution. No separate Node.js installation is needed.

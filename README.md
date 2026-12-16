@@ -12,9 +12,9 @@
 
 Run a web server in the background, supervise a stack with workers and persistent data, or launch a fresh container for each CI task. Bolt has a Rust CLI and desktop apps for macOS, Linux and Windows.
 
-**Can Bolt replace Docker?** For supported local workflows, yes. Bolt runs services without Docker Engine. It implements part of the Docker API and Compose specification. Check the [compatibility matrix](docs/compatibility.md) before migrating, especially for multiple networks, named users or automatic recovery after a daemon restart.
+**Can Bolt replace Docker?** For supported local workflows, yes. Bolt runs services without Docker Engine. It implements part of the Docker API and Compose specification. Check the [compatibility matrix](docs/compatibility.md) before migrating, especially for multiple networks or automatic recovery after a daemon restart.
 
-**0.3.0-dev.17** on `master` is a development build. The [published 0.2.0-rc.2 binaries](https://github.com/maqalaqil/bolt/releases/tag/v0.2.0-rc.2) predate service support. Build from source for the examples below.
+**[0.3.0-dev.18](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.18)** is a development prerelease. It includes MCP Code Mode, [named users and groups](docs/registry.md#run-as-a-non-root-user) on supported Linux hosts, and [capability controls](docs/registry.md#change-capabilities). The published benchmarks cover dev.17.
 
 Bolt is MIT licensed. Use a dedicated unprivileged account, trusted images and private storage. The runtime has no independent isolation audit and sets no CPU, memory or process quota by default. Read the [security policy](SECURITY.md) and [deployment checklist](docs/operations.md) before running real workloads.
 
@@ -120,7 +120,7 @@ In another terminal, use the same store and replace `local:demo` with `alpine:de
 
 ## MCP Code Mode
 
-Connect an AI agent to Bolt through the optional [Code Mode companion](docs/mcp.md). The client sees two tools. Use `search` to filter the operation catalog and `execute` to combine calls in one JavaScript function. For example, return only the names of unhealthy services.
+Connect an AI agent to Bolt through the bundled [Code Mode server](docs/mcp.md). The client sees two tools. Use `search` to filter the operation catalog and `execute` to combine calls in one JavaScript function. For example, return only the names of unhealthy services.
 
 ```js
 async () => (await bolt.containers.list())
@@ -128,7 +128,7 @@ async () => (await bolt.containers.list())
   .map(c => c.name)
 ```
 
-Start with read-only access. The companion requires Node.js 22 or later and a separate install. The desktop prerelease does not bundle it.
+Open **Runtime → MCP Code Mode**, choose your client and connect. Restart the client for read-only access. Bolt includes the runtime on macOS, Linux and Windows. No Node.js installation or manual config editing is needed for supported clients. The Linux CLI archive also supports `./bolt-mcp --connect codex`.
 
 ## Documentation
 

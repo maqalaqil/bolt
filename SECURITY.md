@@ -4,7 +4,7 @@ Report a security concern using [GitHub private vulnerability reporting](https:/
 
 ## MCP Code Mode
 
-The [local stdio companion](docs/mcp.md#choose-permissions) runs agent JavaScript in a fresh QuickJS WebAssembly instance. Only expose it to trusted clients. Review code before execution, especially when it consumes untrusted log lines or image metadata. Keep host credentials out of its environment. A run grant can access secrets and change persistent data through an existing container, image or Compose project. Use a dedicated store and account. Never forward MCP stdio or the engine socket to a public endpoint. A timeout does not roll back effects.
+The [bundled local stdio server](docs/mcp.md#choose-permissions) runs agent JavaScript in a fresh QuickJS WebAssembly instance. Only expose it to trusted clients. Review code before execution, especially when it consumes untrusted log lines or image metadata. Keep host credentials out of its environment. A run grant can access secrets and change persistent data through an existing container, image or Compose project. Use a dedicated store and account. Never forward MCP stdio or the engine socket to a public endpoint. A timeout does not roll back effects.
 
 ## Supported use
 

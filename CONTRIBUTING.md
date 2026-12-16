@@ -28,7 +28,7 @@ To check actual memory, process and CPU limits, supply [a delegated cgroup paren
 
 ## MCP Code Mode
 
-Use Node.js 22 or later. Run `npm ci --prefix mcp --ignore-scripts`, `npm test --prefix mcp` and `npm audit --prefix mcp`. On Linux, run `BOLT_TEST_MCP=1 bash scripts/check-linux.sh` for the real engine and SDK client tests. CI enables them on both architectures. Keep the [operation guide](docs/mcp.md) and permission checks aligned with the catalog. Include a denied request and a successful live operation when adding a permission.
+Building a full app or CLI archive requires Python 3, curl and Node.js 22 or later with npm. Installed builds include their own runtime. See [package verification](docs/releasing.md#mcp-code-mode). Run `npm ci --prefix mcp --ignore-scripts`, `npm test --prefix mcp` and `npm audit --prefix mcp`. On Linux, run `BOLT_TEST_MCP=1 bash scripts/check-linux.sh` for the real engine and SDK client tests. CI enables them on both architectures. Keep the [operation guide](docs/mcp.md) and permission checks aligned with the catalog. Include a denied request and a successful live operation when adding a permission.
 
 ## macOS
 

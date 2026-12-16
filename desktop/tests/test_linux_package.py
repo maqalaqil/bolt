@@ -57,9 +57,9 @@ class LinuxPackage(unittest.TestCase):
             engine = app / "engine"
             engine.mkdir(parents=True)
             (app / "licenses/engine").mkdir(parents=True)
-            for item in ["licenses/engine/Cargo.txt", "LICENSE", "NOTICES.md", "engine/alpine.tar.gz"]:
+            for item in ["licenses/engine/Cargo.txt", "LICENSE", "NOTICES.md", "engine/alpine.tar.gz", "engine/MCP-NOTICES.txt"]:
                 (app / item).write_text("fixture")
-            for target in [app / "Bolt", engine / "bolt"]:
+            for target in [app / "Bolt", engine / "bolt", engine / "bolt-mcp"]:
                 target.write_bytes(b"\x7fELF\x02\x01\x01" + bytes(11) + b"\x3e\0")
                 target.chmod(0o755)
             (engine / "SHA256SUMS").write_text("".join(

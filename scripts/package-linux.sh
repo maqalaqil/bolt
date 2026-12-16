@@ -34,6 +34,9 @@ for arch in aarch64 x86_64; do
         echo "Unexpected local build path in $target." >&2
         exit 1
     fi
+    mcp_arch=arm64
+    if [[ $arch == x86_64 ]]; then mcp_arch=x64; fi
+    python3 mcp/package.py "$folder/bolt-mcp" "linux-$mcp_arch"
     cp LICENSE SECURITY.md THIRD_PARTY.md demo.sh "$folder/"
     mkdir -p "$folder/docs" "$folder/examples/stack" "$folder/src/api"
     cp examples/{compose,bridge,compose-offline,compose-localhost,docker-bridge}.yaml "$folder/examples/"

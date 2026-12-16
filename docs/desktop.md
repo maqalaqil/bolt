@@ -71,6 +71,8 @@ Foreground jobs have a 60-second Linux timeout and two seconds of grace. A WSL j
 
 ## Build and check a package
 
+For a full package, install Node.js 22 or newer with npm and curl on the build machine. The [bundled server](mcp.md) runs without those tools on the user’s computer.
+
 Use 64-bit Python 3.12 in a virtual environment on the target operating system. From the repository root, run the following in the activated environment.
 
 ```sh
@@ -88,4 +90,4 @@ Before publishing, extract the archive on a clean desktop and follow the first-r
 
 ## MCP Code Mode
 
-For local agents, install the [MCP Code Mode companion](mcp.md) separately. It connects to the Linux engine or the registered Windows guest. Opening Desktop alone does not start an MCP listener.
+Open **Runtime → [MCP Code Mode](mcp.md)**, choose the client and select **Connect agent**. Restart the client to use the bundled server with read-only access. **Disconnect** removes the generated entry. The server uses the packaged Linux engine or managed WSL guest even if you choose a different engine for Desktop. Bolt never changes client settings on installation.

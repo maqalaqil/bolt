@@ -1,6 +1,6 @@
 # Can Bolt run my Docker workflow?
 
-Bolt runs trusted long-running applications and one-off jobs. A web server or worker can run independently of the launching shell with [detached mode](services.md). Use [Bolt Compose](compose.md) for a stack with startup dependencies and persistent volumes. **Keep Docker Engine for projects that rely on a default outbound bridge, multiple networks, named Linux users or automatic recovery across daemon restarts.** This matrix describes the current source tree. Older release binaries can have fewer features.
+Bolt runs trusted long-running applications and one-off jobs. A web server or worker can run independently of the launching shell with [detached mode](services.md). Use [Bolt Compose](compose.md) for a stack with startup dependencies and persistent volumes. **Keep Docker Engine for projects that rely on a default outbound bridge, multiple networks or automatic recovery across daemon restarts.** The native engine supports [named users, supplementary groups and file ownership](registry.md#run-as-a-non-root-user) with delegated IDs. This matrix describes the current source tree. Older release binaries can have fewer features.
 
 Choose the interface before migrating a script.
 
@@ -137,4 +137,4 @@ The fixture uses `docker run` to assign Compose metadata to jobs in two projects
 
 ## MCP Code Mode
 
-[MCP Code Mode](mcp.md) lets agents combine operations across these interfaces. The optional companion keeps native, Compose and API records separate. It does not require Docker Engine.
+[MCP Code Mode](mcp.md) lets agents combine operations across these interfaces. The bundled server keeps native, Compose and API records separate. It does not require Docker Engine.
