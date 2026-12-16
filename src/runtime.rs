@@ -575,7 +575,12 @@ pub fn run(image: &crate::image::Resolved, mut job: Job) -> Result<i32> {
         return crate::snapshot::save(image, &job, tag, &mut session);
     }
     let launched = terminal::Private::allocate().and_then(|terminal| match terminal {
-        Some(terminal) => terminal.run(&image.root, &job, &mut session),
+        Some(terminal) => {
+            if !job.env.iter().any(|(key, _)| key == "TERM") {
+                job.env.push(("TERM".into(), "xterm".into()));
+            }
+            terminal.run(&image.root, &job, &mut session)
+        }
         None => {
             let mut process = spawn(&image.root, &job)?;
             let code = session.wait(&mut process)?;

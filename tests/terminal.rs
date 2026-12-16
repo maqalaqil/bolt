@@ -228,7 +228,7 @@ fn a_foreground_job_gets_its_own_terminal() {
     let script = r#"
         test -t 0 && test -t 1 && test -t 2
         stty -echo
-        echo "ready $(stty size </dev/tty)"
+        echo "ready $(stty size </dev/tty) $TERM"
         trap 'echo interrupted' INT
         IFS= read -r value || true
         IFS= read -r value
@@ -236,9 +236,9 @@ fn a_foreground_job_gets_its_own_terminal() {
         exit 37
     "#;
     let mut cmd = s.cli();
-    cmd.args(["run", "demo", "sh", "-c", script]);
+    cmd.args(["run", "-it", "demo", "sh", "-c", script]);
     let mut client = Client::interactive(&mut cmd, &slave);
-    read_until(&mut master, "ready 37 101");
+    read_until(&mut master, "ready 37 101 xterm");
     assert_eq!(attributes(&slave).c_lflag & (libc::ICANON | libc::ECHO), 0);
     // Ctrl-C is for the job, and Bolt keeps running.
     master.write_all(b"\x03").unwrap();
@@ -260,6 +260,11 @@ fn a_foreground_job_gets_its_own_terminal() {
     master.write_all(b"\x03").unwrap();
     let status = client.wait().expect("foreground job ignored Ctrl-C");
     assert_eq!(status.code(), Some(128 + libc::SIGINT));
+
+    // Scripts notice that the terminal they ask for does not exist.
+    let (_, error) = s.call(&["run", "-it", "demo", "true"], 125);
+    assert!(String::from_utf8_lossy(&error).contains("-t needs a terminal"));
+    s.call(&["run", "-i", "demo", "true"], 0);
 
     // A redirected stream stays separate from the terminal.
     let (out, err) = (s.0.join("own-out"), s.0.join("own-err"));
