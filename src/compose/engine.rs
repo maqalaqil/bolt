@@ -101,15 +101,20 @@ fn open_sources(base: &Path, body: &mut Json) -> Result<Vec<File>> {
         let real = real.to_str().context("bind sources must be UTF-8")?;
         Ok(real.to_owned())
     };
+    // Indexing would add an empty field to the request.
+    fn list<'a>(host: &'a mut Json, key: &str) -> impl Iterator<Item = &'a mut Json> {
+        let found = host.get_mut(key).and_then(Json::as_array_mut);
+        found.into_iter().flatten()
+    }
     let host = &mut body["HostConfig"];
-    for mount in host["Mounts"].as_array_mut().into_iter().flatten() {
+    for mount in list(host, "Mounts") {
         if mount["Type"] == "bind" {
             let source = mount["Source"].as_str().unwrap_or_default();
             let create = mount["BindOptions"]["CreateMountpoint"] == true;
             mount["Source"] = open(source, create)?.into();
         }
     }
-    for bind in host["Binds"].as_array_mut().into_iter().flatten() {
+    for bind in list(host, "Binds") {
         let text = bind.as_str().unwrap_or_default();
         if let Some((source, rest)) = text.split_once(':').filter(|_| text.starts_with('/')) {
             *bind = format!("{}:{rest}", open(source, true)?).into();
