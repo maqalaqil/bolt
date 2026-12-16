@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::{
     cell::Cell,
     io,
+    path::Path,
     rc::Rc,
     time::{Instant, SystemTime},
 };
@@ -65,7 +66,7 @@ impl Container {
 }
 
 impl State {
-    pub(super) fn restart(&mut self, id: &str, query: &str) -> Result<Reply> {
+    pub(super) fn restart(&mut self, base: &Path, id: &str, query: &str) -> Result<Reply> {
         let Some(c) = self.jobs.get_mut(id) else {
             return Ok(error(404, "container removed"));
         };
@@ -78,7 +79,7 @@ impl State {
         // Validate all options before signalling. A created or exited job
         // returns 304 from stop and can start without a polling round trip.
         match c.control(true, query)? {
-            Http(304, _) => self.start_container(id, true),
+            Http(304, _) => self.start_container(base, id, true),
             Reply::Wait(Pending::Stopped(stopped)) => {
                 let done = Completion::default();
                 self.restarts.push(Request {
@@ -101,7 +102,7 @@ impl State {
         }
     }
 
-    pub(super) fn advance_restarts(&mut self) {
+    pub(super) fn advance_restarts(&mut self, base: &Path) {
         let mut index = 0;
         while index < self.restarts.len() {
             let Some(stopped) = self.restarts[index].stopped.get() else {
@@ -109,8 +110,11 @@ impl State {
                 continue;
             };
             let request = self.restarts.swap_remove(index);
-            let success =
-                stopped && matches!(self.start_container(&request.id, true), Ok(Http(204, _)));
+            let success = stopped
+                && matches!(
+                    self.start_container(base, &request.id, true),
+                    Ok(Http(204, _))
+                );
             request.done.set(Some(if success {
                 Outcome::Started
             } else {
@@ -119,12 +123,23 @@ impl State {
         }
     }
 
-    pub(super) fn start_container(&mut self, id: &str, restart: bool) -> Result<Reply> {
+    pub(super) fn start_container(
+        &mut self,
+        base: &Path,
+        id: &str,
+        restart: bool,
+    ) -> Result<Reply> {
         let Some(c) = self.jobs.get_mut(id) else {
             return Ok(error(404, "container removed"));
         };
         if let Some(denied) = c.blocked() {
             return Ok(denied);
+        }
+        if c.options.mounts.is_some() {
+            // The owner can have withdrawn a directory, or replaced a file.
+            if let Err(denied) = self.shares.authorize(base, &mut c.job.mounts) {
+                return Ok(error(409, &format!("{denied:#}")));
+            }
         }
         // A container of an earlier server has a result but no process.
         let repeated = c.child.is_some() || c.exit.get().is_some();

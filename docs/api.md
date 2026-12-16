@@ -254,29 +254,38 @@ Bolt creates missing named volumes when the API creates a container, including f
 
 ## Share a host directory
 
-The daemon denies host binds by default. To test a read-only grant, start a second server with a separate socket. In the first terminal, use a fresh directory and a store that contains `local:demo`.
+Docker clients cannot mount host directories until you allow it. Anything that can reach the socket could otherwise read and change your files. Allow a directory once on the command line. The socket has no operation for it.
 
 ```bash
-(
-  set -eu
-  export BOLT_HOME="${BOLT_HOME:-$HOME/.local/share/bolt}"
-  mkdir -p -m 700 "$BOLT_HOME/run"
-  share="$HOME/bolt-input-example"
-  mkdir -m 700 "$share"
-  printf '%s\n' 'read-only input' > "$share/message"
-  bolt serve --socket "$BOLT_HOME/run/share.sock" --allow-bind-ro "$share"
-)
+share="$HOME/bolt-input-example"
+mkdir -m 700 "$share"
+printf '%s\n' 'read-only input' > "$share/message"
+bolt bind allow --ro "$share"
+docker -H "unix://$(bolt socket)" run --rm --network none --pull never \
+  -v "$share:/input:ro" local:demo cat /input/message
+bolt bind rm "$share"
 ```
 
-In a second terminal on the same Linux host, using the same account and store, request read-only access explicitly.
+| Command | Result |
+| --- | --- |
+| `bolt bind allow DIR` | Docker clients of this store can mount the directory and everything below it, with write access. |
+| `bolt bind allow --ro DIR` | The same, for read-only mounts. It replaces an earlier entry for the directory. |
+| `bolt bind ls` | List the directories with `rw` or `ro`. |
+| `bolt bind rm DIR` | Withdraw a directory. Containers that use it keep running, but do not start again. |
+
+The list is in `$BOLT_HOME/binds.json`, which only you can access. A change applies at once, without a restart of the server. Up to 256 directories are possible. All clients of the socket share them. Keep secrets, live sockets and sensitive files outside of these directories. Even a read-only bind can expose a Unix socket. A directory that contains the Bolt store, such as your home directory, or that lies inside it is refused.
+
+Native commands of your account can also mount what they open themselves. They pass the open directory with the request, and the server mounts exactly that one. It accepts this only from outside of containers. If the directory is replaced later, the container does not start again until you allow the path or create the container anew.
+
+### Share directories through a separate socket
+
+A server with `--socket` uses neither the list nor files from native commands. It shares what its options name. Use it to give a tool its own socket with fewer rights. In the first terminal, use a separate store that contains `local:demo`:
 
 ```bash
-socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/share.sock"
-docker -H "unix://$socket" run --rm --network none --pull never \
-  -v "$HOME/bolt-input-example:/input:ro" local:demo cat /input/message
+bolt serve --socket "$BOLT_HOME/run/share.sock" --allow-bind-ro "$HOME/bolt-input-example"
 ```
 
-Stop the second server with Ctrl-C and remove the example file and directory when finished. A grant covers the directory and its descendants. `--allow-bind-ro DIR` rejects write requests. `--allow-bind DIR` permits both read-only and writable access. All socket clients share those grants. Keep secrets, live sockets and sensitive files outside the shared trees. Even a read-only bind can expose a Unix socket.
+Stop this server with Ctrl-C. A grant covers the directory and its descendants. `--allow-bind-ro DIR` rejects write requests. `--allow-bind DIR` permits both read-only and writable access. All socket clients share those grants.
 
 Choose up to 64 existing, non-overlapping absolute directories. The shares cannot overlap the Bolt store or expose the API socket. Bolt checks bind sources at create and walks them again without following symlinks at launch. Missing host directories are never created.
 
