@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{absolute, Path, PathBuf};
 
@@ -233,15 +234,21 @@ fn unpack(mut reader: impl Read, root: Option<&Path>, index: &Path) -> Result<()
     let Some(root) = root else {
         return Ok(());
     };
-    for name in ["proc", "dev", "tmp", "bin"] {
-        let meta = root
-            .join(name)
-            .symlink_metadata()
-            .with_context(|| format!("expected a flattened rootfs with /{name}"))?;
-        ensure!(
-            meta.is_dir() || (name == "bin" && meta.is_symlink()),
-            "invalid /{name} in rootfs"
-        );
+    ensure!(
+        !root.join("manifest.json").is_file() || root.join("etc").exists(),
+        "expected a root filesystem. Use bolt pull docker-archive:FILE for an archive from docker save"
+    );
+    // Images built from scratch have no mount points for the runtime.
+    for name in ["proc", "dev", "sys"] {
+        let path = root.join(name);
+        match path.symlink_metadata() {
+            Ok(meta) => ensure!(meta.is_dir(), "invalid /{name} in rootfs"),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&path)?;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+            }
+            Err(e) => return Err(e.into()),
+        }
     }
     Ok(())
 }
@@ -339,7 +346,7 @@ mod tests {
     use super::*;
     use flate2::{write::GzEncoder, Compression};
     use std::io::Write;
-    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{symlink, MetadataExt};
 
     fn sample(dir: &Path) -> PathBuf {
         let root = dir.join("input");
@@ -377,7 +384,10 @@ mod tests {
         owners::extract(&data[..], None, &index)?;
         fs::create_dir(base.join("images"))?;
         fs::rename(&root, base.join("images/example"))?;
-        fs::set_permissions(base.join("images"), fs::Permissions::from_mode(0o755))?;
+        fs::set_permissions(
+            base.join("images"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )?;
         let restore = || claim_owners(base, "example", false);
         let error = restore().unwrap_err();
         assert_eq!(base.join("images").metadata()?.mode() & 0o777, 0o700);
