@@ -326,31 +326,42 @@ impl State {
     pub(super) fn create_network(&mut self, body: &[u8], query: &str) -> Result<Reply> {
         ensure!(query.is_empty(), "unsupported network creation option");
         let request = Create::parse(body)?;
-        let labels = labels::Labels::from_map(request.labels)?;
         if self.bridges.contains_key(&request.name) {
             return Ok(error(409, "internal bridge already exists"));
         }
         if self.bridges.len() >= 16 {
             return Ok(error(409, "at most 16 internal bridges per daemon"));
         }
-        let project = match crate::network::Project::start() {
-            Ok(project) => project,
-            Err(e) => {
-                eprintln!("bolt: creating internal bridge: {e:#}");
-                return Ok(error(500, "could not create internal bridge, check user namespaces, iproute2 and bridge support"));
-            }
-        };
+        let labels = labels::Labels::from_map(request.labels)?;
         let id = self.new_id(std::time::SystemTime::now());
-        self.bridges.insert(
-            request.name,
-            Internal {
-                id: id.clone(),
-                labels,
-                project,
-                unavailable: false,
-            },
-        );
+        if let Err(e) = self.open_network(&id, request.name, labels) {
+            eprintln!("bolt: creating internal bridge: {e:#}");
+            return Ok(error(500, "could not create internal bridge, check user namespaces, iproute2 and bridge support"));
+        }
+        if let Err(e) = self.records.add_network(&id, body) {
+            eprintln!("bolt: saving internal bridge: {e:#}");
+            self.bridges.retain(|_, network| network.id != id);
+            return Ok(error(500, "could not save the network, check the store"));
+        }
         Ok(Http(201, json!({"Id":id,"Warning":""})))
+    }
+
+    /// Start a network again after another server has created it.
+    pub(super) fn restore_network(&mut self, id: &str, request: &[u8]) -> Result<()> {
+        let request = Create::parse(request)?;
+        let labels = labels::Labels::from_map(request.labels)?;
+        self.open_network(id, request.name, labels)
+    }
+
+    fn open_network(&mut self, id: &str, name: String, labels: labels::Labels) -> Result<()> {
+        let network = Internal {
+            id: id.to_owned(),
+            labels,
+            project: crate::network::Project::start()?,
+            unavailable: false,
+        };
+        self.bridges.insert(name, network);
+        Ok(())
     }
 
     fn bridge_lookup(&self, key: &str) -> Result<Option<(&str, &Internal)>> {
@@ -389,7 +400,9 @@ impl State {
             return Ok(error(409, "remove containers using this network first"));
         }
         let name = name.to_owned();
-        self.bridges.remove(&name);
+        if let Some(network) = self.bridges.remove(&name) {
+            self.records.remove_network(&network.id);
+        }
         Ok(Http(204, Value::Null))
     }
 

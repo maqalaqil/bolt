@@ -90,6 +90,10 @@ impl Gate {
         ensure!(signal == *b"G", "invalid release command");
         Ok(())
     }
+    /// Say why the job does not start yet.
+    pub fn waiting(&self) {
+        let _ = (&self.ack).write_all(b"W");
+    }
     pub fn failed(&mut self) {
         let _ = self.ack.write_all(b"X");
     }
