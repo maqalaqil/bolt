@@ -1,6 +1,11 @@
 //! Host ports of published services. Every listening socket on the host is
 //! opened here, before the service starts.
-use super::{address, datagram, stream::set};
+use super::{
+    address,
+    claim::{self, Claim},
+    datagram,
+    stream::set,
+};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -44,6 +49,8 @@ pub(crate) struct Bound {
     pub(crate) target: u16,
     pub(crate) protocol: Protocol,
     pub(crate) socket: OwnedFd,
+    /// Keeps `address` open when that is on another system.
+    pub(super) claim: Option<Claim>,
 }
 
 /// Where a container port can be reached.
@@ -91,9 +98,21 @@ fn listen(address: SocketAddr, protocol: Protocol) -> io::Result<(SocketAddr, Ow
     Ok((address::local(&socket)?, socket))
 }
 
+type Opened = (SocketAddr, OwnedFd, Option<Claim>);
+
 /// Listen on one port. Without an address, both families get the same one.
-fn attempt(request: &Request, port: u16) -> io::Result<Vec<(SocketAddr, OwnedFd)>> {
-    let listen = |ip: IpAddr, port| listen(SocketAddr::new(ip, port), request.protocol);
+fn attempt(request: &Request, port: u16) -> io::Result<Vec<Opened>> {
+    if let Some(hook) = claim::hook() {
+        let here = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let (here, socket) = listen(here, request.protocol)?;
+        let (there, claim) =
+            Claim::open(hook, request.protocol, request.address, port, here.port())?;
+        return Ok(vec![(there, socket, Some(claim))]);
+    }
+    let listen = |ip: IpAddr, port| {
+        let (address, socket) = listen(SocketAddr::new(ip, port), request.protocol)?;
+        Ok::<_, io::Error>((address, socket, None))
+    };
     let Some(ip) = request.address else {
         let first = listen(Ipv4Addr::UNSPECIFIED.into(), port)?;
         return match listen(Ipv6Addr::UNSPECIFIED.into(), first.0.port()) {
@@ -118,11 +137,12 @@ fn open(request: &Request) -> Result<Vec<Bound>> {
     for port in tries {
         match attempt(request, port) {
             Ok(sockets) => {
-                let bound = sockets.into_iter().map(|(address, socket)| Bound {
+                let bound = sockets.into_iter().map(|(address, socket, claim)| Bound {
                     address,
                     target: request.target,
                     protocol: request.protocol,
                     socket,
+                    claim,
                 });
                 return Ok(bound.collect());
             }

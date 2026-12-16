@@ -61,8 +61,11 @@ impl Bindings {
     /// barrier. A bridge's helper serves all of its members. A container
     /// with a private loopback gets its own helper, and Session::check
     /// reports a failed join or an early exit.
-    pub(crate) fn start(self, mode: &Mode, pidfd: &OwnedFd) -> Result<Session> {
+    pub(crate) fn start(mut self, mode: &Mode, pidfd: &OwnedFd) -> Result<Session> {
         let mut session = Session::default();
+        session
+            .1
+            .extend(self.0.iter_mut().filter_map(|p| p.claim.take()));
         if self.0.is_empty() || mode.serve_ports(&self.0)? {
             return Ok(session);
         }

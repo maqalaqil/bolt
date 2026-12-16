@@ -236,6 +236,7 @@ impl Server {
                     target,
                     protocol,
                     socket,
+                    claim: None,
                 });
                 publisher.open(ip, bound.collect())?;
             }
