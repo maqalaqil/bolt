@@ -9,6 +9,8 @@ mod compose;
 mod config;
 mod doctor;
 mod exec;
+#[cfg(test)]
+mod fuzz;
 mod health;
 mod image;
 mod limits;

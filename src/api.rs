@@ -1905,6 +1905,29 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
     result
 }
 
+/// Entry points for the fuzz tests. True if the request was accepted.
+#[cfg(test)]
+pub(crate) fn fuzz_operation(base: &Path, method: &str, url: &str, body: &[u8]) -> bool {
+    let mut state = State::default();
+    matches!(
+        state.dispatch(base, method, url, body),
+        Ok(Http(200..=299, _))
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn fuzz_create(body: &[u8]) {
+    let _ = parse_create(body);
+}
+
+#[cfg(test)]
+pub(crate) fn fuzz_frame(input: &[u8]) {
+    if let Ok(Some(request)) = parse(input) {
+        assert!(request.consumed <= input.len());
+        assert!(request.body.len() <= request.consumed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
