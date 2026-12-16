@@ -12,6 +12,7 @@ mod exec;
 mod health;
 mod image;
 mod limits;
+mod migrate;
 mod mounts;
 mod network;
 mod pool;
@@ -427,6 +428,9 @@ fn execute() -> Result<i32> {
         }
         Some("import") => {
             let mut args = args.peekable();
+            if args.peek().is_some_and(migrate::selected) {
+                return migrate::execute(&store()?, args.collect());
+            }
             let if_absent = args.next_if(|arg| arg == "--if-absent").is_some();
             let tag = args
                 .next()
