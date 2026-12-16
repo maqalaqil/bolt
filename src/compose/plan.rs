@@ -8,7 +8,7 @@ use super::{
     template::Missing,
     units,
 };
-use crate::{health, image, job_from, mounts, network, runtime, supervisor};
+use crate::{api::signals, health, image, job_from, mounts, network, runtime, supervisor};
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use std::{
@@ -129,6 +129,7 @@ pub(super) struct Service {
     pub depends_on: BTreeMap<String, Dependency>,
     healthcheck: Option<health::Config>,
     restart: Option<String>,
+    stop_signal: Option<String>,
     #[serde(default)]
     env_file: Vec<EnvFile>,
     #[serde(default)]
@@ -211,7 +212,8 @@ pub(super) struct Step {
     pub job: runtime::Job,
     pub healthy: Vec<String>,
     pub completed: Vec<String>,
-    pub health: Option<health::Check>,
+    pub health: health::Declared,
+    pub stop_signal: Option<String>,
     pub restart: supervisor::Restart,
     /// Bind sources that Docker creates when they are missing.
     pub create: Vec<PathBuf>,
@@ -721,7 +723,7 @@ impl Project {
         let healthy = service.requiring("service_healthy");
         for peer in &healthy {
             ensure!(
-                find(peer).is_some_and(|step| step.health.is_some()),
+                find(peer).is_some_and(|step| !step.health.off()),
                 "waiting for {peer} to be healthy requires a healthcheck on it"
             );
         }
@@ -735,10 +737,11 @@ impl Project {
         let health = service
             .healthcheck
             .as_ref()
-            .map(|config| whole_milliseconds(config)?.compile(|text| Ok(text.to_owned())))
+            .map(|config| whole_milliseconds(config)?.declare(|text| Ok(text.to_owned())))
             .transpose()
             .context("healthcheck")?
-            .flatten();
+            .unwrap_or_default();
+        signals::stop(service.stop_signal.as_deref(), None)?;
         let restart = service
             .restart
             .as_deref()
@@ -755,6 +758,7 @@ impl Project {
             healthy,
             completed,
             health,
+            stop_signal: service.stop_signal.clone(),
             restart,
             create,
         })

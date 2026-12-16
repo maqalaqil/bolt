@@ -345,7 +345,6 @@ fn validate_health_dependencies_and_policies_without_images() {
     s.call(&["compose", "config"], 125);
     // As in Docker Compose, config accepts these and up refuses them.
     for settings in [
-        "",
         "healthcheck: {disable: true}",
         "healthcheck: {test: [NONE]}",
         "healthcheck: {test: [CMD]}",
@@ -830,4 +829,77 @@ fn shell_probes_reap_descendants_even_when_pid_one_does_not() {
         "probe descendants under PID 1: {orphans}"
     );
     s.call(&["stop", "app"], 0);
+}
+
+/// Tag the demo image again with a health check and a stop signal.
+fn declare(s: &Store) {
+    let tags = s.0.join("store/tags");
+    let root = fs::read_to_string(tags.join("demo")).unwrap();
+    let record = format!(
+        r#"{{"version":1,"rootfs":"{}","config":{{"Entrypoint":[],"Cmd":[],"Env":[],"WorkingDir":"","User":"","Metadata":{{"StopSignal":"SIGUSR1","Healthcheck":{{"Test":["CMD","test","-e","/tmp/ok"],"Interval":50000000}}}}}}}}"#,
+        root.trim()
+    );
+    fs::write(tags.join("declared"), record).unwrap();
+}
+
+const TRAPS: &str =
+    "trap 'echo usr1 >>/state/by; exit' USR1; trap 'echo term >>/state/by; exit' TERM; \
+    touch /tmp/ok; echo ready; while :; do sleep .05; done";
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn services_use_the_check_and_the_stop_signal_of_their_image() {
+    let s = Store::fixture("declared");
+    declare(&s);
+    let run = |options: &[&str]| {
+        let start = ["run", "-d", "--name", "app", "-v", "state:/state"];
+        let command = ["declared", "sh", "-c", TRAPS];
+        s.call(&[&start, options, &command].concat(), 0);
+        s.wait_for(&["logs", "app"], "ready");
+    };
+    run(&[]);
+    s.wait_for(&["ps"], "running (healthy)");
+    s.call(&["stop", "-t", "10", "app"], 0);
+    run(&["--no-healthcheck", "--stop-signal", "TERM"]);
+    assert!(!s.call(&["ps"], 0).contains("(healthy)"));
+    s.call(&["stop", "-t", "10", "app"], 0);
+    // One option replaces one value of the image.
+    run(&["--health-cmd", "false", "--health-retries=1"]);
+    s.wait_for(&["ps"], "running (unhealthy)");
+    s.call(&["stop", "-t", "10", "app"], 0);
+    let by = ["run", "-v", "state:/state", "demo", "cat", "/state/by"];
+    assert_eq!(s.call(&by, 0), "usr1\nterm\nusr1\n");
+    // A job in the foreground has no supervisor and ignores both.
+    s.call(&["run", "--no-healthcheck", "declared", "true"], 0);
+    s.call(&["run", "--stop-signal=TERM", "declared", "true"], 125);
+    s.call(
+        &["run", "-d", "--stop-signal=NOPE", "declared", "true"],
+        125,
+    );
+    s.call(&["run", "-d", "--health-retries=1", "demo", "true"], 125);
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn compose_services_wait_for_the_check_of_an_image() {
+    let s = Store::fixture("declared-compose");
+    declare(&s);
+    let project = |image: &str, settings: &str| {
+        s.project(&format!(
+            "volumes: {{state: {{name: state}}}}\nservices:\n  db:\n    image: {image}\n    volumes: ['state:/state']\n    command: [sh, -c, \"{}\"]\n{settings}  app:\n    image: demo\n    command: [sleep, '60']\n    depends_on: {{db: {{condition: service_healthy}}}}\n",
+            TRAPS
+        ));
+    };
+    project("demo", "");
+    s.call(&["compose", "up", "-d"], 125);
+    project("declared", "");
+    s.call(&["compose", "up", "--wait"], 0);
+    let ps = s.call(&["compose", "ps"], 0);
+    assert!(ps.contains("running (healthy)"), "{ps}");
+    s.call(&["compose", "down", "-t", "10"], 0);
+    project("declared", "    stop_signal: SIGTERM\n");
+    s.call(&["compose", "up", "--wait"], 0);
+    s.call(&["compose", "down", "-t", "10"], 0);
+    let by = ["run", "-v", "state:/state", "demo", "cat", "/state/by"];
+    assert_eq!(s.call(&by, 0), "usr1\nterm\n");
 }

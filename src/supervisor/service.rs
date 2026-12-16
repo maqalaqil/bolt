@@ -293,7 +293,7 @@ impl<'a> Service<'a> {
         // pending launch or a retry enter the workload during shutdown.
         self.health = None;
         if let Some(child) = self.live() {
-            child.terminate()?;
+            child.signal(self.task.stop_signal)?;
         } else if !matches!(self.phase, Phase::Exited(_)) {
             self.phase = Phase::Exited(125);
         }

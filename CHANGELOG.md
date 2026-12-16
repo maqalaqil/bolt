@@ -11,6 +11,8 @@
 - Bridges and outbound networks no longer use iproute2 or slirp4netns. Bolt configures them itself. Outbound networks need the kernel’s [nf_tables modules](docs/networking.md#enable-outbound-access) instead of TUN.
 - Mount [Mac folders](docs/macos.md#share-mac-folders) into containers. Files keep your account as owner and Linux file watchers see changes made on the Mac.
 - Pulls [wait and continue](docs/registry.md#request-limits) when a registry answers that it gets too many requests or is not available. If it asks for hours of patience, they fail at once and say so.
+- Services of `bolt run -d` and `bolt compose` run the [health check and use the stop signal](docs/services.md#health-checks-and-restarts) of their image. `--no-healthcheck`, `--stop-signal` and `stop_signal` change that.
+- Containers use the [volumes, health check, stop signal, labels and ports](docs/registry.md#volumes-ports-labels-and-checks-of-an-image) that their image declares. Pull or build images again to add them. Redis or PostgreSQL then keep their data in a volume of their own, also with a read-only root.
 
 ## 0.3.0-dev.22 · Prerelease
 
@@ -52,7 +54,6 @@
 - Pull images without crane. `bolt pull`, `docker pull` and the first run of a missing image [download directly](docs/registry.md), with parallel layers, resumed downloads, Docker's credentials, mirrors, proxies and private certificates.
 - The Mac engine has outbound network access through the Mac, which also resolves names, so VPN name servers work. Containers stay offline unless you connect them to a network.
 - [Limit memory, swap, CPU and processes](docs/limits.md) without host setup on systemd distributions. Docker's options also cover CPU sets, weights, `--ulimit` and `--shm-size`. Jobs see their own limits in `/sys/fs/cgroup`, and API inspect reports `OOMKilled`.
-- Containers use the [volumes, health check, stop signal, labels and ports](docs/registry.md#volumes-ports-labels-and-checks-of-an-image) that their image declares. Pull or build images again to add them. Redis or PostgreSQL then keep their data in a volume of their own, also with a read-only root.
 - Empty volumes [start with the image's files](docs/mounts.md#start-a-volume-with-files-from-the-image), including owners and modes, so database images can use new volumes as their own user. Use `nocopy` to prevent it.
 - Give a container its own [anonymous volume](docs/mounts.md#let-a-container-have-its-own-volume) with `-v /data`. `--rm` and `docker rm -v` delete it, `docker volume prune` finds forgotten ones.
 - Delete unused volumes without a server with [`bolt volume prune`](docs/mounts.md#manage-local-volumes).

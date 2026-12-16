@@ -1,7 +1,7 @@
 //! Docker control requests target only a daemon-owned namespace PID 1.
 //! A stop belongs to the container, so its deadline survives client disconnects.
 use super::{error, filters::decode_query_value, query_args, Container, Http, Pending, Reply};
-use crate::supervisor::DEFAULT_GRACE;
+use crate::{config::Metadata, supervisor::DEFAULT_GRACE};
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::{
@@ -61,6 +61,19 @@ fn real_time(name: &str) -> Option<i32> {
         },
     };
     (FIRST..=LAST).contains(&number).then_some(number)
+}
+
+/// The signal that asks a service to stop: the user's, the image's or TERM.
+pub(crate) fn stop(own: Option<&str>, image: Option<&Metadata>) -> Result<i32> {
+    if let Some(name) = own {
+        return signal(name).with_context(|| format!("invalid stop signal {name:?}"));
+    }
+    match image.and_then(Metadata::stop_signal) {
+        Some(name) => {
+            signal(name).with_context(|| format!("the image declares the stop signal {name:?}"))
+        }
+        None => Ok(libc::SIGTERM),
+    }
 }
 
 pub(crate) fn signal(value: &str) -> Result<i32> {

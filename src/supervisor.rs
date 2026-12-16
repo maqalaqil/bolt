@@ -44,6 +44,7 @@ pub struct Task<'a> {
     pub started: Vec<&'a str>,
     pub healthy: Vec<&'a str>,
     pub health: Option<health::Check>,
+    pub stop_signal: i32,
     pub restart: Restart,
 }
 

@@ -171,8 +171,8 @@ Bolt keeps these Dockerfile instructions with images that this version pulls or 
 | Instruction | API containers | `bolt run` and Compose files in `bolt compose` |
 | --- | --- | --- |
 | `VOLUME` | A new [anonymous volume](mounts.md#let-a-container-have-its-own-volume) with the image's files, unless something else is mounted there | The same |
-| `HEALTHCHECK` | Runs as a [health check](api.md#check-the-health-of-a-container). Options of the command replace single values, `--no-healthcheck` turns it off | Not used. Set [`--health-cmd`](services.md) or `healthcheck` yourself |
-| `STOPSIGNAL` | Used by `docker stop` and `docker restart` | Not used. `bolt stop` sends SIGTERM |
+| `HEALTHCHECK` | Runs as a [health check](api.md#check-the-health-of-a-container). Options of the command replace single values, `--no-healthcheck` turns it off | The same for [services](services.md#health-checks-and-restarts). Not used by foreground jobs |
+| `STOPSIGNAL` | Used by `docker stop` and `docker restart` | Used by `bolt stop` and `down`. Replace it with `--stop-signal` or `stop_signal` |
 | `LABEL` | Labels of the container, also for filters. Your own win | Not used |
 | `EXPOSE` | Shown by inspect. Nothing is published | Not used |
 

@@ -156,7 +156,7 @@ bolt stop worker
 | `--health-start-period` | `0s` | Ignore failures from checks started during this grace period until a check succeeds. |
 | `--health-start-interval` | `5s` | Check more frequently during the initial grace period. |
 
-Durations use whole `h`, `m`, `s` or `ms` units, from `1ms` through `24h`, including combinations such as `1m30s`. Only the start period accepts zero. Configure checks explicitly. Image health metadata is not imported.
+Durations use whole `h`, `m`, `s` or `ms` units, from `1ms` through `24h`, including combinations such as `1m30s`. Only the start period accepts zero. A check that the [image declares](registry.md#volumes-ports-labels-and-checks-of-an-image) runs without any option. Each option replaces one of its values, and `--no-healthcheck` turns it off. A foreground `bolt run` has no supervisor and runs no checks.
 
 **A failed check alone never restarts a service.** `--restart` applies after the main process has started and exited. The default `no` disables retries. `on-failure` retries nonzero exits, and `on-failure:3` allows three retries over the supervisor's lifetime. Use a positive limit. Both `always` and `unless-stopped` retry any exit while the supervisor is active. Explicit stop cancels pending retries. There is no boot-time recovery.
 
@@ -204,14 +204,14 @@ The supervisor keeps up to 256 KiB of combined output per detached service in me
 
 ## Graceful shutdown
 
-`bolt stop NAME` and `bolt compose down` send SIGTERM to each running service’s PID 1. The supervisor allows ten seconds for clean exit before it sends SIGKILL to survivors. Linux namespace PID 1 needs an explicit SIGTERM handler to act on this signal. Launch the application directly or use shell `exec` so the signal reaches the intended process. Test that your application flushes important writes to a bind mount or named volume.
+`bolt stop NAME` and `bolt compose down` send the stop signal to each running service’s PID 1. That is `--stop-signal`, the image's STOPSIGNAL or SIGTERM. The supervisor allows ten seconds for clean exit before it sends SIGKILL to survivors. Linux namespace PID 1 needs an explicit SIGTERM handler to act on this signal. Launch the application directly or use shell `exec` so the signal reaches the intended process. Test that your application flushes important writes to a bind mount or named volume.
 
 ```sh
 bolt stop --timeout 15 worker
 bolt compose down -t 30
 ```
 
-The timeout accepts whole seconds from 0 to 600. Set it before the name. Zero skips SIGTERM and forces immediate cleanup. All services in a project share one deadline and receive the signal before the supervisor waits. A second stop can shorten the remaining grace period. A supervisor started by an earlier Bolt version keeps its original shutdown behavior. Restart it with the new binary to use graceful stops.
+The timeout accepts whole seconds from 0 to 600. Set it before the name. Zero skips the stop signal and forces immediate cleanup. All services in a project share one deadline and receive the signal before the supervisor waits. A second stop can shorten the remaining grace period. A supervisor started by an earlier Bolt version keeps its original shutdown behavior. Restart it with the new binary to use graceful stops.
 
 During shutdown, the supervisor cancels exec commands, probes and retries. `ps` shows `stopping` and `logs` remains available while the supervisor drains output. New exec commands are rejected. A successful stop confirms that cleanup finished, even when Bolt had to force termination. Cleanup can take additional time beyond the grace period. The supervisor reaps children, releases port listeners and volume locks, and removes its control socket. Scratch files disappear even without `--rm`. Named volumes and changes made through writable binds persist.
 
