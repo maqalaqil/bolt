@@ -121,6 +121,7 @@ impl Container {
                 "HostConfig":{
                     "NetworkMode":self.network_mode(), "ReadonlyRootfs":job.read_only, "Init":job.init.then_some(true),
                     "PortBindings":self.options.ports.as_ref().map(|p|p.bindings()),
+                    "PublishAllPorts":self.options.ports.as_ref().is_some_and(|p|p.all()),
                     "Binds":self.options.mounts.as_ref().map(|info|&info.binds),
                     "Mounts":self.options.mounts.as_ref().map(|info|&info.mounts),
                     "GroupAdd":(!job.groups.is_empty()).then_some(&job.groups),
@@ -192,10 +193,10 @@ impl State {
                         .as_ref()
                         .is_some_and(|ids| !ids.contains(&c.image_id))
                     || !(filters.matches_network(c.network_mode())
-                        || c.job
-                            .network
-                            .api_id()
-                            .is_some_and(|id| filters.matches_network(id)))
+                        || c.job.network.networks().iter().any(|e| {
+                            filters.matches_network(e.network())
+                                || e.id().is_some_and(|id| filters.matches_network(id))
+                        }))
                     || !filters.matches_ports(c.exposed_ports(), c.assigned())
                 {
                     return None;

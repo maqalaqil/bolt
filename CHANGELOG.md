@@ -30,6 +30,11 @@
 - Use all forms of `--mount` and `-v`: relative and symlinked sources, missing directories, [mounts of the host inside a source](docs/mounts.md#host-mounts-inside-a-source), `rslave`, volume subpaths and labels, and `--volumes-from` through the API.
 - Keep files in memory with [`--tmpfs`](docs/mounts.md#keep-files-in-memory) or `--mount type=tmpfs`. Containers with a read-only root no longer need their mount targets in the image.
 - **Removing or pruning a volume now deletes its data**, as in Docker. Before, only empty volumes could be removed. Volumes in use stay protected.
+- Containers started through the Docker API join a [default bridge](docs/networking.md#use-the-default-bridge-with-docker) with outbound access unless they select a network. `docker network create` and Compose networks are outbound unless marked internal. Use `--network none` to stay offline.
+- Bridges and outbound networks no longer use iproute2 or slirp4netns. Bolt configures them itself. Outbound networks need the kernel’s [nf_tables modules](docs/networking.md#enable-outbound-access) instead of TUN.
+- A container that starts right after another one on the same network no longer loses its connections. The finished container’s interface could still answer for the same address, mostly on busy machines.
+- Publish [UDP ports, port ranges and addresses other than localhost](docs/api.md#publish-a-port), also with `-P`. **Through the Docker API, `-p 8080:80` now accepts connections from other machines, as with Docker.** Use `bolt serve --publish-ip 127.0.0.1` to keep such ports local. Native `bolt run` and `bolt compose` still publish on localhost unless you name an address.
+- Connect a container to [several networks](docs/networking.md#join-several-networks), also while it runs, with `docker network connect` and `disconnect`. Each API network now has its own subnet, and containers can share an alias.
 
 ## 0.3.0-dev.20 · Prerelease
 

@@ -3,6 +3,8 @@
 #[path = "api/clients.rs"]
 mod clients;
 mod common;
+#[path = "api/connect.rs"]
+mod connect;
 #[path = "api/docker_flow.rs"]
 mod docker_flow;
 #[path = "api/durable.rs"]
@@ -31,6 +33,8 @@ mod mounts;
 mod networks;
 #[path = "api/offline.rs"]
 mod offline;
+#[path = "api/outbound.rs"]
+mod outbound;
 #[path = "api/policy.rs"]
 mod policy;
 #[path = "api/ports.rs"]
@@ -39,6 +43,8 @@ mod ports;
 mod primary;
 #[path = "api/prune.rs"]
 mod prune;
+#[path = "api/publish.rs"]
+mod publish;
 #[path = "api/relay.rs"]
 mod relay;
 #[path = "api/restart.rs"]

@@ -16,6 +16,7 @@ pub(crate) mod logconfig;
 pub(crate) mod logs;
 mod monitor;
 pub(crate) use monitor::timestamp;
+mod connect;
 mod mounts;
 mod networks;
 mod policy;
@@ -162,7 +163,7 @@ impl Container {
             self.startup = None;
             if self.ready {
                 if let Some(ports) = self.ports.as_mut() {
-                    if let Err(e) = ports.start(self.pidfd.as_ref()) {
+                    if let Err(e) = ports.start(&self.job.network, self.pidfd.as_ref()) {
                         self.relay_failed(e)?;
                     }
                 }
@@ -191,7 +192,7 @@ impl Container {
         if self.reap(false)?.is_some() {
             return Ok(());
         }
-        eprintln!("bolt: job lost its localhost relay: {error:#}");
+        eprintln!("bolt: job lost its port relay: {error:#}");
         self.ready = false;
         self.reap(true)?;
         Ok(())
@@ -449,6 +450,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "Mounts"
                 | "VolumeDriver"
                 | "PortBindings"
+                | "PublishAllPorts"
                 | "GroupAdd"
                 | "CapAdd"
                 | "CapDrop"
@@ -813,6 +815,10 @@ impl State {
         if method == "POST" && path == "networks/create" {
             return self.create_network(body, query);
         }
+        if let ("POST", Some(tail)) = (method, path.strip_prefix("networks/")) {
+            ensure!(query.is_empty(), "unsupported network query");
+            return self.network_action(tail, body);
+        }
         ensure!(
             body.is_empty() || (method == "POST" && path == "containers/create"),
             "unexpected request body for this operation"
@@ -923,9 +929,6 @@ impl State {
                 return c.logs.attach(query, &c.exit);
             }
             ("POST", "rename") => {
-                if c.job.network.api_network().is_some() {
-                    return Ok(error(409, "cannot rename a bridged container"));
-                }
                 let name = requested_name(query)?;
                 ensure!(
                     c.custom_name.as_ref() != Some(&name),
@@ -936,6 +939,7 @@ impl State {
                 }
                 // Keep the record and immutable ID used by execs and waiters.
                 let c = self.jobs.get_mut(id).unwrap();
+                networks::rename(&mut c.job.network, &name)?;
                 c.events.rename(&name);
                 c.custom_name = Some(name);
                 c.changed();
@@ -1860,6 +1864,7 @@ pub fn serve(
             }
         }
     }
+    let options = ports::options(options)?;
     let (mut shares, standby) = mounts::Shares::parse(base, socket, options)?;
     if native {
         shares.trust(handover::Trusted::here()?);

@@ -112,7 +112,7 @@ pub(super) fn bridge_child(
                     identity::namespace_flag() | libc::CLONE_NEWNET,
                 )
             })
-            .context("joining internal bridge")?;
+            .context("joining the network")?;
             // SAFETY: identical private-memory clone to join(), without
             // sharing the stack or descriptor table. The parent's PID slot
             // stays mapped until it has waited for the helper.
@@ -139,7 +139,7 @@ pub(super) fn bridge_child(
                 {
                     // The daemon already owns this child. Closing both ends
                     // without the ready byte prevents the payload running.
-                    eprintln!("bolt: attaching internal bridge: {e:#}");
+                    eprintln!("bolt: attaching a network: {e:#}");
                     unsafe { libc::_exit(125) }
                 }
                 unsafe { libc::_exit(0) }
@@ -164,7 +164,7 @@ pub(super) fn bridge_child(
     }
     let pid = handoff
         .result()
-        .context("launching internal bridge container")?;
+        .context("launching a connected container")?;
     if status != 0 {
         // SAFETY: CLONE_PARENT made this our direct unreaped child.
         unsafe {
@@ -173,7 +173,7 @@ pub(super) fn bridge_child(
                 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
             {}
         }
-        anyhow::bail!("could not attach container to internal bridge");
+        anyhow::bail!("could not attach container to its network");
     }
     Ok(pid)
 }

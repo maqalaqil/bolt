@@ -356,6 +356,7 @@ mod tests {
     #[test]
     fn malformed_settings_are_rejected() {
         for (key, value) in [
+            ("NetworkMode", json!("host")),
             ("Privileged", json!("true")),
             ("Binds", json!(["/src:/dst:shared"])),
             ("CapAdd", json!(["NET"])),
@@ -376,7 +377,7 @@ mod tests {
             ("AttachStderr", json!("true")),
             ("User", json!("a:b:c")),
             ("Entrypoint", json!("test")),
-            ("NetworkingConfig", json!({"EndpointsConfig":{"net":{}}})),
+            ("NetworkingConfig", json!([1])),
             ("Healthcheck", json!({"Test":["true"]})),
             ("HostConfig", json!([])),
         ] {

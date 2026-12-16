@@ -6,7 +6,15 @@ use serde_json::{json, Value};
 fn network_discovery_is_bounded_and_never_exposes_host_networks() {
     let mut server = Server::start("networks");
     let rows = server.call("GET", "/v1.44/networks", 200);
-    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    let bridge = server.call("GET", "/networks/bridge", 200);
+    assert_eq!(bridge, rows[0]);
+    assert_eq!(
+        (&bridge["Name"], &bridge["Driver"]),
+        (&json!("bridge"), &json!("bridge"))
+    );
+    assert_eq!(bridge["Internal"], false);
+    let rows = json!([rows[1], rows[2]]);
     assert_eq!(rows[0]["Name"], "none");
     assert_eq!(rows[0]["Driver"], "null");
     assert_eq!(rows[1]["Name"], "bolt-loopback");
@@ -64,15 +72,6 @@ fn network_discovery_is_bounded_and_never_exposes_host_networks() {
         server.call("GET", &format!("/networks?filters={filter}"), 400);
     }
     read_reply(server.request("GET", "/networks", "{}"), 400);
-    let denied = read_reply(
-        server.request(
-            "POST",
-            "/v1.44/networks/create",
-            r#"{"Name":"lab_default"}"#,
-        ),
-        400,
-    );
-    assert!(denied["message"].as_str().unwrap().contains("network_mode"));
     server.call("GET", "/networks/lab_default", 404);
     server.call("GET", "/networks/host", 404);
     server.call("GET", "/networks/none?scope=swarm", 404);
@@ -99,7 +98,7 @@ fn docker_networks_track_live_jobs_across_rename_and_exit() {
     );
     let mut names = names.lines().collect::<Vec<_>>();
     names.sort_unstable();
-    assert_eq!(names, ["bolt-loopback", "none"]);
+    assert_eq!(names, ["bolt-loopback", "bridge", "none"]);
     assert!(docker(
         &server,
         &[
@@ -179,7 +178,6 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
     let mut server = Server::start("net-policy");
     for request in [
         "{}",
-        r#"{"Name":"public","Driver":"bridge"}"#,
         r#"{"Name":"public","Internal":false,"Internal":true}"#,
         r#"{"Name":"public","Internal":true,"Labels":{"a":"1","a":"2"}}"#,
     ] {
@@ -187,7 +185,6 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
     }
     for option in [
         json!({"Driver":"overlay"}),
-        json!({"Internal":false}),
         json!({"EnableIPv6":true}),
         json!({"EnableIPv4":false}),
         json!({"Name":"none"}),
@@ -215,8 +212,9 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
         "HostConfig":{"NetworkMode":"team"},"NetworkingConfig":{"EndpointsConfig":ep}})
     };
     for ep in [
-        json!({"extra":{}}),
-        json!({"team":{},"extra":{}}),
+        json!({"none":{}}),
+        json!({"team":{},"host":{}}),
+        json!({"team":{},"bad/name":{}}),
         json!({"team":{"IPAddress":"10.0.2.32"}}),
         json!({"team":{"NetworkID":"another"}}),
         json!({"team":{"Gateway":"10.0.2.2"}}),
@@ -231,15 +229,7 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
             400,
         );
     }
-    for mode in [
-        "",
-        "default",
-        "host",
-        "bridge",
-        "container:other",
-        "none",
-        "bolt-loopback",
-    ] {
+    for mode in ["host", "container:other", "none", "bolt-loopback"] {
         let mut conflicting = body(json!({"team":{}}));
         conflicting["HostConfig"]["NetworkMode"] = json!(mode);
         read_reply(
@@ -248,6 +238,7 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
         );
     }
     server.call("DELETE", "/networks/none", 403);
+    server.call("DELETE", "/networks/bridge", 403);
     server.call("DELETE", "/networks/team", 404);
     assert_eq!(
         server
@@ -255,13 +246,13 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        3
     );
     server.shutdown();
 }
 
 #[test]
-#[ignore = "requires Docker CLI, rootless Linux bridges, iproute2 and BOLT_TEST_ROOTFS"]
+#[ignore = "requires Docker CLI, rootless Linux bridges and BOLT_TEST_ROOTFS"]
 fn docker_internal_bridges_isolate_reused_names_and_addresses() {
     let mut server = Server::with_demo("net-private");
     if docker_command(&server, &[]).is_none() {
@@ -330,7 +321,10 @@ fn docker_internal_bridges_isolate_reused_names_and_addresses() {
         );
         let job = job.trim();
         let record = server.call("GET", &path, 200);
-        assert_eq!(record["Containers"][job]["IPv4Address"], "10.0.2.32/24");
+        let address = record["Containers"][job]["IPv4Address"].as_str().unwrap();
+        let (address, prefix) = address.split_once('/').unwrap();
+        let subnet = record["IPAM"]["Config"][0]["Subnet"].as_str().unwrap();
+        assert!(subnet.ends_with(&format!("/{prefix}")), "{subnet}");
         let container = server.call("GET", &format!("/containers/{job}/json"), 200);
         assert_eq!(
             container["NetworkSettings"]["Networks"][net]["NetworkID"],
@@ -338,7 +332,7 @@ fn docker_internal_bridges_isolate_reused_names_and_addresses() {
         );
         assert_eq!(
             container["NetworkSettings"]["Networks"][net]["IPAddress"],
-            "10.0.2.32"
+            address
         );
         server.call("DELETE", &path, 409);
     }
@@ -362,9 +356,9 @@ fn docker_internal_bridges_isolate_reused_names_and_addresses() {
         let script = format!(
             r#"
             if ip route show | grep -q '^default'; then exit 1; fi
-            grep -q '^nameserver 10.0.2.1' /etc/resolv.conf
+            grep -q '^nameserver 192.0.0.53' /etc/resolv.conf
             nslookup -type=A {other}-server 2>&1 | grep -q NXDOMAIN
-            nslookup -type=A {net}-server | grep -Fq '10.0.2.32'
+            nslookup -type=A {net}-server | grep -q '^Address: 1[79]'
             wget -T 2 -qO - http://web:8080/
         "#
         );
@@ -384,7 +378,7 @@ fn docker_internal_bridges_isolate_reused_names_and_addresses() {
 }
 
 #[test]
-#[ignore = "requires rootless Linux bridges, iproute2 and BOLT_TEST_ROOTFS"]
+#[ignore = "requires rootless Linux bridges and BOLT_TEST_ROOTFS"]
 fn internal_bridge_dns_reservations_follow_container_lifecycle() {
     let mut server = Server::with_demo("net-api");
     let definition = r#"{"Name":"project","Internal":true,"Labels":{"project":"test"}}"#;
@@ -425,18 +419,19 @@ fn internal_bridge_dns_reservations_follow_container_lifecycle() {
         server.call("DELETE", &path, 204);
     };
     let web = job("web", 201);
-    job("WEB", 400);
+    // Containers can share an alias. The second one never starts here.
+    let spare = job("WEB", 201);
     job("foo.localhost", 400);
     server.call("DELETE", "/networks/project", 409);
     check("nslookup -type=A web 2>&1 | grep -q NXDOMAIN");
     for _ in 0..2 {
         server.call("POST", &format!("{web}/start"), 204);
-        check("nslookup -type=A WEB | grep -Fq 10.0.2.32");
+        check("nslookup -type=A WEB | grep -q '^Address: 1[79]'");
         server.call("POST", &format!("{web}/kill"), 204);
         server.call("POST", &format!("{web}/wait"), 200);
         check("nslookup -type=A web 2>&1 | grep -q NXDOMAIN");
     }
-    job("web", 400);
+    server.call("DELETE", &spare, 204);
     server.call("DELETE", &web, 204);
     let replacement = job("web", 201);
     server.call("DELETE", &replacement, 204);
@@ -448,7 +443,7 @@ fn internal_bridge_dns_reservations_follow_container_lifecycle() {
 }
 
 #[test]
-#[ignore = "requires rootless Linux bridges, iproute2, pidfds and BOLT_TEST_ROOTFS"]
+#[ignore = "requires rootless Linux bridges, pidfds and BOLT_TEST_ROOTFS"]
 fn loss_of_bridge_helper_stops_only_its_own_members() {
     use std::{
         fs,

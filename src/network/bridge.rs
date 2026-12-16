@@ -1,41 +1,40 @@
-//! Project-local Linux bridge. An unprivileged host helper is needed only
-//! for slirp. All iproute2 commands run in newly created network namespaces.
-use super::{dns, isolate, Session};
+//! Project-local Linux bridge. Every device, address and rule lives in newly
+//! created network namespaces, never in the host's.
+use super::{
+    dns,
+    host::Host,
+    isolate,
+    netlink::{self, Batch, Route},
+    outbound::Gateway,
+    publish::Publisher,
+    resolv::Upstream,
+    stream::Relay,
+    subnet::{Subnet, NATIVE},
+    Session,
+};
 use anyhow::{ensure, Context, Result};
 use std::{
     collections::BTreeMap,
-    io::{Read, Write},
+    fs::File,
+    io::{self, Read, Write},
     net::Ipv4Addr,
     os::{
-        fd::AsRawFd,
-        unix::{net::UnixStream, process::CommandExt},
+        fd::{AsRawFd, OwnedFd},
+        unix::net::UnixStream,
     },
-    process::{Command, Stdio},
     time::Duration,
 };
 
-pub(super) const DNS: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 1);
-const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
-const UPSTREAM: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 3);
+/// The DNS server of every API network. Containers on several networks keep
+/// one resolver file, whichever of them they join or leave.
+pub(super) const RESOLVER: Ipv4Addr = Ipv4Addr::new(192, 0, 0, 53);
+const LOOPBACK: u32 = 1;
 
-// Send a short, fixed batch with kernel PIDs and generated addresses only.
-// No shell or user-supplied text. The caller's ip runs before pivot_root.
-fn ip(batch: &str) -> Result<()> {
-    let mut child = Command::new("ip")
-        .args(["-batch", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("bridge networking needs ip from iproute2 in PATH")?;
-    let written = child.stdin.take().unwrap().write_all(batch.as_bytes());
-    let result = child.wait_with_output()?;
-    ensure!(
-        result.status.success(),
-        "iproute2 network setup failed: {}",
-        String::from_utf8_lossy(&result.stderr).trim()
-    );
-    written.context("writing iproute2 configuration")
+/// Members keep one MAC per address. Peers and relays can then keep their
+/// neighbor entries when a service restarts.
+pub(crate) fn mac(address: Ipv4Addr) -> [u8; 6] {
+    let [a, b, c, d] = address.octets();
+    [2, 0x42, a, b, c, d]
 }
 
 fn expect(mut socket: UnixStream, expected: u8) -> Result<()> {
@@ -46,124 +45,247 @@ fn expect(mut socket: UnixStream, expected: u8) -> Result<()> {
     Ok(())
 }
 
-// The child must stay in the original host network while the supervisor
-// unshares. It waits for the completed UID/GID mappings before opening the
-// project's namespaces. Never use --configure: the TAP is a bridge port.
-pub(super) fn prepare_slirp(session: &mut Session) -> Result<UnixStream> {
+fn create(subnet: Subnet, outbound: bool, resolver: bool) -> Result<()> {
+    // Frames between members need no second pass through packet filters.
+    // The setting exists only where the host uses bridge filtering.
+    let _ = std::fs::write("/proc/sys/net/bridge/bridge-nf-call-iptables", "0");
+    let mut batch = Batch::new();
+    batch.bridge("bolt0", mac(subnet.gateway));
+    batch.address(netlink::BRIDGE_INDEX, subnet.gateway, subnet.prefix);
+    if resolver {
+        batch.address(netlink::BRIDGE_INDEX, RESOLVER, 32);
+    }
+    let route = if outbound {
+        Route::Local
+    } else {
+        Route::Subnet
+    };
+    batch.default_route(LOOPBACK, route);
+    netlink::configure(&batch)
+}
+
+/// Use every descriptor that the host allows. Connections need two each.
+pub(super) fn raise_descriptor_limit() {
+    // SAFETY: both calls use this live structure. A failure keeps the limit.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            limit.rlim_cur = limit.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
+/// Create the network. `enter` moves the calling thread into a private one,
+/// which its process already owns.
+fn prepare(
+    subnet: Subnet,
+    outbound: bool,
+    resolver: bool,
+    relay: &Relay,
+    enter: impl FnOnce() -> Result<()>,
+) -> Result<Option<Upstream>> {
+    let host = if outbound {
+        raise_descriptor_limit();
+        Some(Host::start()?)
+    } else {
+        None
+    };
+    enter()?;
+    create(subnet, outbound, resolver)?;
+    let Some(host) = host else {
+        return Ok(None);
+    };
+    Gateway::start(subnet, host.clone(), relay.clone())?;
+    Ok(Some(Upstream::new(host)))
+}
+
+/// Run one network in a helper process. A dynamic one follows orders.
+pub(super) fn serve(
+    subnet: Subnet,
+    outbound: bool,
+    enter: impl FnOnce() -> Result<()>,
+    names: BTreeMap<String, Ipv4Addr>,
+    ready: UnixStream,
+    dynamic: bool,
+) -> Result<()> {
+    let relay = Relay::default();
+    let upstream = prepare(subnet, outbound, dynamic, &relay, enter)?;
+    // Members of an internal network can only reply to their own bridge.
+    let publisher = dynamic.then(|| Publisher::new(relay, outbound.then_some(subnet)));
+    let address = if dynamic { RESOLVER } else { subnet.gateway };
+    dns::serve(address, names, upstream, ready, publisher)
+}
+
+/// Try the kernel features of a network. Only for a disposable process that
+/// owns a user namespace.
+pub(crate) fn probe(outbound: bool) -> Result<()> {
+    let relay = Relay::default();
+    prepare(NATIVE, outbound, true, &relay, super::private_network).map(drop)
+}
+
+/// Start a helper that waits in the host's network until the launcher has
+/// created the project's namespaces.
+pub(super) fn prepare_outbound(
+    session: &mut Session,
+    names: BTreeMap<String, Ipv4Addr>,
+) -> Result<UnixStream> {
     let (monitor, mut helper) = UnixStream::pair()?;
-    session.spawn("slirp4netns", move |parent| {
-        let fd = helper.as_raw_fd();
-        isolate(parent, [fd])?;
+    session.spawn("outbound network", move |parent| {
+        isolate(parent, [helper.as_raw_fd()])?;
         let mut request = [0];
         helper.read_exact(&mut request)?;
         ensure!(request == [b'S']);
-        // SAFETY: this single ready socket is passed to the trusted helper.
-        ensure!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } == 0);
-        // In a shared mapped namespace slirp4netns already has authority over
-        // the project network. It must not join its own user namespace again.
-        let target = if crate::runtime::identity::mapped() {
-            vec![
-                "--netns-type=path".to_owned(),
-                format!("/proc/{parent}/ns/net"),
-            ]
-        } else {
-            vec![parent.to_string()]
+        let join = |kind: &str, flag: i32| -> Result<()> {
+            let namespace = File::open(format!("/proc/{parent}/ns/{kind}"))?;
+            // SAFETY: a namespace of the launcher that started this helper.
+            if unsafe { libc::setns(namespace.as_raw_fd(), flag) } < 0 {
+                return Err(io::Error::last_os_error())
+                    .with_context(|| format!("joining the private {kind} namespace"));
+            }
+            Ok(())
         };
-        let err = Command::new("slirp4netns")
-            .args([
-                "--disable-host-loopback",
-                "--enable-sandbox",
-                "--enable-seccomp",
-            ])
-            .arg(format!("--ready-fd={fd}"))
-            .args(target)
-            .arg("tap0")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            // Keep TAP diagnostics out of the job’s standard error.
-            .stderr(Stdio::null())
-            .exec();
-        Err(err).context("executing slirp4netns")
+        if !crate::runtime::identity::mapped() {
+            join("user", libc::CLONE_NEWUSER)?;
+            super::guard_parent(parent)?;
+        }
+        let enter = || join("net", libc::CLONE_NEWNET);
+        serve(NATIVE, true, enter, names, helper, false)
     })?;
     Ok(monitor)
 }
 
-pub(super) fn create() -> Result<()> {
-    // A stable MAC keeps the DNS server's ARP entry valid across restarts.
-    ip(&format!("link add bolt0 address 02:00:00:00:02:01 type bridge\naddr add {DNS}/24 dev bolt0\nlink set bolt0 up\n"))
+pub(super) fn start_outbound(mut helper: UnixStream) -> Result<()> {
+    helper
+        .write_all(b"S")
+        .context("starting the outbound network")?;
+    expect(helper, b'R').context("starting the outbound network")
 }
 
-pub(super) fn start(
-    session: &mut Session,
-    names: BTreeMap<String, Ipv4Addr>,
-    outbound: Option<UnixStream>,
-) -> Result<()> {
-    // The user and network mappings are complete. Start TAP setup in
-    // parallel with the independent bridge and DNS work. The helper never
-    // configures an address or route on tap0. Both handshakes must succeed
-    // before the launcher can start any workload.
-    if let Some(mut ready) = outbound.as_ref() {
-        ready.write_all(b"S").context("starting slirp4netns")?;
-    }
-    create()?;
-    let upstream = outbound.as_ref().map(|_| UPSTREAM);
+pub(super) fn start(session: &mut Session, names: BTreeMap<String, Ipv4Addr>) -> Result<()> {
+    create(NATIVE, false, false)?;
     let (monitor, ready) = UnixStream::pair()?;
     session.spawn("project DNS", move |parent| {
         isolate(parent, [ready.as_raw_fd()])?;
-        dns::serve(DNS, names, upstream, ready, false)
+        dns::serve(NATIVE.gateway, names, None, ready, None)
     })?;
-    if let Some(ready) = outbound {
-        expect(ready, b'1').context(
-            "slirp4netns startup failed (check PATH, sandbox support and /dev/net/tun access)",
-        )?;
-        ip("link set tap0 master bolt0 up\n")?;
-    }
     expect(monitor, b'R').context("starting private DNS")
+}
+
+/// One network device of a container.
+pub(super) struct Cable {
+    pub(super) subnet: Subnet,
+    pub(super) address: Ipv4Addr,
+    pub(super) outbound: bool,
+    /// The container calls it eth0, eth1 and so on.
+    pub(super) number: u8,
+    /// Owner of the bridge, if it is not in the launcher's namespace.
+    pub(super) owner: Option<OwnedFd>,
+}
+
+impl Cable {
+    fn device(&self) -> String {
+        format!("eth{}", self.number)
+    }
+
+    /// Called in the namespace of the bridge.
+    pub(super) fn plug(&self, pid: libc::pid_t) -> Result<()> {
+        // The kernel removes a finished container's namespace some time after
+        // waitpid. Until then its interface has the same addresses and takes
+        // over traffic of the next container whenever it sends something.
+        let name = format!("veth{:08x}", u32::from(self.address));
+        netlink::remove(&name)?;
+        let mut batch = Batch::new();
+        batch.cable(&name, pid, &self.device(), mac(self.address));
+        netlink::configure(&batch)
+    }
+
+    /// Called in the namespace of the container.
+    pub(super) fn enable(&self, batch: &mut Batch) -> Result<()> {
+        let device = netlink::index(&self.device())?;
+        batch.address(device, self.address, self.subnet.prefix);
+        batch.enable(device);
+        Ok(())
+    }
+
+    pub(super) fn unplug(&self) -> Result<()> {
+        let mut batch = Batch::new();
+        batch.remove(netlink::index(&self.device())?);
+        netlink::configure(&batch)
+    }
+}
+
+/// The network that carries a container's outside traffic and DNS queries.
+pub(super) fn home<T>(networks: &[T], outbound: impl Fn(&T) -> bool) -> Option<&T> {
+    networks.iter().find(|n| outbound(n)).or(networks.first())
+}
+
+/// Route everything that no device reaches directly.
+pub(super) fn route(batch: &mut Batch, cables: &[Cable], resolver: bool) -> Result<()> {
+    let Some(home) = home(cables, |c| c.outbound) else {
+        return Ok(());
+    };
+    let device = netlink::index(&home.device())?;
+    if home.outbound {
+        batch.default_route(device, Route::Via(home.subnet.gateway));
+    } else if resolver {
+        batch.host_route(device, RESOLVER, home.subnet.gateway);
+    }
+    Ok(())
 }
 
 // A fresh socket pair per clone provides a one-shot rendezvous. Only the
 // launcher can create veths on the project bridge. Only the container child
 // configures the far end, before dropping all its capabilities.
 pub struct Link {
-    address: Ipv4Addr,
-    outbound: bool,
+    cables: Vec<Cable>,
+    /// The networks share one DNS address outside of their subnets.
+    resolver: bool,
     parent: UnixStream,
     child: UnixStream,
 }
 
 impl Link {
-    pub(super) fn new(address: Ipv4Addr, outbound: bool) -> Result<Self> {
+    pub(super) fn new(cables: Vec<Cable>, resolver: bool) -> Result<Self> {
         let (parent, child) = UnixStream::pair()?;
         Ok(Self {
-            address,
-            outbound,
+            cables,
+            resolver,
             parent,
             child,
         })
     }
 
+    /// Runs where the first network lives, with authority over all of them.
     pub fn attach(mut self, pid: libc::pid_t) -> Result<()> {
         drop(self.child);
-        // Kernel teardown of the previous namespace can lag behind waitpid.
-        // Give each attempt a distinct host-side name.
-        let name = format!("veth{pid}");
-        ip(&format!("link add {name} type veth peer name eth0 netns {pid}\nlink set {name} master bolt0 up\n"))?;
+        for cable in &self.cables {
+            if let Some(owner) = &cable.owner {
+                join(owner, libc::CLONE_NEWNET).context("joining another network")?;
+            }
+            cable.plug(pid)?;
+        }
         self.parent.write_all(b"R").context("releasing bridge peer")
     }
 
     pub fn configure(self) -> Result<()> {
         drop(self.parent);
         expect(self.child, b'R').context("waiting for bridge peer")?;
-        // Existing clients and the relay can retain ARP entries across a
-        // service restart. Keep each project address on the same local MAC.
-        let suffix = self.address.octets()[3];
-        let mut batch = format!(
-            "link set lo up\nlink set eth0 address 02:00:00:00:03:{suffix:02x}\naddr add {}/24 dev eth0\nlink set eth0 up\n",
-            self.address
-        );
-        if self.outbound {
-            batch.push_str(&format!("route add default via {GATEWAY} dev eth0\n"));
+        let mut batch = Batch::new();
+        batch.enable(LOOPBACK);
+        for cable in &self.cables {
+            cable.enable(&mut batch)?;
         }
-        ip(&batch)
+        route(&mut batch, &self.cables, self.resolver)?;
+        netlink::configure(&batch)
     }
+}
+
+/// Enter namespaces of a process that the caller pins with a pidfd.
+pub(super) fn join(process: &OwnedFd, namespaces: i32) -> io::Result<()> {
+    // SAFETY: a live descriptor and documented flags.
+    if unsafe { libc::setns(process.as_raw_fd(), namespaces) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }

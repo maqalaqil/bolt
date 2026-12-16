@@ -1,10 +1,14 @@
 //! The long-lived API server stays in its original namespaces. A container
 //! and its optional relay get one private pair of user and network namespaces.
-use super::{bring_up_loopback, guard_parent, isolate, relay_loop, Kind, Mode, Port, Session};
+use super::{
+    bring_up_loopback, guard_parent, isolate,
+    ports::{self, Assigned, Bound, Request},
+    publish, Kind, Mode, Session,
+};
 use anyhow::{ensure, Context, Result};
 use std::{
     fs, io,
-    net::{Ipv4Addr, SocketAddrV4, TcpListener},
+    net::Ipv4Addr,
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::fs::MetadataExt,
@@ -31,114 +35,94 @@ impl Mode {
     }
 }
 
+/// Host ports of one container, open since before its start.
 #[derive(Debug)]
-pub(crate) struct Bindings {
-    listeners: Vec<(TcpListener, SocketAddrV4)>,
-    assigned: Vec<(u16, u16)>,
-}
+pub(crate) struct Bindings(Vec<Bound>);
 
-/// Each mapping is (host port, container port). Reserve every fixed host
-/// port before requesting ephemeral ones. RAII closes all on any failure.
-pub(crate) fn bind_api_ports(requests: &[(u16, u16)], mode: &Mode) -> Result<Bindings> {
-    // Bind the host side only on localhost. An internal bridge forwards to
-    // eth0, preserving the privacy of listeners bound only to the job's lo.
-    let address = match mode.kind() {
-        Kind::ApiLoopback => Ipv4Addr::LOCALHOST,
-        Kind::Bridge => {
-            mode.api_endpoint()
-                .context("missing internal bridge address")?
-                .0
-        }
-        _ => anyhow::bail!("cannot publish from this network"),
-    };
-    ensure!(requests.len() <= 32, "at most 32 published ports");
-    let mut ports = Vec::with_capacity(requests.len());
-    for &(host, target) in requests {
-        ensure!(target != 0, "expected a nonzero container port");
-        ports.push(Port { host, target });
-    }
-    let mut listeners = Vec::with_capacity(ports.len());
-    for dynamic in [false, true] {
-        for port in &mut ports {
-            if (port.host == 0) == dynamic {
-                listeners.push(port.bind(address)?);
-            }
-        }
-    }
-    let assigned = ports
-        .into_iter()
-        .map(|port| (port.host, port.target))
-        .collect();
-    Ok(Bindings {
-        listeners,
-        assigned,
-    })
+pub(crate) fn bind_api_ports(requests: &[Request], mode: &Mode) -> Result<Bindings> {
+    ensure!(
+        matches!(
+            mode.kind(),
+            Kind::ApiLoopback | Kind::Bridge | Kind::Outbound
+        ),
+        "cannot publish from this network"
+    );
+    Ok(Bindings(
+        ports::bind(requests)?.into_iter().flatten().collect(),
+    ))
 }
 
 impl Bindings {
-    pub(crate) fn assigned(&self) -> Vec<(u16, u16)> {
-        self.assigned.clone()
+    pub(crate) fn assigned(&self) -> Vec<Assigned> {
+        self.0.iter().map(Bound::assigned).collect()
     }
 
-    /// Consume the host descriptors once the container crossed its exec
-    /// barrier. Session::check reports a failed join or an early relay exit.
-    pub(crate) fn start(self, pidfd: &OwnedFd) -> Result<Session> {
+    /// Hand the sockets over once the container has crossed its exec
+    /// barrier. A bridge's helper serves all of its members. A container
+    /// with a private loopback gets its own helper, and Session::check
+    /// reports a failed join or an early exit.
+    pub(crate) fn start(self, mode: &Mode, pidfd: &OwnedFd) -> Result<Session> {
         let mut session = Session::default();
-        if self.listeners.is_empty() {
+        if self.0.is_empty() || mode.serve_ports(&self.0)? {
             return Ok(session);
         }
-        let target = pidfd
-            .try_clone()
-            .context("pinning container for TCP relay")?;
-        let listeners = self.listeners;
-        session.spawn("API TCP relay", move |parent| {
+        let target = pidfd.try_clone().context("pinning a container's network")?;
+        session.spawn("port relay", move |parent| {
             // Discard the daemon socket, other clients, logs, pidfds and
             // volume leases before entering the job's namespaces.
-            let mut keep: Vec<_> = listeners.iter().map(|(fd, _)| fd.as_raw_fd()).collect();
+            let mut keep: Vec<_> = self.0.iter().map(|p| p.socket.as_raw_fd()).collect();
             keep.push(target.as_raw_fd());
             keep.sort_unstable();
             isolate(parent, keep)?;
-            let original = fs::metadata("/proc/self/ns/net")?;
-            // SAFETY: the daemon provided a pidfd, never a PID or path from
-            // a client. Linux 5.8+ must join both namespaces atomically.
-            let flags = crate::runtime::identity::namespace_flag() | libc::CLONE_NEWNET;
-            if unsafe { libc::setns(target.as_raw_fd(), flags) } < 0 {
-                let err = io::Error::last_os_error();
-                // Exit can discard the target namespaces before waitpid
-                // observes the exit. Keep only this helper alive until the
-                // pidfd confirms it, so the daemon never kills a finishing job.
-                if err.raw_os_error() == Some(libc::ESRCH) {
-                    let mut fd = libc::pollfd {
-                        fd: target.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
-                    // SAFETY: target stays open and fd is the sole poll entry.
-                    // Bound the wait in case a host policy synthesizes ESRCH.
-                    if unsafe { libc::poll(&mut fd, 1, 1000) } > 0
-                        && fd.revents & (libc::POLLIN | libc::POLLHUP) != 0
-                    {
-                        return Ok(());
-                    }
-                }
-                return Err(err).context("joining private TCP network");
+            if !enter(&target)? {
+                return Ok(());
             }
             drop(target);
-            let current = fs::metadata("/proc/self/ns/net")?;
-            ensure!(
-                (original.dev(), original.ino()) != (current.dev(), current.ino()),
-                "TCP relay did not enter a private network"
-            );
             // Joining the user namespace grants capabilities there. No
             // relay worker needs any. Re-arm the parent guard after setns.
             crate::runtime::drop_capabilities()?;
             guard_parent(parent)?;
             // Never consume a byte of host input until all checks passed.
-            relay_loop(listeners)
+            publish::serve(vec![(Ipv4Addr::LOCALHOST, self.0)], None)
         })?;
         session.check()?;
         Ok(session)
     }
+}
+
+/// Join a container's network. False if the container has exited.
+pub(super) fn enter(container: &OwnedFd) -> Result<bool> {
+    let original = fs::metadata("/proc/self/ns/net")?;
+    // SAFETY: the daemon provided a pidfd, never a PID or path from a
+    // client. Linux 5.8+ must join both namespaces atomically.
+    let flags = crate::runtime::identity::namespace_flag() | libc::CLONE_NEWNET;
+    if unsafe { libc::setns(container.as_raw_fd(), flags) } < 0 {
+        let err = io::Error::last_os_error();
+        // Exit can discard the target namespaces before waitpid observes
+        // the exit. Keep only this helper alive until the pidfd confirms
+        // it, so the daemon never kills a finishing job.
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            let mut fd = libc::pollfd {
+                fd: container.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: the pidfd stays open and is the sole poll entry.
+            // Bound the wait in case a host policy synthesizes ESRCH.
+            if unsafe { libc::poll(&mut fd, 1, 1000) } > 0
+                && fd.revents & (libc::POLLIN | libc::POLLHUP) != 0
+            {
+                return Ok(false);
+            }
+        }
+        return Err(err).context("joining a container's network");
+    }
+    let current = fs::metadata("/proc/self/ns/net")?;
+    ensure!(
+        (original.dev(), original.ino()) != (current.dev(), current.ino()),
+        "the helper did not enter a private network"
+    );
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -159,27 +143,14 @@ mod tests {
     }
 
     #[test]
-    fn bindings_are_local_bounded_and_retained_until_drop() -> Result<()> {
+    fn only_private_networks_can_publish() -> Result<()> {
+        let requests = ports::parse("0:80")?;
         let mut mode = Mode::default();
-        assert!(bind_api_ports(&[(0, 80)], &mode).is_err());
+        assert!(bind_api_ports(&requests, &mode).is_err());
         mode.enable_api_loopback()?;
-        let bind = |ports: &[(u16, u16)]| bind_api_ports(ports, &mode);
-        assert!(bind(&[(0, 0)]).is_err());
-        assert!(bind(&[(0, 80); 33]).is_err());
-        let sockets = bind(&[(0, 8080), (0, 9090)])?;
-        let ports = sockets.assigned();
-        assert_ne!(ports[0].0, ports[1].0);
-        assert_eq!((ports[0].1, ports[1].1), (8080, 9090));
-        for (listener, target) in &sockets.listeners {
-            assert_eq!(listener.local_addr()?.ip(), Ipv4Addr::LOCALHOST);
-            assert_eq!(*target.ip(), Ipv4Addr::LOCALHOST);
-        }
-        assert!(bind(&[(ports[0].0, 80)]).is_err());
-        drop(sockets);
-        // Even a partial bind must not leak the first listener.
-        assert!(bind(&[(ports[0].0, 8080), (ports[0].0, 9090)]).is_err());
-        let bound = bind(&[(0, 9090), (ports[0].0, 8080)])?;
-        assert_eq!(bound.assigned()[1], ports[0]);
+        let assigned = bind_api_ports(&requests, &mode)?.assigned();
+        assert_eq!(assigned[0].target, 80);
+        assert_ne!(assigned[0].host.port(), 0);
         Ok(())
     }
 }

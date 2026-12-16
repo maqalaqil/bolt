@@ -24,4 +24,4 @@ The public Bolt source tree contains the build instructions and original code. I
 
 ## Optional tools
 
-Lima, BuildKit, crane, Docker, iproute2, [slirp4netns](https://github.com/rootless-containers/slirp4netns), Kiri Lite and QEMU are independent tools. They are not part of the Bolt source distribution. Benchmark data identifies the versions tested. Product names belong to their respective owners.
+Lima, BuildKit, crane, Docker, iproute2, Kiri Lite and QEMU are independent tools. They are not part of the Bolt source distribution. Benchmark data identifies the versions tested. Product names belong to their respective owners.

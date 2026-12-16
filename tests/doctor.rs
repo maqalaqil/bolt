@@ -83,9 +83,13 @@ fn a_missing_helper_is_a_warning_with_a_fix() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let report = doctor(&out);
-    let bridge = check(&report, "bridge");
-    assert_eq!(bridge["status"], "warn");
-    assert!(bridge["fix"].as_str().unwrap().contains("iproute2"));
+    let registry = check(&report, "registry");
+    assert_eq!(registry["status"], "warn");
+    assert!(registry["fix"].as_str().unwrap().contains("crane"));
+    // Networks need no program from the host.
+    for id in ["bridge", "outbound"] {
+        assert_eq!(check(&report, id)["status"], "ok", "{report}");
+    }
 }
 
 #[test]

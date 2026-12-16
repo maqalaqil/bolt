@@ -22,19 +22,16 @@ fn binding(network: &str, transport: &str, ip: &str, port: &str) -> Value {
 }
 
 #[test]
-fn unsafe_port_bindings_are_rejected_before_image_resolution() {
+fn invalid_port_bindings_are_rejected_before_image_resolution() {
     let mut server = Server::start("port-policy");
     for body in [
         binding("none", "tcp", "127.0.0.1", "0"),
-        binding("bridge", "tcp", "127.0.0.1", ""),
-        binding(LOOPBACK, "udp", "127.0.0.1", "0"),
-        binding(LOOPBACK, "tcp", "", ""),
-        binding(LOOPBACK, "tcp", "0.0.0.0", "9999"),
-        binding(LOOPBACK, "tcp", "192.0.2.1", "9999"),
-        binding(LOOPBACK, "tcp", "::", "9999"),
+        binding("host", "tcp", "127.0.0.1", ""),
+        binding(LOOPBACK, "sctp", "127.0.0.1", "0"),
+        binding(LOOPBACK, "tcp", "localhost", ""),
         binding(LOOPBACK, "tcp", "127.0.0.1", "65536"),
-        binding(LOOPBACK, "tcp", "127.0.0.1", "8000-8001"),
-        json!({"Image":"demo","Cmd":["true"],"HostConfig":{"NetworkMode":LOOPBACK,"PublishAllPorts":true}}),
+        binding(LOOPBACK, "tcp", "127.0.0.1", "8001-8000"),
+        json!({"Image":"demo","Cmd":["true"],"HostConfig":{"NetworkMode":"none","PublishAllPorts":true}}),
     ] {
         read_reply(
             server.request("POST", "/containers/create", &body.to_string()),
@@ -168,9 +165,7 @@ fn docker_port_reports_live_endpoints_and_stop_allows_reuse() {
     let mut server = Server::with_demo("docker-port");
     for (mode, mapping) in [
         ("none", "127.0.0.1:0:8080"),
-        (LOOPBACK, "127.0.0.1::8080/udp"),
-        (LOOPBACK, "0.0.0.0::8080"),
-        (LOOPBACK, "8080"),
+        (LOOPBACK, "127.0.0.1::8080/sctp"),
     ] {
         let mut cmd = docker_command(
             &server,

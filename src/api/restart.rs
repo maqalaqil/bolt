@@ -216,6 +216,9 @@ impl State {
                 c.job.network.deactivate();
                 c.logs.reset_attempt(c.options.stdio);
                 eprintln!("bolt: starting container {id}: {e:#}");
+                if let Some(refused) = e.downcast_ref::<crate::network::Refused>() {
+                    return Ok(error(500, &refused.to_string()));
+                }
                 return Ok(error(500, "could not launch job, check daemon logs"));
             }
         };

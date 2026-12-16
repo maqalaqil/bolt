@@ -1,16 +1,21 @@
-//! Docker built-in discovery and private, daemon-scoped Linux bridges.
+//! Docker built-in discovery and daemon-scoped Linux bridges. The default
+//! bridge starts with the first container that uses it.
 use super::{
     boolean, error,
     filters::{decode_query_value, values, UniqueMap},
     is_id_prefix, labels, query_args, Container, Http, Reply, State,
 };
+use crate::network::{Endpoint, NetworkRequest, Project, Subnet};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, rc::Rc};
 
-const MODES: [&str; 2] = ["none", "bolt-loopback"];
+/// The network of every container that does not choose one.
+pub(super) const DEFAULT: &str = "bridge";
+const MODES: [&str; 3] = [DEFAULT, "none", "bolt-loopback"];
+const MAX_ENDPOINTS: usize = 32;
 
 fn network_id(mode: &str) -> String {
     format!("{:x}", Sha256::digest(format!("bolt:network:{mode}")))
@@ -35,7 +40,8 @@ pub(super) type Bridges = BTreeMap<String, Internal>;
 pub(super) struct Internal {
     id: String,
     labels: labels::Labels,
-    project: Rc<crate::network::Project>,
+    project: Rc<Project>,
+    outbound: bool,
     unavailable: bool,
 }
 
@@ -47,7 +53,7 @@ pub(super) fn validate_project(name: &str) -> Result<()> {
                 name,
                 "none" | "host" | "bridge" | "default" | "ingress" | "bolt-loopback"
             ),
-        "expected a named internal bridge"
+        "expected a named bridge"
     );
     Ok(())
 }
@@ -58,31 +64,24 @@ fn empty(value: &Value) -> bool {
         || value.as_array().is_some_and(Vec::is_empty)
 }
 
-// An endpoint must agree with HostConfig and must never override our IPAM,
-// host interfaces, DNS, routing or network selection.
-pub(super) fn endpoint_aliases(body: &Value, name: &str) -> Result<Vec<String>> {
-    let Some(config) = body.get("NetworkingConfig") else {
-        return Ok(Vec::new());
+/// Read the settings of one endpoint. Fields that a client filled in from an
+/// earlier inspection are only accepted while they are empty.
+pub(super) fn endpoint(network: &str, value: &Value) -> Result<NetworkRequest> {
+    let mut request = NetworkRequest {
+        network: network.to_owned(),
+        ..NetworkRequest::default()
     };
-    let endpoints = config["EndpointsConfig"]
-        .as_object()
-        .context("expected EndpointsConfig")?;
-    ensure!(
-        config.as_object().is_some_and(|o| o.len() == 1) && endpoints.len() == 1,
-        "exactly one internal network is supported"
-    );
-    let endpoint = endpoints
-        .get(name)
-        .and_then(Value::as_object)
-        .context("endpoint must match NetworkMode")?;
-    let mut aliases = Vec::new();
-    for (key, value) in endpoint {
+    if value.is_null() {
+        return Ok(request);
+    }
+    for (key, value) in value.as_object().context("expected endpoint settings")? {
         match key.as_str() {
             "Aliases" if !value.is_null() => {
                 let list = value.as_array().context("expected DNS aliases")?;
                 ensure!(list.len() <= 32, "at most 32 DNS aliases");
                 for alias in list {
-                    aliases.push(alias.as_str().context("expected a DNS alias")?.to_owned());
+                    let alias = alias.as_str().context("expected a DNS alias")?;
+                    request.aliases.push(alias.to_owned());
                 }
             }
             "Aliases" | "IPAMConfig" | "Links" | "DriverOpts" | "DNSNames" if empty(value) => (),
@@ -93,7 +92,49 @@ pub(super) fn endpoint_aliases(body: &Value, name: &str) -> Result<Vec<String>> 
             _ => anyhow::bail!("unsupported network endpoint field {key}"),
         }
     }
-    Ok(aliases)
+    ensure!(
+        request.aliases.is_empty() || network != DEFAULT,
+        "the default bridge has no DNS aliases, create a network for them"
+    );
+    Ok(request)
+}
+
+/// The networks of a new container, the one in HostConfig first.
+pub(super) fn endpoints(body: &Value, mode: &str) -> Result<Vec<NetworkRequest>> {
+    let mut requests = vec![endpoint(mode, &Value::Null)?];
+    let Some(config) = body.get("NetworkingConfig").filter(|c| !empty(c)) else {
+        return Ok(requests);
+    };
+    let config = config.as_object().context("expected NetworkingConfig")?;
+    ensure!(
+        config.keys().all(|key| key == "EndpointsConfig"),
+        "unknown network setting"
+    );
+    let Some(all) = config.get("EndpointsConfig").filter(|c| !empty(c)) else {
+        return Ok(requests);
+    };
+    for (name, value) in all.as_object().context("expected EndpointsConfig")? {
+        let name = if name == "default" { DEFAULT } else { name };
+        ensure!(
+            bridged(name) && crate::mounts::validate_name(name).is_ok(),
+            "{name} cannot be one of several networks"
+        );
+        if name == mode {
+            requests[0] = endpoint(name, value)?;
+        } else {
+            requests.push(endpoint(name, value)?);
+        }
+    }
+    ensure!(
+        requests.len() <= MAX_ENDPOINTS,
+        "at most {MAX_ENDPOINTS} networks per container"
+    );
+    Ok(requests)
+}
+
+/// Networks with addresses, as opposed to Docker's and Bolt's special modes.
+pub(super) fn bridged(name: &str) -> bool {
+    !matches!(name, "none" | "host" | "ingress" | "bolt-loopback") && !name.contains(':')
 }
 
 #[derive(Default, Deserialize)]
@@ -126,10 +167,6 @@ impl Create {
             "expected network options object"
         );
         let request: Self = serde_json::from_slice(body)?;
-        ensure!(
-            request.internal,
-            "choose an internal bridge (--internal or internal: true), or use network_mode: none"
-        );
         validate_project(&request.name)?;
         ensure!(
             matches!(request.driver.as_str(), "" | "bridge")
@@ -141,7 +178,7 @@ impl Create {
                 && request.ipv4 != Some(false)
                 && empty(&request.options)
                 && empty(&request.config_from),
-            "only local internal IPv4 bridges with default options are supported"
+            "only local IPv4 bridges with default options are supported"
         );
         if !request.ipam.is_null() {
             for (key, value) in request.ipam.as_object().context("expected IPAM object")? {
@@ -227,17 +264,12 @@ impl Filters {
             .unwrap_or_else(|| network_id(mode));
         let accepts =
             |values: &[String], name: &str| values.is_empty() || values.iter().any(|s| s == name);
+        let builtin = MODES.contains(&mode);
         bridge.map_or_else(
             || self.label.is_empty(),
             |b| self.label.matches(b.labels.map()),
-        ) && accepts(
-            &self.kind,
-            if bridge.is_some() {
-                "custom"
-            } else {
-                "builtin"
-            },
-        ) && accepts(&self.scope, "local")
+        ) && accepts(&self.kind, if builtin { "builtin" } else { "custom" })
+            && accepts(&self.scope, "local")
             && accepts(&self.driver, driver(mode))
             && (self.id.is_empty()
                 || self
@@ -264,28 +296,58 @@ impl Container {
     }
 
     pub(super) fn network_settings(&self, id: &str) -> Value {
-        let mode = self.network_mode();
-        let endpoint = self.endpoint(id);
-        let mut data = json!({
-            "NetworkID": self.job.network.api_id().map(str::to_owned).unwrap_or_else(|| network_id(mode)),
-            "EndpointID": endpoint.as_deref().unwrap_or_default(),
-            "IPAddress": "", "Gateway": "", "MacAddress": ""
-        });
-        if let Some((ip, aliases)) = self.job.network.api_endpoint() {
-            data["Aliases"] = json!(aliases);
-            if endpoint.is_some() {
-                data["IPAddress"] = json!(ip);
-                data["IPPrefixLen"] = json!(24);
-                data["MacAddress"] = json!(mac(ip));
-                data["DNSNames"] = json!(aliases);
-            }
+        let running = self.endpoint(id);
+        let endpoints = self.job.network.networks();
+        if self.job.network.api_network().is_none() {
+            let mode = self.network_mode();
+            let data = json!({
+                "NetworkID": network_id(mode), "EndpointID": running.unwrap_or_default(),
+                "IPAddress": "", "Gateway": "", "MacAddress": ""
+            });
+            return json!({(mode): data});
         }
-        json!({(mode): data})
+        let rows = endpoints.iter().map(|endpoint| {
+            let mut data = json!({
+                "NetworkID": endpoint.id().unwrap_or_default(), "EndpointID": "",
+                "IPAddress": "", "Gateway": "", "MacAddress": "", "Aliases": endpoint.names()
+            });
+            if let Some((ip, subnet)) = endpoint.address().filter(|_| running.is_some()) {
+                data["EndpointID"] = json!(endpoint_id(id, endpoint));
+                data["IPAddress"] = json!(ip);
+                data["IPPrefixLen"] = json!(subnet.prefix);
+                data["MacAddress"] = json!(mac(ip));
+                data["DNSNames"] = json!(endpoint.names());
+                if endpoint.outbound() {
+                    data["Gateway"] = json!(subnet.gateway);
+                }
+            }
+            (endpoint.network().to_owned(), data)
+        });
+        Value::Object(rows.collect())
     }
 }
 
+fn endpoint_id(container: &str, endpoint: &Endpoint) -> String {
+    let network = endpoint.id().unwrap_or_default();
+    format!(
+        "{:x}",
+        Sha256::digest(format!("bolt:endpoint:{container}:{network}"))
+    )
+}
+
 fn mac(ip: std::net::Ipv4Addr) -> String {
-    format!("02:00:00:00:03:{:02x}", ip.octets()[3])
+    let bytes = crate::network::mac(ip).map(|b| format!("{b:02x}"));
+    bytes.join(":")
+}
+
+/// Follow a container's new name. The default bridge resolves no names.
+pub(super) fn rename(mode: &mut crate::network::Mode, name: &str) -> Result<()> {
+    // Only the new name can be invalid, so the first network finds out.
+    let mut named = mode.networks_mut().iter_mut();
+    named.try_for_each(|endpoint| match endpoint.network() {
+        DEFAULT => Ok(()),
+        _ => endpoint.rename(name),
+    })
 }
 
 impl State {
@@ -308,9 +370,10 @@ impl State {
                 continue;
             }
             bridge.unavailable = true;
-            eprintln!("bolt: internal bridge {name} failed, stopping its containers");
+            eprintln!("bolt: bridge {name} failed, stopping its containers");
             for c in self.jobs.values_mut() {
-                if c.job.network.api_network() == Some(name.as_str())
+                let networks = c.job.network.networks();
+                if networks.iter().any(|e| e.network() == name)
                     && c.child.is_some()
                     && c.exit.get().is_none()
                     && c.reap(false)?.is_none()
@@ -327,14 +390,14 @@ impl State {
         ensure!(query.is_empty(), "unsupported network creation option");
         let request = Create::parse(body)?;
         if self.bridges.contains_key(&request.name) {
-            return Ok(error(409, "internal bridge already exists"));
+            return Ok(error(409, "a network with this name already exists"));
         }
-        if self.bridges.len() >= 16 {
-            return Ok(error(409, "at most 16 internal bridges per daemon"));
+        if self.bridges.keys().filter(|name| *name != DEFAULT).count() >= 16 {
+            return Ok(error(409, "at most 16 networks per daemon"));
         }
         let labels = labels::Labels::from_map(request.labels)?;
         let id = self.new_id(std::time::SystemTime::now());
-        if let Err(e) = self.open_network(&id, request.name, labels) {
+        if let Err(e) = self.open_network(&id, request.name, labels, !request.internal) {
             eprintln!("bolt: creating internal bridge: {e:#}");
             return Ok(error(500, "could not create internal bridge, check user namespaces, iproute2 and bridge support"));
         }
@@ -350,14 +413,21 @@ impl State {
     pub(super) fn restore_network(&mut self, id: &str, request: &[u8]) -> Result<()> {
         let request = Create::parse(request)?;
         let labels = labels::Labels::from_map(request.labels)?;
-        self.open_network(id, request.name, labels)
+        self.open_network(id, request.name, labels, !request.internal)
     }
 
-    fn open_network(&mut self, id: &str, name: String, labels: labels::Labels) -> Result<()> {
+    fn open_network(
+        &mut self,
+        id: &str,
+        name: String,
+        labels: labels::Labels,
+        outbound: bool,
+    ) -> Result<()> {
         let network = Internal {
             id: id.to_owned(),
             labels,
-            project: crate::network::Project::start()?,
+            project: self.start_project(outbound)?,
+            outbound,
             unavailable: false,
         };
         self.bridges.insert(name, network);
@@ -373,17 +443,78 @@ impl State {
         Ok(first.map(|(name, network)| (name.as_str(), network)))
     }
 
+    fn start_project(&self, outbound: bool) -> Result<Rc<Project>> {
+        let running = self.bridges.values().filter(|b| !b.unavailable);
+        let subnet = crate::network::free_subnet(running.map(|b| b.project.subnet()))?;
+        Project::start(subnet, outbound)
+    }
+
+    /// Start the default bridge, or replace it after its helper was lost.
+    fn default_bridge(&mut self) -> Result<()> {
+        if self.bridges.get(DEFAULT).is_some_and(|b| !b.unavailable) {
+            return Ok(());
+        }
+        let project = self
+            .start_project(true)
+            .inspect_err(|e| eprintln!("bolt: starting the default bridge: {e:#}"))
+            .context("could not start the default bridge (choose --network none to run offline)")?;
+        self.bridges.insert(
+            DEFAULT.to_owned(),
+            Internal {
+                id: network_id(DEFAULT),
+                labels: labels::Labels::default(),
+                project,
+                outbound: true,
+                unavailable: false,
+            },
+        );
+        Ok(())
+    }
+
+    /// The full name of a network with addresses, or of a built-in mode.
+    pub(super) fn network_name(&self, key: &str) -> Result<Option<String>> {
+        if let Some(mode) = MODES.into_iter().find(|mode| matches_network(mode, key)) {
+            return Ok(Some(mode.to_owned()));
+        }
+        let found = self.bridge_lookup(key)?;
+        Ok(found.map(|(name, _)| name.to_owned()))
+    }
+
+    /// Reserve an address in the requested network. As in Docker, only named
+    /// networks resolve container names.
+    pub(super) fn assign_endpoint(
+        &mut self,
+        endpoint: &mut Endpoint,
+        container: Option<&str>,
+    ) -> Result<()> {
+        if matches_network(DEFAULT, endpoint.network()) {
+            self.default_bridge()?;
+        }
+        let key = endpoint.network().to_owned();
+        let found = self.bridge_lookup(&key)?;
+        let (name, bridge) = found.with_context(|| format!("network {key} not found"))?;
+        let container = container.filter(|_| name != DEFAULT);
+        endpoint.assign(name, &bridge.id, &bridge.project, container)
+    }
+
     pub(super) fn configure_network(
-        &self,
+        &mut self,
         mode: &mut crate::network::Mode,
         container: Option<&str>,
     ) -> Result<()> {
-        if let Some(key) = mode.api_network() {
-            let (name, bridge) = self
-                .bridge_lookup(key)?
-                .context("unknown internal bridge")?;
-            mode.assign_project(name, &bridge.id, &bridge.project, container)?;
+        if mode.api_network().is_none() {
+            return Ok(());
         }
+        for endpoint in mode.networks_mut() {
+            self.assign_endpoint(endpoint, container)?;
+        }
+        let mut names: Vec<&str> = mode.networks().iter().map(Endpoint::network).collect();
+        names.sort_unstable();
+        ensure!(
+            names.windows(2).all(|pair| pair[0] != pair[1]),
+            "a container can join a network only once"
+        );
+        mode.settle_networks();
         Ok(())
     }
 
@@ -396,7 +527,8 @@ impl State {
         let Some((name, _)) = self.bridge_lookup(key)? else {
             return Ok(error(404, "network not found"));
         };
-        if self.jobs.values().any(|c| c.network_mode() == name) {
+        let uses = |c: &Container| c.job.network.networks().iter().any(|e| e.network() == name);
+        if self.jobs.values().any(uses) {
             return Ok(error(409, "remove containers using this network first"));
         }
         let name = name.to_owned();
@@ -409,36 +541,46 @@ impl State {
     fn network_record(&self, mode: &str) -> Value {
         let mut endpoints = serde_json::Map::new();
         for (id, c) in &self.jobs {
-            if c.network_mode() != mode {
+            let endpoint = c.job.network.networks().iter();
+            let endpoint = endpoint.clone().find(|e| e.network() == mode);
+            if endpoint.is_none() && c.network_mode() != mode {
                 continue;
             }
-            let Some(endpoint) = c.endpoint(id) else {
+            let Some(fallback) = c.endpoint(id) else {
                 continue;
             };
-            let (mac, address) = c
-                .job
-                .network
-                .api_endpoint()
-                .map(|(ip, _)| (mac(ip), format!("{ip}/24")))
+            let identity = endpoint.map_or(fallback, |e| endpoint_id(id, e));
+            let (mac, address) = endpoint
+                .and_then(Endpoint::address)
+                .map(|(ip, subnet)| (mac(ip), format!("{ip}/{}", subnet.prefix)))
                 .unwrap_or_default();
             endpoints.insert(
                 id.clone(),
                 json!({
-                    "Name": c.name(id).trim_start_matches('/'), "EndpointID": endpoint,
+                    "Name": c.name(id).trim_start_matches('/'), "EndpointID": identity,
                     "MacAddress": mac, "IPv4Address": address, "IPv6Address": ""
                 }),
             );
         }
         let mut record = json!({
             "Name": mode, "Id": network_id(mode), "Driver": driver(mode),
-            "Scope": "local", "Internal": true, "Attachable": false,
+            "Scope": "local", "Internal": mode != DEFAULT, "Attachable": false,
             "Ingress": false, "EnableIPv6": false, "IPAM": {"Driver":"null","Config":[]},
             "Containers": endpoints, "Options": {}, "Labels": {}
         });
+        if driver(mode) == DEFAULT {
+            record["IPAM"] = json!({"Driver":"default","Config":[]});
+        }
         if let Some(bridge) = self.bridges.get(mode) {
             record["Id"] = json!(bridge.id);
             record["Labels"] = json!(bridge.labels.map());
-            record["IPAM"] = json!({"Driver":"default","Config":[{"Subnet":"10.0.2.0/24"}]});
+            record["Internal"] = json!(!bridge.outbound);
+            let subnet: Subnet = bridge.project.subnet();
+            let mut config = json!({"Subnet": subnet.to_string()});
+            if bridge.outbound {
+                config["Gateway"] = json!(subnet.gateway);
+            }
+            record["IPAM"]["Config"] = json!([config]);
         }
         record
     }
@@ -447,7 +589,12 @@ impl State {
         let filters = Filters::parse(query)?;
         let rows = MODES
             .into_iter()
-            .chain(self.bridges.keys().map(String::as_str))
+            .chain(
+                self.bridges
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|name| *name != DEFAULT),
+            )
             .filter(|mode| filters.matches(mode, self.bridges.get(*mode)))
             .map(|mode| self.network_record(mode))
             .collect();

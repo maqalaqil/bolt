@@ -332,14 +332,6 @@ fn program(id: &'static str, name: &str, purpose: &str, guide: &str) -> Check {
 }
 
 fn bridge() -> Check {
-    if find("ip").is_none() {
-        return Check::problem(
-            "bridge",
-            Status::Warn,
-            "ip is not on PATH. It connects services on a bridge",
-            "Install the iproute2 package",
-        );
-    }
     match probe::isolated(probe::bridge) {
         Ok(()) => Check::ok("bridge", "bridge networks work"),
         Err(e) => Check::problem(
@@ -352,22 +344,13 @@ fn bridge() -> Check {
 }
 
 fn outbound() -> Check {
-    let tun = fs::File::options()
-        .read(true)
-        .write(true)
-        .open("/dev/net/tun");
-    match tun {
+    match probe::isolated(probe::outbound) {
+        Ok(()) => Check::ok("outbound", "containers can reach other machines"),
         Err(e) => Check::problem(
             "outbound",
             Status::Warn,
-            format!("cannot open /dev/net/tun: {e}"),
-            "Load the module with: sudo modprobe tun",
-        ),
-        Ok(_) => program(
-            "outbound",
-            "slirp4netns",
-            "gives containers outbound access",
-            "docs/networking.md",
+            format!("{e:#}"),
+            "Load the modules with: sudo modprobe -a bridge nf_tables nft_tproxy nft_queue",
         ),
     }
 }
