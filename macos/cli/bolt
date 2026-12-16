@@ -1,0 +1,69 @@
+#!/bin/sh
+# Control Bolt's Linux engine on a Mac and, on request, register it with Docker.
+set -eu
+usage() {
+    cat <<'TEXT'
+Usage
+  bolt engine start | stop | restart     Control the Linux engine
+  bolt engine status [--json]            Show its state without starting it
+  bolt context create | use | rm         Manage the optional "bolt" Docker context
+
+The Docker API socket is docker.sock in the engine's data folder. Nothing
+changes your Docker configuration until you run "bolt context".
+BOLT_ENGINE_DIR selects another private data folder.
+TEXT
+}
+# Follow links, so the command also works from a folder on PATH.
+program=$0
+while [ -L "$program" ]; do
+    target=$(readlink "$program")
+    case $target in /*) program=$target ;; *) program=$(dirname "$program")/$target ;; esac
+done
+contents=$(cd "$(dirname "$program")/../.." && pwd -P)
+helper=$contents/MacOS/BoltGuest
+folder=${BOLT_ENGINE_DIR:-"$HOME/Library/Application Support/Bolt/Linux"}
+[ -x "$helper" ] || { echo 'bolt: the app is incomplete. Reinstall Bolt.' >&2; exit 1; }
+
+engine() {
+    case ${1-} in
+        start | restart) [ -n "${BOLT_ENGINE_DIR-}" ] || mkdir -p "$(dirname "$folder")" ;;
+        stop | status) ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    exec "$helper" engine "$@" "$folder"
+}
+
+context() {
+    command -v docker >/dev/null || { echo 'bolt: install the Docker CLI first.' >&2; exit 1; }
+    case ${1-} in
+        create)
+            # Docker sends the endpoint to every client, so it must be absolute.
+            case $folder in /*) ;; *) echo 'bolt: BOLT_ENGINE_DIR must be absolute.' >&2; exit 1 ;; esac
+            # macOS limits socket paths to 103 bytes.
+            [ "$(printf %s "$folder/docker.sock" | wc -c)" -le 103 ] || {
+                echo 'bolt: the data folder path is too long for a Unix socket.' >&2
+                exit 1
+            }
+            docker context create bolt --description "Bolt Linux engine" --docker "host=unix://$folder/docker.sock" >/dev/null
+            echo 'Created the context "bolt". Use it once with: docker --context bolt ps'
+            echo 'Make it the default with: bolt context use'
+            ;;
+        use) exec docker context use bolt ;;
+        rm)
+            # Never leave the CLI pointing at a context that no longer exists.
+            if [ "$(docker context show)" = bolt ]; then docker context use default >/dev/null; fi
+            exec docker context rm bolt
+            ;;
+        *) usage >&2; exit 2 ;;
+    esac
+}
+
+[ $# -gt 0 ] || { usage >&2; exit 2; }
+command=$1
+shift
+case $command in
+    engine) engine "$@" ;;
+    context) context "$@" ;;
+    -h | --help | help) usage ;;
+    *) printf 'bolt: "%s" is not available on the Mac yet. Use docker --context bolt.\n' "$command" >&2; exit 2 ;;
+esac

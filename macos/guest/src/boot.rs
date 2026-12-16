@@ -2,13 +2,17 @@
 use crate::{agent, sys};
 use std::{
     fs, io,
-    os::unix::{fs::chown, process::CommandExt},
+    os::unix::{
+        fs::{chown, PermissionsExt},
+        process::CommandExt,
+    },
     path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
 
 const ENGINE_ID: u32 = 65534; // nobody, the owner of every existing store
+const CGROUP: &str = "/sys/fs/cgroup/bolt";
 const DEVICE_LIMIT: Duration = Duration::from_secs(5);
 const STARTER: &str = "alpine:demo";
 const SAFE: libc::c_ulong = libc::MS_NODEV | libc::MS_NOSUID;
@@ -61,8 +65,42 @@ fn release_ramdisk() {
 fn filesystems() -> io::Result<()> {
     sys::mount("proc", "/proc", "proc", SAFE | libc::MS_NOEXEC, "")?;
     sys::mount("tmpfs", "/tmp", "tmpfs", SAFE, "mode=1777,size=240m")?;
+    sys::mount("tmpfs", "/run", "tmpfs", SAFE, "mode=755")?;
+    for directory in ["/dev/pts", "/dev/shm", "/run/bolt"] {
+        fs::create_dir_all(directory)?;
+    }
+    chown("/run/bolt", Some(ENGINE_ID), Some(ENGINE_ID))?;
+    fs::set_permissions("/run/bolt", fs::Permissions::from_mode(0o700))?;
+    sys::mount(
+        "devpts",
+        "/dev/pts",
+        "devpts",
+        libc::MS_NOSUID | libc::MS_NOEXEC,
+        "mode=620,ptmxmode=666",
+    )?;
+    sys::mount("tmpfs", "/dev/shm", "tmpfs", SAFE, "mode=1777")?;
+    control_groups()?;
     sys::mount("/dev/vdb", "/store", "ext4", SAFE, "")?;
     chown("/store", Some(ENGINE_ID), Some(ENGINE_ID))
+}
+
+/// Delegate one subtree to the engine account. Jobs with resource limits get
+/// sibling groups of the engine's own group, which cgroup v2 requires.
+fn control_groups() -> io::Result<()> {
+    sys::mount("sysfs", "/sys", "sysfs", SAFE | libc::MS_NOEXEC, "")?;
+    sys::mount("cgroup2", "/sys/fs/cgroup", "cgroup2", SAFE | libc::MS_NOEXEC, "nsdelegate")?;
+    const CONTROLLERS: &str = "+cpu +cpuset +io +memory +pids";
+    fs::write("/sys/fs/cgroup/cgroup.subtree_control", CONTROLLERS)?;
+    let engine = format!("{CGROUP}/engine");
+    fs::create_dir_all(&engine)?;
+    fs::write(format!("{CGROUP}/cgroup.subtree_control"), CONTROLLERS)?;
+    for group in [CGROUP, &engine] {
+        chown(group, Some(ENGINE_ID), Some(ENGINE_ID))?;
+        for file in ["cgroup.procs", "cgroup.threads", "cgroup.subtree_control"] {
+            chown(format!("{group}/{file}"), Some(ENGINE_ID), Some(ENGINE_ID))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn engine() -> Command {
@@ -72,6 +110,7 @@ pub fn engine() -> Command {
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .env("HOME", "/tmp")
         .env("BOLT_HOME", "/store")
+        .env("BOLT_CGROUP_PARENT", CGROUP)
         .stdin(Stdio::null());
     command
 }
@@ -99,7 +138,8 @@ fn serve() -> io::Result<()> {
     // was joined, so the child may continue with ordinary Rust code.
     let agent = sys::check(unsafe { libc::fork() })?;
     if agent == 0 {
-        let code = match become_engine_user().and_then(|()| agent::run()) {
+        let code = match fs::write(format!("{CGROUP}/engine/cgroup.procs"), "0")
+            .and_then(|()| become_engine_user()).and_then(|()| agent::run()) {
             Ok(()) => 0,
             Err(error) => {
                 eprintln!("Bolt Linux agent: {error}");

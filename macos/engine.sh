@@ -60,7 +60,20 @@ fi
 python3 "$here/Offline/prepare-boot.py" "$work" "$guest" "$res"
 mke2fs -q -F -t ext4 -E lazy_itable_init=1,lazy_journal_init=1 "$work/store.img" 4G
 python3 "$here/Offline/prepare-store.py" "$work" "$res"
+# The mapping helpers and the account ranges they enforce.
+install -m 755 "$guest" "$work/root/usr/bin/newuidmap"
+ln "$work/root/usr/bin/newuidmap" "$work/root/usr/bin/newgidmap"
+for kind in uid gid; do echo 'nobody:100000:65536' > "$work/root/etc/sub$kind"; done
 mke2fs -q -t ext4 -O ^has_journal -F -d "$work/root" "$res/guest.img" 32M
+# mke2fs copies the owner from this Mac. System files belong to root, and only
+# the mapping helpers run with its privileges.
+(cd "$work/root" && find . -mindepth 1 | sed 's|^\./||' | while IFS= read -r file; do
+    printf 'set_inode_field "/%s" uid 0\nset_inode_field "/%s" gid 0\n' "$file" "$file"
+done; printf 'set_inode_field /usr/bin/newuidmap mode 0104755\n') > "$work/owners"
+debugfs -w -f "$work/owners" "$res/guest.img" >"$work/owners.log" 2>&1
+if grep -v '^debugfs' "$work/owners.log"; then echo 'Could not set guest file owners.' >&2; exit 1; fi
 clang -Wall -Wextra -Werror -mmacosx-version-min=13.0 -fobjc-arc -framework Foundation \
-    -framework Virtualization "$here/Offline/Guest.m" "$here/Offline/Managed.m" -o "$bin/BoltGuest"
+    -framework Virtualization "$here/Offline/"{Guest,Managed,Engine,Relay}.m -o "$bin/BoltGuest"
+install -d "$res/bin"
+install -m 755 "$here/cli/bolt" "$res/bin/bolt"
 codesign --force --sign - --entitlements "$here/Offline/entitlements.plist" "$bin/BoltGuest"

@@ -2,6 +2,7 @@
 //! One virtio socket per call keeps container monitoring independent of jobs.
 use crate::{
     boot::engine,
+    docker,
     policy::{permitted, valid},
     sys,
 };
@@ -159,6 +160,7 @@ pub fn run() -> io::Result<()> {
     let listener = sys::listen(PORT)?;
     // Connections queue from here on, so the Mac may start sending now.
     sys::connect(READY)?;
+    docker::run()?;
     loop {
         let mut client = match sys::accept(&listener) {
             Ok(Some(client)) => client,
