@@ -22,7 +22,8 @@ expect() {
 }
 expect 'status before the first start' stopped "$bolt" engine status
 [[ ! -e $BOLT_ENGINE_DIR ]] || { echo 'status created the data folder' >&2; exit 1; }
-"$bolt" engine start
+# Programs from the Finder start with this limit.
+(ulimit -Sn 256; "$bolt" engine start)
 "$bolt" engine start
 "$bolt" engine status --json | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["state"]=="running" and s["dockerHost"].startswith("unix:///"), s'
 # The desktop app shares a running engine and leaves it running.
@@ -60,6 +61,18 @@ sleep 1
 expect 'a call beside 80 open streams' clock d ps --format '{{.Names}}'
 kill "${pids[@]}"; wait "${pids[@]}" 2>/dev/null || :
 d rm -f clock >/dev/null
+expect 'open files in a container' $'65536\n1048576' d "${run[@]}" "$image" sh -c 'ulimit -Sn; ulimit -Hn'
+python3 - "$BOLT_ENGINE_DIR/docker.sock" <<'PY'
+import socket, sys
+clients = []
+for number in range(120):
+    client = socket.socket(socket.AF_UNIX)
+    client.settimeout(10)
+    client.connect(sys.argv[1])
+    client.sendall(b"GET /_ping HTTP/1.1\r\nHost: bolt\r\n\r\n")
+    assert client.recv(4096).startswith(b"HTTP/1.1 200"), f"client {number}"
+    clients.append(client)
+PY
 "$bolt" engine restart
 expect 'after a restart' ok d "${run[@]}" "$image" echo ok
 "$bolt" context use >/dev/null 2>&1

@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -17,6 +18,7 @@
 enum { readyPort = 4220, port = 4221, dockerPort = 4222, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
 static const off_t diskBytes = 4LL << 30;
 static const double diskSeconds = 10;
+static const rlim_t openFiles = 65536;
 static const char *socketName = "control.sock";
 static const char *sockets[] = {"control.sock", "docker.sock", "engine.sock"};
 static const char *storeName = "images.ext4";
@@ -307,6 +309,12 @@ int managedMain(int argc, char **argv) {
     if (argc >= 2 && !strcmp(argv[1], "engine")) return engineCommand(argc, argv);
     if (argc < 3) fatal(@"Expected a private Linux data folder.");
     signal(SIGPIPE, SIG_IGN);
+    // Every client needs two files. Programs from the Finder may open only 256.
+    struct rlimit files;
+    if (!getrlimit(RLIMIT_NOFILE, &files) && files.rlim_cur < openFiles) {
+        files.rlim_cur = MIN(files.rlim_max, openFiles);
+        (void)setrlimit(RLIMIT_NOFILE, &files);
+    }
     NSURL *resources = [[[[NSURL fileURLWithPath:@(argv[0])] URLByDeletingLastPathComponent]
                          URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"Resources"];
     privateDirectory(argv[2]);

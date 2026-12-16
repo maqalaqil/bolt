@@ -184,6 +184,16 @@ pub fn sync_filesystem(path: &str) -> io::Result<()> {
     check(unsafe { libc::syncfs(directory.as_raw_fd()) }).map(drop)
 }
 
+/// For this process, the engine and every container.
+pub fn allow_open_files(usual: u64, most: u64) -> io::Result<()> {
+    let limit = libc::rlimit {
+        rlim_cur: usual,
+        rlim_max: most,
+    };
+    // SAFETY: the structure is complete and lives for the call.
+    check(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE as _, &limit) }).map(drop)
+}
+
 pub fn power_off() -> ! {
     // SAFETY: plain system calls without pointers.
     unsafe {

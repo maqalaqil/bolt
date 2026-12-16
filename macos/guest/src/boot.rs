@@ -188,6 +188,8 @@ fn serve() -> io::Result<()> {
 }
 
 fn become_engine_user() -> io::Result<()> {
+    // Databases and search engines refuse to start with the kernel's 4096.
+    sys::allow_open_files(65_536, 1_048_576)?;
     // SAFETY: plain credential calls. Groups and GID must change before UID.
     unsafe {
         sys::check(libc::setsid())?;
