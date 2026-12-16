@@ -1,6 +1,6 @@
 //! Project-local Linux bridge. An unprivileged host helper is needed only
 //! for slirp. All iproute2 commands run in newly created network namespaces.
-use super::{dns, isolate, Session};
+use super::{dns, isolate, netlink, Session};
 use anyhow::{ensure, Context, Result};
 use std::{
     collections::BTreeMap,
@@ -144,10 +144,8 @@ impl Link {
 
     pub fn attach(mut self, pid: libc::pid_t) -> Result<()> {
         drop(self.child);
-        // Kernel teardown of the previous namespace can lag behind waitpid.
-        // Give each attempt a distinct host-side name.
-        let name = format!("veth{pid}");
-        ip(&format!("link add {name} type veth peer name eth0 netns {pid}\nlink set {name} master bolt0 up\n"))?;
+        let name = format!("veth{:08x}", u32::from(self.address));
+        netlink::plug(&name, "bolt0", pid)?;
         self.parent.write_all(b"R").context("releasing bridge peer")
     }
 
