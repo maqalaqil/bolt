@@ -62,7 +62,7 @@ jobs:
           cargo +1.85.0 check --locked --all-targets
       - name: Check scripts and benchmark tools
         run: |
-          shellcheck --severity=warning -x -P bench demo.sh bench/*.sh macos/*.sh scripts/*.sh
+          shellcheck --severity=warning -x -P bench demo.sh bench/*.sh macos/*.sh macos/cli/bolt scripts/*.sh
           python3 -B -m unittest discover -s bench -p 'test_*.py'
           python3 bench/report.py
       - name: Recalculate published three-engine scores from raw observations
@@ -138,8 +138,10 @@ jobs:
         working-directory: macos
         run: |
           for script in *.sh; do bash -n "$script"; done
-          for script in Offline/init Offline/run-job; do sh -n "$script"; done
+          for script in Offline/init Offline/run-job cli/bolt; do sh -n "$script"; done
           plutil -lint Offline/Info.plist Offline/entitlements.plist
+          clang -Wall -Wextra -Werror -fobjc-arc -framework Foundation Offline/Relay.m Tests/Helper/relay.m -o "$RUNNER_TEMP/relay"
+          "$RUNNER_TEMP/relay"
           swift test
           rustup target add aarch64-unknown-linux-musl
           rustup component add clippy rustfmt
@@ -164,7 +166,7 @@ jobs:
           test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/BoltGuest"
           python3 mcp/smoke.py "$RUNNER_TEMP/Bolt.app/Contents/MacOS/bolt-mcp"
           resources="$RUNNER_TEMP/Bolt.app/Contents/Resources"
-          for asset in Bolt.icns guest.img vmlinuz initramfs store.seed licenses/COPYRIGHT-library.html; do test -s "$resources/$asset"; done
+          for asset in Bolt.icns guest.img vmlinuz initramfs store.seed bin/bolt licenses/COPYRIGHT-library.html; do test -s "$resources/$asset"; done
           bash macos/dmg.sh "$RUNNER_TEMP/Bolt.app" "$RUNNER_TEMP/Bolt-macOS-arm64.dmg"
 
   archives:
