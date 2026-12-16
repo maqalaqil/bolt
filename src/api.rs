@@ -44,7 +44,7 @@ use std::{
         net::{UnixListener, UnixStream},
         process::CommandExt,
     },
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, Stdio},
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
@@ -75,7 +75,7 @@ struct Container {
     finished: Option<SystemTime>,
     logs: logs::Logs,
     image_id: String,
-    image: PathBuf,
+    image: crate::image::Root,
     job: runtime::Job,
     // Drop order matters. A probe has to be reaped before PID 1 can be.
     health: Option<Box<health::Health>>,
@@ -1543,14 +1543,13 @@ impl Client {
                     Err(e) => return Err(e),
                 }
             }
-            match state.transfers.take(base, &self.input, &self.stream) {
-                Ok(false) => {}
-                Ok(true) => return Ok(false),
-                Err(e) => {
+            if let Some(stateful) = transfer::Transfers::find(&self.input) {
+                if let Err(e) = state.transfer(base, &self.input, &self.stream, stateful) {
                     self.refuse();
                     self.respond(error(503, &format!("{e:#}")))?;
                     return Ok(true);
                 }
+                return Ok(false);
             }
             let reply = match parse(&self.input) {
                 Ok(None) => return Ok(true),

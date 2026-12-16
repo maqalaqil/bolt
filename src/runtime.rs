@@ -367,8 +367,8 @@ fn close_unrelated(gate: Option<&crate::pool::Gate>, archive: Option<&fs::File>)
 }
 
 /// Keep standard I/O and the supplied descriptors in ascending order.
-fn close_except(keep: impl IntoIterator<Item = u32>) -> Result<()> {
-    // SAFETY: the cloned child has a private file descriptor table.
+pub(crate) fn close_except(keep: impl IntoIterator<Item = u32>) -> Result<()> {
+    // SAFETY: the new child has a private file descriptor table.
     unsafe {
         let mut first = 3u32;
         for fd in keep {

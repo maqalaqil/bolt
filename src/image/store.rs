@@ -5,7 +5,7 @@ use super::{
     layers::{self, Layer},
     name, owners, stacked, stream,
     unpack::{Tree, Umask},
-    Reference, Stage,
+    usage, Reference, Stage,
 };
 use crate::config::Defaults;
 use anyhow::{bail, ensure, Context, Result};
@@ -244,6 +244,7 @@ fn flatten<R: Read + Send>(
         );
     }
     tree.complete()?;
+    let size = tree.size();
     let index = stage.join("index");
     let _ = tree.finish(&index)?;
     drop(umask);
@@ -251,6 +252,7 @@ fn flatten<R: Read + Send>(
         [only] => only,
         _ => &key,
     };
+    usage::record(base, stage, &key, size)?;
     publish_tree(base, stage, &key, content, &directory, &index)?;
     Ok(key)
 }
@@ -302,8 +304,23 @@ pub(crate) fn assign(base: &Path, stage: &Path, reference: &Reference, tag: &str
     Ok(())
 }
 
-pub(crate) fn stage(scratch: &Path) -> Result<Stage> {
-    Ok(Stage::new(scratch)?)
+/// A place for files that never enter the store.
+pub(crate) fn stage(base: &Path) -> Result<Stage> {
+    Ok(Stage::new(base)?)
+}
+
+/// A place for unpublished files. Nothing in the store is removed while it
+/// exists, so it has to last until a name protects the new image.
+pub(crate) struct Work {
+    pub stage: Stage,
+    _lease: layers::Lease,
+}
+
+pub(crate) fn work(base: &Path, scratch: &Path) -> Result<Work> {
+    Ok(Work {
+        _lease: layers::lease(base)?,
+        stage: Stage::new(scratch)?,
+    })
 }
 
 #[cfg(test)]

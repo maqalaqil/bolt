@@ -38,7 +38,7 @@ use std::{
 pub struct Task<'a> {
     pub name: &'a str,
     pub identity: Option<Identity<'a>>,
-    pub image: PathBuf,
+    pub image: crate::image::Root,
     pub job: runtime::Job,
     pub completed: Vec<&'a str>,
     pub started: Vec<&'a str>,
@@ -797,21 +797,10 @@ pub fn start(
             }
             drop(null);
             // A detached job must not hold its caller's files or locks open.
-            // Only the startup socket is live in this branch above stderr.
-            let fd = child.as_raw_fd() as u32;
-            ensure!(fd >= 3, "expected open standard descriptors");
-            unsafe {
-                if fd > 3 {
-                    ensure!(
-                        libc::syscall(libc::SYS_close_range, 3u32, fd - 1, 0u32) == 0,
-                        "closing inherited descriptors"
-                    );
-                }
-                ensure!(
-                    libc::syscall(libc::SYS_close_range, fd + 1, u32::MAX, 0u32) == 0,
-                    "closing inherited descriptors"
-                );
-            }
+            // Only the startup socket and the images of its services stay.
+            let images = tasks.iter().map(|task| task.image.descriptor());
+            let keep: BTreeSet<_> = images.chain([child.as_raw_fd()]).collect();
+            runtime::close_except(keep.into_iter().map(|fd| fd as u32))?;
             run(base, key, tasks, Some(&mut child), None, wait, Vec::new())
         })();
         let code = match result {

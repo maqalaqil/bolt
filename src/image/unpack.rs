@@ -105,6 +105,7 @@ pub(crate) struct Tree {
     first: bool,
     buffer: Vec<u8>,
     skipped: u64,
+    size: u64,
 }
 
 fn text(path: &Path) -> Result<CString> {
@@ -167,6 +168,9 @@ fn open_below(root: &File, path: &Path, flags: i32) -> io::Result<OwnedFd> {
     open_at(root, &path, flags, resolve).map(OwnedFd::from)
 }
 
+/// File systems store whole blocks of this size.
+const BLOCK: u64 = 4096;
+
 impl Tree {
     /// The directory must exist and be empty. Files get their exact mode, so
     /// the caller sets a zero umask meanwhile.
@@ -181,6 +185,7 @@ impl Tree {
             first: true,
             buffer: vec![0; 256 * 1024],
             skipped: 0,
+            size: 0,
             markers: None,
         })
     }
@@ -476,6 +481,7 @@ impl Tree {
                 (&file).write_all(&self.buffer[..count])?;
                 left -= count as u64;
             }
+            self.size += entry.size().next_multiple_of(BLOCK);
             // SAFETY: a live descriptor and two initialized times.
             check(unsafe { libc::futimens(file.as_raw_fd(), times(mtime).as_ptr()) })?;
             let mut owner = owners::of(entry, mode & SPECIAL)?;
@@ -589,6 +595,12 @@ impl Tree {
             }
         }
         Ok(())
+    }
+
+    /// About how much disk space the content takes. Files that a later layer
+    /// replaced still count.
+    pub fn size(&self) -> u64 {
+        self.size + self.directories.len() as u64 * BLOCK
     }
 
     /// Set directory modes and times, deepest first, and write the index.

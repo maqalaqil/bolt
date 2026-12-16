@@ -46,6 +46,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt image inspect TAG
   bolt image check TAG [TAG ...]
   bolt [image] tag SOURCE TARGET
+  bolt rmi [-f] IMAGE... | image prune [-a]
+  bolt save [-o FILE] IMAGE... | history IMAGE
   bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--pull] [--no-cache] CONTEXT
   bolt volume create [--label KEY[=VALUE]]... [-o KEY=VALUE]... NAME | ls [--filter label=KEY[=VALUE]]...
   bolt volume inspect NAME | rm [-f] NAME... | prune [-a] [-f] [--filter label[!]=KEY[=VALUE]]...
@@ -503,8 +505,12 @@ fn execute() -> Result<i32> {
             }
         }
         Some("image") => return registry::image_command(&store()?, args.collect()),
-        Some(command @ ("tag" | "images")) => {
-            let op = if command == "images" { "ls" } else { command };
+        Some(command @ ("tag" | "images" | "rmi" | "save" | "history")) => {
+            let op = match command {
+                "images" => "ls",
+                "rmi" => "rm",
+                other => other,
+            };
             return registry::image_command(
                 &store()?,
                 std::iter::once(OsString::from(op)).chain(args).collect(),

@@ -6,6 +6,7 @@
 use super::{
     digest, owners, store, stream,
     unpack::{Below, Loose, Tree, Umask},
+    usage,
 };
 use anyhow::{anyhow, ensure, Context, Result};
 use std::{
@@ -182,6 +183,7 @@ fn extract(
     if index == 0 {
         tree.complete()?;
     }
+    let size = tree.size();
     let owners = stage.join("index");
     let loose = tree.finish(&owners)?;
     if loose.incomplete() {
@@ -196,6 +198,7 @@ fn extract(
             .create(base.join("diffs"))?;
         write(&stage, &base.join("diffs").join(content), key.as_bytes())?;
     }
+    usage::record(base, &stage, key, size)?;
     store::publish_tree(base, &stage, key, content, &directory, &owners)?;
     Ok(true)
 }

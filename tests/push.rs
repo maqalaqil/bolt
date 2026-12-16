@@ -204,18 +204,70 @@ fn refused_pushes_say_why() {
         let error = store.fails(args);
         assert!(error.contains(message), "{args:?}: {error}");
     }
-    fs::write(
-        store.0.join("root.tar"),
-        tar(&[
-            ("bin/x", b""),
-            ("dev/x", b""),
-            ("proc/x", b""),
-            ("tmp/x", b""),
-        ]),
-    )
-    .unwrap();
+}
+
+#[test]
+fn an_imported_image_can_be_pushed() {
+    let (store, registry) = (Store::new(), Registry::new());
+    let root = tar(&[
+        ("bin/x", b"program"),
+        ("dev/x", b""),
+        ("proc/x", b""),
+        ("tmp/x", b""),
+    ]);
     let archive = store.0.join("root.tar");
-    store.ok(&["import", "localhost:1/made:1", archive.to_str().unwrap()]);
-    let error = store.fails(&["push", "localhost:1/made:1"]);
-    assert!(error.contains("came from a registry"), "{error}");
+    fs::write(&archive, root).unwrap();
+    let name = format!("{}/made:1", registry.host);
+    store.ok(&["import", &name, archive.to_str().unwrap()]);
+    store.ok(&["push", &name]);
+    let other = Store::new();
+    other.ok(&["pull", &name]);
+    assert_eq!(
+        fs::read(other.root(&name).join("bin/x")).unwrap(),
+        b"program"
+    );
+
+    // An unchanged layer is not packed again for the same registry.
+    registry.log();
+    store.ok(&["push", &name]);
+    let sent = registry.log();
+    assert!(
+        sent.iter().all(|line| !line.starts_with("PATCH ")),
+        "{sent:?}"
+    );
+    // Another registry gets the same file.
+    let second = Registry::new();
+    let copy = format!("{}/made:1", second.host);
+    store.ok(&["tag", &name, &copy]);
+    store.ok(&["push", &copy]);
+    let manifest = |registry: &Registry| {
+        registry.content.lock().unwrap().paths["/v2/made/manifests/1"].clone()
+    };
+    assert_eq!(manifest(&registry), manifest(&second));
+}
+
+#[test]
+fn plain_layers_of_an_archive_are_pushed_compressed() {
+    let (store, registry) = (Store::new(), Registry::new());
+    let (data, empty) = (tar(&[("text", &[b'a'; 400_000])]), tar(&[]));
+    registry.image("app", "1", &[data, empty.clone(), empty]);
+    let name = format!("{}/app:1", registry.host);
+    store.ok(&["pull", &name]);
+    let id = store.inspect(&name)["Id"].clone();
+    let file = store.0.join("app.tar");
+    store.ok(&["save", "-o", file.to_str().unwrap(), &name]);
+    let (other, target) = (Store::new(), Registry::new());
+    other.ok(&["load", "-i", file.to_str().unwrap()]);
+    let copy = format!("{}/copy:1", target.host);
+    other.ok(&["tag", &name, &copy]);
+    other.ok(&["push", &copy]);
+    let manifest = target.content.lock().unwrap().paths["/v2/copy/manifests/1"].clone();
+    let manifest: Value = serde_json::from_slice(&manifest.1).unwrap();
+    let layers = manifest["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 3);
+    assert!(layers[0]["size"].as_u64().unwrap() < 10_000);
+    assert_eq!(layers[1], layers[2]);
+    let third = Store::new();
+    third.ok(&["pull", &copy]);
+    assert_eq!(third.inspect(&copy)["Id"], id);
 }
