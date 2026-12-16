@@ -479,7 +479,18 @@ fn steps_move_to_another_store() {
         })
     });
     assert!(flushed);
-    fs::remove_dir_all(records).unwrap();
+    // The flush can still be writing there for a moment.
+    for attempt in 0.. {
+        match fs::remove_dir_all(&records) {
+            Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty && attempt < 100 => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => {
+                result.unwrap();
+                break;
+            }
+        }
+    }
     let output = other(&build);
     assert_eq!(cached(&output), 5, "{output:?}");
     let shown = ok(other(&["image", "inspect", "app"]));

@@ -529,6 +529,15 @@ impl<'a> Writer<'a> {
         Ok(true)
     }
 
+    /// Unpack a context that a client sent. Its files belong to root, as they
+    /// do for a context that is read from a directory.
+    pub fn upload(root: &'a File, reader: impl Read) -> Result<()> {
+        let mut writer = Writer::new(root, None, None)?;
+        writer.owner = Some(ROOT);
+        writer.extract(reader, OsStr::new(""))?;
+        writer.settle()
+    }
+
     /// Modes come from the archive. Docker ignores --chmod here.
     fn extract(&mut self, reader: impl Read, target: &OsStr) -> Result<()> {
         let mode = self.mode.take();

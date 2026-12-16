@@ -1,8 +1,9 @@
 //! Build a single native image with an existing BuildKit daemon. Only a
 //! completed, validated Docker archive can replace the selected local tag.
-mod beneath;
+pub(crate) mod beneath;
 mod cache;
 mod caches;
+pub(crate) mod classic;
 mod dockerfile;
 mod engine;
 mod expand;
@@ -18,7 +19,10 @@ mod transfer;
 mod tree;
 mod worker;
 mod write;
+pub(crate) use plan::platform;
+pub(crate) const MAX_DOCKERFILE: u64 = dockerfile::MAX_FILE;
 pub(crate) use prepared::Prepared;
+pub(crate) use worker::{wait_any, Worker};
 
 use crate::{image, registry};
 use anyhow::{ensure, Context, Result};

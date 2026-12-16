@@ -99,6 +99,24 @@ fn size(text: &str) -> Result<u64> {
     Ok(bytes as u64)
 }
 
+/// The ID of a secret mount, before any variable is replaced.
+pub fn secret(text: &str) -> Option<String> {
+    let value = |wanted: &[&str]| {
+        options(text)
+            .filter(|(name, _)| wanted.contains(&name.as_str()))
+            .find_map(|(_, value)| value)
+    };
+    if value(&["type"]) != Some("secret") {
+        return None;
+    }
+    value(&["id"]).map(str::to_owned).or_else(|| {
+        value(&["source", "src"])
+            .or_else(|| value(&["target", "dst", "destination"]))
+            .and_then(|path| path.rsplit('/').next())
+            .map(str::to_owned)
+    })
+}
+
 impl Mount {
     /// `absolute` resolves a target against the working directory, and `ssh`
     /// counts the agent sockets before this one.

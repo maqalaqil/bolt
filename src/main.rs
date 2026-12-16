@@ -453,6 +453,8 @@ fn execute() -> Result<i32> {
             return runtime::identity::hold(path);
         }
         Some("unshare") => return runtime::identity::unshare(&store()?, args),
+        Some("__build") if args.next().is_none() => return api::build::run(&store()?),
+        Some("__grpc") if args.next().is_none() => return api::grpc::run(&store()?),
         Some("__transfer") if args.next().is_none() => return api::transfer::run(&store()?),
         Some("__mount-cleanup") if args.next().is_none() => return api::cleanup::run(),
         Some("__view") => {

@@ -1,0 +1,374 @@
+//! Build images through Docker's classic endpoint. The lifecycle tests need
+//! BOLT_TEST_ROOTFS and, like `native_build`, subordinate user IDs.
+use super::{docker, docker_command, read_reply, Server};
+use serde_json::Value;
+use std::{
+    env, fs,
+    io::{Read, Write},
+    os::unix::net::UnixStream,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+/// Containers and images belong to mapped users, so only the mapped root can
+/// remove them.
+struct Builder(Server);
+
+impl Builder {
+    fn new(name: &str) -> Option<Self> {
+        if env::var("BOLT_TEST_USERMAP").as_deref() != Ok("1") {
+            eprintln!("skipping, set BOLT_TEST_USERMAP=1 on a host with subordinate IDs");
+            return None;
+        }
+        Some(Self(Server::with_demo(name)))
+    }
+
+    fn bolt(&self, args: &[&str]) -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_bolt"))
+            .env("BOLT_HOME", &self.0.base)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Nothing of an uploaded context may stay behind.
+    /// Uploads that are still there, without those kept for the next build.
+    fn contexts(&self) -> usize {
+        fs::read_dir(self.0.base.join("build/contexts")).map_or(0, |names| {
+            names
+                .filter(|name| {
+                    let name = name.as_ref().unwrap().file_name();
+                    !name.to_string_lossy().starts_with("kept-")
+                })
+                .count()
+        })
+    }
+}
+
+impl Drop for Builder {
+    fn drop(&mut self) {
+        let _ = self.0.process.kill();
+        let _ = self.0.process.wait();
+        let _ = Command::new(env!("CARGO_BIN_EXE_bolt"))
+            .env("BOLT_HOME", &self.0.base)
+            .args(["unshare", "rm", "-rf"])
+            .arg(&self.0.base)
+            .output();
+    }
+}
+
+fn context(files: &[(&str, &str)]) -> Vec<u8> {
+    let mut archive = tar::Builder::new(Vec::new());
+    for (name, text) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o640);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_size(text.len() as u64);
+        archive
+            .append_data(&mut header, name, text.as_bytes())
+            .unwrap();
+    }
+    archive.into_inner().unwrap()
+}
+
+fn post(server: &Server, query: &str, body: &[u8]) -> UnixStream {
+    let mut stream = server.connect();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    write!(
+        stream,
+        "POST /v1.44/build?{query} HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-tar\r\n\
+         Content-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    stream.write_all(body).unwrap();
+    stream
+}
+
+/// The messages of a successful answer.
+fn messages(mut stream: UnixStream) -> Vec<Value> {
+    let mut data = String::new();
+    stream.read_to_string(&mut data).unwrap();
+    assert!(data.starts_with("HTTP/1.1 200 OK\r\n"), "{data}");
+    assert!(data.ends_with("0\r\n\r\n"), "{data}");
+    data.lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn text(messages: &[Value]) -> String {
+    messages
+        .iter()
+        .filter_map(|message| message["stream"].as_str())
+        .collect()
+}
+
+#[test]
+fn invalid_requests_are_refused_before_anything_is_built() {
+    let mut server = Server::start("build-bad");
+    for query in [
+        "version=2",
+        "memory=1000000",
+        "networkmode=host",
+        "t=Not%20A%20Name",
+        "buildargs=%5B%5D",
+        "unknown=1",
+    ] {
+        let reply = read_reply(post(&server, query, b""), 400);
+        assert!(reply["message"].is_string(), "{query}");
+    }
+    assert!(!server.base.join("build/contexts").exists());
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "needs BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn uploaded_contexts_become_images() {
+    let Some(builder) = Builder::new("build") else {
+        return;
+    };
+    let server = &builder.0;
+    let files = [
+        (
+            "Dockerfile",
+            "FROM demo\nARG V=none\nCOPY a /a\nRUN echo \"$V\" > /v; echo hello\nCMD [\"cat\",\"/v\"]\n",
+        ),
+        ("a", "one"),
+    ];
+    let body = context(&files);
+    let query = "t=built%3A1&t=built%3A2&networkmode=none&buildargs=%7B%22V%22%3A%22seven%22%7D";
+    let first = messages(post(server, query, &body));
+    let output = text(&first);
+    assert!(output.contains("hello\n"), "{output}");
+    assert!(output.ends_with("Successfully tagged built:1\nSuccessfully tagged built:2\n"));
+    let id = first
+        .iter()
+        .find_map(|message| message["aux"]["ID"].as_str())
+        .unwrap()
+        .to_owned();
+    for tag in ["built:1", "built:2"] {
+        let image = server.call("GET", &format!("/images/{tag}/json"), 200);
+        assert_eq!(image["Id"], id.as_str());
+    }
+    let script = "cat /v /a; stat -c ' %a %u' /a";
+    assert_eq!(
+        builder.bolt(&["run", "built:1", "/bin/sh", "-c", script]),
+        "seven\none 640 0\n"
+    );
+
+    // The same context in gzip, which also proves the cache. A quiet build
+    // says nothing but the image.
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gzip.write_all(&body).unwrap();
+    let again = messages(post(
+        server,
+        &format!("{query}&q=1"),
+        &gzip.finish().unwrap(),
+    ));
+    assert_eq!(text(&again), format!("{id}\n"));
+
+    // A failed command is reported in the stream, as Docker does.
+    let body = context(&[("Dockerfile", "FROM demo\nRUN echo before; exit 3\n")]);
+    let failed = messages(post(server, "t=broken&networkmode=none", &body));
+    assert!(text(&failed).contains("before\n"));
+    let error = failed.last().unwrap();
+    assert!(error["error"].as_str().unwrap().contains('3'), "{error}");
+    assert_eq!(error["error"], error["errorDetail"]["message"]);
+    server.call("GET", "/images/broken/json", 404);
+
+    // Without a Dockerfile, and with a body that is no archive.
+    read_reply(post(server, "", &context(&[("a", "")])), 400);
+    read_reply(post(server, "", &[7; 2048]), 400);
+    assert_eq!(builder.contexts(), 0);
+}
+
+#[test]
+#[ignore = "needs BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn large_contexts_arrive_in_pieces() {
+    let Some(builder) = Builder::new("build-large") else {
+        return;
+    };
+    let server = &builder.0;
+    let large = "0123456789abcdef".repeat(1 << 16);
+    let body = context(&[
+        ("Dockerfile", "FROM demo\nCOPY large /\n"),
+        ("large", &large),
+    ]);
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+    gzip.write_all(&body).unwrap();
+    for (tag, body) in [("plain", body), ("gzip", gzip.finish().unwrap())] {
+        let mut stream = server.connect();
+        let limit = Some(Duration::from_secs(60));
+        stream.set_read_timeout(limit).unwrap();
+        write!(
+            stream,
+            "POST /v1.44/build?t={tag}&networkmode=none HTTP/1.1\r\nHost: x\r\n\
+             Transfer-Encoding: chunked\r\n\r\n"
+        )
+        .unwrap();
+        for part in body.chunks(300_000) {
+            write!(stream, "{:x}\r\n", part.len()).unwrap();
+            stream.write_all(part).unwrap();
+            stream.write_all(b"\r\n").unwrap();
+        }
+        // The archive is complete before the request is.
+        std::thread::sleep(Duration::from_millis(300));
+        stream.write_all(b"0\r\n\r\n").unwrap();
+        let seen = messages(stream);
+        assert!(text(&seen).contains("Successfully built"), "{seen:?}");
+        assert_eq!(
+            builder.bolt(&["run", tag, "/bin/sh", "-c", "wc -c < /large"]),
+            "1048576\n"
+        );
+    }
+    assert_eq!(builder.contexts(), 0);
+}
+
+#[test]
+#[ignore = "needs BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn a_client_that_leaves_stops_its_build() {
+    let Some(builder) = Builder::new("build-cancel") else {
+        return;
+    };
+    let body = context(&[("Dockerfile", "FROM demo\nRUN echo started; sleep 300\n")]);
+    let mut stream = post(&builder.0, "t=late&networkmode=none", &body);
+    let mut seen = Vec::new();
+    while !seen.windows(9).any(|part| part == b"started\\n") {
+        let mut part = [0; 512];
+        let count = stream.read(&mut part).unwrap();
+        assert!(count > 0, "{}", String::from_utf8_lossy(&seen));
+        seen.extend_from_slice(&part[..count]);
+    }
+    assert_eq!(builder.contexts(), 1);
+    drop(stream);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while builder.contexts() != 0 {
+        assert!(Instant::now() < deadline, "the build is still running");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    builder.0.call("GET", "/images/late/json", 404);
+}
+
+#[test]
+#[ignore = "needs the Docker CLI, BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn the_docker_command_builds_without_buildkit() {
+    let Some(builder) = Builder::new("build-cli") else {
+        return;
+    };
+    let server = &builder.0;
+    if docker_command(server, &[]).is_none() {
+        return;
+    }
+    let project = server.base.join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("Dockerfile"), "FROM demo\nCOPY . /all\n").unwrap();
+    fs::write(project.join(".dockerignore"), "skip\n").unwrap();
+    fs::write(project.join("skip"), "").unwrap();
+    fs::write(project.join("kept"), "").unwrap();
+    let output = docker_command(server, &["build", "-t", "cli:1", project.to_str().unwrap()])
+        .unwrap()
+        .env("DOCKER_BUILDKIT", "0")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let listing = docker(
+        server,
+        &["run", "--rm", "--network=none", "cli:1", "ls", "/all"],
+    );
+    assert_eq!(listing, "Dockerfile\nkept\n");
+}
+
+#[test]
+#[ignore = "needs the Docker CLI with Buildx, BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn the_docker_command_builds_through_its_session() {
+    let Some(builder) = Builder::new("buildx") else {
+        return;
+    };
+    let server = &builder.0;
+    let available = docker_command(server, &["buildx", "version"])
+        .is_some_and(|mut command| command.output().unwrap().status.success());
+    if !available {
+        eprintln!("skipping, there is no Docker CLI with Buildx");
+        return;
+    }
+    let project = server.base.join("project");
+    fs::create_dir_all(project.join("sub/empty")).unwrap();
+    let write = |name: &str, text: &str| fs::write(project.join(name), text).unwrap();
+    write(
+        "Dockerfile",
+        "FROM demo\nARG V=none\nCOPY . /all\n\
+         RUN --mount=type=secret,id=key echo \"$V $(wc -c < /run/secrets/key)\" | tee /v\n",
+    );
+    write(
+        ".dockerignore",
+        "# no logs\n/skip\n**/*.log\n!sub/kept.log\n",
+    );
+    write("skip", "");
+    write("a.log", "");
+    write("sub/kept.log", "kept");
+    write("key", "12345");
+    // Larger than one message and one flow control window.
+    let large = "0123456789abcdef".repeat(1 << 20);
+    write("large", &large);
+    let build = |extra: &[&str]| {
+        let key = format!("id=key,src={}", project.join("key").display());
+        let mut args = vec!["build", "--progress=plain", "-t", "x:1", "--secret", &key];
+        args.extend(extra);
+        args.push(project.to_str().unwrap());
+        let mut command = docker_command(server, &args).unwrap();
+        let output = command.env("DOCKER_BUILDKIT", "1").output().unwrap();
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), text)
+    };
+    let (worked, text) = build(&["--build-arg", "V=seven"]);
+    assert!(worked, "{text}");
+    assert!(text.contains("seven 5"), "{text}");
+    let script = "cat /v /all/sub/kept.log; echo; find /all | sort; sha256sum < /all/large";
+    let seen = builder.bolt(&["run", "x:1", "/bin/sh", "-c", script]);
+    let digest = {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(&large))
+    };
+    assert_eq!(
+        seen,
+        format!(
+            "seven 5\nkept\n/all\n/all/.dockerignore\n/all/Dockerfile\n/all/key\n/all/large\n\
+             /all/sub\n/all/sub/empty\n/all/sub/kept.log\n{digest}  -\n"
+        )
+    );
+    let (worked, text) = build(&["--build-arg", "V=seven"]);
+    assert!(worked && text.contains("CACHED"), "{text}");
+
+    // Only changes are sent again. The result is the same as that of a new
+    // context.
+    write("sub/kept.log", "changed");
+    write("sub/empty/new", "new");
+    fs::remove_file(project.join("large")).unwrap();
+    fs::create_dir(project.join("large")).unwrap();
+    write("large/inside", "");
+    write("key", "123456");
+    let (worked, text) = build(&[]);
+    assert!(worked && text.contains("none 6"), "{text}");
+    let script = "cat /all/sub/kept.log; echo; find /all | sort";
+    assert_eq!(
+        builder.bolt(&["run", "x:1", "/bin/sh", "-c", script]),
+        "changed\n/all\n/all/.dockerignore\n/all/Dockerfile\n/all/key\n/all/large\n\
+         /all/large/inside\n/all/sub\n/all/sub/empty\n/all/sub/empty/new\n/all/sub/kept.log\n"
+    );
+
+    write("Dockerfile", "FROM demo\nRUN echo before; exit 3\n");
+    let (worked, text) = build(&[]);
+    assert!(
+        !worked && text.contains("before") && text.contains("exit code 3"),
+        "{text}"
+    );
+    let (worked, text) = build(&["--output", "type=tar,dest=/dev/null"]);
+    assert!(!worked && text.contains("does not support"), "{text}");
+    assert_eq!(builder.contexts(), 0);
+}
