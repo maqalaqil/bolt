@@ -10,7 +10,9 @@ mod layer;
 mod privileges;
 mod probe;
 mod resolver;
+pub(crate) mod seccomp;
 pub(crate) mod standby;
+mod terminal;
 use accounts::Account;
 use anyhow::{bail, Context, Result};
 pub(crate) use privileges::drop_capabilities;
@@ -338,6 +340,9 @@ fn child(
 ) -> Result<i32> {
     let private_session = matches!(io, JobIo::Captured(..));
     let mut publish = None;
+    if !private_session && seccomp::shares_terminal() {
+        Capture::start_session()?;
+    }
     let archive = match io {
         JobIo::Inherited => None,
         JobIo::Snapshot(file) => Some(file),
@@ -391,12 +396,14 @@ fn run_payload(
     if own_streams {
         privileges::own_streams(&account)?;
     }
+    let terminal = !own_streams && seccomp::shares_terminal();
+    let mut filter = Some(seccomp::Filter::new(&job.privileges, terminal)?);
     if let Some(out) = archive {
         // Snapshot jobs use PID 1 to supervise the payload and archive the
         // merged filesystem only after *all* processes have exited. No host
         // directories or writable archive descriptors are given to the payload.
         close_unrelated(None, Some(&out))?;
-        privileges::confine(None, &job.privileges)?;
+        privileges::confine(None, &job.privileges, filter.take().as_ref())?;
         unsafe {
             check(libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0))?;
         }
@@ -440,7 +447,7 @@ fn run_payload(
     } else {
         close_unrelated(gate.as_ref(), None)?;
     }
-    privileges::confine(Some(&account), &job.privileges)?;
+    privileges::confine(Some(&account), &job.privileges, filter.as_ref())?;
     std::env::set_current_dir(&job.cwd).context("set working directory")?;
     if job.trace {
         eprintln!("bolt: pre-exec {:?}", start.elapsed());
@@ -499,8 +506,14 @@ pub fn run(image: &crate::image::Resolved, mut job: Job) -> Result<i32> {
     if let Some(tag) = job.snapshot.as_deref() {
         return crate::snapshot::save(image, &job, tag, &mut session);
     }
-    let mut process = spawn(&image.root, &job)?;
-    let code = session.wait(&mut process)?;
+    let (process, code) = match terminal::Private::allocate()? {
+        Some(terminal) => terminal.run(&image.root, &job, &mut session)?,
+        None => {
+            let mut process = spawn(&image.root, &job)?;
+            let code = session.wait(&mut process)?;
+            (process, code)
+        }
+    };
     if job.trace {
         eprintln!("bolt: reaped {:?}", process.start.elapsed());
     }

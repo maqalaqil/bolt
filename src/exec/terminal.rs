@@ -1,21 +1,17 @@
 //! The CLI owns the private PTY master. Keep the user's terminal settings
 //! scoped to the relay, including errors, supervisor disconnects and signals.
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use std::{
     fs::File,
     io::{self, IsTerminal, Read, Write},
     ops::Range,
     os::{
         fd::{AsFd, AsRawFd, FromRawFd},
-        unix::{
-            fs::{FileTypeExt, OpenOptionsExt},
-            net::UnixStream,
-        },
+        unix::fs::{FileTypeExt, OpenOptionsExt},
     },
-    time::Duration,
 };
 
-pub(super) fn dimensions() -> [u16; 2] {
+pub(crate) fn dimensions() -> [u16; 2] {
     for fd in [1, 0, 2] {
         // SAFETY: TIOCGWINSZ writes one winsize on success.
         let mut size: libc::winsize = unsafe { std::mem::zeroed() };
@@ -38,7 +34,7 @@ fn resize(master: &File) -> io::Result<()> {
 
 // A shell can launch this client in the background or resume it there.
 // Do not apply raw settings to a terminal that another group controls.
-pub(super) fn check_foreground() -> io::Result<()> {
+pub(crate) fn check_foreground() -> io::Result<()> {
     // SAFETY: these calls only inspect stdin and our own process group.
     let foreground = unsafe { libc::tcgetpgrp(0) };
     if foreground < 0 {
@@ -210,12 +206,51 @@ fn event(file: &impl AsRawFd, flags: i16) -> libc::pollfd {
     }
 }
 
-pub(super) fn relay(mut client: UnixStream, mut master: File, interactive: bool) -> Result<i32> {
+/// The signal that a typed key sends to the first process of a container when
+/// that process keeps the default action. The kernel spares such a process,
+/// but Ctrl-C must end a program that does not know that it is PID 1.
+fn ends(master: &File, main: libc::pid_t, typed: &[u8]) -> Option<i32> {
+    // SAFETY: the kernel fills both values through live pointers.
+    let (mode, group) = unsafe {
+        let (mut mode, mut group): (libc::termios, libc::pid_t) = std::mem::zeroed();
+        if libc::tcgetattr(master.as_raw_fd(), &mut mode) != 0
+            || libc::ioctl(master.as_raw_fd(), libc::TIOCGPGRP as _, &mut group) != 0
+        {
+            return None;
+        }
+        (mode, group)
+    };
+    if mode.c_lflag & libc::ISIG == 0 || group != main {
+        return None;
+    }
+    let keys = [(libc::VINTR, libc::SIGINT), (libc::VQUIT, libc::SIGQUIT)];
+    let (_, signal) = keys
+        .into_iter()
+        .find(|(key, _)| mode.c_cc[*key] != 0 && typed.contains(&mode.c_cc[*key]))?;
+    let status = std::fs::read_to_string(format!("/proc/{main}/status")).ok()?;
+    let chosen = ["SigIgn:", "SigCgt:"].iter().any(|field| {
+        let line = status.lines().find_map(|line| line.strip_prefix(field));
+        let set = line.and_then(|set| u64::from_str_radix(set.trim(), 16).ok());
+        set.is_none_or(|set| set & 1 << (signal - 1) != 0)
+    });
+    (!chosen).then_some(signal)
+}
+
+/// Copy between the user's terminal and a private one until `done` becomes
+/// readable and `finish` returns the exit status of the program. `main` is
+/// set when that program is the first process of its container.
+pub(crate) fn relay(
+    done: &impl AsRawFd,
+    mut master: File,
+    interactive: bool,
+    main: Option<libc::pid_t>,
+    mut finish: impl FnMut() -> Result<i32>,
+) -> Result<i32> {
     let mut number: libc::c_uint = 0;
     // SAFETY: TIOCGPTN writes a single unsigned integer for a PTY master.
     ensure!(
         unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCGPTN as _, &mut number) } == 0,
-        "expected a PTY master from the supervisor"
+        "expected a PTY master"
     );
     // SAFETY: only this client owns the fresh PTY master.
     ensure!(
@@ -252,7 +287,7 @@ pub(super) fn relay(mut client: UnixStream, mut master: File, interactive: bool)
         }
         let mut fds = [
             event(&signals.fd, libc::POLLIN),
-            event(&client, if status.is_none() { libc::POLLIN } else { 0 }),
+            event(done, if status.is_none() { libc::POLLIN } else { 0 }),
             event(&master, master_events),
             event(
                 stdin.as_ref().unwrap_or(&master),
@@ -305,11 +340,7 @@ pub(super) fn relay(mut client: UnixStream, mut master: File, interactive: bool)
             }
         }
         if fds[1].revents != 0 {
-            let mut byte = [0];
-            client
-                .read_exact(&mut byte)
-                .context("exec supervisor disconnected")?;
-            status = Some(byte[0]);
+            status = Some(finish()?);
         }
         if fds[4].revents != 0 {
             output.write(&mut stdout)?;
@@ -335,19 +366,14 @@ pub(super) fn relay(mut client: UnixStream, mut master: File, interactive: bool)
                 if !input.read(source)? {
                     return Ok(128 + libc::SIGHUP);
                 }
+                let typed = &input.bytes[input.pending.clone()];
+                if let Some(signal) = main.and_then(|pid| ends(&master, pid, typed)) {
+                    return Ok(128 + signal);
+                }
             }
         }
     }
     drop(raw);
     drop(signals);
-    let code = status.context("missing exec status")?;
-    if code == 125 {
-        let mut message = String::new();
-        client.set_read_timeout(Some(Duration::from_secs(1)))?;
-        client.take(4096).read_to_string(&mut message)?;
-        if !message.is_empty() {
-            bail!("{message}");
-        }
-    }
-    Ok(i32::from(code))
+    status.context("missing exec status")
 }

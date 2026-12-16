@@ -218,3 +218,71 @@ fn interrupted_interactive_exec_restores_input_and_releases_the_session() {
     assert_eq!(after.c_cc, before.c_cc);
     s.call(&["exec", "app", "true"], 0);
 }
+
+#[test]
+#[ignore = "requires Linux devpts, rootless namespaces and BOLT_TEST_ROOTFS"]
+fn a_foreground_job_gets_its_own_terminal() {
+    let s = Store::new("foreground");
+    let (mut master, slave) = pty();
+    let before = attributes(&slave);
+    let script = r#"
+        test -t 0 && test -t 1 && test -t 2
+        stty -echo
+        echo "ready $(stty size </dev/tty)"
+        trap 'echo interrupted' INT
+        IFS= read -r value || true
+        IFS= read -r value
+        printf 'received <%s>\n' "$value"
+        exit 37
+    "#;
+    let mut cmd = s.cli();
+    cmd.args(["run", "demo", "sh", "-c", script]);
+    let mut client = Client::interactive(&mut cmd, &slave);
+    read_until(&mut master, "ready 37 101");
+    assert_eq!(attributes(&slave).c_lflag & (libc::ICANON | libc::ECHO), 0);
+    // Ctrl-C is for the job, and Bolt keeps running.
+    master.write_all(b"\x03").unwrap();
+    read_until(&mut master, "interrupted");
+    master.write_all(b"two words\r").unwrap();
+    read_until(&mut master, "received <two words>");
+    let status = client.wait().expect("foreground job hung");
+    assert_eq!(status.code(), Some(37));
+    let after = attributes(&slave);
+    assert_eq!(after.c_lflag, before.c_lflag);
+    assert_eq!(after.c_oflag, before.c_oflag);
+
+    // Ctrl-C also ends a program that does not handle it.
+    let mut cmd = s.cli();
+    cmd.args(["run", "demo", "sh", "-c", "echo waiting; exec sleep 60"]);
+    let mut client = Client::interactive(&mut cmd, &slave);
+    read_until(&mut master, "waiting");
+    master.write_all(b"\x03").unwrap();
+    let status = client.wait().expect("foreground job ignored Ctrl-C");
+    assert_eq!(status.code(), Some(128 + libc::SIGINT));
+
+    // A redirected stream stays separate from the terminal.
+    let (out, err) = (s.0.join("own-out"), s.0.join("own-err"));
+    let run = |script: &str, piped: bool| {
+        let mut cmd = s.cli();
+        cmd.args(["run", "demo", "sh", "-c", script]);
+        // Client::interactive replaces all three streams, so redirect here.
+        let redirect = if piped { &out } else { &err };
+        let mut shell = Command::new("sh");
+        shell
+            .args([
+                "-c",
+                r#"f=$1; n=$2; shift 2; eval "exec \"\$@\" $n>\"\$f\"""#,
+            ])
+            .arg("sh")
+            .arg(redirect)
+            .arg(if piped { "1" } else { "2" })
+            .arg(cmd.get_program())
+            .args(cmd.get_args())
+            .env("BOLT_HOME", s.0.join("store"));
+        let mut client = Client::interactive(&mut shell, &slave);
+        assert!(client.wait().expect("foreground job hung").success());
+        fs::read_to_string(redirect).unwrap()
+    };
+    assert_eq!(run("echo plain", true), "plain\n");
+    assert_eq!(run("test -t 1 && echo problem >&2", false), "problem\n");
+}

@@ -58,6 +58,7 @@ pub struct Privileges {
     pub drop: Vec<String>,
     pub privileged: bool,
     pub no_new_privileges: bool,
+    pub seccomp: super::seccomp::Choice,
 }
 
 /// One validated name in Docker's canonical spelling.
@@ -72,7 +73,7 @@ pub(crate) fn name(value: &str) -> Result<String> {
         .with_context(|| format!("unknown capability {value:?}"))
 }
 
-fn bit(name: &str) -> Option<u64> {
+pub(super) fn bit(name: &str) -> Option<u64> {
     let name = name.strip_prefix("CAP_").unwrap_or(name);
     NAMES.iter().position(|n| *n == name).map(|n| 1 << n)
 }
@@ -101,9 +102,13 @@ impl Privileges {
     /// Parse one `--security-opt` value.
     pub(crate) fn security(&mut self, option: &str) -> Result<()> {
         let (key, value) = option.split_once(['=', ':']).unwrap_or((option, "true"));
+        if key == "seccomp" {
+            self.seccomp = super::seccomp::Choice::parse(value)?;
+            return Ok(());
+        }
         anyhow::ensure!(
             key == "no-new-privileges",
-            "unsupported security option {option:?}, only no-new-privileges is available"
+            "unsupported security option {option:?}, expected seccomp or no-new-privileges"
         );
         self.no_new_privileges = value
             .parse()
@@ -154,7 +159,9 @@ mod tests {
             p.security(option).unwrap();
             assert_eq!(p.no_new_privileges, expected);
         }
-        for option in ["seccomp=unconfined", "no-new-privileges:maybe", ""] {
+        p.security("seccomp:unconfined").unwrap();
+        assert_eq!(p.seccomp, crate::runtime::seccomp::Choice::Unconfined);
+        for option in ["seccomp=x", "seccomp", "no-new-privileges:maybe", ""] {
             assert!(p.security(option).is_err(), "{option}");
         }
     }

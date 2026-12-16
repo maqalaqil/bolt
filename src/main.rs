@@ -90,6 +90,7 @@ Run options (before tag)
   --cap-drop NAME       Drop a Linux capability or ALL, repeatable
   --privileged          All capabilities, host devices, writable /proc and /sys
   --security-opt no-new-privileges  Keep setuid programs from raising privileges
+  --security-opt seccomp=FILE|unconfined  Replace or turn off the system call filter
   --hostname NAME       Container hostname (default bolt)
   --trace               Show elapsed time for launch stages
 
@@ -281,7 +282,7 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
             key if key.starts_with("--group-add=") => job.groups.push(config::group(&key[12..])?),
             "--cap-add" => job.privileges.add.push(capabilities::name(&value()?)?),
             "--cap-drop" => job.privileges.drop.push(capabilities::name(&value()?)?),
-            "--security-opt" => job.privileges.security(&value()?)?,
+            "--security-opt" => job.privileges.security_file(&value()?)?,
             "--privileged" => job.privileges.privileged = true,
             key if key.starts_with("--cap-add=") => {
                 job.privileges.add.push(capabilities::name(&key[10..])?)
@@ -289,7 +290,9 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
             key if key.starts_with("--cap-drop=") => {
                 job.privileges.drop.push(capabilities::name(&key[11..])?)
             }
-            key if key.starts_with("--security-opt=") => job.privileges.security(&key[15..])?,
+            key if key.starts_with("--security-opt=") => {
+                job.privileges.security_file(&key[15..])?
+            }
             "--hostname" => {
                 job.hostname = value()?;
                 ensure!((1..=64).contains(&job.hostname.len()), "invalid hostname");
@@ -557,7 +560,7 @@ mod tests {
     fn reject_unimplemented_or_unsafe_flags() {
         for s in [
             "--cap-add NET foo",
-            "--security-opt seccomp=unconfined foo",
+            "--security-opt seccomp=/missing.json foo",
             "--network host foo",
             "--network bridge --snapshot capture foo",
             "--snapshot capture --network slirp foo",

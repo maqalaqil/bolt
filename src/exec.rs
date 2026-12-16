@@ -1,7 +1,7 @@
 //! Non-TTY exec uses private pipes supplied by the client. For TTY exec
 //! the supervisor creates a new terminal and sends just its master back.
 //! The supervisor never pumps application data or waits for a slow terminal.
-mod terminal;
+pub(crate) mod terminal;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -419,6 +419,27 @@ fn relay(mut client: UnixStream, mut output: [File; 2]) -> Result<i32> {
     }
 }
 
+/// The supervisor reports one status byte, and a message if it could not
+/// start the command.
+fn finish_terminal(client: UnixStream, master: File, interactive: bool) -> Result<i32> {
+    let code = terminal::relay(&client, master, interactive, None, || {
+        let mut byte = [0];
+        (&client)
+            .read_exact(&mut byte)
+            .context("exec supervisor disconnected")?;
+        Ok(byte[0].into())
+    })?;
+    if code == 125 {
+        let mut message = String::new();
+        client.set_read_timeout(Some(Duration::from_secs(1)))?;
+        client.take(4096).read_to_string(&mut message)?;
+        if !message.is_empty() {
+            bail!("{message}");
+        }
+    }
+    Ok(code)
+}
+
 pub fn execute(base: &Path, project: Option<&str>, args: Vec<OsString>) -> Result<i32> {
     if matches!(args.as_slice(), [arg] if arg == "--help" || arg == "-h") {
         println!(
@@ -471,7 +492,7 @@ pub fn execute(base: &Path, project: Option<&str>, args: Vec<OsString>) -> Resul
         let [master] = receive_fds::<1>(&client)
             .context("cannot allocate terminal. Check host devpts and supervisor version")?;
         client.set_read_timeout(None)?;
-        return terminal::relay(client, File::from(master), options.interactive);
+        return finish_terminal(client, File::from(master), options.interactive);
     }
     let (stdin, mut input) = pipe()?;
     let (out, stdout) = pipe()?;
@@ -593,7 +614,7 @@ mod tests {
 
         let (input, _writer) = pipe()?;
         let copy = input.try_clone()?;
-        assert!(terminal::relay(client, input, false).is_err());
+        assert!(finish_terminal(client, input, false).is_err());
         // SAFETY: a live duplicate observes any changes to the file status flags.
         assert_eq!(
             unsafe { libc::fcntl(copy.as_raw_fd(), libc::F_GETFL) } & libc::O_NONBLOCK,

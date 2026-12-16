@@ -31,6 +31,8 @@ mod prune;
 mod relay;
 #[path = "api/restart.rs"]
 mod restart;
+#[path = "api/security.rs"]
+mod security;
 #[path = "api/signals.rs"]
 mod signals;
 #[path = "api/terminal.rs"]
