@@ -114,3 +114,26 @@ fn exec_and_compose_keep_the_filter() {
     let output = store.ok(&["compose", "-f", "project/compose.yaml", "up"]);
     assert!(output.contains("No space left"), "{output}");
 }
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS"]
+fn no_filter_starts_a_command_before_init() {
+    let store = Store::new("init");
+    let run = |refused: &str| {
+        let profile = PROFILE.replace(r#""mkdir","mkdirat""#, refused);
+        fs::write(store.0.join("profile.json"), profile).unwrap();
+        let script = "echo started; tr '\\0' ' ' </proc/1/cmdline";
+        let args = ["run", "--init", "--security-opt", "seccomp=profile.json"];
+        store.run(&[&args[..], &["demo", "sh", "-c", script]].concat())
+    };
+    // Init needs neither of these to become ready.
+    let output = run(r#""kill","rt_sigtimedwait""#);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"started\nbolt-init 2 ", "{output:?}");
+    // Without these it cannot hold the command back, or tell it to start.
+    for refused in [r#""close""#, r#""read""#, r#""execveat""#] {
+        let output = run(refused);
+        assert!(!output.status.success(), "{refused}: {output:?}");
+        assert!(output.stdout.is_empty(), "{refused}: {output:?}");
+    }
+}

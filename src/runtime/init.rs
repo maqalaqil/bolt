@@ -7,17 +7,21 @@
 //! bytes in a sealed memory file. This also gives it memory that belongs to
 //! the container's user namespace, which `bolt exec` needs to join it.
 use super::check;
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use std::{
     ffi::{CStr, CString},
     fs::File,
-    io::{self, Write},
+    io::{self, Read, Write},
     os::fd::{AsRawFd, FromRawFd},
     ptr,
 };
 
 // The program starts with every signal blocked. Its arguments are its name
 // and the payload's PID. All of its state lives in registers and on the stack.
+//
+// Once it has its name, it closes all inherited files above standard error.
+// One of them is the pipe that holds the payload back. If a filter refuses to
+// close it (any error except EBADF), the payload must not start, so kill it.
 //
 // SI_KERNEL (128) marks a signal that a terminal sent to the whole foreground
 // process group. The payload is in that group and has received it already.
@@ -43,7 +47,23 @@ std::arch::global_asm!(
     "lea ebx, [rbx + rax - 48]",
     "inc rsi",
     "jmp 2b",
-    "3: sub rsp, 144",
+    "3: mov r13d, 63",
+    "20: mov edi, r13d",
+    "mov eax, 3", // close
+    "syscall",
+    "test eax, eax",
+    "jz 21f",
+    "cmp eax, -9", // EBADF
+    "je 21f",
+    "mov edi, ebx",
+    "mov esi, 9",  // SIGKILL
+    "mov eax, 62", // kill
+    "syscall",
+    "jmp 22f",
+    "21: dec r13d",
+    "cmp r13d, 2",
+    "jg 20b",
+    "22: sub rsp, 144",
     "mov qword ptr [rsp], -1",
     "mov r12d, 1", // WNOHANG
     "4: mov rdi, rsp",
@@ -112,7 +132,22 @@ std::arch::global_asm!(
     "madd w19, w19, w10, w11",
     "sub w19, w19, #48",
     "b 2b",
-    "3: sub sp, sp, #144",
+    "3: mov w21, #63",
+    "20: mov w0, w21",
+    "mov x8, #57", // close
+    "svc #0",
+    "cbz w0, 21f",
+    "cmn w0, #9", // EBADF
+    "b.eq 21f",
+    "mov w0, w19",
+    "mov x1, #9",   // SIGKILL
+    "mov x8, #129", // kill
+    "svc #0",
+    "b 22f",
+    "21: sub w21, w21, #1",
+    "cmp w21, #2",
+    "b.gt 20b",
+    "22: sub sp, sp, #144",
     "mov x12, #-1",
     "str x12, [sp]",
     "mov w20, #1", // WNOHANG
@@ -210,7 +245,54 @@ fn executable() -> Vec<u8> {
     .concat()
 }
 
-pub(super) struct Program(File);
+/// The init program closes the files below this number.
+const FILES: i32 = 64;
+
+pub(super) struct Program {
+    file: File,
+    hold: Hold,
+}
+
+/// Holds the payload back until init has closed the other end of a pipe.
+struct Hold {
+    reader: File,
+    /// Survives exec, so that only the running init program closes it.
+    writer: File,
+}
+
+impl Hold {
+    fn new() -> Result<Self> {
+        let mut ends = [0; 2];
+        // SAFETY: the array holds the two new descriptors that pipe2 returns.
+        let hold = unsafe {
+            check(libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC))
+                .context("creating the init pipe")?;
+            Self {
+                reader: File::from_raw_fd(ends[0]),
+                writer: File::from_raw_fd(ends[1]),
+            }
+        };
+        let writer = hold.writer.as_raw_fd();
+        ensure!(writer < FILES, "too many open files to start init");
+        // SAFETY: the descriptor stays open for the call.
+        check(unsafe { libc::fcntl(writer, libc::F_SETFD, 0) })
+            .context("preparing the init pipe")?;
+        Ok(hold)
+    }
+
+    /// Until init is ready, /proc/1 shows the command line of the launcher,
+    /// with paths of the host. Wait in the payload and fail if init did.
+    fn wait(self) -> Result<()> {
+        let Self { mut reader, writer } = self;
+        drop(writer);
+        let mut failed = Vec::new();
+        reader
+            .read_to_end(&mut failed)
+            .context("waiting for init")?;
+        ensure!(failed.is_empty(), "init did not start");
+        Ok(())
+    }
+}
 
 impl Program {
     /// Call this before the container's system call filter applies.
@@ -234,7 +316,8 @@ impl Program {
         // SAFETY: the descriptor stays open for the call.
         check(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals) })
             .context("sealing the init program")?;
-        Ok(Self(file))
+        let hold = Hold::new()?;
+        Ok(Self { file, hold })
     }
 
     /// Returns only in a new child, which runs the payload. The caller stays
@@ -243,8 +326,8 @@ impl Program {
     pub(super) fn start(self) -> Result<()> {
         // SAFETY: the launch path is single-threaded and owns these values.
         unsafe {
-            // The payload may run before this process has left the memory of
-            // the launcher. No process of the container can read it.
+            // Both processes have the memory of the launcher until they exec.
+            // No process of the container can read it.
             check(libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0))?;
             let (mut all, mut old) = (std::mem::zeroed(), std::mem::zeroed());
             libc::sigfillset(&mut all);
@@ -253,9 +336,12 @@ impl Program {
             check(pid).context("starting the command under init")?;
             if pid == 0 {
                 check(libc::sigprocmask(libc::SIG_SETMASK, &old, ptr::null_mut()))?;
-                return Ok(());
+                return self.hold.wait();
             }
             let error = self.become_init(pid);
+            // Either of these keeps the payload from starting.
+            libc::kill(pid, libc::SIGKILL);
+            let _ = (&self.hold.writer).write_all(b"!");
             eprintln!("bolt: starting init: {error}");
             libc::_exit(125)
         }
@@ -271,7 +357,7 @@ impl Program {
         unsafe {
             libc::syscall(
                 libc::SYS_execveat,
-                self.0.as_raw_fd(),
+                self.file.as_raw_fd(),
                 c"".as_ptr(),
                 args.as_ptr(),
                 env.as_ptr(),
@@ -288,18 +374,17 @@ mod tests {
     use std::{
         os::unix::process::{CommandExt, ExitStatusExt},
         process::{Child, Command, Stdio},
-        time::{Duration, Instant},
+        time::Duration,
     };
 
     /// Run a shell script below the init program, outside a container.
     fn run(script: &str) -> Child {
-        let mut program = Some(Program::prepare().unwrap());
         let mut command = Command::new("/bin/sh");
         command.args(["-c", script]).stdout(Stdio::piped());
         // SAFETY: the closure only uses system calls and short allocations in
         // a child that replaces itself right afterwards.
         unsafe {
-            command.pre_exec(move || match program.take().unwrap().start() {
+            command.pre_exec(|| match Program::prepare().and_then(Program::start) {
                 Ok(()) => Ok(()),
                 Err(e) => Err(io::Error::other(e.to_string())),
             });
@@ -358,12 +443,7 @@ mod tests {
         let read = |name: &str| {
             std::fs::read_to_string(format!("/proc/{}/{name}", child.id())).unwrap_or_default()
         };
-        // The payload may be ahead of the process that becomes init.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while read("comm") != "bolt-init\n" {
-            assert!(Instant::now() < deadline, "{}", read("comm"));
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        assert_eq!(read("comm"), "bolt-init\n");
         let resident: u64 = read("statm")
             .split(' ')
             .nth(1)
@@ -375,5 +455,41 @@ mod tests {
         // SAFETY: an unreaped child of this test.
         check(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }).unwrap();
         assert_eq!(child.wait().unwrap().code(), Some(143));
+    }
+
+    #[test]
+    fn the_command_does_not_start_without_init() {
+        // This file is no program, so the exec fails.
+        let mut command = Command::new("/bin/echo");
+        command.arg("started").stdout(Stdio::piped());
+        // SAFETY: as in `run`.
+        unsafe {
+            command.pre_exec(|| {
+                let start = || {
+                    let mut program = Program::prepare()?;
+                    program.file = File::open("/dev/null")?;
+                    program.start()
+                };
+                start().map_err(|e| io::Error::other(e.to_string()))
+            });
+        }
+        let out = command.spawn().unwrap().wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(125));
+        assert!(out.stdout.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn the_command_never_sees_what_init_was_before() {
+        // A shell reads the name of its parent as the first thing it does.
+        let seen = |script: &str| {
+            let out = run(script).wait_with_output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            out.stdout
+        };
+        let runs = 300;
+        let late = (0..runs)
+            .filter(|_| seen("read name </proc/$PPID/comm; echo $name") != b"bolt-init\n")
+            .count();
+        assert_eq!(late, 0, "of {runs}");
     }
 }
