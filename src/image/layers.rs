@@ -18,6 +18,8 @@ use std::{
 };
 
 const STACK: &str = ".stack";
+/// Follows the name of a layer that a mount can leave out.
+const UNMOUNTED: &str = " -";
 /// Mount options have to fit into one page of at least this size.
 const MAX_OPTIONS: usize = 4096;
 /// The kernel accepts at most 500 lower layers.
@@ -161,12 +163,7 @@ impl Snapshot {
     /// Mount the merged tree in the caller's private mount namespace and
     /// return its root. Close everything below it before a commit.
     pub fn open(&self, mount_point: &Path) -> Result<File> {
-        let mut paths: Vec<PathBuf> = self
-            .lowers
-            .iter()
-            .rev()
-            .map(|l| l.path(&self.base))
-            .collect();
+        let mut paths = visible(&self.base, &self.lowers)?;
         if paths.is_empty() {
             // OverlayFS needs a lower layer, even if it is empty.
             let empty = self.directory.path().join("empty");
@@ -293,13 +290,12 @@ fn plain_options(lowers: &[PathBuf], writable: Option<(&Path, &str)>) -> Option<
 /// Open the merged files of a chain, bottom layer first, for reading. The
 /// mount lives as long as the returned descriptor.
 pub fn open(base: &Path, layers: &[Layer], mount_point: &Path) -> Result<File> {
-    let paths: Vec<PathBuf> = layers.iter().rev().map(|l| l.path(base)).collect();
-    match paths.as_slice() {
+    match layers {
         [] => bail!("no layers to open"),
         // Whiteouts of a single layer hide nothing and must stay invisible.
-        [only] if !has_parents(base, &layers[0])? => Ok(File::open(only)?),
+        [only] if !has_parents(base, only)? => Ok(File::open(only.path(base))?),
         _ => {
-            let mut paths = paths;
+            let mut paths = visible(base, layers)?;
             if paths.len() == 1 {
                 // A read-only overlay needs two layers.
                 let empty = base.join("empty");
@@ -330,6 +326,36 @@ fn detach(mount_point: &Path) -> Result<File> {
     Ok(root)
 }
 
+/// Which layers of a chain, bottom layer first, have to be mounted. OverlayFS
+/// refuses a directory that is listed twice, and the upper one hides the
+/// other completely. An empty layer would only make every start slower.
+fn needed(base: &Path, layers: &[Layer]) -> Result<Vec<bool>> {
+    let mut below = None;
+    let mut needed = Vec::with_capacity(layers.len());
+    for (index, layer) in layers.iter().enumerate() {
+        let path = layer.path(base);
+        // The root directory has the mode of the topmost layer.
+        let mode = Some(match base.join("owners").join(&layer.key) {
+            record if super::owners::current(&record) => super::owners::root_mode(&record)?,
+            _ => path.metadata()?.mode() & 0o777,
+        });
+        let empty = || anyhow::Ok(fs::read_dir(&path)?.next().is_none());
+        let keep = !layers[index + 1..].contains(layer) && (mode != below || !empty()?);
+        if keep {
+            below = mode;
+        }
+        needed.push(keep);
+    }
+    Ok(needed)
+}
+
+/// The directories to mount for a chain of layers, top layer first.
+fn visible(base: &Path, layers: &[Layer]) -> Result<Vec<PathBuf>> {
+    let needed = needed(base, layers)?;
+    let needed = layers.iter().zip(needed).filter(|(_, needed)| *needed);
+    Ok(needed.rev().map(|(layer, _)| layer.path(base)).collect())
+}
+
 /// Name a chain of layers as the root of an image. One layer needs no file.
 pub fn stack(base: &Path, layers: &[Layer]) -> Result<PathBuf> {
     let images = base.join("images");
@@ -338,10 +364,19 @@ pub fn stack(base: &Path, layers: &[Layer]) -> Result<PathBuf> {
         [only] => Ok(only.path(base)),
         _ => {
             ensure!(layers.len() <= MAX_LAYERS, "too many image layers");
-            let text: String = layers.iter().rev().map(|l| l.key.clone() + "\n").collect();
-            let name = format!("{}{STACK}", digest::of(text.as_bytes()));
+            let names: String = layers.iter().rev().map(|l| l.key.clone() + "\n").collect();
+            let name = format!("{}{STACK}", digest::of(names.as_bytes()));
             let path = images.join(name);
             if !path.try_exists()? {
+                // Find this out once, not at every start.
+                let needed = needed(base, layers)?;
+                let lines = layers.iter().zip(needed).rev();
+                let text: String = lines
+                    .map(|(layer, needed)| {
+                        let mark = if needed { "" } else { UNMOUNTED };
+                        format!("{}{mark}\n", layer.key)
+                    })
+                    .collect();
                 record(&path, text.as_bytes())?;
             }
             Ok(path)
@@ -363,19 +398,15 @@ pub(crate) fn is_stack(root: &Path) -> bool {
         .is_some_and(|extension| extension == "stack")
 }
 
-/// The directories of an image's root, top layer first.
+/// The directories that a container mounts as its root, top layer first.
 pub(crate) fn lowers(root: &Path) -> Result<Vec<PathBuf>> {
     if !is_stack(root) {
         return Ok(vec![root.to_owned()]);
     }
     let images = root.parent().context("invalid image path")?;
-    // One read is enough for most images.
-    let mut text = String::with_capacity(2048);
-    File::open(root)?
-        .take((MAX_LAYERS * 65 + 1) as u64)
-        .read_to_string(&mut text)?;
-    let lowers = text
-        .lines()
+    let text = list(root)?;
+    let mounted = text.lines().filter(|line| !line.ends_with(UNMOUNTED));
+    let lowers = mounted
         .map(|key| {
             ensure!(valid_digest(key), "invalid layer list");
             Ok(images.join(key))
@@ -388,19 +419,28 @@ pub(crate) fn lowers(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(lowers)
 }
 
-/// The layers of an image, bottom layer first.
+fn list(root: &Path) -> Result<String> {
+    // One read is enough for most images.
+    let mut text = String::with_capacity(2048);
+    File::open(root)?
+        .take((MAX_LAYERS * 67 + 1) as u64)
+        .read_to_string(&mut text)?;
+    Ok(text)
+}
+
+/// All layers of an image, bottom layer first.
 pub fn of_root(root: &Path) -> Result<Vec<Layer>> {
-    let mut layers = lowers(root)?
-        .iter()
-        .map(|path| {
-            let key = path.file_name().and_then(|name| name.to_str());
-            Ok(Layer {
-                key: key.context("invalid layer name")?.to_owned(),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    layers.reverse();
-    Ok(layers)
+    let name = root.file_name().and_then(|name| name.to_str());
+    let text = match is_stack(root) {
+        true => list(root)?,
+        false => name.context("invalid layer name")?.to_owned(),
+    };
+    let layers = text.lines().rev().map(|line| {
+        let key = line.strip_suffix(UNMOUNTED).unwrap_or(line);
+        ensure!(valid_digest(key), "invalid layer list");
+        Ok(Layer { key: key.into() })
+    });
+    layers.collect()
 }
 
 /// An OCI image config that is always consistent with its layers.

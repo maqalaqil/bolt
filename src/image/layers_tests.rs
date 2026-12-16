@@ -176,3 +176,31 @@ fn only_plain_and_short_paths_go_into_mount_options() {
     }
     assert_eq!(plain_options(&paths(500, &key), writable), None);
 }
+
+#[test]
+fn empty_and_repeated_layers_are_kept_but_not_mounted() {
+    let store = Store::new("unmounted");
+    let base = &store.0;
+    let write = |name: &'static str| move |root: &Path| fs::write(root.join(name), name).unwrap();
+    let (a, b) = (store.layer(write("a")), store.layer(write("b")));
+    let empty = store.layer(|_| ());
+    let closed = store.layer(|root| {
+        fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+    });
+    let check = |layers: &[&Layer], mounted: &[&Layer]| {
+        let layers: Vec<_> = layers.iter().map(|l| (*l).clone()).collect();
+        let root = stack(base, &layers).unwrap();
+        assert_eq!(of_root(&root).unwrap(), layers);
+        let paths: Vec<_> = mounted.iter().rev().map(|l| l.path(base)).collect();
+        assert_eq!(lowers(&root).unwrap(), paths);
+        assert_eq!(visible(base, &layers).unwrap(), paths);
+    };
+    check(&[&a, &b], &[&a, &b]);
+    check(&[&a, &empty, &b, &empty], &[&a, &b]);
+    // The upper one shows everything that the lower one would.
+    check(&[&a, &b, &a], &[&b, &a]);
+    // Its mode is the one of the merged root.
+    check(&[&a, &closed], &[&a, &closed]);
+    check(&[&a, &closed, &empty], &[&a, &closed, &empty]);
+    check(&[&empty, &empty], &[&empty]);
+}

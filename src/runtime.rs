@@ -806,8 +806,10 @@ fn prepare_identity(image: &Path, job: &Job) -> Result<Option<Account>> {
         return Ok(None);
     }
     if crate::image::layers::is_stack(image) {
-        for layer in crate::image::layers::of_root(image)? {
-            crate::image::claim_owners(store(image)?, layer.key(), root_only)?;
+        for layer in crate::image::layers::lowers(image)? {
+            let key = layer.file_name().and_then(std::ffi::OsStr::to_str);
+            let key = key.context("invalid layer name")?;
+            crate::image::claim_owners(store(image)?, key, root_only)?;
         }
         return Ok(None);
     }

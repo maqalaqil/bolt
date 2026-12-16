@@ -149,6 +149,31 @@ const CHECK: &str = r#"set -e
     ls -a / | { ! grep -F .wh; }
     test -d /proc/self/fd"#;
 
+/// Several lines with WORKDIR give the same empty layer several times.
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn images_can_repeat_layers() {
+    let store = Store::new("repeated");
+    let empty = layer(&[]);
+    let one = layer(&[("data/", 0o755, 0, ""), ("data/a", 0o644, 0, "one")]);
+    let two = layer(&[
+        ("data/", 0o755, 0, ""),
+        ("data/a", 0o644, 0, "two"),
+        ("data/b", 0o644, 0, "b"),
+    ]);
+    let layers = [alpine(), one.clone(), empty.clone(), two, empty, one];
+    store.load("repeated", json!({}), &layers);
+    let script = "cat /data/a /data/b && echo c > /data/c && cat /data/c";
+    let shown = store.ok(&["run", "--rm", "repeated", "/bin/sh", "-c", script]);
+    assert_eq!(shown, "onebc\n");
+    let args = ["run", "--rm", "--read-only", "repeated", "/bin/ls", "/data"];
+    assert_eq!(store.ok(&args), "a\nb\n");
+    let details: serde_json::Value =
+        serde_json::from_str(&store.ok(&["image", "inspect", "repeated"])).unwrap();
+    let listed = details["RootFS"]["Layers"].as_array().unwrap();
+    assert_eq!(listed.len(), layers.len());
+}
+
 #[test]
 #[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
 fn containers_see_all_layers_as_one_tree() {
