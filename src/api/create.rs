@@ -35,7 +35,7 @@ impl State {
         }
         let (tag, mut job, options) = parse_create(body)?;
         if options.mounts.is_some() {
-            self.shares.authorize(base, &job.mounts)?;
+            self.shares.authorize(base, &mut job.mounts)?;
         }
         let (image, _) = match self.lookup(base, &tag) {
             Ok(p) => p,

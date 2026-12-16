@@ -28,7 +28,7 @@ mod standby;
 mod stdio;
 pub(crate) mod transfer;
 mod volumes;
-use crate::{image::Resolved, job_from, registry, runtime};
+use crate::{handover, image::Resolved, job_from, registry, runtime};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -638,10 +638,10 @@ impl State {
     // Only opted-in jobs need an extra reference. Avoid scanning the job
     // table for the common explicit-removal path. Waiters and log followers
     // own their copies of the terminal status and final output.
-    fn remove_exited(&mut self) {
+    fn remove_exited(&mut self, base: &Path) {
         // Dispatch accepted restarts before a subsequent client can prune
         // or reuse a container whose previous process has just exited.
-        self.advance_restarts();
+        self.advance_restarts(base);
         if self.auto_remove.is_empty() {
             return;
         }
@@ -846,9 +846,9 @@ impl State {
         match (method, action) {
             ("POST", "start") => {
                 ensure!(query.is_empty(), "unsupported start query");
-                return self.start_container(id, false);
+                return self.start_container(base, id, false);
             }
-            ("POST", "restart") => return self.restart(id, query),
+            ("POST", "restart") => return self.restart(base, id, query),
             _ => {}
         }
         let Some(c) = self.jobs.get_mut(id) else {
@@ -1091,6 +1091,8 @@ fn parse(input: &[u8]) -> Result<Option<Request<'_>>> {
 struct Client {
     stream: UnixStream,
     input: Vec<u8>,
+    /// Open files that came with the request at hand.
+    files: Vec<fs::File>,
     output: Vec<u8>,
     written: usize,
     close: bool,
@@ -1107,6 +1109,7 @@ impl Client {
         Ok(Self {
             stream,
             input: Vec::with_capacity(1024),
+            files: Vec::new(),
             output: Vec::with_capacity(512),
             written: 0,
             close: false,
@@ -1373,7 +1376,13 @@ impl Client {
                     return Ok(true);
                 }
                 let mut buf = [0; 8192];
-                match self.stream.read(&mut buf) {
+                let read = if state.shares.native().is_some() {
+                    handover::receive(&self.stream, &mut buf, &mut self.files)
+                } else {
+                    // This drops any files that came along.
+                    self.stream.read(&mut buf)
+                };
+                match read {
                     Ok(0) => return Ok(false),
                     Ok(n) => self.input.extend_from_slice(&buf[..n]),
                     Err(e) if retry(&e) => return Ok(true),
@@ -1455,16 +1464,20 @@ impl Client {
                         self.respond(error(503, "too many pending waits"))?;
                         return Ok(true);
                     } else {
-                        state
-                            .dispatch_http(base, r.method, target, r.body, r.upgrade)
-                            .unwrap_or_else(|e| error(400, &e.to_string()))
+                        let shown = state.shares.show(&self.stream, &self.files);
+                        let reply = shown.and_then(|()| {
+                            state.dispatch_http(base, r.method, target, r.body, r.upgrade)
+                        });
+                        state.shares.forget();
+                        reply.unwrap_or_else(|e| error(400, &e.to_string()))
                     };
                     // A wait, stop, exec check or failed start can also
                     // observe an exit. Free the name before the next request.
-                    state.remove_exited();
+                    state.remove_exited(base);
                     self.close = r.close;
                     if !matches!(reply, Reply::Wait(Pending::Pull(_))) {
                         self.input.drain(..r.consumed);
+                        self.files.clear();
                         self.buffered = !self.input.is_empty();
                     }
                     reply
@@ -1641,7 +1654,7 @@ fn run_loop(base: &Path, listener: &UnixListener, state: &mut State) -> Result<(
             }
         }
         state.check_bridges(&fds[first_bridge..])?;
-        state.remove_exited();
+        state.remove_exited(base);
         let mut events = fds[1..first_child].iter();
         clients.retain_mut(|c| {
             let event = events.next().unwrap();
@@ -1695,7 +1708,13 @@ fn run_loop(base: &Path, listener: &UnixListener, state: &mut State) -> Result<(
     Ok(())
 }
 
-pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>) -> Result<()> {
+/// `native` is set for the default socket of the store.
+pub fn serve(
+    base: &Path,
+    socket: &Path,
+    native: bool,
+    options: impl Iterator<Item = OsString>,
+) -> Result<()> {
     ensure!(
         socket.is_absolute(),
         "provide an absolute socket path in a private directory"
@@ -1716,7 +1735,10 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
             }
         }
     }
-    let (shares, standby) = mounts::Shares::parse(base, socket, options)?;
+    let (mut shares, standby) = mounts::Shares::parse(base, socket, options)?;
+    if native {
+        shares.trust(handover::Trusted::here()?);
+    }
     runtime::identity::enter(base)?;
     if let Some(reason) = runtime::identity::limitation() {
         eprintln!("bolt: only the root user can run in containers: {reason}");

@@ -5,9 +5,12 @@
 //! with it every client. So the helper deletes the older one, once the disk has
 //! the newer one.
 use super::{create::Origin, reclaim::Reclaimer, Container, Exit, State};
-use crate::runtime::{
-    layer::{Discarded, Layer},
-    scratch,
+use crate::{
+    handover::Identity,
+    runtime::{
+        layer::{Discarded, Layer},
+        scratch,
+    },
 };
 use anyhow::{ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -42,6 +45,9 @@ struct Record {
     layer: Option<String>,
     image: String,
     request: String,
+    /// Host files that a native command showed, by the path in the container.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shown: Vec<(PathBuf, Identity)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -352,11 +358,15 @@ impl State {
         let image = crate::image::from_reference(base, &record.image)?;
         let (tag, mut job, options) = super::parse_create(record.request.as_bytes())?;
         image.apply(&mut job, false)?;
+        for (target, identity) in record.shown {
+            let mount = job.mounts.iter_mut().find(|m| m.target() == target);
+            mount.context("unexpected mount")?.expect(identity);
+        }
         // The container stays visible and removable even if this server may
         // not, or cannot, run it.
         let mut blocked = self
             .shares
-            .authorize(base, &job.mounts)
+            .authorize(base, &mut job.mounts)
             .and_then(|()| self.configure_network(&mut job.network, record.name.as_deref()))
             .err();
         let origin = Origin {
@@ -497,6 +507,10 @@ fn save(records: &Records, id: &str, container: &mut Container, now: Instant) {
     let Some(mut entry) = container.record.take() else {
         return;
     };
+    let mounts = container.job.mounts.iter();
+    let shown = mounts
+        .filter_map(|mount| Some((mount.target().to_owned(), mount.expected()?)))
+        .collect();
     let record = Record {
         version: VERSION,
         name: container.custom_name.clone(),
@@ -508,6 +522,7 @@ fn save(records: &Records, id: &str, container: &mut Container, now: Instant) {
         layer: layer.or_else(|| entry.layer.clone()),
         image: std::mem::take(&mut entry.image),
         request: std::mem::take(&mut entry.request),
+        shown,
     };
     let number = entry.files.newest + 1;
     match records.write(CONTAINERS, id, number, &record) {
