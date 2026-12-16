@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Local cluster in Bolt, a byte copy of Bolt (control) and Kiri. usage: BOLT=/path/bolt bench.py ROUNDS
+One k3s release, its image present before the first round. Engines take turns, the order rotates, nothing else of them
+runs meanwhile. Every point in time is a real answer, never a stored status:
+  kubelet  its healthz, through the API server
+  dns      a page of the CoreDNS pod, through the API server's proxy to the service
+  web      the page of an nginx deployment, the same way
+first = a new cluster (Bolt's node downloads CoreDNS and nginx itself; Kiri's engine may have them, see PULLS below),
+again = stop, then start with the data. The control pair has to agree within 5 % at the median."""
+import json,os,shutil,statistics as st,subprocess,sys,tempfile,time
+N=int(sys.argv[1]); BOLT=os.environ["BOLT"]; TAG=os.environ.get("TAG","v1.37.3-k3s1"); IMG="docker.io/rancher/k3s:"+TAG
+WEB=os.environ.get("WEB","public.ecr.aws/docker/library/nginx:alpine")
+W=tempfile.mkdtemp(prefix="compose-k8s-",dir=os.path.expanduser("~")); KS="unix:///run/kiri/docker.sock"
+shutil.copy(BOLT,W+"/bolt-copy")
+def bolt(name,binary,port): return dict(cmd=[binary,"k8s"],start=["start","--port",str(port)],delete=["delete","--force"],context="bolt",env=dict(os.environ,BOLT_HOME=f"{W}/{name}",KUBECONFIG=f"{W}/{name}.yaml"))
+E={"bolt":bolt("bolt",BOLT,26443),"copy":bolt("copy",W+"/bolt-copy",26444)}
+if os.environ.get("KIRI","1")=="1": E["kiri"]=dict(cmd=["kiri","k8s"],start=["start"],delete=["delete"],context="kiri",env=dict(os.environ,KIRI_SOCKET="/run/kiri/docker.sock",KUBECONFIG=W+"/kiri.yaml",HOME=W))
+def sh(*c,env=None):
+    r=subprocess.run(c,env=env,capture_output=True,text=True,timeout=400)
+    if r.returncode: raise SystemExit(f"{c}: {r.returncode} {r.stdout[-400:]} {r.stderr[-800:]}")
+    return r.stdout
+def kubectl(e,*a): return subprocess.run([W+"/kubectl","--context",E[e]["context"],"--request-timeout=2s",*a],env=E[e]["env"],capture_output=True,text=True)
+def page(e,path,text):
+    r=kubectl(e,"get","--raw",path); return r.returncode==0 and text in r.stdout
+POINTS={"kubelet":lambda e:page(e,"/api/v1/nodes/"+E[e]["node"]+"/proxy/healthz","ok"),
+ "dns":lambda e:page(e,"/api/v1/namespaces/kube-system/services/kube-dns:metrics/proxy/metrics","coredns_build_info"),
+ "web":lambda e:page(e,"/api/v1/namespaces/default/services/web/proxy/","nginx")}
+def until(f,what,limit=240):
+    end=time.time()+limit
+    while not f():
+        if time.time()>end: raise SystemExit("timeout: "+what)
+        time.sleep(.05)
+out={}
+def add(e,k,v): out.setdefault(k,{}).setdefault(e,[]).append(round(v,3)); print(f"  {e} {k} {v:.2f}",flush=True)
+def run(e,k,what):
+    a=time.perf_counter(); sh(*E[e]["cmd"],*what,env=E[e]["env"]); add(e,k,time.perf_counter()-a); return a
+def points(e,k,a,names):
+    for n in names: until(lambda:POINTS[n](e),f"{e} {k} {n}"); add(e,f"{k} {n}",time.perf_counter()-a)
+def one(e):
+    a=run(e,"first returns",E[e]["start"]); E[e]["node"]=kubectl(e,"get","node","-o","jsonpath={.items[0].metadata.name}").stdout
+    points(e,"first",a,["kubelet","dns"])
+    b=time.perf_counter(); r=kubectl(e,"create","deployment","web","--image="+WEB); r2=kubectl(e,"expose","deployment","web","--port","80")
+    if r.returncode or r2.returncode: raise SystemExit(r.stderr+r2.stderr)
+    points(e,"deploy to",b,["web"]); run(e,"stop",["stop"])
+    a=run(e,"again returns",E[e]["start"]); points(e,"again",a,["kubelet","dns","web"]); run(e,"delete",E[e]["delete"])
+try:
+    for e in ("bolt","copy"): sh(E[e]["cmd"][0],"pull",IMG,env=E[e]["env"])
+    if "kiri" in E:
+        for i in (IMG,WEB): sh("docker","-H",KS,"pull","-q",i)
+        sh("kiri","k8s","set","--version",TAG,env=E["kiri"]["env"])
+    H=KS if "kiri" in E else "unix:///var/run/docker.sock"; sh("docker","-H",H,"pull","-q",IMG)
+    c=sh("docker","-H",H,"create",IMG).strip(); sh("docker","-H",H,"cp",c+":/bin/k3s",W+"/k3s"); sh("docker","-H",H,"rm",c); os.symlink("k3s",W+"/kubectl")
+    names=list(E)
+    for i in range(N):
+        for e in names[i%len(names):]+names[:i%len(names)]: print("round",i+1,e,flush=True); one(e)
+finally:
+    for e in E.values(): subprocess.run([*e["cmd"],*e["delete"]],env=e["env"],capture_output=True)
+    if "kiri" in E: subprocess.run(["kiri","k8s","set","--version","default"],env=E["kiri"]["env"],capture_output=True)
+    for e in ("bolt","copy"): subprocess.run([BOLT,"unshare","rm","-rf",W+"/"+e],env=E[e]["env"])
+    shutil.rmtree(W,ignore_errors=True)
+print("PULLS: k3s image present everywhere; nginx present in Kiri's engine, pulled by Bolt's node in each first round")
+for k,row in out.items():
+    print(f"{k:16}"+"".join(f" | {e} {st.median(v):6.2f} ({min(v):.2f}-{max(v):.2f}) n={len(v)}" for e,v in row.items()),end="")
+    m={e:st.median(v) for e,v in row.items()}; print(f" | control {100*(m['copy']/m['bolt']-1):+.1f} %")
+print("load",open("/proc/loadavg").read().strip()); print("RESULT "+json.dumps(out)); print("BENCH-DONE")
