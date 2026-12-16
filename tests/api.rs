@@ -9,6 +9,8 @@ mod docker_flow;
 mod events;
 #[path = "api/filters.rs"]
 mod filters;
+#[path = "api/held.rs"]
+mod held;
 #[path = "api/image_list.rs"]
 mod image_list;
 #[path = "api/info.rs"]

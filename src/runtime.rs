@@ -13,6 +13,7 @@ mod layer;
 pub(crate) mod paths;
 mod privileges;
 mod probe;
+pub(crate) mod reaper;
 mod resolver;
 mod scratch;
 pub(crate) mod seccomp;
@@ -1037,6 +1038,11 @@ impl Child {
     }
 
     pub fn stop(&mut self) -> Result<i32> {
+        self.kill()?;
+        self.wait()
+    }
+
+    fn kill(&mut self) -> Result<()> {
         if self.code.is_none() && self.exec_group {
             // The unreaped leader pins its PID and hence the process group.
             // Kill the leader first to cover cancellation before setsid and
@@ -1055,13 +1061,29 @@ impl Child {
             // SAFETY: this PID still belongs to our unreaped child.
             check(unsafe { libc::kill(self.pid, libc::SIGKILL) })?;
         }
-        self.wait()
+        Ok(())
     }
 }
 impl Drop for Child {
     fn drop(&mut self) {
-        if self.code.is_none() {
+        if self.code.is_some() {
+            return;
+        }
+        if !reaper::enabled() {
             let _ = self.stop();
+        } else if matches!(self.stop_within(reaper::PATIENCE), Ok(None)) {
+            let child = Child {
+                exec_group: self.exec_group,
+                handle: None,
+                pid: self.pid,
+                code: None,
+                group: self.group.take(),
+                volumes: std::mem::take(&mut self.volumes),
+                start: self.start,
+                scratch: self.scratch.take(),
+                out_of_memory: false,
+            };
+            reaper::adopt(child, None);
         }
     }
 }

@@ -152,7 +152,7 @@ impl Record {
     pub(super) fn reap(&mut self, stop: bool) -> Result<()> {
         if let Some(child) = &mut self.process {
             let status = if stop {
-                Some(child.stop()?)
+                child.stop_within(runtime::reaper::PATIENCE)?
             } else {
                 child.try_wait()?
             };
@@ -382,7 +382,8 @@ impl State {
 }
 
 // Linux can wait for all non-init processes to be reaped while tearing
-// down a PID namespace. Reap our own exec children before waiting on PID 1.
+// down a PID namespace. Reap our own exec children before waiting on PID 1,
+// or leave them to the event loop if they do not end at once.
 pub(super) fn stop_for(
     records: &mut std::collections::HashMap<String, Record>,
     owner: &str,
