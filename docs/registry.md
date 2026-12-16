@@ -137,7 +137,7 @@ The first launch on an account starts one small idle process, `bolt __identity`,
 | `--security-opt no-new-privileges` | `security_opt` | Turn off setuid programs and file capabilities |
 | `--privileged` | `privileged` | Grant every capability, make `/proc` and `/sys` writable and add the host's device nodes |
 
-The options work with `bolt run` and the Docker CLI. `exec --privileged` gives one command every capability without changing the container. Names are accepted with or without the `CAP_` prefix. Bolt rejects unknown names and other security options instead of ignoring them.
+The options work with `bolt run` and the Docker CLI. `exec --privileged` gives one command every capability without changing the container. Names are accepted with or without the `CAP_` prefix. Bolt rejects unknown names and options instead of ignoring them. An added capability also permits its calls in the [system call filter](security-options.md#system-call-filter), and `--privileged` turns that filter off.
 
 Capabilities apply only inside the container's namespaces, so no option makes a container root on the host. A privileged container can mount a tmpfs or configure its own network. It cannot load kernel modules, set the clock, change host-wide kernel settings, create device nodes or open devices that your account cannot open.
 

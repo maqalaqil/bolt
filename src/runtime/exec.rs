@@ -2,7 +2,9 @@
 //! setns changes the PID namespace only for *future* children. CLONE_PARENT
 //! makes the new payload a direct child of our launcher, so the normal pidfd,
 //! waitpid and cancellation paths remain its only owners.
-use super::{accounts, check, close_except, identity, privileges, process_for, Child, Job};
+use super::{
+    accounts, check, close_except, identity, privileges, process_for, seccomp::Filter, Child, Job,
+};
 use crate::exec::Options;
 use anyhow::{ensure, Context, Result};
 use std::{
@@ -355,7 +357,9 @@ fn payload(
     } else {
         &job.privileges
     };
-    privileges::confine(Some(&account), privileges)?;
+    // Extra capabilities do not change the container's own filter.
+    let filter = Filter::new(&job.privileges, false)?;
+    privileges::confine(Some(&account), privileges, Some(&filter))?;
     let cwd = options.cwd.as_deref().map(OsStr::new).unwrap_or(&job.cwd);
     std::env::set_current_dir(cwd).context("set working directory")?;
     let mut command = process_for(job, &account, OsStr::new(&options.argv[0]));

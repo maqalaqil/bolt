@@ -340,14 +340,14 @@ impl Service {
         if self.privileged {
             args.push("--privileged".into());
         }
-        for (flag, values) in [
-            ("--cap-add", &self.cap_add),
-            ("--cap-drop", &self.cap_drop),
-            ("--security-opt", &self.security_opt),
-        ] {
+        for (flag, values) in [("--cap-add", &self.cap_add), ("--cap-drop", &self.cap_drop)] {
             for value in values {
                 args.extend([flag.into(), literal(value)?.into()]);
             }
+        }
+        for option in &self.security_opt {
+            let option = runtime::seccomp::relative_to(dir, &literal(option)?);
+            args.extend(["--security-opt".into(), option]);
         }
         for group in &self.group_add {
             let group = match group {

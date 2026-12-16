@@ -348,7 +348,7 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
         "privileged: maybe",
         "cap_add: [NET]",
         "cap_drop: [CAP_UNKNOWN]",
-        "security_opt: [seccomp=unconfined]",
+        "security_opt: [apparmor=custom]",
         "working_dir: relative",
         "cpus: 0",
         "mem_limit: 10",

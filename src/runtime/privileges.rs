@@ -3,6 +3,7 @@ use super::{
     accounts::Account,
     capabilities::{Privileges, ALL},
     check, die_with_parent, identity,
+    seccomp::Filter,
 };
 use anyhow::{ensure, Context, Result};
 use std::io;
@@ -68,11 +69,21 @@ pub(crate) fn drop_capabilities() -> Result<()> {
 /// Leave only the requested capabilities and then take the payload's identity.
 /// Without an account the caller stays root, to supervise and archive a
 /// snapshot. Changing to another user clears every remaining capability.
-pub(super) fn confine(account: Option<&Account>, privileges: &Privileges) -> Result<()> {
+/// A filter is inherited, so a second call for one container passes none.
+pub(super) fn confine(
+    account: Option<&Account>,
+    privileges: &Privileges,
+    filter: Option<&Filter>,
+) -> Result<()> {
     // With one mapped identity no setuid program can gain anything useful.
-    if privileges.no_new_privileges || !identity::mapped() {
+    let sealed = privileges.no_new_privileges || !identity::mapped();
+    if sealed {
         // SAFETY: documented integer arguments to prctl.
         check(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) })?;
+    } else if let Some(filter) = filter {
+        // Only an administrator of the namespace may install a filter that
+        // setuid programs inherit. The steps below give that up.
+        filter.install()?;
     }
     let set = match privileges.set() {
         // Older kernels know fewer capabilities than this program.
@@ -84,7 +95,11 @@ pub(super) fn confine(account: Option<&Account>, privileges: &Privileges) -> Res
         switch(account)?;
     }
     let root = account.is_none_or(|account| account.uid == 0);
-    set_capabilities(if root { set } else { 0 })
+    set_capabilities(if root { set } else { 0 })?;
+    match filter {
+        Some(filter) if sealed => filter.install(),
+        _ => Ok(()),
+    }
 }
 
 fn switch(account: &Account) -> Result<()> {

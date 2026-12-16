@@ -122,7 +122,7 @@ impl Container {
                     "CapAdd":(!job.privileges.add.is_empty()).then_some(&job.privileges.add),
                     "CapDrop":(!job.privileges.drop.is_empty()).then_some(&job.privileges.drop),
                     "Privileged":job.privileges.privileged,
-                    "SecurityOpt":job.privileges.no_new_privileges.then_some(["no-new-privileges"]),
+                    "SecurityOpt":job.privileges.security_options(),
                     "AutoRemove":self.options.auto_remove,
                     "ConsoleSize":self.options.stdio.terminal.unwrap_or_default(),
                     "Memory":job.limits.memory_mb.unwrap_or_default() << 20,

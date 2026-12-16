@@ -326,8 +326,12 @@ fn capability_options_select_the_bounding_set() {
         "unknown capability",
     );
     store.fails(
-        &["run", "--security-opt", "seccomp=x", "service", "true"],
+        &["run", "--security-opt", "unknown=x", "service", "true"],
         "unsupported security option",
+    );
+    store.fails(
+        &["run", "--security-opt", "seccomp=x", "service", "true"],
+        "opening seccomp profile",
     );
 }
 

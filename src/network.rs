@@ -326,6 +326,18 @@ fn bring_up_loopback() -> Result<()> {
     Ok(())
 }
 
+/// Closing a process handle would remove it from the set.
+pub struct Watch {
+    events: OwnedFd,
+    _handles: Vec<OwnedFd>,
+}
+
+impl AsRawFd for Watch {
+    fn as_raw_fd(&self) -> i32 {
+        self.events.as_raw_fd()
+    }
+}
+
 #[derive(Default)]
 pub struct Session(Vec<(libc::pid_t, &'static str)>);
 
@@ -433,6 +445,47 @@ impl Session {
             }
         }
         child.wait()
+    }
+
+    /// A descriptor that becomes readable when `wait` would return.
+    pub fn watch(&self, child: &mut crate::runtime::Child) -> Result<Watch> {
+        // SAFETY: each call returns a new owned descriptor or an error. Each
+        // unreaped child pins its PID until check or Drop.
+        let adopt = |fd: i32| -> io::Result<OwnedFd> {
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        };
+        let events = adopt(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
+        let mut handles = vec![child.pidfd()?];
+        for &(pid, _) in &self.0 {
+            handles.push(adopt(
+                unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0u32) } as i32,
+            )?);
+        }
+        for handle in &handles {
+            let mut event = libc::epoll_event {
+                events: libc::EPOLLIN as u32,
+                u64: 0,
+            };
+            // SAFETY: both descriptors are live and the kernel copies event.
+            let added = unsafe {
+                libc::epoll_ctl(
+                    events.as_raw_fd(),
+                    libc::EPOLL_CTL_ADD,
+                    handle.as_raw_fd(),
+                    &mut event,
+                )
+            };
+            if added < 0 {
+                return Err(io::Error::last_os_error()).context("monitoring the job");
+            }
+        }
+        Ok(Watch {
+            events,
+            _handles: handles,
+        })
     }
 
     pub fn check(&mut self) -> Result<()> {
