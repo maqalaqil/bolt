@@ -12,6 +12,7 @@
 - Mount [single files and sockets](docs/mounts.md#mount-a-single-file), place mounts inside other mounts and mount through image links such as `/var/run`. Paths may contain `.`, `..` and trailing slashes.
 - Empty volumes [start with the image's files](docs/mounts.md#start-a-volume-with-files-from-the-image), including owners and modes, so database images can use new volumes as their own user. Use `nocopy` to prevent it.
 - Give a container its own [anonymous volume](docs/mounts.md#let-a-container-have-its-own-volume) with `-v /data`. `--rm` and `docker rm -v` delete it, `docker volume prune` finds forgotten ones.
+- Delete unused volumes without a server with [`bolt volume prune`](docs/mounts.md#manage-local-volumes).
 - Create volumes that show [a host folder or a mounted NFS export](docs/mounts.md#show-a-host-folder-as-a-volume) with Docker's `type`, `o` and `device` options.
 - Give a trusted container the API socket with [`bolt serve --allow-api-socket`](docs/api.md#let-a-container-control-the-engine).
 - Define [health checks](docs/api.md#check-the-health-of-a-container) with Docker's `--health-*` options and Compose. `docker ps`, its `health` filter, inspect and events report the results.

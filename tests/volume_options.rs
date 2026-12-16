@@ -29,6 +29,7 @@ impl Sandbox {
         let out = Command::new(env!("CARGO_BIN_EXE_bolt"))
             .env("BOLT_HOME", self.0.join("store"))
             .args(args)
+            .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
@@ -250,4 +251,34 @@ volumes:
     );
     fs::write(&project, text.replace("type: none", "type: tmpfs")).unwrap();
     assert!(s.call(&up, 125).contains("--tmpfs"));
+}
+
+#[test]
+fn prune_asks_first_and_keeps_named_volumes() {
+    let s = Sandbox::new("prune");
+    let anonymous = "com.docker.volume.anonymous";
+    s.call(&["volume", "create", "--label", anonymous, "unnamed"], 0);
+    s.call(&["volume", "create", "named"], 0);
+    s.call(&["volume", "create", "--label", "keep", "kept"], 0);
+    fs::write(s.0.join("store/volumes/named/data"), [1; 5000]).unwrap();
+    // Standard input is empty here, so nobody agrees.
+    s.call(&["volume", "prune", "--all"], 0);
+    assert_eq!(s.call(&["volume", "ls"], 0), "kept\nnamed\nunnamed\n");
+    assert_eq!(
+        s.call(&["volume", "prune", "-f"], 0),
+        "unnamed\nTotal reclaimed space: 0 bytes\n"
+    );
+    let found = s.call(
+        &["volume", "prune", "-a", "-f", "--filter", "label!=keep"],
+        0,
+    );
+    let size: u64 = found
+        .strip_prefix("named\nTotal reclaimed space: ")
+        .and_then(|rest| rest.strip_suffix(" bytes\n"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(size >= 5000, "{found}");
+    assert_eq!(s.call(&["volume", "ls"], 0), "kept\n");
+    s.call(&["volume", "prune", "--filter", "name=x", "-f"], 125);
 }
