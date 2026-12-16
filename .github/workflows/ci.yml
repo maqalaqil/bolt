@@ -78,18 +78,16 @@ jobs:
 
   linux:
     if: github.event_name != 'schedule'
-    name: Linux ${{ matrix.arch }} · isolated jobs
+    name: Linux ${{ matrix.arch }} · ${{ matrix.suite }}
     # Jammy permits rootless user namespaces without runner policy changes.
     # Missing support must fail the job instead of silently skipping the tests.
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-22.04
-          - arch: aarch64
-            runner: ubuntu-22.04-arm
-    runs-on: ${{ matrix.runner }}
+        arch: [x86_64, aarch64]
+        # The second one repeats every test with the binary that users get.
+        suite: [isolated jobs, release binary]
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -117,6 +115,7 @@ jobs:
             fi
           done
       - name: Install locked Code Mode test dependencies
+        if: matrix.suite == 'isolated jobs'
         run: |
           node -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
           npm ci --prefix mcp --ignore-scripts --no-fund
@@ -124,6 +123,7 @@ jobs:
         env:
           BOLT_TEST_USERMAP: "1"
           BOLT_TEST_MCP: "1"
+          BOLT_TEST_RELEASE: ${{ matrix.suite == 'release binary' && '1' || '' }}
         run: bash scripts/check-linux.sh
 
   macos:

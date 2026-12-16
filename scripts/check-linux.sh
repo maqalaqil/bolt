@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Run as a regular Linux user with the native musl target installed via rustup.
 # BOLT_TEST_CGROUP_PARENT optionally enables live delegated limit checks.
+# BOLT_TEST_RELEASE=1 runs the same tests with the static release binary, which
+# uses another C library than a debug build, and ends after them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ $(uname -s) != Linux || $EUID -eq 0 ]]; then
@@ -63,17 +65,23 @@ fi
 export BOLT_TEST_DOCKER_ARCHIVE="$work/alpine.tar"
 python3 bench/mkimage.py "$work/alpine.tgz" "$BOLT_TEST_DOCKER_ARCHIVE" "$arch"
 outbound=outbound_requires_slirp_and_excludes_host_loopback
-cargo test --locked -- --include-ignored --skip "$outbound"
+target="$(uname -m)-unknown-linux-musl"
+build=(--locked)
+if [[ ${BOLT_TEST_RELEASE:-} == 1 ]]; then
+    build+=(--release --target "$target")
+fi
+cargo test "${build[@]}" --no-fail-fast -- --include-ignored --skip "$outbound"
 # Give the HTTP fixture a non-loopback address in a disposable outer network.
 # No access to the host's interfaces or the public internet is needed here.
 unshare -Urn sh -ec '
     ip link set lo up
     ip addr add 192.0.2.1/32 dev lo
     export BOLT_TEST_OUTBOUND=192.0.2.1
-    cargo test --locked --offline --test network -- --ignored --exact "$1"
-' sh "$outbound"
+    name=$1
+    shift
+    cargo test "$@" --offline --test network -- --ignored --exact "$name"
+' sh "$outbound" "${build[@]}"
 
-target="$(uname -m)-unknown-linux-musl"
 cargo build --locked --release --target "$target"
 bolt="${CARGO_TARGET_DIR:-target}/$target/release/bolt"
 readelf -l "$bolt" >"$work/elf.txt"
@@ -85,6 +93,10 @@ version=$(cargo metadata --locked --no-deps --format-version=1 |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
 cli_version=$("$bolt" --version)
 [[ $cli_version == "bolt $version" ]]
+if [[ ${BOLT_TEST_RELEASE:-} == 1 ]]; then
+    echo "Tested the release binary of Bolt $version on $target."
+    exit 0
+fi
 "$bolt" --help
 if [[ ${BOLT_TEST_MCP:-} == 1 ]]; then
     python3 mcp/package.py "$(dirname "$bolt")/bolt-mcp"
