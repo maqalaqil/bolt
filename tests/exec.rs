@@ -5,7 +5,10 @@ mod common;
 use std::{
     env, fs,
     io::{BufRead, BufReader, Write},
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    os::unix::{
+        fs::{DirBuilderExt, PermissionsExt},
+        process::CommandExt,
+    },
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
     sync::mpsc,
@@ -609,4 +612,39 @@ fn init_supervises_foreground_jobs_services_and_compose() {
     s.call(&["compose", "up", "-d"], 0);
     let name = s.call(&["compose", "exec", "web", "cat", "/proc/1/comm"], 0);
     assert_eq!(name.stdout, b"bolt-init\n");
+}
+
+/// Hold 100 files open in the command, as a careless parent process would.
+fn with_open_files(mut cmd: Command) -> Command {
+    let open = || match (0..100).all(|_| unsafe { libc::dup(2) } > 2) {
+        true => Ok(()),
+        false => Err(std::io::Error::last_os_error()),
+    };
+    // SAFETY: the closure only duplicates a descriptor of the new process.
+    unsafe { cmd.pre_exec(open) };
+    cmd
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn init_starts_below_a_process_with_many_open_files() {
+    let s = Store::new("init-files");
+    let check = "cat /proc/1/comm; ls /proc/1/fd";
+    let seen = "bolt-init\n0\n1\n2\n";
+    let call = |args: &[&str]| {
+        let out = with_open_files(s.bolt()).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(call(&["run", "--init", "demo", "sh", "-c", check]), seen);
+    call(&[
+        "run", "-d", "--init", "--name", "app", "demo", "sleep", "60",
+    ]);
+    assert_eq!(call(&["exec", "app", "sh", "-c", check]), seen);
+    s.call(&["stop", "app"], 0);
+    let yaml = "services:\n  web: {image: demo, init: true, command: [sleep, '60']}\n";
+    fs::write(s.0.join("compose.yaml"), yaml).unwrap();
+    call(&["compose", "up", "-d"]);
+    let found = call(&["compose", "exec", "-T", "web", "sh", "-c", check]);
+    assert_eq!(found, seen);
 }

@@ -90,3 +90,32 @@ fn init_jobs_never_use_prepared_workers_of_other_jobs() {
     assert_eq!(stdout, b"ready\nbolt-init\n");
     server.shutdown();
 }
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn init_starts_while_the_server_has_many_clients() {
+    let mut server = Server::with_demo("init-clients");
+    let clients: Vec<UnixStream> = (0..110).map(|_| server.connect()).collect();
+    let files = format!("/proc/{}/fd", server.process.id());
+    let deadline = Instant::now() + TIMEOUT;
+    while fs::read_dir(&files).unwrap().count() <= clients.len() {
+        assert!(Instant::now() < deadline, "the server accepts no clients");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let job = server.create(
+        &["sh", "-c", "cat /proc/1/comm; ls /proc/1/fd"],
+        json!({"NetworkMode":"none","Init":true}),
+    );
+    let waiter = server.next_exit(&job);
+    server.call("POST", &format!("{job}/start"), 204);
+    let exit: Value = serde_json::from_reader(waiter).unwrap();
+    let [stdout, stderr] = server.logs(&job, "stdout=1&stderr=1", false);
+    assert_eq!(
+        exit["StatusCode"],
+        0,
+        "{}",
+        String::from_utf8_lossy(&stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&stdout), "bolt-init\n0\n1\n2\n");
+    server.shutdown();
+}
