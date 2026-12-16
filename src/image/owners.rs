@@ -52,6 +52,14 @@ pub(super) fn current(index: &Path) -> bool {
         .is_ok_and(|()| &magic == MAGIC)
 }
 
+/// The permissions of an image's root. The tree itself gets them only with
+/// its owners.
+pub(super) fn root_mode(index: &Path) -> Result<u32> {
+    let mut file = File::open(index)?;
+    ensure!(&read::<8>(&mut file)? == MAGIC, "outdated ownership record");
+    Ok(u32::from_le_bytes(read(&mut file)?))
+}
+
 pub(super) fn extract(reader: impl Read, root: Option<&Path>, index: &Path) -> Result<()> {
     if let Some(root) = root {
         fs::create_dir(root)?;
@@ -360,22 +368,62 @@ pub(super) fn read_account_file(root: &File, path: &CStr) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn open_at(root: &File, path: &CStr, flags: i32, resolve: u64) -> std::io::Result<File> {
-    // SAFETY: initialized open_how, a live directory and a terminated path.
-    unsafe {
-        let mut how: libc::open_how = std::mem::zeroed();
-        how.flags = (flags | libc::O_CLOEXEC) as u64;
-        how.resolve = resolve;
-        let fd = libc::syscall(
-            libc::SYS_openat2,
-            root.as_raw_fd(),
-            path.as_ptr(),
-            &how,
-            std::mem::size_of_val(&how),
-        ) as i32;
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(File::from_raw_fd(fd))
+/// The same for one layer of an image. `None` leaves the answer to the layers
+/// below. A deleted file is empty, as a container would not find it either.
+pub(super) fn account_file_in_layer(root: &File, path: &CStr) -> Result<Option<Vec<u8>>> {
+    let parent = match open_beneath(root, c"etc") {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).context("reading /etc of an image layer"),
+    };
+    let whiteout =
+        |file: &File| -> Result<bool> { Ok(super::diff::is_whiteout(&file.metadata()?)) };
+    // A link such as /etc -> /usr/etc still resolves within this layer.
+    if parent.metadata()?.is_symlink() {
+        return read_account_file(root, path).map(Some);
     }
+    if whiteout(&parent)? {
+        return Ok(Some(Vec::new()));
+    }
+    match open_beneath(root, path) {
+        Ok(file) if whiteout(&file)? => Ok(Some(Vec::new())),
+        Ok(_) => read_account_file(root, path).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let path = PathBuf::from(format!("/proc/self/fd/{}/.", parent.as_raw_fd()));
+            // An opaque directory hides the same directory in lower layers.
+            Ok(super::diff::is_opaque(&path)?.then(Vec::new))
+        }
+        Err(e) => Err(e).with_context(|| format!("reading image file {path:?}")),
+    }
+}
+
+/// Every lookup inside an image. The kernel asks for another try if anything on
+/// the host was mounted or renamed while it followed a `..`.
+pub(super) fn open_at(root: &File, path: &CStr, flags: i32, resolve: u64) -> std::io::Result<File> {
+    const TRIES: usize = 1000;
+    // SAFETY: open_how is plain data.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (flags | libc::O_CLOEXEC) as u64;
+    how.resolve = resolve;
+    for _ in 0..TRIES {
+        // SAFETY: initialized open_how, a live directory and a terminated path.
+        let fd = unsafe {
+            libc::syscall(
+                libc::SYS_openat2,
+                root.as_raw_fd(),
+                path.as_ptr(),
+                &how,
+                std::mem::size_of_val(&how),
+            )
+        } as i32;
+        if fd >= 0 {
+            // SAFETY: a new descriptor that nobody else owns.
+            return Ok(unsafe { File::from_raw_fd(fd) });
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EAGAIN) {
+            return Err(error);
+        }
+    }
+    Err(std::io::Error::from_raw_os_error(libc::EAGAIN))
 }

@@ -4,7 +4,7 @@
 use super::owners::{self, Owner};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     ffi::{CString, OsStr},
     fs::File,
     io::{self, Read, Write},
@@ -22,8 +22,75 @@ struct Directory {
     mtime: u64,
 }
 
+/// Where the runtime mounts something in every container.
+const MOUNT_POINTS: [&str; 3] = ["proc", "dev", "sys"];
+
+/// What a single extracted layer leaves open until the layers below it are
+/// known.
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Loose {
+    /// Directories that the archive uses without describing them. They take
+    /// their attributes from a lower layer.
+    implied: BTreeSet<PathBuf>,
+    /// The archive has an entry for the root. Without one the root is 0755.
+    root: bool,
+    /// It hides something in lower layers.
+    hides: bool,
+    /// It refers to files that only a lower layer can have.
+    foreign: bool,
+}
+
+/// A tree under a separate layer.
+pub(crate) struct Below {
+    pub root: File,
+    /// From its ownership record.
+    pub mode: u32,
+}
+
+impl Loose {
+    /// The tree lacks something, so it cannot become a layer.
+    pub fn incomplete(&self) -> bool {
+        self.foreign
+    }
+
+    /// True if OverlayFS shows the same files that extraction on top of these
+    /// trees would give. Lowest tree first.
+    pub fn fits(&self, below: &[Below]) -> Result<bool> {
+        if below.is_empty() {
+            // Nothing is below, so markers must not be there at all.
+            return Ok(!self.hides && !self.foreign);
+        }
+        if self.foreign {
+            return Ok(false);
+        }
+        for tree in below {
+            for path in &self.implied {
+                match open_below(&tree.root, path, libc::O_PATH | libc::O_NOFOLLOW) {
+                    Ok(_) => return Ok(false),
+                    Err(e) if is(&e, libc::ENOENT) || is(&e, libc::ENOTDIR) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            if !self.root && tree.mode != 0o755 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Markers that OverlayFS understands instead of deleted files.
+#[derive(Default)]
+struct Markers {
+    loose: Loose,
+    whiteouts: HashSet<PathBuf>,
+    opaque: BTreeSet<PathBuf>,
+}
+
 pub(crate) struct Tree {
     root: File,
+    /// Set for a layer that stays apart from those below it.
+    markers: Option<Markers>,
     /// The last parent directory. Archives list files directory by directory.
     parent: Option<(PathBuf, OwnedFd)>,
     directories: BTreeMap<PathBuf, Directory>,
@@ -89,6 +156,14 @@ fn forget<T>(map: &mut BTreeMap<PathBuf, T>, path: &Path) {
     }
 }
 
+/// Open inside a tree. The kernel keeps every link inside it too.
+fn open_below(root: &File, path: &Path, flags: i32) -> io::Result<OwnedFd> {
+    let path = text(path).map_err(io::Error::other)?;
+    // Links in the archive may name absolute paths of the image.
+    let resolve = libc::RESOLVE_IN_ROOT | libc::RESOLVE_NO_XDEV | libc::RESOLVE_NO_MAGICLINKS;
+    super::owners::open_at(root, &path, flags, resolve).map(OwnedFd::from)
+}
+
 impl Tree {
     /// The directory must exist and be empty. Files get their exact mode, so
     /// the caller sets a zero umask meanwhile.
@@ -103,28 +178,20 @@ impl Tree {
             first: true,
             buffer: vec![0; 256 * 1024],
             skipped: 0,
+            markers: None,
         })
     }
 
+    /// For one layer by itself, in the form of an OverlayFS lower directory.
+    pub fn layer(root: &Path) -> Result<Self> {
+        let mut tree = Self::new(root)?;
+        tree.markers = Some(Markers::default());
+        tree.first = false;
+        Ok(tree)
+    }
+
     fn open(&self, path: &Path) -> io::Result<OwnedFd> {
-        let path = text(path).map_err(io::Error::other)?;
-        // SAFETY: initialized open_how, a live directory, a terminated path.
-        unsafe {
-            let mut how: libc::open_how = std::mem::zeroed();
-            how.flags = (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64;
-            // Links in the archive may name absolute paths of the image.
-            how.resolve =
-                libc::RESOLVE_IN_ROOT | libc::RESOLVE_NO_XDEV | libc::RESOLVE_NO_MAGICLINKS;
-            let fd = libc::syscall(
-                libc::SYS_openat2,
-                self.root.as_raw_fd(),
-                path.as_ptr(),
-                &how,
-                std::mem::size_of_val(&how),
-            ) as i32;
-            check(fd)?;
-            Ok(OwnedFd::from_raw_fd(fd))
-        }
+        open_below(&self.root, path, libc::O_PATH | libc::O_DIRECTORY)
     }
 
     /// Open a directory, creating missing ones as Docker does.
@@ -147,6 +214,17 @@ impl Tree {
             ensure!(is(&e, libc::EEXIST), e);
             self.remove(path)?;
             make()?;
+            if let Some(markers) = &mut self.markers {
+                // A whiteout, or a link to a directory of a lower layer.
+                if markers.whiteouts.remove(path) {
+                    markers.opaque.insert(path.to_owned());
+                } else {
+                    markers.loose.foreign = true;
+                }
+            }
+        }
+        if let Some(markers) = &mut self.markers {
+            markers.loose.implied.insert(path.to_owned());
         }
         self.mark(path);
         self.open(path)
@@ -180,7 +258,65 @@ impl Tree {
             .with_context(|| format!("removing {}", path.display()))?;
         forget(&mut self.owners, path);
         forget(&mut self.directories, path);
+        if let Some(markers) = &mut self.markers {
+            markers.loose.implied.retain(|p| !p.starts_with(path));
+            markers.opaque.retain(|p| !p.starts_with(path));
+        }
         Ok(())
+    }
+
+    /// Hide a path of lower layers. Creating this device needs no privilege.
+    fn hide(&mut self, above: &Path, target: &Path) -> Result<()> {
+        let fresh = self.fresh.as_ref().is_some_and(|f| f.contains(target));
+        let markers = self.markers.as_mut().context("not a separate layer")?;
+        markers.loose.hides = true;
+        if fresh {
+            // Replaced by this layer. A directory must not merge.
+            markers.opaque.insert(target.to_owned());
+            return Ok(());
+        }
+        if !markers.whiteouts.insert(target.to_owned()) {
+            return Ok(());
+        }
+        let (_, name) = split(target)?;
+        let name = cstring(&name)?;
+        let parent = self.parent(above)?;
+        // SAFETY: a live directory and a terminated name.
+        check(unsafe { libc::mknodat(parent, name.as_ptr(), libc::S_IFCHR, 0) })
+            .context("creating a whiteout")
+    }
+
+    /// Set the marks of directories that hide everything below them.
+    fn seal(&mut self) -> Result<Loose> {
+        let Some(mut markers) = self.markers.take() else {
+            return Ok(Loose::default());
+        };
+        // A whiteout must not hide the mount points that every image has,
+        // and a record of this layer needs readable names.
+        markers.loose.foreign |= MOUNT_POINTS
+            .iter()
+            .any(|name| markers.whiteouts.contains(Path::new(name)))
+            || markers.loose.implied.iter().any(|p| p.to_str().is_none());
+        for path in &markers.opaque {
+            let directory = match open_below(&self.root, path, libc::O_RDONLY | libc::O_DIRECTORY) {
+                Ok(fd) => fd,
+                // Replaced by something that never merges.
+                Err(e) if is(&e, libc::ENOTDIR) || is(&e, libc::ENOENT) => continue,
+                Err(e) => return Err(e.into()),
+            };
+            // SAFETY: a live descriptor, a terminated name and one byte.
+            check(unsafe {
+                libc::fsetxattr(
+                    directory.as_raw_fd(),
+                    c"user.overlay.opaque".as_ptr(),
+                    c"y".as_ptr().cast(),
+                    1,
+                    0,
+                )
+            })
+            .context("marking an opaque directory")?;
+        }
+        Ok(markers.loose)
     }
 
     /// Hide everything that older layers put into a directory.
@@ -201,7 +337,7 @@ impl Tree {
 
     /// Apply one uncompressed layer on top of the previous ones.
     pub fn apply(&mut self, reader: impl Read) -> Result<()> {
-        if !self.first {
+        if !self.first || self.markers.is_some() {
             self.fresh = Some(HashSet::new());
         }
         self.first = false;
@@ -231,6 +367,9 @@ impl Tree {
         if path.as_os_str().is_empty() {
             if kind.is_dir() {
                 self.root_mode = mode & 0o777;
+                if let Some(markers) = &mut self.markers {
+                    markers.loose.root = true;
+                }
                 let owner = owners::of(entry, mode & SPECIAL)?;
                 self.record(Path::new("."), owner);
             }
@@ -239,12 +378,24 @@ impl Tree {
         let (above, name) = split(path)?;
         if let Some(hidden) = name.as_bytes().strip_prefix(b".wh.") {
             return match hidden {
+                b".wh..opq" if self.markers.is_some() => {
+                    self.parent(&above)?;
+                    let markers = self.markers.as_mut().unwrap();
+                    markers.loose.hides = true;
+                    // OverlayFS always merges the roots.
+                    markers.loose.foreign |= above.as_os_str().is_empty();
+                    markers.opaque.insert(above);
+                    Ok(())
+                }
                 b".wh..opq" => self.clear(&above),
                 // Bookkeeping of the retired aufs driver.
                 _ if hidden.starts_with(b".wh.") => Ok(()),
                 b"" | b"." | b".." => bail!("invalid whiteout"),
                 _ => {
                     let target = above.join(OsStr::from_bytes(hidden));
+                    if self.markers.is_some() {
+                        return self.hide(&above, &target);
+                    }
                     if self.fresh.as_ref().is_none_or(|f| f.contains(&target)) {
                         return Ok(());
                     }
@@ -264,6 +415,11 @@ impl Tree {
                 // Merge with a directory. Replace anything else.
                 if lstat(parent, &target)? & libc::S_IFMT != libc::S_IFDIR {
                     self.remove(path)?;
+                    if let Some(markers) = &mut self.markers {
+                        if markers.whiteouts.remove(path) {
+                            markers.opaque.insert(path.to_owned());
+                        }
+                    }
                     let parent = self.parent(&above)?;
                     // SAFETY: as above.
                     check(unsafe { libc::mkdirat(parent, target.as_ptr(), early) })?;
@@ -271,6 +427,9 @@ impl Tree {
                     // SAFETY: as above. The entry is a directory, not a link.
                     check(unsafe { libc::fchmodat(parent, target.as_ptr(), early, 0) })?;
                 }
+            }
+            if let Some(markers) = &mut self.markers {
+                markers.loose.implied.remove(path);
             }
             self.directories.insert(
                 path.to_owned(),
@@ -323,6 +482,12 @@ impl Tree {
         } else if kind.is_hard_link() {
             let source = entry.link_name()?.context("hard link without a target")?;
             let source = normalize(&source).context("hard link leaves the image")?;
+            if let Some(markers) = &mut self.markers {
+                if !self.fresh.as_ref().is_some_and(|f| f.contains(&source)) {
+                    markers.loose.foreign = true;
+                    return Ok(());
+                }
+            }
             let (from, from_name) = split(&source)?;
             let from = self
                 .open(&from)
@@ -390,6 +555,9 @@ impl Tree {
         match make(parent) {
             Err(e) if is(&e, libc::EEXIST) => {
                 self.remove(path)?;
+                if let Some(markers) = &mut self.markers {
+                    markers.whiteouts.remove(path);
+                }
                 let parent = self.parent(above)?;
                 Ok(make(parent)?)
             }
@@ -408,7 +576,7 @@ impl Tree {
     /// Mount points that every container needs. Images without a shell or
     /// an operating system often leave them out.
     pub fn complete(&mut self) -> Result<()> {
-        for name in ["proc", "dev", "sys", "tmp"] {
+        for name in MOUNT_POINTS {
             let path = Path::new(name);
             if matches!(self.open(path), Err(e) if is(&e, libc::ENOENT)) {
                 self.ensure_directory(path)?;
@@ -418,8 +586,9 @@ impl Tree {
     }
 
     /// Set directory modes and times, deepest first, and write the index.
-    pub fn finish(mut self, index: &Path) -> Result<()> {
+    pub fn finish(mut self, index: &Path) -> Result<Loose> {
         self.parent = None;
+        let loose = self.seal()?;
         for (path, directory) in std::mem::take(&mut self.directories).into_iter().rev() {
             let (above, name) = split(&path)?;
             let parent = self.parent(&above)?;
@@ -445,7 +614,8 @@ impl Tree {
                 self.skipped
             );
         }
-        owners::write(index, self.root_mode, &self.owners)
+        owners::write(index, self.root_mode, &self.owners)?;
+        Ok(loose)
     }
 }
 
@@ -544,7 +714,7 @@ mod tests {
             for layer in layers {
                 tree.apply(&layer[..])?;
             }
-            tree.finish(&self.0.join("index"))
+            tree.finish(&self.0.join("index")).map(drop)
         }
     }
     impl Drop for Scratch {
@@ -713,6 +883,123 @@ mod tests {
         ])?;
         assert!(dir.root("link").symlink_metadata().is_err());
         assert!(dir.0.join("victim/file").exists());
+        Ok(())
+    }
+
+    impl Scratch {
+        fn below(&self) -> Result<Below> {
+            Ok(Below {
+                root: fs::File::open(self.root(""))?,
+                mode: owners::root_mode(&self.0.join("index"))?,
+            })
+        }
+    }
+
+    fn opaque(path: &Path) -> bool {
+        let path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        let mut value = [0u8; 4];
+        // SAFETY: terminated names and a buffer with its size.
+        let size = unsafe {
+            libc::getxattr(
+                path.as_ptr(),
+                c"user.overlay.opaque".as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+            )
+        };
+        size == 1 && value[0] == b'y'
+    }
+
+    fn alone(name: &str, items: &[(&str, Item)]) -> Result<(Scratch, Loose)> {
+        let dir = Scratch::new(name);
+        let mut tree = Tree::layer(&dir.root(""))?;
+        tree.apply(&layer(items)[..])?;
+        let loose = tree.finish(&dir.0.join("index"))?;
+        Ok((dir, loose))
+    }
+
+    #[test]
+    fn a_separate_layer_hides_files_with_overlay_markers() -> Result<()> {
+        let empty = || File("", 0o644);
+        let (dir, loose) = alone(
+            "overlay",
+            &[
+                ("etc/", Dir(0o755)),
+                ("etc/.wh.gone", empty()),
+                ("opaque/", Dir(0o755)),
+                ("opaque/new", File("y", 0o644)),
+                ("opaque/.wh..wh..opq", empty()),
+                // Removed and made again, in both orders.
+                (".wh.first", empty()),
+                ("first/", Dir(0o755)),
+                ("second/", Dir(0o755)),
+                (".wh.second", empty()),
+                (".wh.file", empty()),
+                ("file", File("again", 0o644)),
+            ],
+        )?;
+        let gone = dir.root("etc/gone").symlink_metadata()?;
+        assert_eq!(gone.mode() & libc::S_IFMT, libc::S_IFCHR);
+        assert_eq!(gone.rdev(), 0);
+        for (path, expected) in [
+            ("opaque", true),
+            ("first", true),
+            ("second", true),
+            ("etc", false),
+        ] {
+            assert_eq!(opaque(&dir.root(path)), expected, "{path}");
+        }
+        assert_eq!(fs::read_to_string(dir.root("file"))?, "again");
+        let (lower, _) = alone("overlay-below", &[])?;
+        assert!(loose.fits(&[lower.below()?])?);
+        // As the lowest layer the markers would be visible.
+        assert!(!loose.fits(&[])?);
+        Ok(())
+    }
+
+    #[test]
+    fn layers_that_depend_on_lower_ones_are_recognized() -> Result<()> {
+        let (lower, loose) = alone(
+            "below",
+            &[
+                ("etc/", Dir(0o700)),
+                ("lib", Link("usr/lib")),
+                ("usr/lib/", Dir(0o755)),
+            ],
+        )?;
+        assert!(loose.fits(&[])?);
+        for (number, (items, fits)) in [
+            // The mode of etc would change from 0700 to 0755.
+            (vec![("etc/new", File("x", 0o644))], false),
+            (
+                vec![("etc/", Dir(0o700)), ("etc/new", File("x", 0o644))],
+                true,
+            ),
+            (
+                vec![("etc/new", File("x", 0o644)), ("etc/", Dir(0o700))],
+                true,
+            ),
+            (vec![("other/new", File("x", 0o644))], true),
+            // A directory would hide the link.
+            (vec![("lib/a.so", File("x", 0o644))], false),
+            (vec![("hard", Hard("usr/lib/a.so"))], false),
+            (vec![("a", File("x", 0o644)), ("b", Hard("a"))], true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (_dir, loose) = alone(&format!("above-{number}"), &items)?;
+            assert_eq!(
+                loose.fits(&[lower.below()?])?,
+                fits,
+                "case {number}: {loose:?}"
+            );
+        }
+        let (private, _) = alone("private", &[("./", Dir(0o700))])?;
+        for (items, fits) in [(vec![], false), (vec![("./", Dir(0o755))], true)] {
+            let (_dir, loose) = alone("above-private", &items)?;
+            assert_eq!(loose.fits(&[private.below()?])?, fits, "{loose:?}");
+        }
         Ok(())
     }
 }

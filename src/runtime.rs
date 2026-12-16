@@ -11,7 +11,7 @@ mod layer;
 mod privileges;
 mod probe;
 mod resolver;
-mod scratch;
+pub(crate) mod scratch;
 pub(crate) mod seccomp;
 pub(crate) mod standby;
 mod terminal;
@@ -36,6 +36,7 @@ use std::{
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 compile_error!("This prototype only supports Linux x86-64 and aarch64");
 
+#[derive(Default)]
 pub struct Job {
     pub user: crate::config::User,
     pub groups: Vec<String>,
@@ -53,6 +54,8 @@ pub struct Job {
     /// Without a limit the writable layer can use half of the memory, or the
     /// store's disk on kernels before 6.6.
     pub scratch_mb: Option<u32>,
+    /// Write into this directory, which outlives the container.
+    pub disk: Option<Rc<scratch::Directory>>,
     pub read_only: bool,
     pub trace: bool,
     pub limits: crate::limits::Limits,
@@ -163,7 +166,8 @@ fn setup_root(
         .context("invalid image path")?;
     std::env::set_current_dir(store)?;
     let sha = image.file_name().context("missing digest")?.as_bytes();
-    if sha.len() != 64 || !sha.iter().all(u8::is_ascii_hexdigit) {
+    let stacked = crate::image::layers::is_stack(image);
+    if !stacked && (sha.len() != 64 || !sha.iter().all(u8::is_ascii_hexdigit)) {
         bail!("invalid image digest");
     }
     let digest = std::str::from_utf8(sha)?;
@@ -178,7 +182,7 @@ fn setup_root(
     let nameserver = job.network.resolver();
     let address = job.network.host_address();
     let complete = || hosts::targets_exist(&Path::new("images").join(digest));
-    if job.read_only && nameserver.is_none() && (address.is_none() || complete()) {
+    if job.read_only && !stacked && nameserver.is_none() && (address.is_none() || complete()) {
         // A non-recursive private bind needs no tmpfs upper, work directories
         // or overlay superblock.
         let lower = CString::new(format!("images/{digest}"))?;
@@ -203,7 +207,16 @@ fn setup_root(
             .map(layer::Layer::restore)
             .transpose()?
             .unwrap_or(false);
-        if !restored {
+        if !restored && stacked {
+            let lowers = crate::image::layers::lowers(&Path::new("images").join(digest))?;
+            let mode = fs::metadata(&lowers[0])?.mode() & 0o777;
+            fs::set_permissions(format!("{layer}/upper"), fs::Permissions::from_mode(mode))?;
+            let target = Path::new("launch/root");
+            // A build syncs its layers itself, after the last step.
+            let extra = if job.disk.is_some() { "volatile" } else { "" };
+            let writable = Some((Path::new(layer), extra));
+            crate::image::layers::mount(&lowers, writable, target, image_flags)?;
+        } else if !restored {
             let overlay = CString::new(format!(
                 "lowerdir=images/{digest},upperdir={layer}/upper,workdir={layer}/work,userxattr"
             ))?;
@@ -724,6 +737,9 @@ const PRIVATE_NAMESPACES: i32 =
 
 /// A restarted container continues with the layer it already has.
 fn writable_layer(image: &Path, job: &Job) -> Result<Option<Rc<scratch::Directory>>> {
+    if job.disk.is_some() {
+        return Ok(job.disk.clone());
+    }
     let retained = job.restart_layer.as_ref();
     if retained.is_some_and(layer::Layer::saved) {
         return Ok(retained.and_then(layer::Layer::held));
@@ -742,6 +758,12 @@ fn prepare_identity(image: &Path, job: &Job) -> Result<Option<Account>> {
     if !identity::mapped() {
         if !root_only {
             identity::require()?;
+        }
+        return Ok(None);
+    }
+    if crate::image::layers::is_stack(image) {
+        for layer in crate::image::layers::of_root(image)? {
+            crate::image::claim_owners(store(image)?, layer.key(), root_only)?;
         }
         return Ok(None);
     }

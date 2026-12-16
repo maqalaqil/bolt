@@ -68,12 +68,23 @@ impl Store {
         serde_json::from_str(&self.ok(&["image", "inspect", name])).unwrap()
     }
 
-    fn root(&self, name: &str) -> PathBuf {
+    /// The directories of an image, top layer first.
+    fn layers(&self, name: &str) -> Vec<PathBuf> {
         let details = self.inspect(name);
         let key = details["BoltRootFSDigest"].as_str().unwrap();
-        self.0
-            .join("store/images")
-            .join(key.strip_prefix("sha256:").unwrap())
+        let key = key.strip_prefix("sha256:").unwrap();
+        let images = self.0.join("store/images");
+        match fs::read_to_string(images.join(format!("{key}.stack"))) {
+            Ok(keys) => keys.lines().map(|key| images.join(key)).collect(),
+            Err(_) => vec![images.join(key)],
+        }
+    }
+
+    /// The directory of an image that is one tree.
+    fn root(&self, name: &str) -> PathBuf {
+        let mut layers = self.layers(name);
+        assert_eq!(layers.len(), 1);
+        layers.remove(0)
     }
 }
 
@@ -359,6 +370,30 @@ fn pull_stores_layers_settings_and_digests_once() {
 }
 
 #[test]
+fn images_share_layers_and_download_them_once() {
+    let (store, registry) = (Store::new(), Registry::new());
+    let system = tar(&[("system", &noise(100_000))]);
+    registry.image("app", "1", &[system.clone(), tar(&[("app", b"1")])]);
+    registry.image("app", "2", &[system.clone(), tar(&[("app", b"2")])]);
+    registry.image("system", "1", &[system]);
+    let name = |image: &str| format!("{}/{image}", registry.host);
+    store.ok(&["pull", &name("app:1"), "one"]);
+    registry.log();
+    store.ok(&["pull", &name("app:2"), "two"]);
+    let blobs = |log: Vec<String>| log.iter().filter(|l| l.contains("/blobs/")).count();
+    // The configuration and the new layer.
+    assert_eq!(blobs(registry.log()), 2);
+    let (one, two) = (store.layers("one"), store.layers("two"));
+    assert_eq!((one.len(), two.len()), (2, 2));
+    assert_eq!(one[1], two[1]);
+    assert_eq!(fs::read(one[0].join("app")).unwrap(), b"1");
+    assert_eq!(fs::read(two[0].join("app")).unwrap(), b"2");
+    // An image with only the shared layer uses the same tree.
+    store.ok(&["pull", &name("system:1"), "system"]);
+    assert_eq!(store.root("system"), one[1]);
+}
+
+#[test]
 fn a_layer_damaged_on_disk_is_downloaded_again() {
     let (store, registry) = (Store::new(), Registry::new());
     let id = registry.image("app", "1", &[tar(&[("data", &noise(50_000))])]);
@@ -588,11 +623,14 @@ fn load_accepts_docker_and_oci_archives_on_standard_input() {
         String::from_utf8(out.stdout).unwrap(),
         format!("app:1 {id}\napp:2 {id}\n")
     );
-    assert_eq!(fs::read(store.root("app:1").join("b")).unwrap(), b"2");
+    let layers = store.layers("app:1");
+    assert_eq!(layers.len(), 2);
+    assert_eq!(fs::read(layers[0].join("b")).unwrap(), b"2");
+    assert_eq!(fs::read(layers[1].join("b")).unwrap(), b"1");
     let out = load(&oci);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(store.inspect("team/oci:1")["Id"], id);
-    assert_eq!(store.root("team/oci:1"), store.root("app:2"));
+    assert_eq!(store.layers("team/oci:1"), layers);
     let names = store.ok(&["images"]);
 
     // A damaged layer or an unrelated tar changes nothing.
@@ -603,7 +641,7 @@ fn load_accepts_docker_and_oci_archives_on_standard_input() {
         .position(|b| b.starts_with(b"1\0\0\0"))
         .unwrap();
     damaged[block * 512] = b'3';
-    fs::remove_dir_all(store.root("app:1")).unwrap();
+    layers.iter().for_each(|l| fs::remove_dir_all(l).unwrap());
     for (data, message) in [
         (&damaged[..], "does not match"),
         (&base[..], "expected a docker save or OCI"),

@@ -1,0 +1,500 @@
+//! Images as stacks of immutable layers. Builds add layers by writing into an
+//! overlay's upper directory and renaming it into the store, so a layer is
+//! never packed, unpacked or copied to become part of an image.
+use super::{diff, digest, store, valid_digest, Reference};
+use crate::runtime::scratch::Directory;
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{
+    ffi::CString,
+    fs::{self, DirBuilder, File},
+    io::{self, BufWriter, Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{symlink, DirBuilderExt, MetadataExt, PermissionsExt},
+    },
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+const STACK: &str = ".stack";
+/// The kernel accepts at most 500 lower layers.
+pub const MAX_LAYERS: usize = 500;
+
+/// A published layer. Its content never changes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Layer {
+    key: String,
+}
+
+fn private(path: &Path) -> Result<()> {
+    Ok(DirBuilder::new().recursive(true).mode(0o700).create(path)?)
+}
+
+/// Replace a small record in one step.
+fn record(path: &Path, bytes: &[u8]) -> Result<()> {
+    let staged = path.with_extension(format!("{}.new", std::process::id()));
+    fs::write(&staged, bytes)?;
+    fs::rename(&staged, path).with_context(|| format!("writing {path:?}"))
+}
+
+fn digest_file(path: &Path) -> Result<Option<String>> {
+    let mut text = String::new();
+    match File::open(path) {
+        Ok(file) => file.take(65).read_to_string(&mut text)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(valid_digest(&text), "invalid digest in {path:?}");
+    Ok(Some(text))
+}
+
+struct Hasher(digest::Hasher);
+
+impl Write for Hasher {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Layer {
+    pub fn from_key(base: &Path, key: &str) -> Result<Option<Self>> {
+        ensure!(valid_digest(key), "invalid layer name");
+        let path = base.join("images").join(key);
+        Ok(path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_dir())
+            .then(|| Self { key: key.into() }))
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn path(&self, base: &Path) -> PathBuf {
+        base.join("images").join(&self.key)
+    }
+
+    /// The digest of the layer's tar form. It is computed once, and can be
+    /// computed by several processes at the same time.
+    pub fn diff_id(&self, base: &Path) -> Result<String> {
+        let saved = base.join("layers").join(&self.key);
+        if let Some(digest) = digest_file(&saved)? {
+            return Ok(digest);
+        }
+        let mut output = BufWriter::with_capacity(256 * 1024, Hasher(digest::Hasher::new()));
+        diff::write(&self.path(base), &mut output)?;
+        let hasher = output.into_inner().map_err(|error| error.into_error())?;
+        let digest = hasher.0.finish();
+        if digest != self.key {
+            private(&base.join("diffs"))?;
+            record(&base.join("diffs").join(&digest), self.key.as_bytes())?;
+        }
+        private(&base.join("layers"))?;
+        record(&saved, digest.as_bytes())?;
+        Ok(digest)
+    }
+}
+
+/// Find a layer by its content.
+#[allow(dead_code)]
+pub fn find(base: &Path, diff_id: &str) -> Result<Option<Layer>> {
+    ensure!(valid_digest(diff_id), "invalid diff ID");
+    if let Some(key) = digest_file(&base.join("diffs").join(diff_id))? {
+        if let Some(layer) = Layer::from_key(base, &key)? {
+            return Ok(Some(layer));
+        }
+    }
+    // A key can also be an archive digest. Only its record proves the content.
+    match digest_file(&base.join("layers").join(diff_id))? {
+        Some(content) if content == diff_id => Layer::from_key(base, diff_id),
+        _ => Ok(None),
+    }
+}
+
+/// A writable directory above a chain of layers, as OverlayFS uses it.
+pub struct Snapshot {
+    base: PathBuf,
+    directory: Rc<Directory>,
+    lowers: Vec<Layer>,
+}
+
+impl Snapshot {
+    /// The chain starts with its bottom layer.
+    pub fn create(base: &Path, lowers: &[Layer]) -> Result<Self> {
+        ensure!(lowers.len() < MAX_LAYERS, "too many image layers");
+        for name in ["images", "owners", "layers", "launch"] {
+            private(&base.join(name))?;
+        }
+        let directory = Directory::create(&base.join("snapshots"))?;
+        // The merged root takes its attributes from the upper directory.
+        let mode = match lowers.last() {
+            Some(top) => top.path(base).metadata()?.mode() & 0o7777,
+            None => 0o755,
+        };
+        fs::set_permissions(
+            directory.path().join("upper"),
+            fs::Permissions::from_mode(mode),
+        )?;
+        Ok(Self {
+            base: base.to_owned(),
+            directory: Rc::new(directory),
+            lowers: lowers.to_vec(),
+        })
+    }
+
+    /// Where a container launch finds the writable layer.
+    pub fn directory(&self) -> Rc<Directory> {
+        self.directory.clone()
+    }
+
+    pub fn upper(&self) -> PathBuf {
+        self.directory.path().join("upper")
+    }
+
+    /// Mount the merged tree in the caller's private mount namespace and
+    /// return its root. Close everything below it before a commit.
+    pub fn open(&self, mount_point: &Path) -> Result<File> {
+        let mut paths: Vec<PathBuf> = self
+            .lowers
+            .iter()
+            .rev()
+            .map(|l| l.path(&self.base))
+            .collect();
+        if paths.is_empty() {
+            // OverlayFS needs a lower layer, even if it is empty.
+            let empty = self.directory.path().join("empty");
+            private(&empty)?;
+            paths.push(empty);
+        }
+        let writable = (self.directory.path(), "volatile");
+        mount(&paths, Some(writable), mount_point, 0)?;
+        detach(mount_point)
+    }
+
+    /// Publish the upper directory as a layer. Nothing may have it mounted.
+    pub fn commit(self) -> Result<Layer> {
+        let mut bytes = [0u8; 32];
+        File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        let key: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        // Files already have their real owners. An empty account text means
+        // that a launch looks the user up itself.
+        let marker = self.base.join("owners").join(format!("{key}.applied"));
+        symlink("-", marker).context("recording the layer's owners")?;
+        let target = self.base.join("images").join(&key);
+        fs::rename(self.upper(), &target).context("publishing the layer")?;
+        Ok(Layer { key })
+    }
+}
+
+/// Mount layers, top first, with a writable directory and its extra mount
+/// options, or read-only. Paths go through open descriptors: their short names
+/// keep hundreds of layers within the one page that mount options can use,
+/// and no path needs quoting.
+pub(crate) fn mount(
+    lowers: &[PathBuf],
+    writable: Option<(&Path, &str)>,
+    target: &Path,
+    flags: u64,
+) -> Result<()> {
+    let open = |path: &Path| -> Result<File> {
+        File::open(path).with_context(|| format!("opening layer {path:?}"))
+    };
+    let lowers = lowers.iter().map(|p| open(p)).collect::<Result<Vec<_>>>()?;
+    let target = open(target)?;
+    let here = open(Path::new("."))?;
+    let names: Vec<String> = lowers
+        .iter()
+        .map(|file| file.as_raw_fd().to_string())
+        .collect();
+    let mut options = format!("lowerdir={},userxattr", names.join(":"));
+    let mut held = Vec::new();
+    if let Some((directory, extra)) = writable {
+        for (option, name) in [("upperdir", "upper"), ("workdir", "work")] {
+            let file = open(&directory.join(name))?;
+            options.push_str(&format!(",{option}={}", file.as_raw_fd()));
+            held.push(file);
+        }
+        if !extra.is_empty() {
+            options.push(',');
+            options.push_str(extra);
+        }
+    }
+    let options = CString::new(options)?;
+    let target = CString::new(target.as_raw_fd().to_string())?;
+    std::env::set_current_dir("/proc/self/fd")?;
+    // SAFETY: every pointer is a live, NUL-terminated string.
+    let result = unsafe {
+        libc::mount(
+            c"overlay".as_ptr(),
+            target.as_ptr(),
+            c"overlay".as_ptr(),
+            flags as libc::c_ulong,
+            options.as_ptr().cast(),
+        )
+    };
+    let error = io::Error::last_os_error();
+    // SAFETY: a live descriptor of the previous directory.
+    if unsafe { libc::fchdir(here.as_raw_fd()) } < 0 {
+        return Err(io::Error::last_os_error()).context("returning to the working directory");
+    }
+    if result < 0 {
+        return Err(error).context("mounting image layers");
+    }
+    Ok(())
+}
+
+/// Open the merged files of a chain, bottom layer first, for reading. The
+/// mount lives as long as the returned descriptor.
+pub fn open(base: &Path, layers: &[Layer], mount_point: &Path) -> Result<File> {
+    let paths: Vec<PathBuf> = layers.iter().rev().map(|l| l.path(base)).collect();
+    match paths.as_slice() {
+        [] => bail!("no layers to open"),
+        // Whiteouts of a single layer hide nothing and must stay invisible.
+        [only] if !has_parents(base, &layers[0])? => Ok(File::open(only)?),
+        _ => {
+            let mut paths = paths;
+            if paths.len() == 1 {
+                // A read-only overlay needs two layers.
+                let empty = base.join("empty");
+                private(&empty)?;
+                paths.push(empty);
+            }
+            mount(&paths, None, mount_point, libc::MS_RDONLY)?;
+            detach(mount_point)
+        }
+    }
+}
+
+// Imported trees and the lowest layer of a pulled image are complete. Others
+// can contain overlay markers, and their digest is that of this one layer.
+fn has_parents(base: &Path, layer: &Layer) -> Result<bool> {
+    Ok(!base.join("owners").join(&layer.key).try_exists()?
+        || super::stacked::loose_path(base, &layer.key).try_exists()?)
+}
+
+/// Keep a mount only through a descriptor, so it disappears by itself.
+fn detach(mount_point: &Path) -> Result<File> {
+    let root = File::open(mount_point)?;
+    let path = CString::new(mount_point.as_os_str().as_encoded_bytes())?;
+    // SAFETY: a live path. The descriptor above keeps the files reachable.
+    if unsafe { libc::umount2(path.as_ptr(), libc::MNT_DETACH) } < 0 {
+        return Err(io::Error::last_os_error()).context("detaching image layers");
+    }
+    Ok(root)
+}
+
+/// Name a chain of layers as the root of an image. One layer needs no file.
+pub fn stack(base: &Path, layers: &[Layer]) -> Result<PathBuf> {
+    let images = base.join("images");
+    match layers {
+        [] => bail!("an image needs at least one layer"),
+        [only] => Ok(only.path(base)),
+        _ => {
+            ensure!(layers.len() <= MAX_LAYERS, "too many image layers");
+            let text: String = layers.iter().rev().map(|l| l.key.clone() + "\n").collect();
+            let name = format!("{}{STACK}", digest::of(text.as_bytes()));
+            let path = images.join(name);
+            if !path.try_exists()? {
+                record(&path, text.as_bytes())?;
+            }
+            Ok(path)
+        }
+    }
+}
+
+/// The digest in the name of an image's root, with one layer or several.
+pub(crate) fn root_digest(name: &str) -> &str {
+    name.strip_suffix(STACK).unwrap_or(name)
+}
+
+pub(crate) fn valid_root(name: &str) -> bool {
+    valid_digest(root_digest(name))
+}
+
+pub(crate) fn is_stack(root: &Path) -> bool {
+    root.extension()
+        .is_some_and(|extension| extension == "stack")
+}
+
+/// The directories of an image's root, top layer first.
+pub(crate) fn lowers(root: &Path) -> Result<Vec<PathBuf>> {
+    if !is_stack(root) {
+        return Ok(vec![root.to_owned()]);
+    }
+    let images = root.parent().context("invalid image path")?;
+    let mut text = String::new();
+    File::open(root)?
+        .take((MAX_LAYERS * 65 + 1) as u64)
+        .read_to_string(&mut text)?;
+    let lowers = text
+        .lines()
+        .map(|key| {
+            ensure!(valid_digest(key), "invalid layer list");
+            Ok(images.join(key))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        (1..=MAX_LAYERS).contains(&lowers.len()),
+        "invalid layer list"
+    );
+    Ok(lowers)
+}
+
+/// The layers of an image, bottom layer first.
+pub fn of_root(root: &Path) -> Result<Vec<Layer>> {
+    let mut layers = lowers(root)?
+        .iter()
+        .map(|path| {
+            let key = path.file_name().and_then(|name| name.to_str());
+            Ok(Layer {
+                key: key.context("invalid layer name")?.to_owned(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    layers.reverse();
+    Ok(layers)
+}
+
+/// An OCI image config that is always consistent with its layers.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ImageConfig(Value);
+
+impl ImageConfig {
+    pub fn new(architecture: &str) -> Self {
+        Self(json!({
+            "architecture": architecture,
+            "os": "linux",
+            "config": {},
+            "rootfs": {"type": "layers", "diff_ids": []},
+            "history": []
+        }))
+    }
+
+    pub fn from_parent(bytes: &[u8]) -> Result<Self> {
+        let mut value: Value = serde_json::from_slice(bytes).context("reading the image config")?;
+        ensure!(
+            value.is_object() && value["rootfs"]["diff_ids"].is_array(),
+            "invalid image config"
+        );
+        if !value["history"].is_array() {
+            value["history"] = json!([]);
+        }
+        Ok(Self(value))
+    }
+
+    pub fn value(&mut self) -> &mut Value {
+        &mut self.0
+    }
+
+    pub fn layer(&mut self, diff_id: &str, history: Value) {
+        if let Some(list) = self.0["rootfs"]["diff_ids"].as_array_mut() {
+            list.push(json!(format!("sha256:{diff_id}")));
+        }
+        self.add(history);
+    }
+
+    pub fn empty_layer(&mut self, mut history: Value) {
+        history["empty_layer"] = json!(true);
+        self.add(history);
+    }
+
+    fn add(&mut self, history: Value) {
+        if let Some(list) = self.0["history"].as_array_mut() {
+            list.push(history);
+        }
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.0.to_string().into_bytes()
+    }
+}
+
+/// Store a config blob and point all names at the new image. The ID is the
+/// digest of exactly these bytes.
+pub fn publish(base: &Path, config: &[u8], layers: &[Layer], names: &[&str]) -> Result<String> {
+    let value: Value = serde_json::from_slice(config)?;
+    let wanted = value["rootfs"]["diff_ids"]
+        .as_array()
+        .context("missing layer digests in the image config")?;
+    ensure!(
+        !layers.is_empty() && wanted.len() >= layers.len(),
+        "the image config lists {} layers instead of {}",
+        wanted.len(),
+        layers.len()
+    );
+    for (wanted, layer) in wanted.iter().rev().zip(layers.iter().rev()) {
+        // A pulled image has all its layers in one tree, at the bottom.
+        ensure!(
+            !has_parents(base, layer)?
+                || wanted.as_str() == Some(&format!("sha256:{}", layer.diff_id(base)?)),
+            "the image config does not match its layers"
+        );
+    }
+    let defaults = crate::config::Defaults::from_oci(&value["config"])?;
+    let root = stack(base, layers)?;
+    store::prepare(base)?;
+    let stage = store::stage(base)?;
+    let id = store::write_blob(base, &stage.0, config)?;
+    let reference = Reference {
+        version: 2,
+        id: Some(id.clone()),
+        manifest: None,
+        digest: None,
+        rootfs: root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("invalid image root")?
+            .to_owned(),
+        config: Some(defaults),
+    };
+    for name in names {
+        super::name::validate_new(name)?;
+        let _guard = crate::registry::lock(base, name)?;
+        store::assign(base, &stage.0, &reference, name)?;
+    }
+    Ok(id)
+}
+
+/// Keep these layers from being pruned, under one name per owner.
+#[allow(dead_code)]
+pub fn pin(base: &Path, name: &str, layers: &[Layer]) -> Result<()> {
+    crate::mounts::validate_name(name)?;
+    private(&base.join("pins"))?;
+    let text: String = layers.iter().map(|l| l.key.clone() + "\n").collect();
+    record(&base.join("pins").join(name), text.as_bytes())
+}
+
+#[allow(dead_code)]
+pub fn unpin(base: &Path, name: &str) -> Result<()> {
+    crate::mounts::validate_name(name)?;
+    match fs::remove_file(base.join("pins").join(name)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Held while layers are used without a name that protects them.
+pub struct Lease(#[allow(dead_code)] File);
+
+pub fn lease(base: &Path) -> Result<Lease> {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(base.join("layers.lock"))?;
+    // SAFETY: the descriptor stays open in the returned value.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH) } < 0 {
+        return Err(io::Error::last_os_error()).context("protecting image layers");
+    }
+    Ok(Lease(file))
+}
+
+#[cfg(test)]
+#[path = "layers_tests.rs"]
+mod tests;
