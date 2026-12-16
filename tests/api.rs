@@ -45,6 +45,8 @@ mod terminal;
 mod tty;
 #[path = "api/users.rs"]
 mod users;
+#[path = "api/volume_options.rs"]
+mod volume_options;
 #[path = "api/volumes.rs"]
 mod volumes;
 

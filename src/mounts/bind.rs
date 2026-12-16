@@ -232,7 +232,7 @@ pub(super) fn attach(
     move_tree(&tree, target)
 }
 
-fn mount_table() -> Result<String> {
+pub(super) fn mount_table() -> Result<String> {
     fs::read_to_string("/proc/self/mountinfo").context("reading the mount table")
 }
 
@@ -248,6 +248,30 @@ fn mounts(table: &str) -> impl Iterator<Item = (&str, &str, PathBuf, PathBuf)> {
             unescape(fields.next()?),
             unescape(fields.next()?),
         ))
+    })
+}
+
+/// A mount with the details of its filesystem.
+pub(super) struct Filesystem<'a> {
+    pub(super) root: PathBuf,
+    pub(super) place: PathBuf,
+    pub(super) kind: &'a str,
+    pub(super) device: PathBuf,
+    pub(super) options: &'a str,
+}
+
+pub(super) fn filesystems(table: &str) -> impl Iterator<Item = Filesystem<'_>> {
+    table.lines().filter_map(|line| {
+        let (place, filesystem) = line.split_once(" - ")?;
+        let mut place = place.split(' ').skip(3);
+        let mut filesystem = filesystem.split(' ');
+        Some(Filesystem {
+            root: unescape(place.next()?),
+            place: unescape(place.next()?),
+            kind: filesystem.next()?,
+            device: unescape(filesystem.next()?),
+            options: filesystem.next()?,
+        })
     })
 }
 

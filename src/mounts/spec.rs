@@ -149,7 +149,9 @@ pub fn parse_long(spec: &str) -> Result<Mount> {
             }
             let driver = fields.take("volume-driver").unwrap_or("local");
             ensure!(driver == "local", "only local volumes are supported");
-            mount.with_labels(std::mem::take(&mut fields.labels))?
+            mount
+                .with_labels(std::mem::take(&mut fields.labels))?
+                .with_options(std::mem::take(&mut fields.options))?
         }
         ("tmpfs", source) => {
             ensure!(source.is_none(), "type=tmpfs has no source");
@@ -196,11 +198,13 @@ fn split(spec: &str) -> Result<Vec<&str>> {
 struct Fields<'a> {
     values: BTreeMap<&'a str, &'a str>,
     labels: BTreeMap<String, String>,
+    options: BTreeMap<String, String>,
 }
 
 impl<'a> Fields<'a> {
     fn read(spec: &'a str) -> Result<Self> {
         let (mut values, mut labels) = (BTreeMap::new(), BTreeMap::new());
+        let mut options = BTreeMap::new();
         for field in split(spec)? {
             let (key, value) = match field.split_once('=') {
                 Some(pair) => pair,
@@ -213,15 +217,24 @@ impl<'a> Fields<'a> {
                 "ro" => "readonly",
                 key => key,
             };
-            let repeated = if key == "volume-label" {
+            let pairs = match key {
+                "volume-label" => Some(&mut labels),
+                "volume-opt" => Some(&mut options),
+                _ => None,
+            };
+            let repeated = if let Some(pairs) = pairs {
                 let (name, value) = value.split_once('=').unwrap_or((value, ""));
-                labels.insert(name.to_owned(), value.to_owned()).is_some()
+                pairs.insert(name.to_owned(), value.to_owned()).is_some()
             } else {
                 values.insert(key, value).is_some()
             };
             ensure!(!repeated, "duplicate mount option {key:?}");
         }
-        Ok(Self { values, labels })
+        Ok(Self {
+            values,
+            labels,
+            options,
+        })
     }
 
     fn take(&mut self, key: &str) -> Option<&'a str> {
@@ -239,6 +252,7 @@ impl<'a> Fields<'a> {
     fn finish(self, kind: &str) -> Result<()> {
         let key = self.values.keys().next().copied();
         let key = key.or((!self.labels.is_empty()).then_some("volume-label"));
+        let key = key.or((!self.options.is_empty()).then_some("volume-opt"));
         match key {
             Some(key) => bail!("unsupported mount option {key:?} with type={kind}"),
             None => Ok(()),
