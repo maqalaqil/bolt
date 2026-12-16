@@ -27,6 +27,15 @@ impl Server {
     }
 
     fn entries(&self, directory: &str) -> Vec<String> {
+        if directory == "writable" {
+            // Containers share a few folders there.
+            let inner = |number: u32| {
+                let shelf = format!("writable/{number}");
+                let names = self.entries(&shelf).into_iter();
+                names.map(move |name| format!("{number}/{name}"))
+            };
+            return (0..16).flat_map(inner).collect();
+        }
         let Ok(found) = fs::read_dir(self.base.join(directory)) else {
             return Vec::new();
         };
@@ -498,7 +507,7 @@ fn an_unreadable_record_is_reported_and_kept() {
         .base
         .join("containers")
         .join(format!("{}.1.json", "a".repeat(64)));
-    let layer = server.base.join("writable/1-1/upper");
+    let layer = server.base.join("writable/1/1-1/upper");
     fs::create_dir_all(&layer).unwrap();
     fs::write(&record, "{").unwrap();
     server.process = Server::spawn(&server.base, &[]);
@@ -539,7 +548,7 @@ fn an_older_record_replaces_a_damaged_one() {
     let directory = server.base.join("containers");
     fs::write(directory.join(format!("{id}.{}.json", newest + 1)), "").unwrap();
     // Its files are unknown to every intact record. Nobody may delete them.
-    let unknown = server.base.join("writable/1-1/upper");
+    let unknown = server.base.join("writable/1/1-1/upper");
     fs::create_dir_all(&unknown).unwrap();
     server.process = Server::spawn(&server.base, &[]);
     server.await_socket();

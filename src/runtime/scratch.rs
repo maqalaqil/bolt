@@ -27,14 +27,17 @@ use std::{
 };
 
 /// Parent of the writable layers of retained API containers.
-pub(crate) const RETAINED: &str = "writable";
+const RETAINED: &str = "writable";
+/// Creating a folder locks the one around it, and can wait for the disk with
+/// that lock. Containers that start together use different ones.
+const SHELVES: u32 = 16;
 
 /// Held by every process handle and retained root that uses the directory.
 pub(super) struct Directory {
     path: PathBuf,
     // Tells later launches whether an interrupted one left it behind. The
     // API server holds one lock for all retained directories instead.
-    _lock: Option<File>,
+    lock: Option<File>,
     keep: Cell<bool>,
     /// Whether the files exist for certain. Never replace them by empty ones.
     made: Cell<bool>,
@@ -72,8 +75,8 @@ impl Directory {
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("{started}-{}-{number}", std::process::id());
         Self {
-            path: store.join(RETAINED).join(name),
-            _lock: None,
+            path: shelf(store, number).join(name),
+            lock: None,
             keep: Cell::new(false),
             made: Cell::new(false),
         }
@@ -81,11 +84,10 @@ impl Directory {
 
     /// Open the directory of a container that an earlier server created.
     pub(super) fn reopen(store: &Path, name: &str) -> Result<Self> {
-        anyhow::ensure!(
-            !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit() || b == b'-'),
-            "invalid writable layer name"
-        );
-        let path = store.join(RETAINED).join(name);
+        let valid = name.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+        let number = name.rsplit('-').next().and_then(|n| n.parse().ok());
+        let number = number.filter(|_| valid);
+        let path = shelf(store, number.context("invalid writable layer name")?).join(name);
         for part in ["upper", "work"] {
             anyhow::ensure!(
                 fs::symlink_metadata(path.join(part))
@@ -96,7 +98,7 @@ impl Directory {
         }
         Ok(Self {
             path,
-            _lock: None,
+            lock: None,
             keep: Cell::new(true),
             made: Cell::new(true),
         })
@@ -142,7 +144,7 @@ impl Directory {
     fn fill(path: PathBuf, lock: Option<File>) -> Result<Self> {
         let directory = Self {
             path,
-            _lock: lock,
+            lock,
             keep: Cell::new(false),
             made: Cell::new(true),
         };
@@ -158,7 +160,8 @@ impl Directory {
 
     /// Launches work inside the store, where no path needs any quoting.
     pub(super) fn relative(&self) -> Option<Disk<'_>> {
-        let store = self.path.parent()?.parent()?;
+        let depth = if self.lock.is_some() { 2 } else { 3 };
+        let store = self.path.ancestors().nth(depth)?;
         Some(Disk {
             path: self.path.strip_prefix(store).ok()?.to_str()?,
             made: self.made.get(),
@@ -175,6 +178,56 @@ impl Drop for Directory {
             eprintln!("bolt: removing {:?}: {error}", self.path);
         }
     }
+}
+
+fn shelf(store: &Path, number: u32) -> PathBuf {
+    store.join(RETAINED).join((number % SHELVES).to_string())
+}
+
+/// Prepare the folders around those of retained containers.
+pub(crate) fn prepare_shelves(store: &Path) -> io::Result<()> {
+    let create = |path: &Path| DirBuilder::new().mode(0o700).recursive(true).create(path);
+    let parent = store.join(RETAINED);
+    create(&parent)?;
+    spread(&File::open(&parent)?);
+    (0..SHELVES).try_for_each(|number| create(&shelf(store, number)))
+}
+
+/// Ext4 places folders next to each other, where they share blocks that only
+/// one transaction at a time can change. Ask it to spread these, as it does at
+/// the top of the filesystem. Other filesystems do not need or know this.
+fn spread(directory: &File) {
+    const GET_FLAGS: u32 = 0x8008_6601;
+    const SET_FLAGS: u32 = 0x4008_6602;
+    const TOP_DIRECTORY: libc::c_int = 0x0002_0000;
+    let mut flags: libc::c_int = 0;
+    // SAFETY: a live descriptor. Both requests use this integer only.
+    unsafe {
+        if libc::ioctl(directory.as_raw_fd(), GET_FLAGS as _, &mut flags) == 0 {
+            flags |= TOP_DIRECTORY;
+            libc::ioctl(directory.as_raw_fd(), SET_FLAGS as _, &flags);
+        }
+    }
+}
+
+/// The folders of all retained containers.
+pub(crate) fn retained(store: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for number in 0..SHELVES {
+        let entries = match fs::read_dir(shelf(store, number)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        for entry in entries {
+            found.push(entry?.path());
+        }
+    }
+    Ok(found)
+}
+
+pub(crate) fn is_retained(path: &Path) -> bool {
+    let parent = path.ancestors().nth(2).and_then(Path::file_name);
+    parent == Some(RETAINED.as_ref())
 }
 
 /// Create the files of a container that has never run. An earlier launch can

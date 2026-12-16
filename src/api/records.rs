@@ -172,7 +172,7 @@ impl Records {
             .mode(0o700)
             .recursive(true)
             .create(&containers)
-            .and_then(|()| create_private(&store.join(scratch::RETAINED)))
+            .and_then(|()| scratch::prepare_shelves(store))
             .and_then(|()| create_private(&store.join(NETWORKS)))
             .context("opening the container records")?;
         let lock = lock_file(&containers.join("lock"))?;
@@ -360,7 +360,7 @@ impl State {
         // A server can be killed between creating a container's files and its
         // record. Never guess while any record is unreadable.
         if intact {
-            let abandoned = abandoned(&base.join(scratch::RETAINED), &layers)?;
+            let abandoned = abandoned(base, &layers)?;
             for path in abandoned {
                 self.reclaimer.submit(Discarded { path, root: None });
             }
@@ -614,17 +614,11 @@ fn save(
 
 /// Files without a record. The helper of an earlier server can still be
 /// deleting some of them, too.
-fn abandoned(directory: &Path, used: &HashSet<String>) -> io::Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(directory) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        result => result?,
-    };
-    let mut found = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        if entry.file_name().to_str().is_none_or(|n| !used.contains(n)) {
-            found.push(entry.path());
-        }
-    }
+fn abandoned(store: &Path, used: &HashSet<String>) -> io::Result<Vec<PathBuf>> {
+    let mut found = scratch::retained(store)?;
+    found.retain(|path| {
+        let name = path.file_name().and_then(|name| name.to_str());
+        name.is_none_or(|name| !used.contains(name))
+    });
     Ok(found)
 }

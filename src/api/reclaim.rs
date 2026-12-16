@@ -1,7 +1,8 @@
 //! Delete the files of removed containers outside the API loop. Unmounting an
 //! overlay on a disk makes the kernel write back the entire filesystem, which
-//! takes milliseconds, and seconds while the disk is busy. Several of these
-//! wait for the same write in parallel. The helper also unmounts what is left
+//! takes milliseconds, and seconds while the disk is busy. Meanwhile new
+//! containers can wait for the same disk. So the files go at once, but their
+//! mounts in groups that share a write. The helper also unmounts what is left
 //! when the server stops, so that nobody has to wait for the disk then.
 use crate::{
     exec,
@@ -24,7 +25,16 @@ use std::{
 pub(crate) const COMMAND: &str = "__reclaim";
 const IDLE: Duration = Duration::from_millis(40);
 const REAP: Duration = Duration::from_millis(5);
+/// For deleting files.
 const THREADS: usize = 16;
+/// For closing mounts. They only wait, and those that wait together share one
+/// write.
+const CLOSERS: usize = 256;
+/// A group is complete after this time or with this many mounts.
+const GATHER: Duration = Duration::from_secs(1);
+const GROUP: usize = 512;
+/// Enough to close files.
+const STACK: usize = 64 << 10;
 /// Sent in place of a directory if only the mount has to go.
 const KEEP: &str = "/dev/null";
 /// Follows every directory.
@@ -54,7 +64,7 @@ impl Reclaimer {
             // A full queue or a failed launch only costs time here.
             eprintln!("bolt: deleting container files in the server: {error:#}");
             self.worker = None;
-            remove(discarded);
+            drop(remove(discarded));
             return;
         }
         // Whoever closes the mount last waits for the disk. The helper does
@@ -158,12 +168,15 @@ impl Worker {
 /// Closing the last reference to a writable layer waits until the disk has its
 /// files. Layers that are closed together share that wait.
 fn unmount(mut layers: Vec<File>) {
-    let share = layers.len().div_ceil(THREADS).max(1);
+    let share = layers.len().div_ceil(CLOSERS).max(1);
     let mut threads = Vec::new();
     while layers.len() > share {
         let part = layers.split_off(layers.len() - share);
         // If no thread can start, the files are closed right here.
-        if let Ok(thread) = thread::Builder::new().spawn(move || drop(part)) {
+        if let Ok(thread) = thread::Builder::new()
+            .stack_size(STACK)
+            .spawn(move || drop(part))
+        {
             threads.push(thread);
         }
     }
@@ -175,19 +188,52 @@ fn unmount(mut layers: Vec<File>) {
 
 /// Delete the files first. Then there is nothing of them left to write back.
 /// No process can reach them through our own mount any more. Without one, the
-/// files come from an earlier server, whose mount has to go first.
-fn remove(discarded: Discarded) {
+/// files come from an earlier server, whose mount has to go first. Return the
+/// mount that is still to be closed.
+fn remove(discarded: Discarded) -> Option<File> {
     if discarded.root.is_none() {
         if let Err(error) = occupied::released(&discarded.path) {
             // The next server tries again.
             eprintln!("bolt: keeping {:?}: {error:#}", discarded.path);
-            return;
+            return None;
         }
     }
     if let Err(error) = scratch::remove(&discarded.path) {
         eprintln!("bolt: removing {:?}: {error}", discarded.path);
     }
-    drop(discarded.root);
+    discarded.root
+}
+
+/// Close mounts whose files are gone.
+fn release(mounts: &mpsc::Receiver<File>) {
+    while let Ok(first) = mounts.recv() {
+        let complete = Instant::now() + GATHER;
+        let mut group = vec![first];
+        while group.len() < GROUP {
+            let left = complete.saturating_duration_since(Instant::now());
+            // It also ends at once when nobody can send more.
+            let Ok(mount) = mounts.recv_timeout(left) else {
+                break;
+            };
+            group.push(mount);
+        }
+        unmount(group);
+    }
+}
+
+/// Every waiting mount is an open file.
+fn raise_file_limit() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: both calls only use this live structure.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            limit.rlim_cur = limit.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
 }
 
 /// Private entry point. The server sends a directory and the mount that uses
@@ -197,8 +243,11 @@ fn remove(discarded: Discarded) {
 pub(crate) fn run() -> Result<i32> {
     let mut receiver = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
     receiver.peer_addr()?;
+    raise_file_limit();
     let (sender, queue) = mpsc::channel::<Discarded>();
     let queue = Arc::new(Mutex::new(queue));
+    let (closing, gathered) = mpsc::channel();
+    let releaser = thread::spawn(move || release(&gathered));
     let mut threads = Vec::new();
     let mut mounts = Vec::new();
     while let Ok([directory, root]) = exec::receive_fds::<2>(&receiver) {
@@ -209,12 +258,8 @@ pub(crate) fn run() -> Result<i32> {
             mounts.push(root.into());
             continue;
         }
-        let parent = path.parent().and_then(|p| p.file_name());
         drop(directory);
-        ensure!(
-            parent == Some(scratch::RETAINED.as_ref()),
-            "unexpected directory {path:?}"
-        );
+        ensure!(scratch::is_retained(&path), "unexpected directory {path:?}");
         // Without a mount the server sends the directory twice.
         let mount = fs::read_link(format!("/proc/self/fd/{}", root.as_raw_fd()))? != path;
         // At the end of the connection the server has closed everything, too.
@@ -226,13 +271,19 @@ pub(crate) fn run() -> Result<i32> {
         })?;
         if threads.len() < THREADS {
             let queue = queue.clone();
+            let closing = closing.clone();
             threads.push(thread::spawn(move || loop {
                 let next = match queue.lock() {
                     Ok(queue) => queue.recv(),
                     Err(_) => return,
                 };
                 match next {
-                    Ok(discarded) => remove(discarded),
+                    Ok(discarded) => {
+                        if let Some(mount) = remove(discarded) {
+                            // Without a receiver it closes right here.
+                            let _ = closing.send(mount);
+                        }
+                    }
                     Err(_) => return,
                 }
             }));
@@ -244,5 +295,7 @@ pub(crate) fn run() -> Result<i32> {
         // A failed deletion was already reported.
         let _ = thread.join();
     }
+    drop(closing);
+    let _ = releaser.join();
     Ok(0)
 }
