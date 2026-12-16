@@ -4,20 +4,44 @@ The native benchmark compares complete container lifecycles on a single Linux ho
 
 ## Published dev.21 results
 
-Bolt led **73 of 84** pooled comparisons against Kiri Lite 0.3.3 and **84 of 84** against Docker Engine 29.10.2. Across all three rounds, Bolt consistently led on **55 of 84** metrics against Kiri Lite and **84 of 84** against Docker.
+Bolt led **83/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2. Across the three individual rounds, Bolt led on the same **83/84** metrics against Kiri Lite and **84/84** against Docker.
 
-| Bolt leads | Kiri Lite 0.3.3 | Docker Engine 29.10.2 |
+We ran the [published Linux ARM64 CLI](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/bolt-0.3.0-dev.21-linux-aarch64.tar.gz) on December 16, 2026. The [fixed-image run](https://github.com/maqalaqil/bolt/actions/runs/49809180221) used nine separate four-vCPU Ubuntu 22.04 ARM64 VMs with Linux 6.8.0-1077-azure. Each VM ran a single trial. CPU idle time in the 30 seconds before timing ranged from 99.05% to 99.72%. The preflight measures activity inside each VM. GitHub can share the underlying hardware and load can change during a test.
+
+| Sample | Kiri short | Kiri sustained | Kiri total | Docker short | Docker sustained | Docker total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Combined | 44/44 | 39/40 | 83/84 | 44/44 | 40/40 | 84/84 |
+| Round 1 | 44/44 | 40/40 | 84/84 | 44/44 | 40/40 | 84/84 |
+| Round 2 | 44/44 | 40/40 | 84/84 | 44/44 | 40/40 | 84/84 |
+| Round 3 | 44/44 | 39/40 | 83/84 | 44/44 | 40/40 | 84/84 |
+| Omit round 1 | 44/44 | 39/40 | 83/84 | 44/44 | 40/40 | 84/84 |
+| Omit round 2 | 44/44 | 39/40 | 83/84 | 44/44 | 40/40 | 84/84 |
+| Omit round 3 | 44/44 | 40/40 | 84/84 | 44/44 | 40/40 | 84/84 |
+
+### Rechecking the earlier losses
+
+Kiri Lite led 11 comparisons on the busy Mac. Bolt led **all 11 in each of the six Ubuntu rounds**. The [side-by-side table](../results/0.3-dev.21-idle/README.md#the-11-previous-kiri-wins) lists each workload, client count and measured value. The dev.21 executable was identical in both environments. CPU, kernel, storage and background activity differed. The results do not isolate the effect of any one change.
+
+Kiri Lite led one different metric. The slowest of 3,600 sustained single-client no-ops took 18.930 ms for Bolt and 17.935 ms for Kiri Lite. Of those 3,600 jobs, one Bolt job and 34 Kiri jobs exceeded 10 ms. At p99 the same workload took 2.668 ms for Bolt and 9.505 ms for Kiri Lite. The [individual runs](../results/0.3-dev.21-idle/stress/) include the outlier.
+
+An [initial nine-VM series](../results/0.3-dev.21-idle/first/) measured 140,400 additional jobs on two Ubuntu kernel revisions. We report its individual results separately.
+
+| Round | vs. Kiri Lite | vs. Docker |
 | --- | ---: | ---: |
-| Short jobs, pooled | 38/44 | 44/44 |
-| Sustained jobs, pooled | 35/40 | 40/40 |
-| In every individual round | 55/84 | 84/84 |
-| In every two-round subset | 64/84 | 84/84 |
+| 1 | 84/84 | 84/84 |
+| 2 | 84/84 | 84/84 |
+| 3 | 84/84 | 84/84 |
 
-Against Kiri Lite, Bolt led all 20 pooled medians and 15 of 16 pooled throughput comparisons. The winner changed between rounds for 28 of 84 comparisons. Kiri led in all three rounds on the maximum latency for sustained four-client shell jobs. See the [variation by metric](../results/0.3-dev.21/README.md#how-much-did-the-timings-vary) and [all 11 pooled losses](../results/0.3-dev.21/README.md#pooled-ties-and-losses).
+Verify both hosted series and independently recompute the fixed-image comparisons from the repository root.
 
-These [140,400 observations](../results/0.3-dev.21/) came from the [published dev.21 ARM64 CLI](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/bolt-0.3.0-dev.21-linux-aarch64.tar.gz). Each of three rounds used fresh, separate guests for the short three-engine test and each sustained two-engine test. The [schedule](../results/0.3-dev.21/schedule.json) rotated their order. Each guest used LinuxKit 6.12.76 with its default tunnel policy, four virtual CPUs, 2 GiB RAM, tmpfs and the same cached Alpine layer with job networking off. Bolt ran rootless. Docker and Kiri Lite ran as root.
+```bash
+python3 -B results/0.3-dev.21-idle/verify.py
+python3 -B results/0.3-dev.21/independent.py results/0.3-dev.21-idle
+```
 
-The shared Apple M4 Max was busy. [Host load samples](../results/0.3-dev.21/host-load.csv) began during the first trial. A pooled lead can disappear in an individual run, particularly for the maximum, which is a single observation. The [dev.17 comparison](../results/0.3-dev.17/) used the same guest settings on a different date. The difference between series cannot isolate the impact of the code changes. [Review each round](https://boltrun.dev/benchmarks/) and run the commands below to validate the measurements.
+### Earlier LinuxKit run
+
+The [previous dev.21 series](../results/0.3-dev.21/) ran 140,400 jobs on a busy Apple M4 Max. The three short trials and six sustained trials used LinuxKit 6.12.76, four virtual CPUs, 2 GiB of RAM and tmpfs. Bolt led 73/84 against Kiri Lite and 84/84 against Docker. It led 55/84 against Kiri in every round. The [host samples](../results/0.3-dev.21/host-load.csv) show how much background load varied. See the [interactive results](https://boltrun.dev/benchmarks/) for both environments.
 
 ## Repeat on fresh ARM64 runners
 
@@ -140,7 +164,7 @@ This mode requires at least three matching trials. It prints the combined score,
 
 The 38 API comparisons include ten rows of latency measurements and eight fixed-client rates. The six CLI comparisons cover latency for two commands. The Docker CLI drives both peers and Bolt uses its own CLI. The 44 comparisons share samples, so they are correlated. Omitting a trial tests dependence on a single run. This does not establish statistical significance or repeatability across machines. Publish results with the exact binary, guest settings, number of trials, workload, client count and any exceptions.
 
-### Recalculate sustained results
+### Recalculate the earlier LinuxKit results
 
 For published sustained runs, point the [offline checker](../bench/check_sustained.py) at each guest directory for a single Bolt build. These directories contain the settings and raw observations. Run this from the source checkout with Bash.
 

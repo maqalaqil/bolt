@@ -1,6 +1,12 @@
 # Benchmark results
 
-Open the [dev.21 comparison](0.3-dev.21/) for 140,400 Linux ARM64 jobs against Kiri Lite and Docker. It includes [charts](0.3-dev.21/index.html), [host load samples](0.3-dev.21/host-load.csv), raw timings, a [verifier](0.3-dev.21/verify.py) and an [independent checker](0.3-dev.21/independent.py). The [previous dev.17 series](0.3-dev.17/) used the same workload and guest settings.
+| Bolt dev.21 series | Timed jobs | What to compare |
+| --- | ---: | --- |
+| [Ubuntu ARM64, fixed image](0.3-dev.21-idle/) | 140,400 | Pooled scores, three rounds, leave-one-out checks and the [11 Kiri retests](0.3-dev.21-idle/README.md#the-11-previous-kiri-wins) |
+| [Ubuntu ARM64, two kernels](0.3-dev.21-idle/first/) | 140,400 | Individual trials from the initial hosted run |
+| [LinuxKit on a busy Mac](0.3-dev.21/) | 140,400 | Earlier dev.21 results, [host load readings](0.3-dev.21/host-load.csv) and [offline charts](0.3-dev.21/index.html) |
+
+Each series used the same published Linux ARM64 binary. The [benchmark guide](../docs/benchmarking.md) explains the workloads, idle checks and offline verification. Compare the [older dev.17 series](0.3-dev.17/) with LinuxKit only.
 
 ## Historical results for 0.1.0
 
