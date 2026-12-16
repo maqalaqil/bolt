@@ -38,6 +38,9 @@ type Port = (u16, Protocol);
 #[derive(Debug, Default)]
 pub(super) struct Config {
     loopback: bool,
+    share: Option<network::Share>,
+    /// Port options that have no effect on the host's network.
+    discarded: bool,
     networks: Vec<network::NetworkRequest>,
     exposed: BTreeSet<Port>,
     requested: Vec<Request>,
@@ -91,12 +94,16 @@ impl Config {
             mode => mode.as_str().context("NetworkMode must be a string")?,
         };
         let loopback = mode == MODE;
-        let networks = if loopback || mode == "none" {
+        let share = match mode.strip_prefix("container:") {
+            Some(other) => Some(network::Share::Container(other.to_owned())),
+            None => (mode == "host").then_some(network::Share::Host),
+        };
+        let networks = if loopback || mode == "none" || share.is_some() {
             ensure!(
                 body.get("NetworkingConfig").is_none()
                     && matches!(body["MacAddress"].as_str(), None | Some(""))
                     && super::networks::empty(&host["Links"]),
-                "built-in modes have no configurable endpoints"
+                "built-in and shared networks have no configurable endpoints"
             );
             Vec::new()
         } else {
@@ -117,6 +124,9 @@ impl Config {
             all => all.as_bool().context("PublishAllPorts must be a boolean")?,
         };
         let connected = loopback || !networks.is_empty();
+        if let Some(share) = share {
+            return Self::shared(share, body).map(Some);
+        }
         if !connected && exposed.is_none() && bindings.is_none() && !all {
             return Ok(None);
         }
@@ -173,8 +183,42 @@ impl Config {
         Ok(Some(Box::new(config)))
     }
 
+    /// Nothing is published from the network of another. On the host, Docker
+    /// drops the options with a warning, and the Docker CLI relies on it.
+    fn shared(share: network::Share, body: &Value) -> Result<Box<Self>> {
+        let host = &body["HostConfig"];
+        let published = host["PublishAllPorts"] == true
+            || !super::networks::empty(&host["PortBindings"])
+            || !super::networks::empty(&body["ExposedPorts"]);
+        let mut config = Self::default();
+        if let network::Share::Container(_) = share {
+            ensure!(
+                !published,
+                "conflicting options: port publishing and the container type network mode"
+            );
+            ensure!(
+                matches!(body["Hostname"].as_str(), None | Some("")),
+                "conflicting options: hostname and the network mode"
+            );
+        }
+        config.discarded =
+            host["PublishAllPorts"] == true || !super::networks::empty(&host["PortBindings"]);
+        config.share = Some(share);
+        Ok(Box::new(config))
+    }
+
+    pub(super) fn warnings(&self) -> &'static [&'static str] {
+        if self.discarded {
+            &["Published ports are discarded when using host network mode"]
+        } else {
+            &[]
+        }
+    }
+
     pub(super) fn configure(&self, mode: &mut network::Mode) -> Result<()> {
-        if self.loopback {
+        if let Some(share) = &self.share {
+            mode.share(share.clone())?;
+        } else if self.loopback {
             mode.enable_api_loopback()?;
         } else if !self.networks.is_empty() {
             mode.request_networks(&self.networks)?;
@@ -305,6 +349,11 @@ impl Active {
 
 impl Container {
     pub(super) fn network_mode(&self) -> &str {
+        match self.job.network.shared() {
+            Some(network::Share::Host) => return "host",
+            Some(network::Share::Container(mode)) => return mode,
+            None => (),
+        }
         if let Some(name) = self.job.network.api_network() {
             name
         } else if self.options.ports.as_ref().is_some_and(|c| c.loopback) {
@@ -422,7 +471,7 @@ mod tests {
         let row = |ip: &str, port: &str| json!([{"HostIp":ip,"HostPort":port}]);
         for (mode, port, bindings) in [
             ("none", "80/tcp", row("", "8080")),
-            ("host", "80/tcp", row("", "8080")),
+            ("container:web", "80/tcp", row("", "8080")),
             (MODE, "0/tcp", row("", "")),
             (MODE, "80/sctp", row("", "80")),
             (MODE, "80-81/tcp", row("", "80")),
@@ -439,6 +488,9 @@ mod tests {
         }
         let offline = json!({"HostConfig":{"NetworkMode":"none","PublishAllPorts":true}});
         assert!(Config::parse(&offline).is_err());
+        // Docker starts such a container and says that the port has no effect.
+        let shared = Config::parse(&request("host", "80/tcp", row("", "8080")));
+        assert_eq!(shared.unwrap().unwrap().warnings().len(), 1);
     }
 
     #[test]

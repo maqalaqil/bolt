@@ -496,6 +496,9 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
         }
     }
     job.entrypoint = entrypoint;
+    if host.get("NetworkMode").is_some_and(|mode| mode == "host") && !obj.contains_key("Hostname") {
+        job.hostname = runtime::hostname()?;
+    }
     if let Some(config) = &options.ports {
         config.configure(&mut job.network)?;
     }
@@ -876,6 +879,7 @@ impl State {
                     runtime::identity::require()?;
                 }
                 self.configure_network(&mut job.network, custom_name.as_deref())?;
+                self.resolve_share(&mut job)?;
                 if options.stdio.terminal.is_some() && !job.env.iter().any(|(k, _)| k == "TERM") {
                     job.env.push(("TERM".into(), "xterm".into()));
                 }
@@ -884,6 +888,8 @@ impl State {
                 }
                 let created = SystemTime::now();
                 let id = self.new_id(created);
+                let ports = options.ports.as_ref();
+                let warnings = ports.map_or(&[][..], |ports| ports.warnings());
                 if !job.read_only && !options.auto_remove {
                     job.restart_layer = Some(Default::default());
                 }
@@ -921,7 +927,7 @@ impl State {
                     self.auto_remove.push((id.clone(), c.exit.clone()));
                 }
                 self.jobs.insert(id.clone(), c);
-                return Ok(Http(201, json!({"Id":id,"Warnings":[]})));
+                return Ok(Http(201, json!({"Id":id,"Warnings":warnings})));
             }
             _ => {}
         }
@@ -2172,7 +2178,7 @@ mod tests {
         let mut state = State::default();
         let base = Path::new("/no_bolt_store");
         for body in [
-            r#"{"HostConfig":{"NetworkMode":"host"}}"#,
+            r#"{"HostConfig":{"NetworkMode":"ns:/proc/1/ns/net"}}"#,
             r#"{"HostConfig":{"NetworkMode":"none","IpcMode":"host"}}"#,
         ] {
             let e = state

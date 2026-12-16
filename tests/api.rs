@@ -51,6 +51,8 @@ mod relay;
 mod restart;
 #[path = "api/security.rs"]
 mod security;
+#[path = "api/share.rs"]
+mod share;
 #[path = "api/signals.rs"]
 mod signals;
 #[path = "api/terminal.rs"]

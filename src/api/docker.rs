@@ -385,7 +385,7 @@ mod tests {
     #[test]
     fn malformed_settings_are_rejected() {
         for (key, value) in [
-            ("NetworkMode", json!("host")),
+            ("NetworkMode", json!("ns:/proc/1/ns/net")),
             ("ExtraHosts", json!(["host:nowhere"])),
             ("Privileged", json!("true")),
             ("Binds", json!(["/src:/dst:shared"])),
