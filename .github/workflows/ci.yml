@@ -18,8 +18,8 @@ jobs:
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
     timeout-minutes: 75
     env:
-      BASE: 4ecc2a5
-      BRANCH: a2f3207
+      BASE: v0.3.0-dev.20
+      BRANCH: FINAL
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,7 +81,12 @@ jobs:
         run: |
           export LAYER=$RUNNER_TEMP/fix/layer.tar
           AUTO=1 python3 bench/trial/pauses.py "$RUNNER_TEMP/auto" 40 800 40 "branch=$HOME/bin/bolt-BRANCH" "base=$HOME/bin/bolt-BASE" "copy=$HOME/bin/bolt-COPY"
-      - name: What the longest ones wait for
+      - name: Disk space of a large layer
         run: |
           export LAYER=$RUNNER_TEMP/fix/layer.tar
-          TRACE=1 python3 bench/trial/pauses.py "$RUNNER_TEMP/trace" 40 800 40 "branch=$HOME/bin/bolt-BRANCH" "base=$HOME/bin/bolt-BASE"
+          python3 bench/trial/space.py "$HOME/bin/bolt-BRANCH" 20 1024
+      - name: Core gate against Docker and Kiri
+        run: |
+          cd "$RUNNER_TEMP/BRANCH"
+          BOLT_BIN=$HOME/bin/bolt-BRANCH RESULT_DIR=$RUNNER_TEMP/gate RUNS=100 LEVELS=1,2,4,8 DOCKER_SOCKET=/var/run/docker.sock KIRI_SOCKET=/run/kiri/docker.sock BENCH_ENVIRONMENT="GitHub hosted runner, 4 vCPU" bash bench/native.sh
+          python3 "$GITHUB_WORKSPACE/bench/trial/summ.py" "$RUNNER_TEMP/gate"
