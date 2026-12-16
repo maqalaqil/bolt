@@ -1,5 +1,5 @@
 use super::*;
-use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, RootCertStore};
+use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, HandshakeKind, RootCertStore};
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, Shutdown, SocketAddr},
@@ -163,7 +163,12 @@ fn https_uses_a_certificate_for_the_requested_name() {
     let mut roots = RootCertStore::empty();
     let root = Authority::open(&dir).unwrap().certificate;
     roots.add(CertificateDer::from(root)).unwrap();
-    let config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+    // Like browsers and OpenSSL: offers every curve, sends a key for the first.
+    let client = CryptoProvider {
+        kx_groups: vec![X25519, ring::kx_group::SECP384R1, SECP256R1],
+        ..ring::default_provider()
+    };
+    let config = ClientConfig::builder_with_provider(Arc::new(client))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_root_certificates(roots)
@@ -188,6 +193,8 @@ fn https_uses_a_certificate_for_the_requested_name() {
     stream.read_to_string(&mut reply).unwrap();
     assert!(reply.contains("X-Forwarded-Proto: https\r\n"));
     assert!(reply.ends_with(&body));
+    // The key of the first message was accepted, without another round trip.
+    assert_eq!(stream.conn.handshake_kind(), Some(HandshakeKind::Full));
 
     let error = open("example.com").write_all(b"x").unwrap_err();
     assert!(error.to_string().contains("AccessDenied"), "{error}");

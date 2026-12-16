@@ -13,7 +13,13 @@ use certificate::{Authority, ZONE};
 pub(crate) use command::execute;
 use proxy::Client;
 use rustls::{
-    crypto::{ring, CryptoProvider},
+    crypto::{
+        ring::{
+            self,
+            kx_group::{SECP256R1, X25519},
+        },
+        CryptoProvider,
+    },
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     server::{ClientHello, ResolvesServerCert},
     sign::CertifiedKey,
@@ -125,9 +131,19 @@ impl ResolvesServerCert for Certificates {
     }
 }
 
+/// Clients send their X25519 key in the first message. The library always
+/// picks P-384 when both sides know it, whatever the order here, and that
+/// costs every connection another round trip and a slower key.
 #[allow(deprecated)]
+fn provider() -> CryptoProvider {
+    CryptoProvider {
+        kx_groups: vec![X25519, SECP256R1],
+        ..ring::default_provider()
+    }
+}
+
 fn secure(authority: Authority) -> Result<Arc<ServerConfig>> {
-    let provider = ring::default_provider();
+    let provider = provider();
     let certificates = Certificates {
         authority,
         provider: provider.clone(),
