@@ -341,7 +341,7 @@ impl Reader {
 
 // Make only the daemon's end nonblocking. The payload sees an ordinary
 // blocking pipe regardless of which direction the bytes travel.
-pub(super) fn output_pipe() -> io::Result<(File, OwnedFd)> {
+pub(crate) fn output_pipe() -> io::Result<(File, OwnedFd)> {
     pipe(0)
 }
 

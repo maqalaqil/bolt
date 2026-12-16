@@ -8,6 +8,7 @@ mod events;
 mod exec;
 mod files;
 mod filters;
+pub(crate) mod health;
 mod images;
 mod info;
 pub(crate) mod labels;
@@ -64,6 +65,7 @@ struct CreateOptions {
     stop: signals::Config,
     auto_remove: bool,
     mounts: Option<Box<mounts::Info>>,
+    health: Option<Box<health::Config>>,
     ports: Option<Box<ports::Config>>,
 }
 
@@ -83,6 +85,8 @@ struct Container {
     image_id: String,
     image: PathBuf,
     job: runtime::Job,
+    // Drop order matters. A probe has to be reaped before PID 1 can be.
+    health: Option<Box<health::Health>>,
     child: Option<runtime::Child>,
     pidfd: Option<OwnedFd>,
     mount_pin: Option<cleanup::Pin>,
@@ -147,7 +151,12 @@ impl Container {
         if let Some(startup) = &mut self.startup {
             match startup.executed() {
                 Ok(false) => return Ok(()),
-                Ok(true) => self.ready = true,
+                Ok(true) => {
+                    self.ready = true;
+                    if let Some(health) = &mut self.health {
+                        health.begin();
+                    }
+                }
                 Err(_) => {} // Startup failure goes through the usual wait path.
             }
             self.startup = None;
@@ -205,6 +214,9 @@ impl Container {
     }
 
     fn reap(&mut self, stop: bool) -> Result<Option<i32>> {
+        if let Some(health) = self.health.as_mut().filter(|_| stop) {
+            health.cancel();
+        }
         let Some(child) = self.child.as_mut() else {
             // An earlier server already collected this result.
             return self.exit.get().map(Some).context("not started");
@@ -223,6 +235,9 @@ impl Container {
             let finished = SystemTime::now();
             self.finished = Some(finished);
             self.events.exit(status, finished);
+            if let Some(health) = &mut self.health {
+                health.end();
+            }
             self.pidfd = None;
             self.mount_pin = None;
             self.exit.set(code);
@@ -380,6 +395,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
         restart,
         stdio: stdio::Config::parse(&v)?,
         stop: signals::Config::parse(&v)?,
+        health: health::Config::parse(&v["Healthcheck"])?.map(Box::new),
         ..CreateOptions::default()
     };
     for (i, field) in ["AttachStdout", "AttachStderr"].iter().enumerate() {
@@ -411,6 +427,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "OpenStdin"
                 | "StdinOnce"
                 | "Tty"
+                | "Healthcheck"
         )
     }) {
         anyhow::bail!("unsupported create option {field:?}");
@@ -1710,6 +1727,7 @@ fn run_loop(base: &Path, listener: &UnixListener, state: &mut State) -> Result<(
                     1,
                 );
                 c.logs.watch(&mut fds);
+                c.watch_health(&mut fds, &mut timeout);
             }
         }
         let first_bridge = fds.len();
@@ -1757,6 +1775,7 @@ fn run_loop(base: &Path, listener: &UnixListener, state: &mut State) -> Result<(
                     }
                 }
                 c.logs.drain(Some(&fds));
+                c.check_health()?;
             }
         }
         state.check_bridges(&fds[first_bridge..])?;

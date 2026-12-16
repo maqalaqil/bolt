@@ -341,7 +341,6 @@ mod tests {
             for (key, value) in [
                 ("Domainname", json!("example.test")),
                 ("Volumes", json!({"/state":{}})),
-                ("Healthcheck", json!({"Test":["CMD","true"]})),
                 ("NetworkDisabled", json!(true)),
                 ("MacAddress", json!("02:42:ac:11:00:02")),
                 ("Other", json!(null)),
@@ -378,6 +377,7 @@ mod tests {
             ("User", json!("a:b:c")),
             ("Entrypoint", json!("test")),
             ("NetworkingConfig", json!({"EndpointsConfig":{"net":{}}})),
+            ("Healthcheck", json!({"Test":["true"]})),
             ("HostConfig", json!([])),
         ] {
             let mut bad = client("cli");

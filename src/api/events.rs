@@ -287,7 +287,11 @@ struct Filters {
 impl Filters {
     fn matches(&self, entry: &Event) -> bool {
         let exact = |set: &[String], value: &str| set.is_empty() || set.iter().any(|s| s == value);
-        if !exact(&self.event, entry.action) || !exact(&self.scope, "local") {
+        // `health_status` also selects `health_status: healthy`.
+        let name = entry.action.split(": ").next().unwrap_or_default();
+        if !(exact(&self.event, entry.action) || exact(&self.event, name))
+            || !exact(&self.scope, "local")
+        {
             return false;
         }
         let actor_matches = match entry.actor.as_ref() {

@@ -99,9 +99,7 @@ impl Container {
             .iter()
             .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.to_string_lossy()))
             .collect();
-        Ok(Http(
-            200,
-            json!({
+        let mut details = json!({
                 "Id":id, "Name":self.name(id), "Created":timestamp(Some(self.created)),
                 "Image":self.image_id, "Path":argv[0], "Args":&argv[1..],
                 "State":{
@@ -141,8 +139,14 @@ impl Container {
                 "Mounts":self.mount_points(), "NetworkSettings":{"Ports":self.port_map(),"Networks":self.network_settings(id)},
                 "RestartCount":self.retry.count,
                 "BoltLogsTruncated":self.logs.lost()
-            }),
-        ))
+        });
+        if let Some(config) = &self.options.health {
+            details["Config"]["Healthcheck"] = json!(config);
+        }
+        if let Some(health) = &self.health {
+            details["State"]["Health"] = health.describe();
+        }
+        Ok(Http(200, details))
     }
 }
 

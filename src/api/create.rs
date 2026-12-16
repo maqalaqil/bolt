@@ -92,6 +92,10 @@ impl State {
             info.prepare(base, &job.mounts, |name| self.events.volume(name, "create"))
                 .err()
         });
+        let (health, failure) = match super::health::Health::new(options.health.as_deref()) {
+            Ok(health) => (health, failure),
+            Err(error) => (None, Some(error)),
+        };
         let mut logs = logs::Logs::new(options.stdio);
         if options.log.stores() {
             let path = records::log_path(base, origin.id);
@@ -129,6 +133,7 @@ impl State {
             ready: false,
             watch: ChildWatch::default(),
             stopping: None,
+            health,
             retry: Default::default(),
         };
         (container, failure)

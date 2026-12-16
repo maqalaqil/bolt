@@ -24,6 +24,12 @@
 - Start part of a project with [`bolt compose up SERVICE...`](docs/compose.md#choose-a-command). Dependencies start too, unless you add `--no-deps`. `build` and `pull` also accept service names.
 - Mount [single files and sockets](docs/mounts.md#mount-a-single-file), place mounts inside other mounts and mount through image links such as `/var/run`. Paths may contain `.`, `..` and trailing slashes.
 - Run a small [init process](docs/services.md#run-an-init-process) above the command with `--init`, `init: true` in Compose or `docker run --init`. It passes signals on and collects orphaned processes.
+- Empty volumes [start with the image's files](docs/mounts.md#start-a-volume-with-files-from-the-image), including owners and modes, so database images can use new volumes as their own user. Use `nocopy` to prevent it.
+- Give a container its own [anonymous volume](docs/mounts.md#let-a-container-have-its-own-volume) with `-v /data`. `--rm` and `docker rm -v` delete it, `docker volume prune` finds forgotten ones.
+- Define [health checks](docs/api.md#check-the-health-of-a-container) with Docker's `--health-*` options and Compose. `docker ps`, its `health` filter, inspect and events report the results.
+- Use all forms of `--mount` and `-v`: relative and symlinked sources, missing directories, [mounts of the host inside a source](docs/mounts.md#host-mounts-inside-a-source), `rslave`, volume subpaths and labels, and `--volumes-from` through the API.
+- Keep files in memory with [`--tmpfs`](docs/mounts.md#keep-files-in-memory) or `--mount type=tmpfs`. Containers with a read-only root no longer need their mount targets in the image.
+- **Removing or pruning a volume now deletes its data**, as in Docker. Before, only empty volumes could be removed. Volumes in use stay protected.
 
 ## 0.3.0-dev.20 · Prerelease
 
