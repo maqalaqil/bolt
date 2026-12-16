@@ -8,6 +8,8 @@
 - Set [desktop preferences and container defaults](docs/desktop.md#desktop-settings) on macOS, Linux and Windows. Adjust the managed Mac VM's CPU and memory at its next start.
 - Configure background jobs before launch and inspect their settings afterward. Change a running native service's [restart policy](docs/services.md#change-a-running-services-restart-policy) from Desktop or with `bolt update --id ID --restart POLICY NAME`.
 - Measure container starts on your own machine with [`bolt bench`](docs/benchmarking.md#measure-your-own-machine), alone or next to another engine.
+- `bolt compose` reads [the Docker Compose file format](docs/compose.md#compose-file-format): variables and `.env`, `name`, anchors and merges, `x-` fields, profiles, build settings, text commands, and short and long ports and volumes. New options are `-p`, `--env-file`, `--profile`, `--project-directory` and `config --format json`. `config` now accepts settings that Bolt cannot run yet and warns about them. `up` still refuses them.
+- `bolt compose` now identifies a project by [its name](docs/compose.md#project-name), not by the path of its file. Existing volumes stay in use. A project that an earlier version started stays under control until `down`, and `up` refuses to start a second copy of it.
 
 ## 0.3.0-dev.18 · Prerelease
 

@@ -336,25 +336,30 @@ fn validate_health_dependencies_and_policies_without_images() {
         s.call(&["compose", "config", "--services"], 0),
         "db\nclient\n"
     );
+    let gate = |settings: &str| {
+        s.project(&format!(
+            "services:\n  db:\n    image: demo\n    {settings}\n  client:\n    image: demo\n    depends_on: {{db: {{condition: service_healthy}}}}"
+        ));
+    };
+    gate("healthcheck: {test: [CMD, /bin/true], timeout: forever}");
+    s.call(&["compose", "config"], 125);
+    // As in Docker Compose, config accepts these and up refuses them.
     for settings in [
         "",
         "healthcheck: {disable: true}",
         "healthcheck: {test: [NONE]}",
         "healthcheck: {test: [CMD]}",
-        "healthcheck: {test: [CMD, /bin/true], interval: 0s}",
-        "healthcheck: {test: [CMD, /bin/true], timeout: forever}",
-        "healthcheck: {test: [CMD, /bin/true], retries: 0}",
     ] {
-        s.project(&format!(
-            "services:\n  db:\n    image: demo\n    {settings}\n  client:\n    image: demo\n    depends_on: {{db: {{condition: service_healthy}}}}"
-        ));
-        s.call(&["compose", "config"], 125);
+        gate(settings);
+        s.call(&["compose", "config"], 0);
+        s.call(&["compose", "up"], 125);
     }
     for policy in ["sometimes", "always:2", "on-failure:-1", "on-failure:"] {
         s.project(&format!(
             "services: {{db: {{image: demo, restart: '{policy}'}}}}"
         ));
-        s.call(&["compose", "config"], 125);
+        s.call(&["compose", "config"], 0);
+        s.call(&["compose", "up"], 125);
     }
     assert!(!s.0.join("store").exists());
 }

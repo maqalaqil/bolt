@@ -35,6 +35,29 @@ impl Store {
         assert_eq!(out.status.code(), Some(status), "{yaml}: {out:?}");
         out
     }
+
+    /// Docker accepts the project, so `config` does too. It must say why
+    /// `up` refuses to run it, and `up` must not touch the store.
+    fn refuse(&self, yaml: &str) {
+        let config = self.compose(yaml, &["config", "-q"], 0);
+        let reason = String::from_utf8(config.stderr).unwrap();
+        let reason = reason
+            .split_once("cannot run this project: ")
+            .unwrap_or_else(|| panic!("{yaml}: expected a warning, found {reason:?}"))
+            .1;
+        let up = self.compose(yaml, &["up"], 125);
+        let error = String::from_utf8(up.stderr).unwrap();
+        assert!(error.contains(reason.trim()), "{yaml}: {reason} / {error}");
+        assert!(!self.0.join("store").exists(), "{yaml}");
+    }
+
+    /// Both commands can use the project, with no warning about `up`.
+    fn accept(&self, yaml: &str) -> String {
+        let config = self.compose(yaml, &["config"], 0);
+        let warnings = String::from_utf8(config.stderr).unwrap();
+        assert!(!warnings.contains("cannot run"), "{yaml}: {warnings}");
+        String::from_utf8(config.stdout).unwrap()
+    }
 }
 
 impl Drop for Store {
@@ -152,6 +175,7 @@ services:
     let normalized = String::from_utf8(store.compose(yaml, &["config"], 0).stdout).unwrap();
     let project: yaml_serde::Value = yaml_serde::from_str(&normalized).unwrap();
     let services = &project["services"];
+    // Like Docker Compose, treat null as an absent field.
     assert_eq!(services["a"], services["b"]);
     assert!(services["a"].get("command").is_none());
     assert!(services["a"].get("entrypoint").is_none());
@@ -193,20 +217,20 @@ services:
     );
     for invalid in [
         "{external: [true]}",
-        "{external: 'true'}",
-        "{external: {name: cache}}",
         "{external: true, driver: local}",
         "{external: true, labels: {project: test}}",
-        "{external: true, name: '../outside'}",
-        "{external: true, name: ''}",
-        "{external: true, name: /outside}",
         "[shared-files, true]",
     ] {
         let bad = yaml.replace("{external: true, name: shared-files}", invalid);
         store.compose(&bad, &["config", "--quiet"], 125);
     }
-    let mixed = yaml.replace("{external: false}", "{name: shared-files}");
-    store.compose(&mixed, &["config"], 125);
+    for unusual in ["{external: 'true'}", "{external: {name: cache}}"] {
+        store.accept(&yaml.replace("{external: true, name: shared-files}", unusual));
+    }
+    for refused in ["'../outside'", "''", "/outside"] {
+        store.refuse(&yaml.replace("name: shared-files", &format!("name: {refused}")));
+    }
+    store.refuse(&yaml.replace("{external: false}", "{name: shared-files}"));
     assert!(!store.0.join("store").exists());
     for args in [&["up"][..], &["up", "--build"], &["up", "-d"]] {
         let result = store.compose(&normalized, args, 125);
@@ -335,54 +359,93 @@ services:
 #[test]
 fn reject_invalid_or_unsupported_jobs_before_launch() {
     let store = Store::new();
-    for option in [
-        "volumes: [/data]",
-        "ports: ['0.0.0.0:1000:1000']",
-        "ports: ['127.0.0.1:9000:80/udp']",
-        "ports: ['9000:80'], network_mode: none",
+    let job = |option| format!("services:\n  job: {{image: demo, command: [echo], {option}}}");
+    for invalid in [
         "volumes: ['missing:/data']",
         "network_mode: service:missing",
-        "volumes: ['./a/../b:/data']",
-        "build: https://example.com/context",
-        "network_mode: host",
         "privileged: maybe",
-        "cap_add: [NET]",
-        "cap_drop: [CAP_UNKNOWN]",
-        "security_opt: [apparmor=custom]",
-        "working_dir: relative",
-        "cpus: 0",
-        "mem_limit: 10",
-        "pids_limit: 0",
-        "environment: [SECRET]",
-        "environment: [A=1, A=2]",
-        "environment: {A: '${SECRET}'}",
+        "ports: ['80:80/foo']",
+        "ports: ['1-2:1-3']",
+        "ports: [{published: 80}]",
+        "mem_limit: lots",
+        "stop_grace_period: 10",
+        "environment: {A: [1]}",
+        "environment: {A: '${SECRET'}",
+        "environment: {A: '${SECRET:?required}'}",
         "depends_on: [missing]",
         "depends_on: [job]",
         "depends_on: {job: {condition: service_healthy}}",
         "read_only: true, read_only: false",
+        "networks: [missing]",
+        "secrets: [missing]",
+        "memory: 5m",
+        "user: 1000",
+        "scale: 2, deploy: {replicas: 3}",
+        "scale: 2, container_name: one",
+        "healthcheck: {test: [curl, x]}",
     ] {
-        let yaml = format!("services:\n  job: {{image: demo, command: [echo], {option}}}");
-        store.compose(&yaml, &["config"], 125);
+        let out = store.compose(&job(invalid), &["config"], 125);
+        assert!(out.stdout.is_empty());
     }
-    for spec in [
-        "services: {}",
-        "services: {job: {image: demo, command: echo}}",
-        "services: {job: {image: demo, command: ['']}}",
+    for refused in [
+        "volumes: [/data]",
+        "volumes: ['T:/dir:/data:ro']",
+        "volumes: [{type: tmpfs, target: /data}]",
+        "volumes: [{type: bind, source: ., target: /data, tmpfs: {size: 1m}}]",
+        "ports: ['0.0.0.0:1000:1000']",
+        "ports: ['127.0.0.1:9000:80/udp']",
+        "ports: ['9000-9010:80']",
+        "ports: ['9000:80'], network_mode: none",
+        "build: https://example.com/context",
+        "build: {context: ., ssh: [default]}",
+        "network_mode: host",
+        "cap_add: [NET]",
+        "cap_drop: [CAP_UNKNOWN]",
+        "security_opt: [apparmor=custom]",
+        "working_dir: relative",
+        "mem_limit: 10",
+        "restart: sometimes",
+        "gpus: all",
+        "devices: [/dev/fuse]",
+        "pid: host",
+        "tty: true",
+        "ulimits: {nofile: 1024}",
+        "sysctls: {net.core.somaxconn: 1024}",
+        "extra_hosts: ['db:10.0.0.1']",
+        "init: true",
+        "scale: 2",
+        "deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}",
+    ] {
+        store.refuse(&job(refused));
+    }
+    for invalid in [
         "services: {job: {image: demo, command: [echo, 7]}}",
-        "services: {job: {image: demo, command: [echo, '$HOME']}}",
         r#"services: {job: {image: demo, command: [echo, "a\0b"]}}"#,
-        "services: {job: {image: demo, entrypoint: echo}}",
-        "services: {job: {image: demo, entrypoint: ['']}}",
         "services: {job: {image: demo, entrypoint: [echo, false]}}",
-        "services: {job: {image: demo, entrypoint: [echo, '$PATH']}}",
         r#"services: {job: {image: demo, entrypoint: [echo, "a\0b"]}}"#,
+        "services: {job: {image: demo, command: [echo]}, job: {image: demo, command: [echo]}}",
+        "services: {a: {image: demo, command: [echo], depends_on: [b]}, b: {image: demo, command: [echo], depends_on: [a]}}",
+        "services: {job: {command: [echo]}}",
+        "services: {job: null}",
+        "services: [job]",
+        "services: {'a b': {image: demo}}",
+        "services: {job: {image: demo}}\nother: 1",
+        "version: '3'",
+        "",
+    ] {
+        store.compose(invalid, &["config"], 125);
+    }
+    for refused in [
+        "services: {}",
+        "services: {job: {image: demo, command: ['']}}",
+        "services: {job: {image: demo, entrypoint: ['']}}",
         "services: {job: {image: demo, entrypoint: []}}",
         "services: {job: {image: demo, entrypoint: [], command: []}}",
         "services: {job: {image: '-e', command: [echo]}}",
-        "services: {job: {image: demo, command: [echo]}, job: {image: demo, command: [echo]}}",
-        "services: {a: {image: demo, command: [echo], depends_on: [b]}, b: {image: demo, command: [echo], depends_on: [a]}}",
+        "services:\n  init: {image: demo, restart: always}\n  app: {image: demo, depends_on: {init: {condition: service_completed_successfully}}}",
+        "services:\n  db: {image: demo, healthcheck: {disable: true}}\n  app: {image: demo, depends_on: {db: {condition: service_healthy}}}",
     ] {
-        store.compose(spec, &["config"], 125);
+        store.refuse(refused);
     }
     store.compose(EXAMPLE, &["up", "-d"], 125);
     let large = format!("{EXAMPLE}\n#{}", "x".repeat(1_048_576));
@@ -568,11 +631,7 @@ fn service_validation_is_offline() {
             .stdout,
         b"init\nweb\nworker\n"
     );
-    store.compose(
-        &yaml.replace("network_mode: service:web", "ports: ['31002:8090']"),
-        &["config"],
-        125,
-    );
+    store.refuse(&yaml.replace("network_mode: service:web", "ports: ['31002:8090']"));
     store.compose(
         &yaml.replace("network_mode: service:web", "network_mode: service:worker"),
         &["config"],
@@ -821,6 +880,10 @@ services:
         yaml.replace("\"32001:80\"", "65536"),
         yaml.replace("\"32001:80\"", "-1"),
         yaml.replace("\"32001:80\"", "true"),
+    ] {
+        store.compose(&invalid, &["config"], 125);
+    }
+    for refused in [
         yaml.replace("\"32001:80\"", "80, '0:80'"),
         yaml.replace("32002", "32001"),
         yaml.replace("  db:", "  APP:"),
@@ -834,7 +897,7 @@ services:
         yaml.replacen("network_mode: bridge", "", 1),
         yaml.replace("network_mode: none", "network_mode: service:app"),
     ] {
-        store.compose(&invalid, &["config"], 125);
+        store.refuse(&refused);
     }
     assert!(!store.0.join("store").exists());
 }
@@ -874,17 +937,22 @@ services:
     let longest = format!("{prefix}{}", "y".repeat(61));
     store.compose(&yaml.replace("Site.test", &longest), &["config"], 0);
     for invalid in [
-        yaml.replace("api, Site.test", "api, API"),
-        yaml.replace("api, Site.test", "WEB"),
-        yaml.replace("api, Site.test", "db"),
-        yaml.replace("default: null", "default: {aliases: [SITE.test]}"),
         yaml.replace("default: null", "missing: {}"),
         yaml.replace("default: null", "default: {}, other: {}"),
-        yaml.replace("default: null", "default: {ipv4_address: 10.0.2.99}"),
         yaml.replace("default: null", "default: {aliases: api}"),
         yaml.replace("default: null", "default: []"),
         yaml.replace("default: null", "default: [[oops]]"),
         yaml.replace("default: null", "default: {aliases: [7]}"),
+        yaml.replace("    networks:", "    network_mode: none\n    networks:"),
+    ] {
+        store.compose(&invalid, &["config"], 125);
+    }
+    for refused in [
+        yaml.replace("api, Site.test", "api, API"),
+        yaml.replace("api, Site.test", "WEB"),
+        yaml.replace("api, Site.test", "db"),
+        yaml.replace("default: null", "default: {aliases: [SITE.test]}"),
+        yaml.replace("default: null", "default: {ipv4_address: 10.0.2.99}"),
         yaml.replace("default: null", "default: {aliases: [bad_name]}"),
         yaml.replace("default: null", "default: {aliases: [127.0.0.1]}"),
         yaml.replace("default: null", "default: {aliases: ['']}"),
@@ -893,9 +961,8 @@ services:
         yaml.replace("Site.test", "bad..name"),
         yaml.replace("Site.test", &"a".repeat(64)),
         yaml.replace("Site.test", &format!("{longest}z")),
-        yaml.replace("    networks:", "    network_mode: none\n    networks:"),
     ] {
-        store.compose(&invalid, &["config"], 125);
+        store.refuse(&refused);
     }
     assert!(!store.0.join("store").exists());
 }
@@ -915,26 +982,35 @@ fn named_bridge_requires_explicit_policy_and_valid_membership() {
         .replace("backend:", "default:")
         .replace("    networks: [backend]\n", "");
     store.compose(&default, &["config"], 0);
-    for invalid in [
-        default.replacen("    image:", "    network_mode: loopback\n    image:", 1),
-        project.replace("internal: true", "external: true"),
+    for unusual in [
         project.replace("internal: true", "internal: 'true'"),
-        project.replace("internal: true", ""),
-        project.replace("driver: bridge", "driver: host"),
-        project.replace("backend:", "other:"),
+        // Docker drops a network that no service joins.
         project.replace("backend:", "other: {internal: true}\n  backend:"),
+    ] {
+        store.accept(&unusual);
+    }
+    for invalid in [
+        project.replace("backend:", "other:"),
         project.replace("[backend]", "[backend, backend]"),
-        project.replace("[backend]", "[]"),
         project.replace("[backend]", "[backend]\n    network_mode: none"),
-        project.replacen("networks: [backend]", "network_mode: bridge", 1),
     ] {
         store.compose(&invalid, &["config"], 125);
+    }
+    for refused in [
+        default.replacen("    image:", "    network_mode: loopback\n    image:", 1),
+        project.replace("internal: true", "external: true"),
+        project.replace("internal: true", ""),
+        project.replace("driver: bridge", "driver: host"),
+        project.replace("[backend]", "[]"),
+        project.replacen("networks: [backend]", "network_mode: bridge", 1),
+    ] {
+        store.refuse(&refused);
     }
     assert!(!store.0.join("store").exists());
 }
 
 #[test]
-fn env_file_paths_are_project_relative_and_config_keeps_values_private() {
+fn env_file_paths_follow_the_compose_file_and_config_keeps_values_private() {
     let store = Store::new();
     let subdir = store.0.join("nested");
     fs::create_dir(&subdir).unwrap();
@@ -990,27 +1066,32 @@ fn invalid_env_files_fail_the_whole_project_without_disclosing_contents() {
     for source in [
         "missing",
         "[{path: missing}]",
-        "link",
-        "linkdir/good",
         "folder",
         "too-large",
-        "folder/../folder/good",
-        "/etc/passwd",
-        "'$HOME/.env'",
-        "[{path: link, required: false}]",
+        "/dev/null",
+        "'${UNSET}missing'",
         "[{path: folder, required: false}]",
-        "[{path: missing, required: 'false'}]",
         "[{path: folder/good, unsupported: 1}]",
         "[{path: folder/good, format: sh}]",
         "[[folder/good, true, raw]]",
-        "{path: folder/good}",
         "false",
         "['']",
     ] {
         let yaml = format!("services: {{app: {{image: demo, env_file: {source}}}}}");
         store.compose(&yaml, &["config"], 125);
     }
-    fs::write(store.0.join("broken"), "A=ok\nTOKEN=secret-sentinel$BAD\n").unwrap();
+    for source in [
+        "link",
+        "linkdir/good",
+        "folder/../folder/good",
+        "[{path: link, required: false}]",
+        "[{path: missing, required: 'false'}]",
+    ] {
+        store.accept(&format!(
+            "services: {{app: {{image: demo, env_file: {source}}}}}"
+        ));
+    }
+    fs::write(store.0.join("broken"), "A=ok\nTOKEN=secret-sentinel${BAD\n").unwrap();
     let output = store.compose(
         "services: {app: {image: demo, env_file: [{path: broken, required: false}]}}",
         &["up"],
@@ -1022,4 +1103,230 @@ fn invalid_env_files_fail_the_whole_project_without_disclosing_contents() {
         "{message}"
     );
     assert!(output.stdout.is_empty());
+}
+
+// The expected values were recorded from Docker Compose 5.8.1.
+#[test]
+fn short_notations_and_variables_match_docker_compose() {
+    let store = Store::new();
+    fs::write(
+        store.0.join(".env"),
+        "TAG=1.2\nPORT=8080\nEMPTY=\nHERE=from-file\n",
+    )
+    .unwrap();
+    fs::write(
+        store.0.join("app.env"),
+        "TAG_COPY=$TAG\nHIDDEN=1\nTOKEN=private-file-value\n",
+    )
+    .unwrap();
+    let yaml = r#"
+version: "3.8"
+name: Demo_App
+x-common: &common
+  environment: &env {COUNT: 1, DEBUG: true, RATIO: 3.10, NOTHING: null}
+  restart: unless-stopped
+services:
+  web:
+    <<: *common
+    image: "nginx:${TAG}"
+    command: nginx -g "daemon off;" ${EMPTY:-fallback} $$HOME
+    entrypoint: /entry.sh
+    env_file: app.env
+    environment:
+      <<: *env
+      HERE:
+      HIDDEN:
+    ports: ["${PORT}:80", 81, "127.0.0.1::90", "3000-3001:4000-4001", "53:53/udp"]
+    volumes: ["./src/../site:/site:ro", "data:/data/", /anonymous]
+    healthcheck: {test: curl -f localhost, interval: 90s, retries: "3"}
+    mem_limit: 1.5g
+    cpus: "0.5"
+    labels: [a=b, c]
+    depends_on: [db]
+    build: {context: ./web, args: [TAG, UNKNOWN, X=1]}
+  db: {image: postgres, stop_grace_period: 1m, links: [cache]}
+  cache: {image: redis}
+  debug: {image: demo, profiles: [tools]}
+volumes: {data: , unused: {}}
+"#;
+    fs::write(store.0.join("compose.yaml"), yaml).unwrap();
+    let out = store
+        .bolt()
+        .env("HERE", "from-shell")
+        .args(["compose", "config", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let warnings = String::from_utf8(out.stderr).unwrap();
+    assert!(warnings.contains("version field is obsolete"), "{warnings}");
+    let project: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let root = store.0.canonicalize().unwrap();
+    let path = |name: &str| root.join(name).to_str().unwrap().to_owned();
+    assert_eq!(project["name"], "demo_app");
+    assert_eq!(
+        project["volumes"],
+        serde_json::json!({"data": {"name": "demo_app_data"}})
+    );
+    assert!(project["services"].get("debug").is_none());
+    assert_eq!(project["services"]["db"]["stop_grace_period"], "1m0s");
+    assert!(project["services"]["db"]["depends_on"]["cache"].is_object());
+    let web = &project["services"]["web"];
+    for (field, expected) in [
+        ("image", serde_json::json!("nginx:1.2")),
+        (
+            "command",
+            serde_json::json!(["nginx", "-g", "daemon off;", "fallback", "$$HOME"]),
+        ),
+        ("entrypoint", serde_json::json!(["/entry.sh"])),
+        (
+            "environment",
+            serde_json::json!({"COUNT": "1", "DEBUG": "true", "RATIO": "3.1", "NOTHING": null, "HERE": "from-shell", "HIDDEN": null}),
+        ),
+        (
+            "ports",
+            serde_json::json!([
+                {"mode": "ingress", "target": 80, "published": "8080", "protocol": "tcp"},
+                {"mode": "ingress", "target": 81, "protocol": "tcp"},
+                {"mode": "ingress", "host_ip": "127.0.0.1", "target": 90, "protocol": "tcp"},
+                {"mode": "ingress", "target": 4000, "published": "3000", "protocol": "tcp"},
+                {"mode": "ingress", "target": 4001, "published": "3001", "protocol": "tcp"},
+                {"mode": "ingress", "target": 53, "published": "53", "protocol": "udp"},
+            ]),
+        ),
+        (
+            "volumes",
+            serde_json::json!([
+                {"type": "bind", "source": path("site"), "target": "/site", "read_only": true, "bind": {}},
+                {"type": "volume", "source": "data", "target": "/data", "volume": {}},
+                {"type": "volume", "target": "/anonymous"},
+            ]),
+        ),
+        (
+            "healthcheck",
+            serde_json::json!({"test": ["CMD-SHELL", "curl -f localhost"], "interval": "1m30s", "retries": 3}),
+        ),
+        ("mem_limit", serde_json::json!("1610612736")),
+        ("cpus", serde_json::json!(0.5)),
+        ("labels", serde_json::json!({"a": "b", "c": ""})),
+        (
+            "build",
+            serde_json::json!({"context": path("web"), "dockerfile": "Dockerfile", "args": {"TAG": "1.2", "X": "1"}}),
+        ),
+        ("restart", serde_json::json!("unless-stopped")),
+    ] {
+        assert_eq!(web[field], expected, "{field}");
+    }
+    assert!(!String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("private-file-value"));
+    // Printed output is a valid project with the same meaning.
+    let first = store.compose(yaml, &["config"], 0).stdout;
+    let second = store.compose(std::str::from_utf8(&first).unwrap(), &["config"], 0);
+    assert_eq!(
+        String::from_utf8(first).unwrap(),
+        String::from_utf8(second.stdout).unwrap()
+    );
+    let shown = store.compose(yaml, &["--profile", "tools", "config", "--services"], 0);
+    assert_eq!(shown.stdout, b"cache\ndb\ndebug\nweb\n");
+    let literal = store.compose(yaml, &["config", "--no-interpolate"], 125);
+    assert!(String::from_utf8_lossy(&literal.stderr).contains("host port"));
+}
+
+#[test]
+fn project_name_and_environment_sources_have_a_fixed_order() {
+    let store = Store::new();
+    let yaml = "name: $NAMED\nservices: {a: {image: '${COMPOSE_PROJECT_NAME}-${WHO-none}'}}";
+    fs::write(store.0.join(".env"), "NAMED=declared\nWHO=default\n").unwrap();
+    fs::write(store.0.join("one.env"), "NAMED=one\nWHO=first\n").unwrap();
+    fs::write(store.0.join("two.env"), "WHO=${NAMED}-two\n").unwrap();
+    for (args, shell, expected) in [
+        (&[][..], None, "declared-default"),
+        (&["-p", "flag"], None, "flag-default"),
+        (&["--env-file", "one.env"], None, "one-first"),
+        (
+            &["--env-file", "one.env", "--env-file=two.env"],
+            None,
+            "one-one-two",
+        ),
+        (&[], Some("shell"), "declared-shell"),
+    ] {
+        fs::write(store.0.join("compose.yaml"), yaml).unwrap();
+        let mut command = store.bolt();
+        if let Some(who) = shell {
+            command.env("WHO", who);
+        }
+        let out = command
+            .arg("compose")
+            .args(args)
+            .args(["config", "--images"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected);
+    }
+    for args in [
+        &["-p", "Bad Name", "config"][..],
+        &["-p", "a", "-p", "b", "config"],
+        &["--env-file", "absent.env", "config"],
+        &["--unknown", "config"],
+    ] {
+        store.compose(yaml, args, 125);
+    }
+    // Commands find the file from a directory below the project.
+    let nested = store.0.join("src/deep");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join(".env"), "WHO=nearest\n").unwrap();
+    let out = store
+        .bolt()
+        .current_dir(nested)
+        .args(["compose", "config", "--images"])
+        .output()
+        .unwrap();
+    assert_eq!(out.stdout, b"declared-nearest\n");
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
+fn text_commands_created_binds_and_older_volumes_run() {
+    use sha2::{Digest, Sha256};
+    let store = setup();
+    let yaml = r#"
+name: upgrade
+services:
+  a:
+    image: demo
+    command: sh -ec 'cat /data/old; echo "$$WORD" > /out/new'
+    environment: [WORD]
+    volumes: ["data:/data", "./made/here:/out"]
+volumes: {data: }
+"#;
+    // The name that older versions gave this volume.
+    let file = store.0.canonicalize().unwrap().join("compose.yaml");
+    let hash = format!("{:x}", Sha256::digest(file.to_str().unwrap().as_bytes()));
+    let old = format!("compose-{}_data", &hash[..20]);
+    let volume = |args: &[&str]| {
+        let out = store.bolt().arg("volume").args(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    volume(&["create", &old]);
+    fs::write(
+        store.0.join("store/volumes").join(&old).join("old"),
+        "kept\n",
+    )
+    .unwrap();
+    fs::write(store.0.join("compose.yaml"), yaml).unwrap();
+    let out = store
+        .bolt()
+        .env("WORD", "hello")
+        .args(["compose", "up"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"kept\n");
+    assert_eq!(
+        fs::read_to_string(store.0.join("made/here/new")).unwrap(),
+        "hello\n"
+    );
+    assert!(!volume(&["ls"]).contains("upgrade_data"));
 }

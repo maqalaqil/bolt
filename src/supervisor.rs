@@ -1,15 +1,16 @@
 //! One local, single-threaded supervisor per project. Control uses a private
 //! Unix socket, never a PID read from disk. Services do not survive teardown.
 mod logs;
+mod project;
 mod service;
 mod shutdown;
 mod standalone;
 use crate::{health, network, runtime};
 use anyhow::{ensure, Context, Result};
 pub use logs::compose_logs;
+pub use project::{path_key, project_key, select, vacant, Key};
 pub use service::Restart;
 use service::Service;
-use sha2::{Digest, Sha256};
 use shutdown::Shutdown;
 pub use shutdown::{stop, stop_timeout};
 pub use standalone::{service_request, Identity};
@@ -20,7 +21,6 @@ use std::{
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::{
-            ffi::OsStrExt,
             fs::{DirBuilderExt, FileTypeExt, MetadataExt},
             net::{UnixListener, UnixStream},
         },
@@ -40,13 +40,6 @@ pub struct Task<'a> {
     pub healthy: Vec<&'a str>,
     pub health: Option<health::Check>,
     pub restart: Restart,
-}
-
-pub fn project_key(file: &Path) -> String {
-    format!(
-        "compose-{:.20}",
-        format!("{:x}", Sha256::digest(file.as_os_str().as_bytes()))
-    )
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -100,14 +93,16 @@ struct Control {
     endpoint: Endpoint,
     listener: UnixListener,
     bound: fs::Metadata,
+    _old: Option<File>,
 }
 impl Control {
-    fn bind(base: &Path, key: &str) -> Result<Self> {
-        let endpoint = Endpoint::open(base, key, true)?;
+    fn bind(base: &Path, key: Key<'_>) -> Result<Self> {
+        let endpoint = Endpoint::open(base, key.name, true)?;
         // SAFETY: retain the directory and its exclusive lease until shutdown.
         if unsafe { libc::flock(endpoint.dir.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(io::Error::last_os_error()).context("project is already running");
         }
+        let old = key.claim(base, &endpoint)?;
         if let Ok(md) = endpoint.path.symlink_metadata() {
             ensure!(
                 md.file_type().is_socket(),
@@ -121,6 +116,7 @@ impl Control {
             endpoint,
             listener,
             bound,
+            _old: old,
         })
     }
 }
@@ -555,7 +551,7 @@ fn poll(fds: &mut [libc::pollfd], wake: Instant) -> Result<bool> {
 
 fn run<'a>(
     base: &Path,
-    key: &str,
+    key: Key<'_>,
     mut tasks: Vec<Task<'a>>,
     mut notify: Option<&mut UnixStream>,
     exit_from: Option<&str>,
@@ -722,7 +718,7 @@ fn run<'a>(
 
 pub fn start(
     base: &Path,
-    key: &str,
+    key: Key<'_>,
     tasks: Vec<Task<'_>>,
     detached: bool,
     exit_from: Option<&str>,
@@ -797,6 +793,6 @@ pub fn start(
         parent.take(8192).read_to_string(&mut message)?;
         anyhow::bail!("{message}");
     }
-    println!("{}", key.strip_prefix("run-").unwrap_or(key));
+    println!("{}", key.name.strip_prefix("run-").unwrap_or(key.name));
     Ok(0)
 }
