@@ -1,8 +1,10 @@
 # Changelog
 
-## 0.3.0-dev.21 · Unreleased
+## 0.3.0-dev.21 · Prerelease
 
+- The API and Compose keep serving other requests while the systemd user manager sets up [resource limits](docs/limits.md).
 - Open [Mesh](mesh/README.md) in Bolt Desktop on macOS, Windows and Linux to run the bundled story model offline or split compatible models across up to eight devices. Sharing and GPU acceleration are off by default. Each worker must approve its peers and grant permissions.
+- Start services with [Compose profiles](docs/compose.md#profiles) using `bolt compose --profile debug up`.
 - `bolt run` accepts `-i`, `-t` and `-it`, as in Docker. A job in a terminal finds `TERM=xterm` unless you set another value, so that editors work.
 - Give containers ten seconds to stop by default, as in Docker, instead of one. This applies to `docker stop`, `bolt stop`, `bolt compose down` and to stopping the server, which used to kill its containers. Set another time with `--stop-timeout` or `-t`.
 - `docker exec` works as soon as `docker run -d` or `docker start` returns. It could fail with "still starting".

@@ -1,12 +1,12 @@
 # Bolt Desktop for Linux and Windows
 
-In dev.20 builds, choose **Environments** to [manage a remote Linux host](remote.md). Profiles, log access and permissions are separate from local runtime settings. Connections use outbound SSH and require a host administrator to provision access.
+In dev.21 builds, choose **Environments** to [manage a remote Linux host](remote.md). Profiles, log access and permissions are separate from local runtime settings. Connections use outbound SSH and require a host administrator to provision access.
 
 Use **Containers** for long-running applications. Select a running container to inspect it, read logs or stop it. Use Scripts for short shell jobs and History for their output. The desktop opens no web server and needs no account. On Apple silicon, use the [native Mac app](https://github.com/maqalaqil/bolt/blob/master/docs/macos.md).
 
 ## Open the app
 
-The desktop installers include the Linux engine, Alpine 3.22.8, Python and Qt. Download the installer and matching checksum from the [Bolt dev.20 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.20). Verify the source and digest before installing a development build. The Linux and Windows builds are unsigned. Portable archives also include the engine and image. Keep all extracted files together.
+The desktop installers include the Linux engine, Alpine 3.22.8, Python and Qt. Download the installer and matching checksum from the [Bolt dev.21 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.21). Verify the source and digest before installing a development build. The Linux and Windows builds are unsigned. Portable archives also include the engine and image. Keep all extracted files together.
 
 ### Linux
 

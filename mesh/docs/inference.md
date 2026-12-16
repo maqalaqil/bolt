@@ -13,7 +13,7 @@ The engine runs on the CPU by default and needs no Python, Node.js, GPU driver o
 - A little-endian FP32 checkpoint with seven signed 32-bit dimensions, positive vocabulary size, shared input and output embeddings, grouped-query attention and standard rotary positions. The two legacy rotary tables must be present. The engine computes the rotation directly.
 - A corresponding binary BPE tokenizer with a maximum piece length followed by one score, length and UTF-8 piece per vocabulary entry. The beginning and end token IDs are 1 and 2. Byte fallback uses `<0xXX>` pieces. Vocabulary length alone cannot prove that a tokenizer belongs to a checkpoint.
 
-The loader checks shapes, exact file lengths and finite values in the selected weights. It does not execute model-supplied code. It rejects unsupported versions, untied classifiers and quantized formats. GGUF, safetensors, Metal, CUDA and general-purpose chat templates require other backends.
+The loader checks shapes, exact file lengths and finite values in the selected weights. It does not execute model-supplied code. It rejects unsupported versions, untied classifiers and quantized formats. GGUF, safetensors, CUDA and general-purpose chat templates require other backends.
 
 ## Limits and behavior
 

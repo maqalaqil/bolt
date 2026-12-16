@@ -26,7 +26,7 @@ bash macos/test-offline.sh "$PWD/target/Bolt.app"
 bash macos/notarize.sh "$PWD/target/Bolt.app" "$PWD/target/Bolt-macOS-arm64.zip"
 ```
 
-The final command submits the signed application to Apple. It requires an accepted result, staples the ticket and verifies Gatekeeper assessment before creating the ZIP. Test a quarantined download on a clean Mac. Check [third-party distribution obligations](../THIRD_PARTY.md) and provide the matching guest sources and notices before publishing a bundled binary. For dev.20 only, publish the ad-hoc signed disk image as an explicitly unnotarized preview alongside source and checksums. Warn users that macOS may block the app. Require Developer ID signing and notarization for a standard release.
+The final command submits the signed application to Apple. It requires an accepted result, staples the ticket and verifies Gatekeeper assessment before creating the ZIP. Test a quarantined download on a clean Mac. Check [third-party distribution obligations](../THIRD_PARTY.md) and provide the matching guest sources and notices before publishing a bundled binary. For the dev.20 and dev.21 prereleases, publish the ad-hoc signed disk image as an explicitly unnotarized preview alongside source and checksums. Warn users that macOS may block the app. Require Developer ID signing and notarization for a standard release.
 
 ## Publishing
 
@@ -35,6 +35,10 @@ Verify the exact commit, author, committer and authenticated publishing account.
 ## MCP Code Mode
 
 Building a complete package requires Python 3, curl and Node.js 22 or newer with npm on the build machine. `mcp/package.py` verifies the pinned runtime, installs locked dependencies and embeds the server and sandbox. Include the generated notices. Run `BOLT_TEST_MCP=1 bash scripts/check-linux.sh` and test each packaged server with `python3 mcp/smoke.py /path/to/bolt-mcp`. Add `--run` on a provisioned test host with `alpine:demo` to exercise a real container. Check [client registration](mcp.md) using a disposable account.
+
+## Mesh in Desktop
+
+Use Go 1.27.5 on every build host and a native C compiler on Linux and macOS. Check the included model license, run the [GPU calculation](../mesh/docs/gpu.md) on supported hardware and test the bundled helper with sharing disabled. The standalone Linux CLI archives omit Mesh.
 
 ## Windows remote management
 

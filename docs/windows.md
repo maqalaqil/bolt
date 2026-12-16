@@ -1,8 +1,10 @@
 # Bolt Desktop on Windows
 
-Use **Environments** in dev.20 to [manage a remote Linux host](remote.md). This requires Windows OpenSSH Client. Store keys and verified host entries in `%USERPROFILE%\.ssh`. The connection runs outside WSL.
+Open [Mesh](../mesh/README.md) with Ctrl+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing.
 
-In dev.20, open [Settings](desktop.md#desktop-settings) with Ctrl+, to set desktop defaults. Select a container for [configuration and live restart policy changes](desktop.md#container-settings).
+Use **Environments** in dev.21 to [manage a remote Linux host](remote.md). This requires Windows OpenSSH Client. Store keys and verified host entries in `%USERPROFILE%\.ssh`. The connection runs outside WSL.
+
+In dev.21, open [Settings](desktop.md#desktop-settings) with Ctrl+, to set desktop defaults. Select a container for [configuration and live restart policy changes](desktop.md#container-settings).
 
 Use the x64 installer on an up-to-date Windows 11 PC or Windows 10 22H2 x64
 with current servicing updates. Hardware virtualization and WSL 2 support are
@@ -12,7 +14,7 @@ this package's support.
 ## First launch
 
 1. Download `Bolt-windows-x86_64-Setup.exe` and its `.sha256` file from the
-   [Bolt dev.20 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.20). Compare
+   [Bolt dev.21 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.21). Compare
    the digest using `Get-FileHash .\Bolt-windows-x86_64-Setup.exe -Algorithm SHA256`.
    An unsigned build can trigger a Windows SmartScreen warning. Verify the
    release origin and the checksum before deciding whether to run it.
@@ -109,6 +111,8 @@ the identity check fails, preserve the entire runtime folder. Use
 backup. Unregistering a distribution destroys its data.
 
 ## Build and verify
+
+Install Go 1.27.5 on the build machine to package Mesh. Users do not need to install Go.
 
 After building the Windows ZIP with [the desktop packager](../desktop/package.py),
 use PowerShell 7.2 or newer with Inno Setup 6.3 or newer installed.

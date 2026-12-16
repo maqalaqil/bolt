@@ -17,13 +17,13 @@ Bolt is an open-source container engine written in Rust. Run a database for a pr
 
 ## Desktop apps
 
-The [dev.20 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.20) includes the engine, an offline Alpine image and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.20/SHA256SUMS) before installing.
+The [dev.21 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.21) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/SHA256SUMS) before installing.
 
 | Platform | Download | Runtime |
 | --- | --- | --- |
-| [macOS](docs/macos.md) | [Apple Silicon DMG](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.20/Bolt-macOS-arm64.dmg) | Built-in Linux VM |
-| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.20/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
-| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.20/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.20/Bolt-linux-aarch64.deb) | Native Linux |
+| [macOS](docs/macos.md) | [Apple Silicon DMG](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/Bolt-macOS-arm64.dmg) | Built-in Linux VM |
+| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
+| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/Bolt-linux-aarch64.deb) | Native Linux |
 
 The Mac preview is ad-hoc signed and **unnotarized**. macOS may block it. The Windows and Linux builds are unsigned.
 
@@ -33,11 +33,16 @@ The Mac preview is ad-hoc signed and **unnotarized**. macOS may block it. The Wi
 
 Closing the window leaves background services running while their Linux host stays up. Quitting the managed Mac app shuts down its VM and containers.
 
-## Highlights in dev.20
+## Highlights in dev.21
 
 If you’re upgrading from dev.18 or earlier, stop containers, Compose projects and `bolt serve` before installing. Start them again to apply the [security fixes](https://github.com/maqalaqil/bolt/security/advisories/GHSA-mvxc-5g7q-vxxv).
 
-- **[Compose projects](docs/compose.md)** support project names, variable expansion and environment files. [Profiles](docs/compose.md#profiles) work in `config` only in dev.20.
+- **[Bolt Mesh](mesh/README.md)** runs a story model offline, shares GPU compute with approved devices and splits compatible models across up to eight machines.
+- **[Compose](docs/compose.md)** merges multiple files, selects services and their dependencies, and saves project variables. [Profiles](docs/compose.md#profiles) now work with `up`.
+- **[Native image pulls](docs/registry.md)** download layers in parallel, resume transfers and use registry credentials without crane.
+- **[Docker clients](docs/compatibility.md)** can connect through a [Mac socket](docs/macos.md#use-docker-tools-on-the-mac) or a [Windows named pipe](docs/windows.md#use-docker-tools-on-windows). Use [`bolt attach`](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli) for running containers.
+- **[Storage](docs/mounts.md)** adds single-file mounts, nested mounts and temporary filesystems. **Removing or pruning a volume now deletes its data.** Back up important volumes before upgrading.
+- **[OCI bundles](docs/oci.md)** run through `bolt oci`. [Resource limits](docs/limits.md) use the systemd user manager where available.
 - **[Remote environments](docs/remote.md)** let you inspect and manage Linux containers over SSH from Mac, Linux or Windows. Review production changes and AI jobs with a second team member.
 - **[Desktop settings](docs/desktop.md#desktop-settings)** let you choose the opening screen, log preferences and defaults for new containers. [Change a running service’s restart policy](docs/services.md#change-a-running-services-restart-policy) without interrupting it.
 - **[`bolt doctor`](docs/operations.md#check-the-host-with-bolt-doctor)** checks the Linux host before your first run. `bolt diag report` writes a local diagnostic file that omits logs, command lines and environment values.
@@ -101,7 +106,7 @@ For the Docker row, [start the Bolt API and point the client at its private sock
 
 ## Mesh in Bolt Desktop
 
-**Preview in dev.21 source builds.** Open [Mesh](mesh/README.md) to run the included story model offline, send approved jobs to Linux workers or [split inference across up to eight devices](mesh/docs/sharding.md). Pair devices by fingerprint and opt into [GPU sharing](mesh/docs/gpu.md) with Metal or OpenCL. No worker starts automatically. The dev.20 downloads above predate Mesh.
+Open [Mesh](mesh/README.md) to run the included story model offline, send approved jobs to Linux workers or [split inference across up to eight devices](mesh/docs/sharding.md). Pair devices by fingerprint and opt into [GPU sharing](mesh/docs/gpu.md) with Metal or OpenCL. No worker starts automatically. The included five-layer model supports up to five devices. Each device needs a matching model and tokenizer on disk.
 
 ## MCP Code Mode
 

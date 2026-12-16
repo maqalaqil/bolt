@@ -14,7 +14,7 @@ The local Containers view controls native background services in the selected ru
 
 | Task | Desktop | Where to do more |
 | --- | --- | --- |
-| Manage remote Linux hosts (dev.20) | [Environments](remote.md) lists API containers and native services over SSH. Manage API lifecycles, approved projects, images, volumes and networks within your role. | Requires a provisioned Linux gateway and private Bolt socket. Docker contexts, arbitrary Docker daemons and remote desktop sharing are unsupported. |
+| Manage remote Linux hosts (dev.21) | [Environments](remote.md) lists API containers and native services over SSH. Manage API lifecycles, approved projects, images, volumes and networks within your role. | Requires a provisioned Linux gateway and private Bolt socket. Docker contexts, arbitrary Docker daemons and remote desktop sharing are unsupported. |
 | Run an image | Set command, hostname, working directory, environment, read-only access, [user and group](registry.md#run-as-a-non-root-user) and no-new-privileges. | Linux ID mapping and host prerequisites still apply. |
 | Connect services | Choose offline, loopback, bridge or slirp on supported Linux runtimes. Publish TCP ports on Linux localhost. | Use [Compose](compose.md) for multi-service DNS and project configuration. |
 | Stop or restart | Stop a running service or [change its restart policy live](services.md#change-a-running-services-restart-policy). | Use the [Docker API](api.md#restart-a-container) for manual in-place restart of retained API jobs. |
