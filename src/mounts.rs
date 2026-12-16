@@ -15,14 +15,17 @@ use std::{
 };
 
 mod attach;
+mod bind;
 mod copy;
 mod fill;
 mod spec;
 mod tmpfs;
 pub(crate) mod trash;
-pub(crate) use attach::{attach, bind_source, install, present, walk};
+pub(crate) use attach::{attach, install, present, walk};
+pub(crate) use bind::{locate, source as bind_source, Options as BindOptions};
 use spec::clean_path;
-pub use spec::{parse, parse_long, parse_tmpfs};
+pub(crate) use spec::without_effect;
+pub use spec::{parse, parse_cli, parse_long, parse_tmpfs};
 pub(crate) use tmpfs::Tmpfs;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,11 +40,56 @@ pub struct Mount {
     anonymous: bool,
     /// Keep the files in memory. There is no source then.
     tmpfs: Option<Box<Tmpfs>>,
+    bind: BindOptions,
+    /// Mount only this part of the volume, relative to it.
+    subpath: Option<PathBuf>,
+    /// Labels for a volume that does not exist yet.
+    labels: VolumeLabels,
 }
 
 impl Mount {
     pub(crate) fn volume_name(&self) -> Option<&str> {
         (!self.source.starts_with('/') && self.tmpfs.is_none()).then_some(self.source.as_str())
+    }
+
+    pub(crate) fn with_bind(self, bind: BindOptions) -> Self {
+        Self { bind, ..self }
+    }
+
+    pub(crate) fn with_labels(self, labels: VolumeLabels) -> Result<Self> {
+        labels::validate(&labels)?;
+        Ok(Self { labels, ..self })
+    }
+
+    pub(crate) fn with_subpath(self, path: &str) -> Result<Self> {
+        let relative = !path.is_empty()
+            && !path.contains('\0')
+            && Path::new(path)
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+        ensure!(
+            relative,
+            "expected a relative path without . or .. as volume subpath"
+        );
+        Ok(Self {
+            subpath: Some(path.into()),
+            ..self
+        })
+    }
+
+    /// Use this path, which was checked and has no symlinks, from now on.
+    pub(crate) fn pin(&mut self, source: String) {
+        self.source = source;
+        self.bind.pinned = true;
+    }
+
+    pub(crate) fn creates_source(&self) -> bool {
+        self.bind.create
+    }
+
+    /// Whether mounts of the host have to reach this one.
+    pub(crate) fn follows_host(&self) -> bool {
+        self.bind.slave
     }
 
     /// The host path of a bind mount.
@@ -117,18 +165,19 @@ pub(crate) fn new(source: &str, target: &str, read_only: bool) -> Result<Mount> 
         copy: true,
         anonymous: false,
         tmpfs: None,
+        bind: BindOptions::default(),
+        subpath: None,
+        labels: VolumeLabels::new(),
     })
 }
 
 pub(crate) fn memory(target: &str, tmpfs: Tmpfs) -> Result<Mount> {
     Ok(Mount {
         source: String::new(),
-        target: clean_path(target)?.into(),
         read_only: tmpfs.read_only(),
-        external: false,
         copy: false,
-        anonymous: false,
         tmpfs: Some(Box::new(tmpfs)),
+        ..new("tmpfs", target, false)?
     })
 }
 
@@ -167,6 +216,32 @@ pub fn validate_resolver(mounts: &[Mount]) -> Result<()> {
     Ok(())
 }
 
+/// Give each declared target without a mount a new volume.
+pub(crate) fn declare<'a>(
+    mounts: &mut Vec<Mount>,
+    targets: impl Iterator<Item = &'a str>,
+) -> Result<()> {
+    for target in targets {
+        let volume = anonymous(target, false)?;
+        if mounts.iter().all(|m| m.target != volume.target) {
+            mounts.push(volume);
+        }
+    }
+    validate(mounts)
+}
+
+/// Add what another container uses, except at targets that are taken.
+pub(crate) fn inherit(mounts: &mut Vec<Mount>, other: &[Mount], read_only: bool) {
+    for m in other.iter().filter(|m| m.tmpfs.is_none()) {
+        if mounts.iter().all(|own| own.target != m.target) {
+            mounts.push(Mount {
+                read_only: m.read_only || read_only,
+                ..m.clone()
+            });
+        }
+    }
+}
+
 pub fn validate(mounts: &[Mount]) -> Result<()> {
     ensure!(mounts.len() <= 64, "at most 64 mounts per job");
     for (i, entry) in mounts.iter().enumerate() {
@@ -196,7 +271,7 @@ fn private_dir(path: &Path, create: bool) -> io::Result<bool> {
     Ok(false)
 }
 
-type VolumeLabels = std::collections::BTreeMap<String, String>;
+pub(crate) type VolumeLabels = std::collections::BTreeMap<String, String>;
 
 // Never put metadata inside a mounted directory. The volume owner can write
 // its contents, and an empty data directory must remain removable with rmdir.
@@ -385,6 +460,9 @@ pub(crate) fn hold_volumes_with(
     let mut held = Vec::new();
     for (index, entry) in mounts.iter().enumerate() {
         let Some(name) = entry.volume_name() else {
+            if entry.bind().is_some() {
+                bind::create(entry, store)?;
+            }
             continue;
         };
         // A job can mount a volume more than once. One shared lease per
@@ -405,6 +483,7 @@ pub(crate) fn hold_volumes_with(
             .anonymous
             .then(|| (ANONYMOUS.to_owned(), String::new()))
             .into_iter()
+            .chain(entry.labels.clone())
             .collect();
         let (lease, created) = volume(store, name, Some(&labels), false)?;
         if created {

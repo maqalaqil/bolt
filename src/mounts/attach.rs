@@ -1,6 +1,6 @@
 //! Attach directories and single files inside the job's private mount
 //! namespace. Every path is pinned by a descriptor before it is used.
-use super::{overlap, Mount};
+use super::{bind, Mount};
 use anyhow::{ensure, Context, Result};
 use std::{
     ffi::{CStr, CString, OsStr},
@@ -8,7 +8,7 @@ use std::{
     io,
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::{ffi::OsStrExt, fs::FileTypeExt, fs::MetadataExt},
+        unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
 };
@@ -38,33 +38,47 @@ pub(crate) fn walk(mut dir: File, path: &Path, create: bool) -> Result<File> {
     Ok(dir)
 }
 
+/// Attach one mount read-only or writable, without the mounts inside it.
 pub(crate) fn attach(source: File, target: File, read_only: bool) -> Result<()> {
-    let flags = libc::OPEN_TREE_CLONE | libc::OPEN_TREE_CLOEXEC | libc::AT_EMPTY_PATH as u32;
-    // SAFETY: every syscall uses pinned fds with an empty C pathname.
-    // This makes a detached, non-recursive clone, excluding host submounts.
+    let tree = clone_tree(&source, false).context("open_tree")?;
+    restrict(&tree, read_only, false, false)?;
+    move_tree(&tree, &target)
+}
+
+/// Make a detached copy of the mount at `source`.
+pub(super) fn clone_tree(source: &File, recursive: bool) -> io::Result<File> {
+    let mut flags = libc::OPEN_TREE_CLONE | libc::OPEN_TREE_CLOEXEC | libc::AT_EMPTY_PATH as u32;
+    if recursive {
+        flags |= libc::AT_RECURSIVE as u32;
+    }
+    // SAFETY: a pinned descriptor with an empty C pathname.
     let fd = unsafe { libc::syscall(libc::SYS_open_tree, source.as_raw_fd(), c"".as_ptr(), flags) };
     if fd < 0 {
-        return Err(io::Error::last_os_error()).context("open_tree");
+        return Err(io::Error::last_os_error());
     }
     // SAFETY: open_tree returned a fresh descriptor.
-    let tree = unsafe { File::from_raw_fd(fd as i32) };
+    Ok(unsafe { File::from_raw_fd(fd as i32) })
+}
+
+/// Only add flags, preserving any stricter restrictions on the host.
+pub(super) fn restrict(tree: &File, read_only: bool, recursive: bool, private: bool) -> Result<()> {
     let mut attr = libc::mount_attr {
         attr_set: libc::MOUNT_ATTR_NODEV | libc::MOUNT_ATTR_NOSUID,
         attr_clr: 0,
-        propagation: 0,
+        propagation: if private { libc::MS_PRIVATE } else { 0 },
         userns_fd: 0,
     };
     if read_only {
         attr.attr_set |= libc::MOUNT_ATTR_RDONLY;
     }
+    let flags = libc::AT_EMPTY_PATH | if recursive { libc::AT_RECURSIVE } else { 0 };
     // SAFETY: attr is initialized and sized according to the Linux UAPI.
-    // Only add flags, preserving any stricter restrictions on the host.
     if unsafe {
         libc::syscall(
             libc::SYS_mount_setattr,
             tree.as_raw_fd(),
             c"".as_ptr(),
-            libc::AT_EMPTY_PATH,
+            flags,
             &attr,
             std::mem::size_of_val(&attr),
         )
@@ -72,6 +86,10 @@ pub(crate) fn attach(source: File, target: File, read_only: bool) -> Result<()> 
     {
         return Err(io::Error::last_os_error()).context("mount_setattr (Linux 5.12+ required)");
     }
+    Ok(())
+}
+
+pub(super) fn move_tree(tree: &File, target: &File) -> Result<()> {
     // SAFETY: both file descriptors stay open until attachment completes.
     if unsafe {
         libc::syscall(
@@ -89,45 +107,6 @@ pub(crate) fn attach(source: File, target: File, read_only: bool) -> Result<()> 
     Ok(())
 }
 
-// Two paths on the same filesystem under different mount IDs can alias
-// through a bind mount even when neither path contains a symlink.
-fn mount_id(file: &File) -> Result<u64> {
-    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
-    let value = info
-        .lines()
-        .find_map(|line| line.strip_prefix("mnt_id:"))
-        .context("missing mount ID")?;
-    Ok(value.trim().parse()?)
-}
-
-pub(crate) fn bind_source(path: &Path, store: &Path) -> Result<File> {
-    ensure!(!overlap(path, store), "bind source overlaps the Bolt store");
-    let source =
-        pin(path).with_context(|| format!("opening bind source {path:?} without symlinks"))?;
-    let root = File::open(store)?;
-    if source.metadata()?.dev() == root.metadata()?.dev() {
-        ensure!(
-            mount_id(&source)? == mount_id(&root)?,
-            "cannot verify bind source on a separate mount of the Bolt store filesystem"
-        );
-    }
-    Ok(source)
-}
-
-/// O_PATH neither reads a file nor connects to a socket or a FIFO.
-fn pin(path: &Path) -> Result<File> {
-    let parent = path.parent().context("expected a path below the root")?;
-    let name = path.file_name().context("expected a file name")?;
-    let source = open_child(&walk(File::open("/")?, parent, false)?, name, libc::O_PATH)?;
-    let kind = source.metadata()?.file_type();
-    ensure!(!kind.is_symlink(), "the path is a symlink");
-    ensure!(
-        !kind.is_char_device() && !kind.is_block_device(),
-        "device nodes cannot be used through a bind mount"
-    );
-    Ok(source)
-}
-
 pub(super) fn open_child(dir: &File, name: &OsStr, flags: i32) -> Result<File> {
     let name = CString::new(name.as_bytes())?;
     let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
@@ -142,7 +121,7 @@ pub(super) fn open_child(dir: &File, name: &OsStr, flags: i32) -> Result<File> {
 
 /// Images use symlinks such as /var/run. Follow them as the container would,
 /// so that neither an absolute link nor `..` can lead out of its root.
-fn open_in_root(root: &File, path: &CStr) -> io::Result<File> {
+pub(super) fn open_in_root(root: &File, path: &CStr) -> io::Result<File> {
     // The kernel gives up on `..` while anything on the host is mounted or
     // renamed, which other starting containers do all the time.
     const ATTEMPTS: usize = 1000;
@@ -288,6 +267,20 @@ fn fill_volumes(store: &Path, mounts: &[Mount]) -> Result<()> {
     Ok(())
 }
 
+fn open_volume(store: &Path, m: &Mount) -> Result<File> {
+    let volume = walk(
+        File::open(store)?,
+        &Path::new("/volumes").join(&m.source),
+        false,
+    )?;
+    let Some(path) = &m.subpath else {
+        return Ok(volume);
+    };
+    // Containers write to the volume, so its links must not lead outside.
+    open_in_root(&volume, &CString::new(path.as_os_str().as_bytes())?)
+        .with_context(|| format!("opening {path:?} in volume {:?}", m.source))
+}
+
 /// `fresh` is false when a container continues with its own files.
 pub fn install(store: &Path, mounts: &[Mount], fresh: bool) -> Result<()> {
     if mounts.is_empty() {
@@ -313,15 +306,16 @@ pub fn install(store: &Path, mounts: &[Mount], fresh: bool) -> Result<()> {
                 .with_context(|| format!("mounting at {:?}", m.target))?;
             continue;
         }
-        let source = if m.source.starts_with('/') {
-            bind_source(Path::new(&m.source), &store)?
+        if m.bind().is_some() {
+            let (source, path) = bind::open(m, &store)?;
+            let (target, _) = target(source.metadata()?.is_dir())?;
+            bind::attach(&source, &target, m, &path, &store)
         } else {
-            let volume = Path::new("/volumes").join(&m.source);
-            walk(File::open(&store)?, &volume, false)?
-        };
-        let (target, _) = target(source.metadata()?.is_dir())?;
-        attach(source, target, m.read_only)
-            .with_context(|| format!("mounting {:?} at {:?}", m.source, m.target))?;
+            let source = open_volume(&store, m)?;
+            let (target, _) = target(source.metadata()?.is_dir())?;
+            attach(source, target, m.read_only)
+        }
+        .with_context(|| format!("mounting {:?} at {:?}", m.source, m.target))?;
     }
     Ok(())
 }
@@ -329,7 +323,10 @@ pub fn install(store: &Path, mounts: &[Mount], fresh: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::{
+        os::unix::fs::MetadataExt,
+        sync::atomic::{AtomicBool, Ordering},
+    };
 
     #[test]
     fn links_with_parents_resolve_while_the_host_renames_files() -> Result<()> {

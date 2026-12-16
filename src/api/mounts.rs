@@ -1,6 +1,6 @@
 //! The socket can use Bolt volumes. Host directories require an explicit
 //! grant from the daemon owner, even when the client asks for read-only access.
-use crate::mounts::{self, Mount};
+use crate::mounts::{self, BindOptions, Mount};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Map, Value};
 use std::{
@@ -71,11 +71,13 @@ impl Shares {
         Ok((shares, standby))
     }
 
-    pub(super) fn authorize(&self, store: &Path, entries: &[Mount]) -> Result<()> {
+    /// Replace each source by its real path and check that one.
+    pub(super) fn authorize(&self, store: &Path, entries: &mut [Mount]) -> Result<()> {
         for entry in entries {
-            let Some(path) = entry.bind() else {
+            let Some(written) = entry.bind() else {
                 continue;
             };
+            let (path, exists) = mounts::locate(written)?;
             let (_, read_only) = self
                 .0
                 .iter()
@@ -89,7 +91,16 @@ impl Shares {
             );
             // Validate before fetching images or acquiring any volume leases.
             // The runtime walks the path again using O_NOFOLLOW at mount time.
-            mounts::bind_source(path, &store.canonicalize()?)?;
+            if !exists {
+                ensure!(
+                    entry.creates_source() && !read_only,
+                    "bind source {path:?} does not exist"
+                );
+                // Only folders below the share, which itself exists, are made.
+                mounts::walk(File::open("/")?, &path, true).context("creating bind source")?;
+            }
+            mounts::bind_source(&path, &store.canonicalize()?)?;
+            entry.pin(path.to_str().context("expected a UTF-8 path")?.to_owned());
         }
         Ok(())
     }
@@ -123,16 +134,32 @@ fn structured(value: &Value) -> Result<Mount> {
     }
     let (mut read_only, mut nocopy) = (false, false);
     let (mut size, mut mode) = (None, None);
+    let (mut bind, mut recursion, mut readonly_forced) = (BindOptions::default(), "enabled", false);
+    let (mut labels, mut subpath) = (mounts::VolumeLabels::new(), None);
     for (key, value) in object {
         match key.as_str() {
             "Type" | "Source" | "Target" => {}
             "ReadOnly" => read_only = value.as_bool().context("ReadOnly must be boolean")?,
+            "Consistency" => {
+                mounts::without_effect(value.as_str().context("Consistency must be a string")?)?;
+            }
             "BindOptions" if kind == "bind" => {
                 for (key, value) in value.as_object().context("expected BindOptions object")? {
                     match key.as_str() {
-                        "Propagation" if value == "rprivate" || value == "" => {}
-                        "NonRecursive" if value == true => {}
-                        "CreateMountpoint" if value == false => {}
+                        "Propagation" => {
+                            let mode = value.as_str().context("Propagation must be a string")?;
+                            bind.propagation(mode)?;
+                        }
+                        "NonRecursive" if value == true => recursion = "disabled",
+                        "ReadOnlyNonRecursive" if value == true => recursion = "writable",
+                        "ReadOnlyForceRecursive" if value == true => readonly_forced = true,
+                        "NonRecursive" | "ReadOnlyNonRecursive" | "ReadOnlyForceRecursive"
+                            if value == false => {}
+                        "CreateMountpoint" => {
+                            bind.create = value
+                                .as_bool()
+                                .context("CreateMountpoint must be boolean")?;
+                        }
                         _ => bail!("unsupported bind option {key:?}"),
                     }
                 }
@@ -144,6 +171,14 @@ fn structured(value: &Value) -> Result<Mount> {
                             nocopy = value.as_bool().context("NoCopy must be boolean")?;
                         }
                         "DriverConfig" => local_driver(value)?,
+                        "Subpath" if value == "" => {}
+                        "Subpath" => {
+                            subpath = Some(value.as_str().context("Subpath must be a string")?);
+                        }
+                        "Labels" => {
+                            labels = serde_json::from_value(value.clone())
+                                .context("expected string labels")?;
+                        }
                         _ => bail!("unsupported volume option {key:?}"),
                     }
                 }
@@ -172,6 +207,19 @@ fn structured(value: &Value) -> Result<Mount> {
     } else {
         mounts::new(source, target, read_only)?
     };
+    if kind == "bind" {
+        if readonly_forced {
+            ensure!(recursion == "enabled", "conflicting recursive bind options");
+            recursion = "readonly";
+        }
+        bind.recursion(recursion, read_only)?;
+        return Ok(mount.with_bind(bind));
+    }
+    let mount = mount.with_labels(labels)?;
+    let mount = match subpath {
+        Some(path) => mount.with_subpath(path)?,
+        None => mount,
+    };
     Ok(if nocopy { mount.without_copy() } else { mount })
 }
 
@@ -181,6 +229,7 @@ fn structured(value: &Value) -> Result<Mount> {
 pub(super) struct Info {
     pub(super) volumes: Map<String, Value>,
     pub(super) tmpfs: Map<String, Value>,
+    pub(super) others: Vec<Value>,
     pub(super) binds: Vec<Value>,
     pub(super) mounts: Vec<Value>,
     pub(super) points: Vec<Value>,
@@ -210,9 +259,10 @@ impl Info {
                 _ => bail!("expected {key} array"),
             }
         };
+        let others = array("VolumesFrom")?;
         let binds = array("Binds")?;
         let mounts = array("Mounts")?;
-        let count = binds.len() + mounts.len() + volumes.len() + tmpfs.len();
+        let count = binds.len() + mounts.len() + volumes.len() + tmpfs.len() + others.len();
         if count == 0 {
             return Ok(None);
         }
@@ -235,20 +285,35 @@ impl Info {
                 options.as_object().is_some_and(Map::is_empty),
                 "expected an empty object for each volume"
             );
-            let volume = mounts::anonymous(target, false)?;
-            // Docker clients can declare a target that they also mount.
-            if entries.iter().all(|m| m.target() != volume.target()) {
-                entries.push(volume);
-            }
+            mounts::anonymous(target, false)?;
         }
         mounts::validate(entries)?;
         Ok(Some(Box::new(Self {
             volumes,
             tmpfs,
+            others: others.to_owned(),
             binds: binds.to_owned(),
             mounts: mounts.to_owned(),
             ..Self::default()
         })))
+    }
+
+    /// The containers named in `VolumesFrom`, and whether to only read.
+    pub(super) fn others(&self) -> impl Iterator<Item = Result<(&str, bool)>> {
+        self.others.iter().map(|value| {
+            let value = value.as_str().context("expected string VolumesFrom")?;
+            Ok(match value.rsplit_once(':') {
+                None => (value, false),
+                Some((name, "rw")) => (name, false),
+                Some((name, "ro")) => (name, true),
+                Some((_, mode)) => bail!("unsupported VolumesFrom mode {mode:?}"),
+            })
+        })
+    }
+
+    /// The declared targets come last, as every other mount wins over them.
+    pub(super) fn declare(&self, entries: &mut Vec<Mount>) -> Result<()> {
+        mounts::declare(entries, self.volumes.keys().map(String::as_str))
     }
 
     // Keep leases through removal, even for created and stopped jobs. This
@@ -284,7 +349,11 @@ impl Info {
                 "Driver":if volume.is_some() {"local"} else {""},
                 "Mode":if entry.read_only() {"ro"} else {"rw"},
                 "RW": !entry.read_only(),
-                "Propagation":if volume.is_some() {""} else {"rprivate"}
+                "Propagation":match volume {
+                    Some(_) => "",
+                    None if entry.follows_host() => "rslave",
+                    None => "rprivate",
+                }
             }));
         }
         Ok(())
@@ -312,7 +381,7 @@ mod tests {
             json!({"Type":"bind","Source":"/src","Target":"/data","VolumeOptions":{}}),
             json!({"Type":"bind","Source":"/src","Target":"/data","BindOptions":{"Propagation":"shared"}}),
             json!({"Type":"volume","Source":"v","Target":"/data","VolumeOptions":{"DriverConfig":{"Name":"other"}}}),
-            json!({"Type":"volume","Source":"v","Target":"/data","VolumeOptions":{"Subpath":"x"}}),
+            json!({"Type":"volume","Source":"v","Target":"/data","VolumeOptions":{"Subpath":"../x"}}),
             json!({"Type":"volume","Source":"v","Target":"/data","Unknown":false}),
         ] {
             assert!(structured(&value).is_err(), "{value}");
@@ -325,7 +394,7 @@ mod tests {
             "v:/t:ro,rw",
             "v:/t:ro,ro",
             "v:/t:nocopy,nocopy",
-            "v:/t:z",
+            "v:/t:rslave",
             "v:/t:",
         ] {
             assert!(mounts::parse(spec).is_err(), "{spec}");
@@ -350,7 +419,8 @@ mod tests {
         let body = json!({
             "Volumes":{"/data/":{},"/other":{}}, "HostConfig":{"Binds":["cache:/data"]}
         });
-        assert!(Info::parse(&body, &mut entries)?.is_some());
+        let info = Info::parse(&body, &mut entries)?.unwrap();
+        info.declare(&mut entries)?;
         let found: Vec<_> = entries
             .iter()
             .map(|m| (m.target().to_str().unwrap(), m.anonymous()))

@@ -383,6 +383,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "Binds"
                 | "Mounts"
                 | "Tmpfs"
+                | "VolumesFrom"
                 | "VolumeDriver"
                 | "PortBindings"
                 | "GroupAdd"
@@ -815,8 +816,16 @@ impl State {
                     return Ok(error(409, "remove containers before creating more"));
                 }
                 let (tag, mut job, mut options) = parse_create(body)?;
-                if options.mounts.is_some() {
-                    self.shares.authorize(base, &job.mounts)?;
+                if let Some(info) = &options.mounts {
+                    for other in info.others() {
+                        let (name, read_only) = other?;
+                        let Some(other) = self.jobs.get(self.expand_id(name, true).as_ref()) else {
+                            return Ok(error(404, &format!("No such container: {name}")));
+                        };
+                        crate::mounts::inherit(&mut job.mounts, &other.job.mounts, read_only);
+                    }
+                    info.declare(&mut job.mounts)?;
+                    self.shares.authorize(base, &mut job.mounts)?;
                 }
                 let (image, _) = match self.lookup(base, &tag) {
                     Ok(p) => p,

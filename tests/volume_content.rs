@@ -263,16 +263,32 @@ services:
     volumes:
       - {type: tmpfs, target: /long, tmpfs: {size: 2m, mode: 0o750}}
       - {type: tmpfs, target: /text, tmpfs: {mode: "0711"}}
+  part:
+    image: seeded
+    command: [cat, /part/tool]
+    depends_on: {copied: {condition: service_completed_successfully}}
+    volumes: [{type: volume, source: copied, target: /part, volume: {subpath: deep}}]
 volumes: {copied: {}, short: {}, long: {}}
 "#;
     fs::write(&project, text).unwrap();
     let output = s.run(&["compose", "-f", project.to_str().unwrap(), "up"], 0);
     assert_eq!(
         output,
-        "original\noriginal\n700\n750\n711\n1K-blocks\n1024\n2048\n"
+        "original\noriginal\n700\n750\n711\n1K-blocks\n1024\n2048\n#!/bin/sh\n"
     );
     // The anonymous one is gone.
     assert_eq!(s.run(&["volume", "ls"], 0).lines().count(), 3);
+    // A missing folder is made unless the file says otherwise, and its name
+    // can hold the characters that separate options.
+    for (option, code) in [("false", 125), ("true", 0)] {
+        let text = format!(
+            "services: {{one: {{image: seeded, command: ['true'], volumes: [{{type: bind, \
+             source: './new, a:b', target: /n, bind: {{create_host_path: {option}}}}}]}}}}"
+        );
+        fs::write(&project, text).unwrap();
+        s.run(&["compose", "-f", project.to_str().unwrap(), "up"], code);
+        assert_eq!(s.0.join("new, a:b").is_dir(), code == 0);
+    }
 }
 
 #[test]

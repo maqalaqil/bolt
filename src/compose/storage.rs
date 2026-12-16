@@ -22,6 +22,8 @@ pub(super) struct Mount {
 #[derive(Deserialize)]
 struct Bind {
     create_host_path: Option<bool>,
+    propagation: Option<String>,
+    recursive: Option<String>,
     #[serde(flatten)]
     rest: Rest,
 }
@@ -30,6 +32,7 @@ struct Bind {
 struct Volume {
     #[serde(default)]
     nocopy: bool,
+    subpath: Option<String>,
     #[serde(flatten)]
     rest: Rest,
 }
@@ -42,15 +45,56 @@ struct Memory {
     rest: Rest,
 }
 
+/// The fields of one `--mount` option.
+struct Spec(String);
+
+impl Spec {
+    fn set(&mut self, key: &str, value: &str) -> Result<()> {
+        ensure!(
+            !value.contains(',') || !value.contains('"'),
+            "a mount value cannot contain both a comma and a quote"
+        );
+        let quote = if value.contains(',') { "\"" } else { "" };
+        self.0 = format!("{},{quote}{key}={value}{quote}", self.0);
+        Ok(())
+    }
+}
+
+impl Bind {
+    fn options(&self, spec: &mut Spec) -> Result<()> {
+        if let Some(mode) = &self.propagation {
+            spec.set("bind-propagation", mode)?;
+        }
+        if let Some(mode) = &self.recursive {
+            spec.set("bind-recursive", mode)?;
+        }
+        Ok(())
+    }
+}
+
+impl Volume {
+    fn options(&self, spec: &mut Spec) -> Result<()> {
+        if self.nocopy {
+            spec.set("volume-nocopy", "true")?;
+        }
+        if let Some(path) = &self.subpath {
+            spec.set("volume-subpath", path)?;
+        }
+        Ok(())
+    }
+}
+
 impl Memory {
     /// The loader has checked both values.
-    fn options(&self) -> String {
+    fn options(&self, spec: &mut Spec) -> Result<()> {
         // Compose uses zero for no limit of its own.
-        let size = self.size.as_deref().filter(|size| *size != "0");
-        [("tmpfs-size", size), ("tmpfs-mode", self.mode.as_deref())]
-            .iter()
-            .filter_map(|(name, value)| Some(format!(",{name}={}", (*value)?)))
-            .collect()
+        if let Some(size) = self.size.as_deref().filter(|size| *size != "0") {
+            spec.set("tmpfs-size", size)?;
+        }
+        if let Some(mode) = &self.mode {
+            spec.set("tmpfs-mode", mode)?;
+        }
+        Ok(())
     }
 }
 
@@ -66,59 +110,57 @@ impl Mount {
         let target = self.target.as_deref().context("a mount needs a target")?;
         let at = format!("volume {target}");
         notes.check(&at, &self.rest, &["consistency"])?;
-        if let Some(bind) = &self.bind {
-            notes.check(&at, &bind.rest, &["selinux"])?;
+        let mut spec = Spec(format!("type={}", self.kind));
+        spec.set("dst", target)?;
+        if self.read_only {
+            spec.set("readonly", "true")?;
         }
-        if let Some(volume) = &self.volume {
-            notes.check(&at, &volume.rest, &[])?;
-        }
-        let memory = match &self.tmpfs {
-            Some(memory) => {
-                notes.check(&at, &memory.rest, &[])?;
-                memory.options()
-            }
-            None => String::new(),
-        };
-        ensure!(
-            memory.is_empty() || self.kind == "tmpfs",
-            "{at}: tmpfs options need type: tmpfs"
-        );
-        let nocopy = self.volume.as_ref().is_some_and(|volume| volume.nocopy);
-        let source = match (self.kind.as_str(), &self.source) {
+        match (self.kind.as_str(), &self.source) {
             ("bind", Some(source)) => {
-                let wanted = self.bind.as_ref().and_then(|bind| bind.create_host_path);
-                if self.bind.is_some() && wanted != Some(false) {
-                    create.push(source.into());
-                }
-                source
-            }
-            ("volume", Some(source)) => volumes
-                .get(source.as_str())
-                .context("undeclared named volume")?,
-            ("volume", None) => {
-                ensure!(!target.contains(','), "comma in mount target");
-                let mut spec = format!("type=volume,dst={target}");
-                for (option, on) in [("readonly", self.read_only), ("volume-nocopy", nocopy)] {
-                    if on {
-                        spec = format!("{spec},{option}");
+                spec.set("src", source)?;
+                if let Some(bind) = &self.bind {
+                    notes.check(&at, &bind.rest, &["selinux"])?;
+                    bind.options(&mut spec)?;
+                    if bind.create_host_path != Some(false) {
+                        create.push(source.into());
                     }
                 }
-                return Ok(["--mount".into(), spec.into()]);
+            }
+            ("volume", source) => {
+                if let Some(source) = source {
+                    let stored = volumes.get(source.as_str());
+                    spec.set("src", stored.context("undeclared named volume")?)?;
+                }
+                if let Some(volume) = &self.volume {
+                    notes.check(&at, &volume.rest, &[])?;
+                    volume.options(&mut spec)?;
+                }
             }
             ("tmpfs", None) => {
-                ensure!(!target.contains(','), "comma in mount target");
-                let read_only = if self.read_only { ",readonly" } else { "" };
-                let spec = format!("type=tmpfs,dst={target}{read_only}{memory}");
-                return Ok(["--mount".into(), spec.into()]);
+                if let Some(memory) = &self.tmpfs {
+                    notes.check(&at, &memory.rest, &[])?;
+                    memory.options(&mut spec)?;
+                }
             }
+            ("bind", None) => bail!("{at}: a bind mount needs a source"),
             ("tmpfs", Some(_)) => bail!("{at}: a tmpfs mount has no source"),
             (kind, _) => bail!("{at}: Bolt does not support {kind} mounts yet"),
-        };
-        ensure!(!source.contains(':'), "colon in bind path");
-        let mut mode = String::from(if self.read_only { "ro" } else { "rw" });
-        if nocopy && self.kind == "volume" {
-            mode.push_str(",nocopy");
         }
-        Ok(["-v".into(), format!("{source}:{target}:{mode}").into()])
+        // Options of another type would otherwise be lost.
+        let mut unused = Spec(String::new());
+        if let Some(bind) = self.bind.as_ref().filter(|_| self.kind != "bind") {
+            bind.options(&mut unused)?;
+        }
+        if let Some(memory) = self.tmpfs.as_ref().filter(|_| self.kind != "tmpfs") {
+            memory.options(&mut unused)?;
+        }
+        // `nocopy` has no meaning for a folder, so Docker ignores it there.
+        let subpath = self.volume.as_ref().and_then(|v| v.subpath.as_ref());
+        ensure!(
+            unused.0.is_empty() && (self.kind == "volume" || subpath.is_none()),
+            "{at}: an option does not fit type: {}",
+            self.kind
+        );
+        Ok(["--mount".into(), spec.0.into()])
     }
 }
