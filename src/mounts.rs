@@ -24,7 +24,7 @@ mod metadata;
 mod spec;
 mod tmpfs;
 pub(crate) mod trash;
-pub(crate) use attach::{attach, install, present, walk};
+pub(crate) use attach::{attach, fill_volumes, install, present, walk};
 pub(crate) use bind::{locate, source as bind_source, Options as BindOptions};
 pub use command::execute;
 use metadata::Kind;
@@ -56,6 +56,19 @@ pub struct Mount {
 }
 
 impl Mount {
+    /// Open what this mounts, unless it is in memory. The store must be a
+    /// canonical path.
+    pub(crate) fn open(&self, store: &Path) -> Result<Option<File>> {
+        if self.tmpfs.is_some() {
+            return Ok(None);
+        }
+        let file = match self.bind() {
+            Some(_) => bind::open(self, store)?.0,
+            None => attach::open_volume(store, self)?.0,
+        };
+        Ok(Some(file))
+    }
+
     pub(crate) fn volume_name(&self) -> Option<&str> {
         (!self.source.starts_with('/') && self.tmpfs.is_none()).then_some(self.source.as_str())
     }

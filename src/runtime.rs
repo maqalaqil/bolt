@@ -6,6 +6,7 @@ pub(crate) mod accounts;
 pub(crate) mod capabilities;
 mod exec;
 pub(crate) use exec::Retry;
+mod files;
 mod hosts;
 pub(crate) mod identity;
 mod init;
@@ -23,6 +24,7 @@ pub(crate) mod standby;
 mod terminal;
 use accounts::Account;
 use anyhow::{bail, Context, Result};
+pub(crate) use files::{account_ids, join_files, mount_files, unmount_files};
 pub(crate) use privileges::{
     bounding, drop_capabilities, known as known_capabilities, set_capability_sets, NO_ROOT,
 };
@@ -258,18 +260,11 @@ fn setup_root(
             } else {
                 Vec::new()
             };
-            // The merged root directory takes its attributes from the upper.
-            let mode = fs::metadata(lowers.first().unwrap_or(&tree))?.mode() & 0o777;
-            // Restarting keeps changes that the container made to it.
-            let used = || Path::new(&format!("{layer}/work/work")).exists();
-            let made = disk.is_some_and(|disk| disk.made);
             // Another server may have started this container before.
-            continued = made && !job.mounts.is_empty() && used();
-            if disk.is_some() && !made {
-                scratch::make(layer, mode).context("preparing the writable layer")?;
-            } else if mode != 0o755 && !used() {
-                fs::set_permissions(format!("{layer}/upper"), fs::Permissions::from_mode(mode))?;
-            }
+            let used = || Path::new(&format!("{layer}/work/work")).exists();
+            let made = disk.is_none_or(|disk| disk.made);
+            continued = disk.is_some() && made && !job.mounts.is_empty() && used();
+            prepare_layer(lowers.first().unwrap_or(&tree), layer, made)?;
             let overlay = CString::new(format!(
                 "lowerdir=images/{digest},upperdir={layer}/upper,workdir={layer}/work,userxattr"
             ))?;
@@ -872,6 +867,23 @@ fn clone_waiting(flags: i32, job: impl FnOnce() -> i32) -> Result<libc::pid_t> {
 
 const PRIVATE_NAMESPACES: i32 =
     libc::CLONE_NEWPID | libc::CLONE_NEWNS | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS;
+
+/// Prepare a writable layer and return its OverlayFS options. `made` means
+/// that its folders exist.
+/// Make a writable layer for the image whose top is `top`, or give the root
+/// of an existing one the image's mode if the container never used it.
+fn prepare_layer(top: &Path, layer: &str, made: bool) -> Result<()> {
+    // The merged root directory takes its attributes from the upper.
+    let mode = fs::metadata(top)?.mode() & 0o777;
+    // Restarting keeps changes that the container made to it.
+    let used = || Path::new(&format!("{layer}/work/work")).exists();
+    if !made {
+        scratch::make(layer, mode).context("preparing the writable layer")?;
+    } else if mode != 0o755 && !used() {
+        fs::set_permissions(format!("{layer}/upper"), fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
 
 /// A restarted container continues with the layer it already has.
 fn writable_layer(image: &Path, job: &Job) -> Result<Option<Rc<scratch::Directory>>> {

@@ -20,6 +20,7 @@
 - `docker start` succeeds for a container that already runs, as in Docker. It failed with "already started".
 - Fix: volumes sent through the [import routes](docs/api.md#import-images-and-volumes) failed with "joining the mapped user namespace: Invalid argument" when the server kept its namespace record in the store, as on the Mac and on Linux hosts without `/run/user/UID`. Files of other container users now keep their owners there.
 - Find API containers and internal networks again [after a server restart](docs/api.md#containers-after-a-server-restart), with their files and last exit status. Container files are on disk instead of in memory until you remove the container. Only one server can use a store at a time.
+- [Copy files](docs/docker-cli.md#copy-files-and-compare-a-container) into and out of containers with `docker cp`, also while they are stopped. Compare a container with its image with `docker diff` and save its files with `docker export`.
 
 ## 0.3.0-dev.24 · Prerelease
 

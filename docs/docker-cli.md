@@ -67,6 +67,26 @@ Bolt refuses the rest by name instead of ignoring it: `--output` to anything but
 
 SDKs and test tools that build images use `POST /build`, and so does the Docker CLI with `DOCKER_BUILDKIT=0`. The client sends the context as a plain or gzip-compressed tar archive. The endpoint accepts `t`, `dockerfile`, `buildargs`, `labels`, `target`, `platform`, `nocache`, `pull`, `q`, `networkmode` with `default` or `none`, and registry credentials in `X-Registry-Config`. It ignores `rm` and `forcerm`, because there are no intermediate containers, and says so when it does not use a `cachefrom` source. Any other option with a value is an error. A build stops when its client disconnects. There is no fallback to BuildKit here, so a Dockerfile that [needs it](build.md#what-buildkit-is-still-used-for) fails with the reason.
 
+## Copy files and compare a container
+
+`docker cp`, `docker diff` and `docker export` work on created, running and stopped containers of a [running Bolt API server](api.md#run-a-job). Replace `web` with a container name or ID.
+
+```bash
+socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+docker -H "unix://$socket" cp ./site web:/srv
+docker -H "unix://$socket" cp web:/var/log/app.log .
+docker -H "unix://$socket" diff web
+docker -H "unix://$socket" export -o web.tar web
+```
+
+- Copies see the container’s volumes and shared directories, and follow links only inside the container. `diff` and `export` leave the content of volumes out, as in Docker.
+- A copy keeps the numeric owner from the archive. `docker cp -a` uses your own user and group IDs. If the container has no mapping for an owner, the copy fails with an error.
+- Copying into a read-only root or a read-only mount fails.
+- A container cannot start while files are being copied into it. The request returns 409.
+- A container with a [writable layer limit](limits.md#limit-the-writable-layer) keeps its files in memory. Start it before you copy files into it.
+- Sockets are left out of copies and exports. File capabilities are included. Other extended attributes are applied when you copy into a container, but left out when you copy out of it or export it.
+- At most 32 of these requests run at the same time. Each one runs in its own process, so that a large copy does not delay other requests. A client that stops reading or sending for 30 seconds is disconnected.
+
 ## List and tag local images through the Docker CLI
 
 With [Bolt serving a private socket](api.md#use-the-docker-cli), list downloaded and imported tags without pulling anything.

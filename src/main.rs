@@ -11,6 +11,7 @@ mod config;
 mod doctor;
 mod domains;
 mod exec;
+mod files;
 #[cfg(test)]
 mod fuzz;
 mod health;
@@ -466,6 +467,7 @@ fn execute() -> Result<i32> {
         }
         Some("__purge-volumes") => return mounts::trash::run(&store()?, args.collect()),
         Some(api::writer::COMMAND) if args.next().is_none() => return api::writer::run(),
+        Some(files::COMMAND) if args.next().is_none() => return files::run(),
         Some(api::reclaim::COMMAND) if args.next().is_none() => return api::reclaim::run(),
         Some("--resolve-pending") => {
             let tag = args
