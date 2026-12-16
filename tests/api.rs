@@ -17,6 +17,8 @@ mod info;
 mod init;
 #[path = "api/labels.rs"]
 mod labels;
+#[path = "api/leftover.rs"]
+mod leftover;
 #[path = "api/limits.rs"]
 mod limits;
 #[path = "api/log_timestamps.rs"]
@@ -27,6 +29,8 @@ mod mounts;
 mod networks;
 #[path = "api/offline.rs"]
 mod offline;
+#[path = "common/port.rs"]
+mod port;
 #[path = "api/ports.rs"]
 mod ports;
 #[path = "api/primary.rs"]

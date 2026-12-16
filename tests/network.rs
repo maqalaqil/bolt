@@ -1,11 +1,13 @@
 //! Exercise a rootless project bridge without relying on the public internet.
+#[path = "common/port.rs"]
+mod port;
 use std::{
     env, fs,
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
     os::unix::fs::{symlink, DirBuilderExt},
     path::PathBuf,
-    process::Command,
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -284,6 +286,96 @@ fn same_port_distinct_services_discovery_exec_and_cleanup() {
     for port in published {
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
     }
+}
+
+/// The kernel removes the network of a service's previous run some time after
+/// it has ended. Here a process holds it open.
+#[test]
+#[ignore = "requires rootless Linux bridges, nsenter and BOLT_TEST_ROOTFS"]
+fn a_restarted_service_is_not_hidden_by_its_previous_run() {
+    let s = Store::new("previous-run");
+    let free = port::hold();
+    let port = free.local_addr().unwrap().port();
+    let yaml = r#"
+networks: {private: {driver: bridge, internal: true}}
+services:
+  web:
+    image: demo
+    networks: [private]
+    ports: ["PORT:80"]
+    restart: always
+    command: ["sh", "-c", "nc -lk -p 80 -e echo alive & nc -l -p 81"]
+  early: {image: demo, networks: [private], command: [sleep, '60']}
+  late: {image: demo, networks: [private], command: [sleep, '60']}
+"#;
+    fs::write(
+        s.0.join("compose.yaml"),
+        yaml.replace("PORT", &port.to_string()),
+    )
+    .unwrap();
+    drop(free);
+    s.call(&["compose", "up", "-d"], 0);
+    let exec = |name: &str, script: &str| {
+        let output = s.call(&["compose", "exec", "-T", name, "sh", "-c", script], 0);
+        output.trim().to_owned()
+    };
+    let network = || exec("web", "readlink /proc/self/ns/net");
+    // A second attempt would hide a wrong answer.
+    let ask = "for i in 1 2 3 4 5; do nc -w 2 web 80 </dev/null 2>&1; done; true";
+    let alive = ["alive"; 5].join("\n");
+    let published = || {
+        (0..50).any(|_| {
+            thread::sleep(Duration::from_millis(50));
+            let mut reply = String::new();
+            TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok_and(|mut stream| {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let _ = stream.read_to_string(&mut reply);
+                reply == "alive\n"
+            })
+        })
+    };
+    assert!(published());
+    assert_eq!(exec("early", ask), alive);
+
+    let before = network();
+    let member = fs::read_dir("/proc").unwrap().flatten().find(|entry| {
+        let link = fs::read_link(entry.path().join("ns/net"));
+        link.is_ok_and(|link| link.to_str() == Some(&before))
+    });
+    let pid = member.unwrap().file_name().into_string().unwrap();
+    let mut leftover = Command::new("nsenter")
+        .args(["-t", &pid, "-U", "-n", "--preserve-credentials"])
+        .args(["sh", "-c", "echo ready; exec sleep 60"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = leftover.stdout.as_mut().unwrap();
+    output.read_exact(&mut [0; 6]).unwrap();
+
+    exec("early", "echo | nc -w 1 web 81; true");
+    let restarted = (0..100).any(|_| {
+        thread::sleep(Duration::from_millis(100));
+        let script = [
+            "compose",
+            "exec",
+            "-T",
+            "web",
+            "readlink",
+            "/proc/self/ns/net",
+        ];
+        let output = s.cli().args(script).output().unwrap();
+        output.status.success() && String::from_utf8_lossy(&output.stdout).trim() != before
+    });
+    let reached = published();
+    let replies = restarted.then(|| ["early", "late"].map(|name| exec(name, ask)));
+    let _ = leftover.kill();
+    let _ = leftover.wait();
+    s.call(&["compose", "down"], 0);
+    let replies = replies.expect("the service did not restart");
+    assert_eq!(replies, [alive.clone(), alive]);
+    assert!(reached, "the published port stopped working");
 }
 
 #[test]

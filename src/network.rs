@@ -3,6 +3,7 @@
 mod api;
 mod bridge;
 mod dns;
+mod netlink;
 mod project;
 use anyhow::{bail, ensure, Context, Result};
 pub(crate) use api::{bind_api_ports, Bindings};

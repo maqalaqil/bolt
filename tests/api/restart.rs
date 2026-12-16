@@ -159,9 +159,9 @@ fn restart_is_daemon_owned_and_a_later_stop_cancels_relaunch() {
 #[test]
 #[ignore = "requires BOLT_TEST_ROOTFS and Linux rootless networking"]
 fn port_collision_keeps_old_status_and_log_for_retry() {
-    use std::net::{Ipv4Addr, TcpListener};
+    use std::net::TcpListener;
     let mut server = Server::with_demo("restart-port");
-    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let held = super::port::hold();
     let addr = held.local_addr().unwrap();
     let job = server.create_body(&json!({
         "Image":"demo", "Cmd":["sh","-c","echo done; exit 19"],
