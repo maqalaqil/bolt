@@ -1,0 +1,301 @@
+//! Moves one client connection between a browser and a container, on one
+//! thread and with bounded buffers in both directions.
+use super::{request::Requests, Backends, Missing};
+use anyhow::{Context, Result};
+use rustls::{ServerConnection, StreamOwned};
+use std::{
+    io::{self, Read, Write},
+    net::{Shutdown, TcpStream},
+    os::fd::AsRawFd,
+    time::{Duration, Instant},
+};
+
+const BUFFER: usize = 64 * 1024;
+const HEAD_TIME: Duration = Duration::from_secs(30);
+const CONNECT_TIME: Duration = Duration::from_secs(10);
+
+pub(super) enum Client {
+    Plain(TcpStream),
+    Secure(Box<StreamOwned<ServerConnection, TcpStream>>),
+}
+
+impl Client {
+    fn socket(&self) -> &TcpStream {
+        match self {
+            Self::Plain(socket) => socket,
+            Self::Secure(stream) => &stream.sock,
+        }
+    }
+
+    fn scheme(&self) -> &'static str {
+        match self {
+            Self::Plain(_) => "http",
+            Self::Secure(_) => "https",
+        }
+    }
+
+    /// Encrypted output that the socket has not taken yet.
+    fn unsent(&self) -> bool {
+        matches!(self, Self::Secure(stream) if stream.conn.wants_write())
+    }
+
+    fn close(&mut self) {
+        if let Self::Secure(stream) = self {
+            stream.conn.send_close_notify();
+            let _ = stream.flush();
+        }
+        let _ = self.socket().shutdown(Shutdown::Write);
+    }
+}
+
+impl Read for Client {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(socket) => socket.read(buf),
+            Self::Secure(stream) => stream.read(buf),
+        }
+    }
+}
+
+impl Write for Client {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(socket) => socket.write(buf),
+            Self::Secure(stream) => stream.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(socket) => socket.flush(),
+            Self::Secure(stream) => stream.flush(),
+        }
+    }
+}
+
+/// None means that the stream has nothing to offer or take right now.
+fn attempt(result: io::Result<usize>) -> io::Result<Option<usize>> {
+    match result {
+        Ok(n) => Ok(Some(n)),
+        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock) => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(None),
+        // Many TLS clients close without saying so.
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(Some(0)),
+        Err(e) => Err(e),
+    }
+}
+
+fn fill(source: &mut impl Read, buffer: &mut Vec<u8>) -> io::Result<Option<usize>> {
+    let start = buffer.len();
+    buffer.resize(BUFFER, 0);
+    let result = attempt(source.read(&mut buffer[start..]));
+    let n = result.as_ref().ok().copied().flatten().unwrap_or(0);
+    buffer.truncate(start + n);
+    result
+}
+
+fn drain(buffer: &mut Vec<u8>, target: &mut impl Write) -> io::Result<()> {
+    while !buffer.is_empty() {
+        match attempt(target.write(buffer))? {
+            Some(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Some(n) => drop(buffer.drain(..n)),
+            None => break,
+        }
+    }
+    Ok(())
+}
+
+fn wait(fds: &mut [libc::pollfd], deadline: Option<Instant>) -> Result<bool> {
+    let timeout = deadline.map_or(-1, |at| {
+        let left = at.saturating_duration_since(Instant::now());
+        left.as_millis().min(i32::MAX as u128) as i32
+    });
+    // SAFETY: the pointer and length describe one writable array.
+    let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+    if n < 0 {
+        let error = io::Error::last_os_error();
+        return match error.kind() {
+            io::ErrorKind::Interrupted => Ok(true),
+            _ => Err(error.into()),
+        };
+    }
+    Ok(n > 0 || deadline.is_none_or(|at| Instant::now() < at))
+}
+
+fn watch(socket: &TcpStream, read: bool, write: bool) -> libc::pollfd {
+    let events = if read { libc::POLLIN } else { 0 } | if write { libc::POLLOUT } else { 0 };
+    libc::pollfd {
+        // A negative descriptor is ignored, also when the peer hung up.
+        fd: if events == 0 { -1 } else { socket.as_raw_fd() },
+        events,
+        revents: 0,
+    }
+}
+
+/// Read until the first request names its host. The head for the container is
+/// then in `out`.
+fn first(client: &mut Client, requests: &mut Requests, out: &mut Vec<u8>) -> Result<bool> {
+    let deadline = Instant::now() + HEAD_TIME;
+    let mut input = Vec::new();
+    while requests.host().is_none() {
+        match fill(client, &mut input)? {
+            Some(0) => return Ok(false),
+            Some(_) => {
+                requests.pass(&input, out)?;
+                input.clear();
+            }
+            None => {
+                let unsent = client.unsent();
+                if !wait(&mut [watch(client.socket(), true, unsent)], Some(deadline))? {
+                    return Ok(false);
+                }
+                if unsent {
+                    attempt(client.flush().map(|()| 0))?;
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn connect(backends: &dyn Backends, name: &str) -> Result<TcpStream> {
+    let socket = backends.open(name)?;
+    let deadline = Instant::now() + CONNECT_TIME;
+    let mut fds = [watch(&socket, false, true)];
+    while fds[0].revents == 0 {
+        anyhow::ensure!(
+            wait(&mut fds, Some(deadline))?,
+            "the container did not answer in time"
+        );
+    }
+    if let Some(error) = socket.take_error()? {
+        return Err(error).context("connecting to the container");
+    }
+    Ok(socket)
+}
+
+pub(super) fn serve(mut client: Client, backends: &dyn Backends) -> Result<()> {
+    client.socket().set_nonblocking(true)?;
+    client.socket().set_nodelay(true)?;
+    let mut requests = Requests::new(client.scheme());
+    let mut upstream = Vec::new();
+    match first(&mut client, &mut requests, &mut upstream) {
+        Ok(true) => {}
+        Ok(false) => return Ok(()),
+        Err(e) => return refuse(&mut client, 400, &format!("{e:#}")),
+    }
+    let host = requests.host().unwrap_or_default().to_owned();
+    // Another site may point its own name at this address. Serve only names
+    // that a browser keeps apart from it.
+    let Some(name) = super::container_name(&host) else {
+        return refuse(
+            &mut client,
+            421,
+            &format!("use a name below {}", super::ZONE),
+        );
+    };
+    match connect(backends, name) {
+        Ok(socket) => relay(client, socket, requests, upstream),
+        Err(e) if e.is::<Missing>() => refuse(&mut client, 404, &format!("{e:#}")),
+        Err(e) => refuse(&mut client, 502, &format!("{name}: {e:#}")),
+    }
+}
+
+fn refuse(client: &mut Client, status: u16, message: &str) -> Result<()> {
+    let reason = match status {
+        400 => "Bad Request",
+        404 => "Not Found",
+        421 => "Misdirected Request",
+        _ => "Bad Gateway",
+    };
+    let mut reply = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\n\
+         X-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Length: {}\r\n\r\n\
+         bolt: {message}\n",
+        message.len() + 7
+    )
+    .into_bytes();
+    let deadline = Instant::now() + CONNECT_TIME;
+    drain(&mut reply, client)?;
+    while !reply.is_empty() || client.unsent() {
+        if !wait(&mut [watch(client.socket(), false, true)], Some(deadline))? {
+            return Ok(());
+        }
+        drain(&mut reply, client)?;
+        attempt(client.flush().map(|()| 0))?;
+    }
+    client.close();
+    // Unread input would turn the close into a reset that can destroy the
+    // reply before the client has read it.
+    let mut rest = Vec::new();
+    while !matches!(fill(client, &mut rest), Ok(Some(0)) | Err(_)) {
+        rest.clear();
+        if !wait(&mut [watch(client.socket(), true, false)], Some(deadline))? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn relay(
+    mut client: Client,
+    mut container: TcpStream,
+    mut requests: Requests,
+    mut upstream: Vec<u8>,
+) -> Result<()> {
+    container.set_nonblocking(true)?;
+    container.set_nodelay(true)?;
+    let mut input = Vec::new();
+    let mut downstream = Vec::new();
+    let (mut sending, mut receiving) = (true, true);
+    while receiving || !downstream.is_empty() || client.unsent() {
+        let mut moved = false;
+        if sending && upstream.len() < BUFFER {
+            match fill(&mut client, &mut input)? {
+                Some(0) => sending = false,
+                Some(_) => {
+                    // A bad later request ends the connection. Its client can
+                    // repeat it on a new one and then gets the reason.
+                    if requests.pass(&input, &mut upstream).is_err() {
+                        sending = false;
+                    }
+                    input.clear();
+                    moved = true;
+                }
+                None => {}
+            }
+        }
+        let waiting = upstream.len();
+        drain(&mut upstream, &mut container)?;
+        moved |= upstream.len() != waiting;
+        if !sending && upstream.is_empty() {
+            // Repeated calls are harmless and fail once the peer is gone.
+            let _ = container.shutdown(Shutdown::Write);
+        }
+        if receiving && downstream.len() < BUFFER {
+            match fill(&mut container, &mut downstream)? {
+                Some(0) => receiving = false,
+                Some(_) => moved = true,
+                None => {}
+            }
+        }
+        let waiting = downstream.len();
+        drain(&mut downstream, &mut client)?;
+        attempt(client.flush().map(|()| 0))?;
+        moved |= downstream.len() != waiting;
+        if !moved && (receiving || !downstream.is_empty() || client.unsent()) {
+            let output = !downstream.is_empty() || client.unsent();
+            let mut fds = [
+                watch(client.socket(), sending && upstream.len() < BUFFER, output),
+                watch(
+                    &container,
+                    receiving && downstream.len() < BUFFER,
+                    !upstream.is_empty(),
+                ),
+            ];
+            wait(&mut fds, None)?;
+        }
+    }
+    client.close();
+    Ok(())
+}

@@ -206,6 +206,39 @@ When trusted steps share a workspace, start an outbound service once and use `ex
 
 The commands share scratch files, namespace state and resource limits. Use separate `bolt run` invocations for independent environments.
 
+## Open containers by name in a browser
+
+`bolt domains serve` gives every container of the Bolt server an address:
+
+```console
+$ bolt domains serve
+http://NAME.bolt.localhost:8080
+https://NAME.bolt.localhost:8443
+```
+
+Replace `NAME` with the container name. A Compose service also answers to `SERVICE.PROJECT.bolt.localhost`. The router runs until you press Ctrl+C and listens on 127.0.0.1 only. Nothing runs and nothing changes on your system unless you start it.
+
+- The container must publish its web port. With several published ports Bolt uses port 80, or the one in the label `bolt.domain.port`.
+- Bolt tries ports 80 and 443 first. Most Linux systems reserve them, so it falls back to 8080 and 8443. `--http PORT` and `--https PORT` choose a port without a fallback. `--no-https` turns HTTPS off.
+- Chrome, Firefox and curl resolve names below `localhost` themselves. Other programs need a system resolver that does, such as systemd-resolved.
+- The container receives `X-Forwarded-Proto` and `X-Forwarded-Host`. Values that a client sends for these headers are dropped. WebSockets work. HTTP/2 does not.
+- Requests for any other host name are refused, so a website cannot reach your containers through its own domain name.
+
+### Trust the HTTPS certificate
+
+HTTPS works at once, but a browser warns until you trust the certificate authority that Bolt made for your account. Bolt never does that for you. Print the certificate and add it yourself:
+
+```sh
+bolt domains certificate > bolt-local-names.pem
+# Debian and Ubuntu, for curl and most programs. This changes the whole system.
+sudo cp bolt-local-names.pem /usr/local/share/ca-certificates/bolt-local-names.crt
+sudo update-ca-certificates
+```
+
+Chrome and Firefox on Linux keep their own list. Import the file in their certificate settings.
+
+The authority can only vouch for names below `bolt.localhost`. A certificate for another site or an IP address fails even if someone copies the key. The key is in `domains/authority` in the Bolt store and only your account can read it. To replace the authority, stop the router, delete that folder and remove the old certificate from each place where you added it.
+
 ## Limits and troubleshooting
 
 - Both bridged modes require Linux 5.12 or newer and rootless OverlayFS. Bolt configures them itself and runs no network tools from the host.
