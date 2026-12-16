@@ -1,8 +1,8 @@
 # Run a Compose project
 
-Use `bolt compose up -d` for long-running applications. Check the project with `bolt compose ps` and stop it with `bolt compose down`. **Batch mode** runs finite commands one at a time. **Service mode** runs independent commands concurrently under a local supervisor. Both require trusted images, commands and callers on Linux. Review build contexts, published ports and writable mounts before starting a project.
+Use `bolt compose up -d` to start a project, `bolt compose ps` to look at it and `bolt compose down` to remove it. The containers belong to the server of your store, which the first command starts. `bolt ps`, Docker clients on the same server and the official `docker compose` plugin see them too. Images, commands and callers must be trusted. Review build contexts, published ports and writable mounts before starting a project.
 
-When moving a Docker Compose project, start with `bolt compose config`. It reads the same file format as Docker Compose and warns about anything that `bolt compose up` [cannot run yet](#settings-that-bolt-cannot-run-yet). Check how each service uses [image defaults](#image-defaults-and-overrides). Declare a [project bridge](networking.md) for service-name addresses. Review each service’s network policy, readiness checks and retry budget. Recreate a running project with `down` followed by `up`.
+When moving a Docker Compose project, start with `bolt compose config`. It reads the same file format as Docker Compose and warns about anything that `bolt compose up` [cannot run yet](#settings-that-bolt-cannot-run-yet). Check how each service uses [image defaults](#image-defaults-and-overrides). Declare a [project bridge](networking.md) for service-name addresses. Run `up` again after a change. It replaces only the services that differ.
 
 ## Try an offline batch
 
@@ -64,31 +64,45 @@ Use the same options and `BOLT_HOME` for subsequent control commands.
 | `config --volumes` or `config --networks` | Print the declared keys in alphabetical order, including unused declarations. An explicit `name` or a generated project prefix does not change the output. |
 | `config --profiles` | Print every profile named in the file. |
 | `config --quiet` or `config -q` | Validate without printing the project. A valid project returns 0, even if `up` cannot run it yet. Errors go to stderr and return 125. |
-| `build [SERVICE...]` | Build each declared local context and import its image under the specified tag. Name services to build only those. |
-| `pull [SERVICE...]` | Resolve each unique tag, fetching full images for [deferred aliases](registry.md). Existing local tags stay unchanged. |
-| `up` | Build missing declared images, resolve all tags and check the resulting commands before launching any service in the foreground. Add `--build` to rebuild declared images first. |
-| `up SERVICE...` | Start only the named services and everything in their `depends_on`. A named service needs no active profile, but its dependencies do. Add `--no-deps` to leave the dependencies out. A running project must be stopped before `up` can start other services. |
+| `up [SERVICE...]` | Create and start the project, or only the named services and their dependencies, and follow the output until you press Ctrl+C. A service whose settings and image are unchanged keeps its container. See [start a project](#start-a-project). |
+| `create [SERVICE...]` | Create the containers without starting them. |
+| `run SERVICE [COMMAND...]` | Run a one-off command in a new container of a service. Add `--rm` to remove it afterwards and `--service-ports` to publish the service's ports. |
+| `start`, `stop`, `restart`, `kill`, `pause`, `unpause` | Control existing containers of all or the named services. `stop` and `restart` accept `-t SECONDS`, and `kill` accepts `-s SIGNAL`. |
+| `down [SERVICE...]` | Stop and remove the containers and networks. Named volumes and images stay. `-v` also removes the volumes that the project declares, and `--rmi local` or `--rmi all` its images. |
+| `rm [SERVICE...]` | Remove stopped containers. `-s` stops them first, `-f` skips the question and `-v` removes their anonymous volumes. |
+| `scale SERVICE=N...` | Change the number of containers. |
+| `ps`, `images`, `volumes`, `top`, `stats` | List containers, their images, volumes, processes and resource use. `--format json` suits scripts. |
+| `logs [SERVICE...]` | Print the output. `-f` follows it, and `--tail N`, `--since` and `--until` limit it. |
+| `port SERVICE PORT` | Print the published address of a container port. |
+| `events`, `wait SERVICE...` | Follow what happens to the containers, or wait until services stop and return the exit code. |
+| `exec SERVICE COMMAND [ARGS...]` | Run a command in a running container, with a terminal if there is one. `-T` turns the terminal off. |
+| `attach SERVICE` | Connect to the main process of a container. |
+| `cp SERVICE:PATH PATH` | Copy files out of a container, or into all containers of a service with the arguments reversed. `-` reads or writes a tar archive. |
+| `export`, `commit` | Write the file system of a container to a tar archive, or save it as an image. |
+| `build`, `pull`, `push` | Build, fetch or publish the images of all or the named services. |
+| `watch [SERVICE...]` | Start the project, then copy files, rebuild or restart as [`develop.watch`](https://docs.docker.com/reference/compose-file/develop/) asks. |
+| `ls` | List the projects on this server. |
+| `version` | Print the Bolt version. |
 | `env [ls \| set NAME[=VALUE]... \| rm NAME...]` | Keep [variables](#variables) for this project. |
-| `up -d` | Start a supervised project in the background. `--detach` is equivalent. The command prints the project key after startup. |
-| `up --wait` | Detach after checks pass. `--wait-timeout SECONDS` implies `--wait` and accepts 1–3600 whole seconds. The default is 120. Both conflict with `--exit-code-from`. |
-| `up --exit-code-from SERVICE` | Run in the foreground and stop the stack when that service exits. A failing sibling can also end the run. Use this for integration tests. |
-| `ps` | List pending, running, restarting and exited services with health and retry counts while the supervisor is active. |
-| `port SERVICE CONTAINER_PORT[/tcp]` | Read the active supervisor’s published loopback addresses for a service port, one per line. |
-| `logs [--tail N] [SERVICE]` | Read captured output for one or all detached services. Foreground output goes directly to the terminal. |
-| `exec [-T or -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]` | Run a command inside one running service. Use `-it` for an interactive terminal or `-i` for piped input. `-T` explicitly selects the default pipe mode. |
-| `down [-t SECONDS]` | Send SIGTERM to all running services and allow ten seconds by default before SIGKILL. Use `-t` or `--timeout` with 0–600 whole seconds for the [shared shutdown deadline](services.md#graceful-shutdown). Zero forces immediate cleanup. Images and named volumes remain. |
 
-`bolt compose logs --tail 20` prints up to 20 retained lines **per service**, grouped under service names. Add a service name to read just its output without a heading. The [log retention and line limits](services.md#supervision-and-cleanup) match `bolt logs`. Zero still checks the target and prints nothing, including headings.
+The options match Docker Compose. Run `bolt compose COMMAND --help` for the list. Bolt refuses an option that it does not know. Where a service has several containers, `--index N` selects one.
 
-Choose at most one of the list options and `--quiet`. Every mode validates the entire project, including referenced environment files, before producing output. Use `bolt compose config -q` in CI to avoid printing inline environment values. Validation runs without fetching or building images or creating volumes.
+Choose at most one of the list options of `config` and `--quiet`. Every mode validates the entire project, including referenced environment files, before producing output. Use `bolt compose config -q` in CI to avoid printing inline environment values. Validation runs without fetching or building images or creating volumes.
 
-The [exec options](services.md#run-a-command-inside-a-service) work with both detached and foreground service projects. Exec uses the active supervisor’s configuration. Editing the YAML does not change running jobs. A pending service, a completed initializer or an offline sequential batch cannot accept exec commands.
+### Start a project
 
-### Dependency and exit behavior
+`up` compares each service with its containers. It creates what is missing, replaces containers whose settings or image changed, removes surplus ones and leaves the rest alone. `--force-recreate` replaces all of them, and `--no-recreate` none. Named and anonymous volumes move to the replacement, unless `-V` asks for new anonymous ones. Containers of services that left the file stay, with a warning, until you add `--remove-orphans`.
 
-A plain foreground `up` keeps the original sequential behavior for offline jobs. Each command must succeed before the next one starts. The first nonzero exit ends the batch. Configuration and launch errors return 125. There is no supervisor or control socket in this mode.
+- `-d` returns once everything has started. Without it, Ctrl+C stops the project, and a second Ctrl+C kills it.
+- `--wait` implies `-d` and returns once every service runs and is healthy. `--wait-timeout SECONDS` limits the wait.
+- `--build` builds images first. `--no-build` never does. `--pull always`, `missing` or `never` overrides the `pull_policy` of the services.
+- `--abort-on-container-exit` stops the project when a container exits. `--exit-code-from SERVICE` also returns the exit code of that service. Use this for integration tests.
+- `--scale SERVICE=N` starts N containers of a service.
+- `--no-deps` leaves out the dependencies of the named services.
 
-Bolt selects service mode for `-d`, `--wait`, `--exit-code-from`, an explicit `service_started` dependency, an enabled health check or restart policy, or loopback, bridge or slirp networking. A short `depends_on: [web]` then orders startup only. Choose an explicit condition when success matters.
+Containers outlive the command, and they keep running until you stop them or the [server](api.md) stops.
+
+### Dependencies
 
 ```yaml
 depends_on:
@@ -98,7 +112,9 @@ depends_on:
     condition: service_healthy
 ```
 
-The dependent waits for `init` to exit successfully and for `web` to pass its check. Use `service_started` when executing the program is sufficient. A dependency gates the first launch only. A later failure or restart does not restart its dependents. Bolt rejects cycles, unknown names, `service_healthy` without an enabled check and completion dependencies on services that restart even after success.
+The dependent waits for `init` to exit successfully and for `web` to pass its [health check](services.md#health-checks-and-restarts). `service_started`, which the short form `depends_on: [web]` means, waits only for the start. `required: false` continues with a warning if the dependency is missing or fails. `restart: true` restarts the dependent when `restart`, or a replacement by `up`, stops the dependency.
+
+`down` and `stop` work in reverse order, so a service stops before what it depends on.
 
 ### Health checks and retries
 
@@ -115,13 +131,9 @@ healthcheck:
   retries: 3
 ```
 
-A `CMD` list executes a program directly. A string or `["CMD-SHELL", "command"]` uses `/bin/sh -c`. Escape literal dollar signs with `$$`. To disable a check, use `disable: true` or `test: ["NONE"]` alone. See [health checks and restarts](services.md#health-checks-and-restarts) for defaults, task limits and delay rules.
+A `CMD` list executes a program directly. A string or `["CMD-SHELL", "command"]` uses `/bin/sh -c`. Escape literal dollar signs with `$$`. To disable the check of an image, use `disable: true` or `test: ["NONE"]` alone.
 
-`up -d` waits for each service to start, including prerequisites for pending dependents. `up --wait` also requires all checked services to be healthy, all other long-running services to be running and all `service_completed_successfully` prerequisites to have exited successfully. An unhealthy required service, an unexpected final exit or a deadline failure tears down startup. The startup budget begins after builds and image resolution. Network setup and cleanup can delay the final response.
-
-Once running, an unhealthy service can recover on the next successful check. Only a process exit triggers `restart`. Choose `"no"` (default), `on-failure`, `"on-failure:N"` for a positive retry limit, `always` or `unless-stopped`. A retry replaces just that service. `--exit-code-from` observes the selected service’s first exit even if it has a retry policy.
-
-A nonzero exit with no retries left stops the project. A successful one-shot job can exit while other services keep running. When all jobs finish, the supervisor exits and its logs disappear. Use foreground mode for a batch expected to finish quickly. See [service controls and shutdown](services.md) for log retention and stop behavior.
+An unhealthy container keeps running, and the next successful check makes it healthy again. Only the exit of its main process triggers `restart`. Choose `"no"` (default), `on-failure`, `"on-failure:N"` for a limit, `always` or `unless-stopped`.
 
 ## Image defaults and overrides
 
@@ -166,9 +178,9 @@ Bolt differs from Docker Compose in these cases.
 
 The name comes from the first of these that is set: `-p`, the `COMPOSE_PROJECT_NAME` variable, the `name` field, and the name of the project directory. Bolt changes the last two to lowercase and drops characters other than letters, digits, `-` and `_`. A name from `-p` or the variable must already have that form.
 
-Commands such as `ps` and `down` find a running project by this name. Two projects in directories with the same name therefore need different names. If another Compose file started the project, for example because you moved or copied the directory, these commands stop with a message that names that file. Use `-p NAME` to control the project anyway. `up` never replaces a running project. A named volume is stored as `NAME_KEY`, such as `demo_data`.
+Commands such as `ps` and `down` find a running project by this name. Two projects in directories with the same name therefore need different names. If another Compose file started the project, for example because you moved or copied the directory, these commands stop with a message that names that file. Use `-p NAME` to control the project anyway. A named volume is stored as `NAME_KEY`, such as `demo_data`.
 
-Earlier versions identified a project by the path of its Compose file and stored volumes as `compose-<hash>_KEY`. If one of them still runs your project, `ps`, `logs`, `port`, `exec` and `down` control it without `-p`. `up` asks you to run `down` first. Run these commands from the same Compose file path as before. Bolt keeps using an old volume when it exists and the new name does not, unless `-p` selects another name.
+Earlier versions identified a project by the path of its Compose file and stored volumes as `compose-<hash>_KEY`. If one of them still runs your project, `ps`, `logs`, `port`, `exec` and `down` control it without `-p`, and other commands ask you to run `down` first. Run these commands from the same Compose file path as before. Bolt keeps using an old volume when it exists and the new name does not, unless `-p` selects another name.
 
 If you moved or renamed the Compose file while an earlier version still runs it, Bolt cannot connect the two. `up` then refuses to start when the old project uses one of the same volumes or bind sources, or when one of its services is restarting and Bolt cannot tell. It warns otherwise. The message contains the command that stops the old project.
 
@@ -218,9 +230,7 @@ A project can read up to 256 files through `include` and `extends`.
 
 ### Profiles
 
-**In dev.20, profile selection works in `config` only.** If a selected service contains `profiles`, `config` warns and `up` refuses to launch it. To run that selection, save a separate file in the same directory containing only the services you want and their dependencies. Remove the `profiles` keys from that copy. Review it with `bolt compose -f selected.yaml config` before running `bolt compose -f selected.yaml up`. Keep the original file intact.
-
-In `config`, a service with `profiles: [debug]` is inactive until you enable the profile with `--profile debug` or `COMPOSE_PROFILES=debug`. Separate several names in the variable with commas. `*` enables every profile. A service cannot depend on an inactive one unless the dependency has `required: false`.
+A service with `profiles: [debug]` is inactive until you enable the profile with `--profile debug` or `COMPOSE_PROFILES=debug`. Separate several names in the variable with commas. `*` enables every profile. A service that a command names needs no profile. A service cannot depend on an inactive one unless the dependency has `required: false`.
 
 ### Service settings
 
@@ -295,7 +305,7 @@ Choose one mode for connected services. All [published TCP ports](services.md#pu
 ## Troubleshooting
 
 - **The counter does not answer.** Run `bolt compose ps` and `bolt compose logs web` from the project directory. Check the host port. For a failing check, run `bolt compose exec -T web python3 /counter.py check-web` to see its error output. If the project exited, run `bolt compose up` in the foreground to see failures.
-- **The project is already running.** Inspect it with `ps` and use `down` before starting a replacement. Changes to a file or image do not restart live jobs.
+- **A change has no effect.** Run `up -d` again. `restart` keeps the old settings.
 - **Data appears missing.** Check `bolt volume ls`, the store path and the [project name](#project-name). Reuse the original name with `-p` or set the declared volume's `name` to the existing store name.
 
 ## MCP Code Mode
