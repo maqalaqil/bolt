@@ -150,7 +150,7 @@ In the fixed-image comparison with Kiri Lite, the slowest sustained single-clien
 | Goal | Guides |
 | --- | --- |
 | Prepare images | [Registries](docs/registry.md) · [Dockerfiles](docs/build.md) · [Snapshots](docs/snapshots.md) |
-| Run workloads | [Services](docs/services.md) · [Networking](docs/networking.md) · [Storage](docs/mounts.md) · [Parallel workers](docs/pool.md) |
+| Run workloads | [Services](docs/services.md) · [Networking](docs/networking.md) · [Storage](docs/mounts.md) · [Parallel workers](docs/pool.md) · [Kubernetes](docs/kubernetes.md) |
 | Operate Bolt | [Host checks](docs/operations.md) · [Resource limits](docs/limits.md) · [Isolation](docs/security-options.md) · [OCI bundles](docs/oci.md) |
 | Contribute | [Development](CONTRIBUTING.md) · [Roadmap](docs/roadmap.md) · [Releases](docs/releasing.md) |
 
