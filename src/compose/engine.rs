@@ -8,7 +8,7 @@ use serde_json::{json, Value as Json};
 use std::{
     fs::File,
     io::{BufReader, Write},
-    os::unix::net::UnixStream,
+    os::unix::{fs::OpenOptionsExt, net::UnixStream},
     path::Path,
 };
 
@@ -86,7 +86,14 @@ fn open_sources(base: &Path, body: &mut Json) -> Result<Vec<File>> {
         let real = Path::new(source)
             .canonicalize()
             .with_context(|| format!("bind source {source}"))?;
-        files.push(mounts::bind_source(&real, base)?);
+        files.push(match real.is_dir() {
+            true => mounts::bind_source(&real, base)?,
+            // A handle to a file or a socket. The server decides about it.
+            false => File::options()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                .open(&real)?,
+        });
         let real = real.to_str().context("bind sources must be UTF-8")?;
         Ok(real.to_owned())
     };
