@@ -364,7 +364,9 @@ Attach requires `stream=1`, `Connection: Upgrade` and `Upgrade: tcp`. After HTTP
 
 With `OpenStdin`, one client at a time can write to the main process. Closing the write half releases that slot while you continue to read output. On a pipe, `StdinOnce` closes the job’s stdin when the first input client disconnects or finishes writing. Otherwise the pipe stays open for another writer. A PTY stays open across disconnects, even with `StdinOnce`. Send Ctrl-P Ctrl-Q to detach the main terminal. This sequence applies only to container attach. An exec client should exit its command normally.
 
-Each reader has a bounded queue. The daemon can hold one batch in transit and up to 264 KiB of additional output per reader. A stalled reader never blocks the producer. If a reader falls behind, the daemon aborts a chunked response without the final HTTP chunk. For upgraded connections, it sends a Docker system error frame on a multiplexed stream or a text warning on a terminal stream, then closes the connection. A blocked write times out after 15 seconds. An idle stream with no pending output has no deadline.
+A container waits for its attached clients, as in Docker. If a client stops reading, for example in `docker run IMAGE COMMAND | less`, the container pauses at its next write once the pipe is full and continues when the client does. No output is lost, and other containers are not affected. A client that disconnects releases the container.
+
+Log readers never hold up a container. The daemon can hold one batch in transit and up to 264 KiB of additional output per reader. If a reader falls behind, the daemon aborts the chunked response without the final HTTP chunk. A blocked write to a log reader times out after 15 seconds. An idle stream with no pending output has no deadline.
 
 The daemon collects output even without a log reader. It keeps the newest 256 KiB per job across both streams in memory, with a second limit of 1,024 consecutive runs of one stream. Earlier bytes may be discarded at either limit. Check `BoltLogsTruncated` in inspect or the `X-Bolt-Logs-Truncated` response header.
 

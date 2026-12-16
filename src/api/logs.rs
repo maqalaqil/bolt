@@ -174,9 +174,19 @@ struct Subscriber {
     batch: Weak<Batch>,
     lines: Option<Lines>,
     tty: bool,
+    /// The container waits for this reader instead of losing output.
+    attached: bool,
 }
 
 impl Subscriber {
+    fn behind(&self) -> bool {
+        self.attached
+            && self.batch.upgrade().is_some_and(|batch| {
+                let batch = batch.borrow();
+                batch.as_ref().is_some_and(|b| b.len() >= MAX_BATCH / 2)
+            })
+    }
+
     fn push(&mut self, read: &Observation, data: &[u8]) -> bool {
         let stream = read.stream;
         let Some(batch) = self.batch.upgrade() else {
@@ -194,7 +204,7 @@ impl Subscriber {
                 *pending = None;
                 return false;
             }
-            if bytes.len() + 8 + data.len() > MAX_BATCH {
+            if !self.attached && bytes.len() + 8 + data.len() > MAX_BATCH {
                 *pending = None;
                 return false;
             }
@@ -247,6 +257,10 @@ impl Follower {
         Ok(true)
     }
 
+    pub(super) fn attached(&self) -> bool {
+        self.upgrade
+    }
+
     fn ready(&self) -> bool {
         self.exit.get().is_some() || self.batch.borrow().as_ref().is_none_or(|b| !b.is_empty())
     }
@@ -275,17 +289,10 @@ impl Follower {
     pub(super) fn advance(&self, output: &mut Vec<u8>) -> io::Result<bool> {
         let mut pending = self.batch.borrow_mut();
         if self.upgrade {
-            // Upgraded attach streams carry Docker frames directly. The
-            // reserved system-error stream (3) reports an overrun.
-            let Some(bytes) = pending.as_mut() else {
-                if self.tty {
-                    output.extend_from_slice(b"\r\nbolt: terminal reader fell behind\r\n");
-                } else {
-                    frame(output, 2, b"bolt: attached log reader fell behind");
-                }
-                return Ok(false);
-            };
-            output.append(bytes);
+            // Upgraded attach streams carry Docker frames directly.
+            if let Some(bytes) = pending.as_mut() {
+                output.append(bytes);
+            }
             return Ok(self.exit.get().is_none());
         }
         let bytes = pending.as_mut().ok_or_else(|| {
@@ -466,7 +473,14 @@ impl Logs {
     }
 
     pub(crate) fn watch(&mut self, fds: &mut Vec<libc::pollfd>) {
+        // As in Docker, a full pipe makes the container wait until every
+        // attached client has caught up. Log readers never hold it up.
+        let behind = self.subscribers.iter().any(Subscriber::behind);
         for reader in self.readers.iter_mut().flatten() {
+            if behind {
+                reader.slot = usize::MAX;
+                continue;
+            }
             reader.slot = fds.len();
             fds.push(pollfd(reader.file.as_raw_fd(), libc::POLLIN));
         }
@@ -715,6 +729,7 @@ impl Logs {
             batch: Rc::downgrade(&batch),
             lines,
             tty: self.terminal.is_some(),
+            attached: upgrade,
         });
         Reply::Wait(Pending::Logs(Follower {
             exit: exit.clone(),

@@ -7,6 +7,7 @@ use std::{
     net::Shutdown,
     process::Stdio,
     thread,
+    time::Duration,
 };
 
 #[test]
@@ -40,6 +41,67 @@ fn full_duplex_binary_stdin_preserves_final_output_after_eof() {
         server.call("POST", &format!("{job}/wait"), 200)["StatusCode"],
         17
     );
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn exec_works_as_soon_as_start_returns() {
+    let mut server = Server::with_demo("early-exec");
+    for _ in 0..50 {
+        let job = server.launch(&["/bin/sleep", "60"]);
+        server.exec_create(&job, json!({"Cmd":["/bin/true"]}));
+        server.call("DELETE", &format!("{job}?force=1"), 204);
+        // One that never runs is refused instead of waiting forever.
+        let job = server.launch(&["/no/such/program"]);
+        let request = server.request("POST", &format!("{job}/exec"), r#"{"Cmd":["/bin/true"]}"#);
+        read_reply(request, 409);
+        server.call("DELETE", &format!("{job}?force=1"), 204);
+    }
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn a_container_waits_for_a_slow_attached_client() {
+    const SIZE: usize = 8 << 20;
+    let mut server = Server::with_demo("slow-attach");
+    let script = format!("head -c {SIZE} /dev/zero; echo end >&2; exit 7");
+    for tty in [false, true] {
+        let job = server.create_body(&json!({
+            "Image":"demo","Cmd":["sh","-c",script],"Tty":tty,"HostConfig":{"NetworkMode":"none"}
+        }));
+        let path = format!("{job}/attach?stream=1&stdout=1&stderr={}", u8::from(!tty));
+        let mut slow = server.upgrade(&path, "", 101);
+        server.call("POST", &format!("{job}/start"), 204);
+        thread::sleep(Duration::from_millis(400));
+        let info = server.call("GET", &format!("{job}/json"), 200);
+        assert_eq!(info["State"]["Status"], "running", "it must wait");
+        // Other containers go on in the meantime.
+        let other = server.create(&["sh", "-c", "echo other"], json!({"NetworkMode":"none"}));
+        server.call("POST", &format!("{other}/start"), 204);
+        server.call("POST", &format!("{other}/wait"), 200);
+        assert_eq!(server.logs(&other, "stdout=1", false)[0], b"other\n");
+        let mut raw = Vec::new();
+        slow.read_to_end(&mut raw).unwrap();
+        if tty {
+            assert!(raw.ends_with(b"end\r\n"));
+            assert_eq!(raw.iter().filter(|&&byte| byte == 0).count(), SIZE);
+        } else {
+            let [out, err] = demux(&raw);
+            assert_eq!((out.len(), err.as_slice()), (SIZE, &b"end\n"[..]));
+        }
+        let exit = server.call("POST", &format!("{job}/wait"), 200);
+        assert_eq!(exit["StatusCode"], 7);
+    }
+    // A client that goes away releases the container.
+    let job = server.create(&["sh", "-c", &script], json!({"NetworkMode":"none"}));
+    let lost = server.upgrade(&format!("{job}/attach?stream=1&stdout=1"), "", 101);
+    server.call("POST", &format!("{job}/start"), 204);
+    thread::sleep(Duration::from_millis(200));
+    drop(lost);
+    let exit = server.call("POST", &format!("{job}/wait"), 200);
+    assert_eq!(exit["StatusCode"], 7);
     server.shutdown();
 }
 
