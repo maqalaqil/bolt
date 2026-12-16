@@ -41,12 +41,12 @@ bolt run -v "$(pwd -P):/work:ro" local:demo /bin/ls /work
 bolt run --mount "type=bind,source=$(pwd -P),target=/work,readonly" local:demo /bin/ls /work
 ```
 
-- `-v` and `--volume` accept `SOURCE:/target[:OPTIONS]` with the options `ro` or `rw` and, for volumes, `nocopy`, separated by commas. An absolute source selects a host directory. A name selects a local volume. The default mode is `rw`. Use the long form for a path containing a colon.
-- `--mount` accepts a comma-separated list of fields. Choose `type=bind` or `type=volume` (default), `source` or `src`, and `target`, `dst` or `destination`. The optional flags `readonly` or `ro` and, for volumes, `volume-nocopy` accept `true` or `false`. Use the short form for a path containing a comma.
-- Bind sources must exist on the Linux host running Bolt. A source cannot contain the Bolt store or lie inside it. Bolt also rejects another mount of the store's filesystem when it cannot rule out aliases. [Compose](compose.md) resolves `.` and `./subdir` relative to its project directory.
-- Targets must be absolute. On writable roots Bolt creates missing targets in the disposable layer. With `--read-only` the target must already exist. Mounted data hides any existing contents until the job exits. An empty volume [receives those contents](#start-a-volume-with-files-from-the-image).
+- `-v` and `--volume` accept `SOURCE:/target[:OPTIONS]` with options separated by commas. `ro` or `rw` sets the mode, volumes also take `nocopy` and binds [`rslave`](#host-mounts-inside-a-source). `z`, `Z`, `cached`, `delegated` and `consistent` are accepted and change nothing, except that `z` and `Z` are refused on hosts with SELinux. A source that starts with `/`, `./` or `../` selects a host path. A name selects a local volume. The default mode is `rw`. Use the long form for a path containing a colon.
+- `--mount` accepts a comma-separated list of fields. Choose `type=bind`, `type=volume` (default) or [`type=tmpfs`](#keep-files-in-memory), `source` or `src`, and `target`, `dst` or `destination`. The optional flags `readonly` or `ro` and, for volumes, `volume-nocopy` accept `true` or `false`. Volumes also take `volume-subpath`, `volume-label` and `volume-driver=local`, binds take [`bind-propagation` and `bind-recursive`](#host-mounts-inside-a-source). Put a field with a comma in double quotes, as in `'type=bind,"src=/a,b",dst=/c'`.
+- A missing bind source becomes a new directory with `-v`, as in Docker. With `--mount` it is an error. A source cannot contain the Bolt store or lie inside it, also not through another mount of the same filesystem. [Compose](compose.md) resolves `.` and `./subdir` relative to its project directory.
+- Targets must be absolute. Bolt creates missing targets in the disposable layer, also with `--read-only`. The image never changes. Mounted data hides any existing contents until the job exits. An empty volume [receives those contents](#start-a-volume-with-files-from-the-image).
 - A target can lie inside another mount. Bolt attaches the outer one first, in whatever order you list them. If the inner target is missing, an empty directory or file appears in the outer directory or volume, as with Docker. A read-only outer mount must already contain it. The same target cannot be used twice.
-- Symlinks of the image in a target, such as `/var/run`, are followed inside the container and never lead to the host. Symlinks in a bind source are rejected.
+- Symlinks of the image in a target, such as `/var/run`, are followed inside the container and never lead to the host. Symlinks in a bind source are resolved on the host before any check. Symlinks in `volume-subpath` stay inside the volume.
 - `.`, `..` and repeated slashes in paths are resolved by name before any other check. Bolt rejects the filesystem root, paths at or under `/dev`, `/proc` or `/sys` and device nodes. Mounts cannot be used with snapshots. Permissions on the underlying filesystem still apply.
 
 ## Mount a single file
@@ -58,6 +58,12 @@ bolt run --rm -v "$PWD/app.conf:/etc/app/app.conf:ro" local:demo /bin/cat /etc/a
 ```
 
 A file mount follows the file, not its name. Many editors save by replacing the file, and a running job then keeps the old version until it starts again. Mount the directory instead if a job must see such changes. A file mounted at `/etc/resolv.conf` replaces the one that Bolt supplies on bridged networks.
+
+## Host mounts inside a source
+
+Other filesystems that the host has mounted below a bind source are visible in the container. `nosuid`, `nodev` and a read-only mode cover them too. `bind-recursive=writable` keeps them writable below a read-only mount. `bind-recursive=disabled` works only if there are none, because Linux does not let an unprivileged user uncover what lies beneath a mount.
+
+A container sees the mounts that exist when it starts. With `-v /media:/media:rslave` or `bind-propagation=rslave`, it also sees those that the host adds or removes later. `private`, `rprivate` (the default) and `slave` are accepted, where `slave` acts like `rslave`. `shared` and `rshared` stop the start with an error. A container without host privileges can never add mounts to the host.
 
 ## Start a volume with files from the image
 
@@ -80,9 +86,24 @@ Leave out the source, as in `-v /data` or `--mount type=volume,dst=/data`, to gi
 - An API container keeps them while its record exists, also across restarts. `docker run --rm` and `docker rm -v` delete them with their data. `docker rm` without `-v` leaves them behind.
 - They carry the label `com.docker.volume.anonymous`, as in Docker. `docker volume prune` without `--all` deletes exactly the unused volumes with this label. `docker volume create` without a name sets it too.
 
+## Keep files in memory
+
+`--tmpfs /target[:OPTIONS]` mounts an empty filesystem in memory. Its files are gone when the container stops, and they never reach the disk unless the host swaps. This suits secrets, sockets and scratch files next to a read-only root.
+
+```sh
+bolt run --rm --read-only --tmpfs /tmp --tmpfs /run:size=16m,mode=755 local:demo \
+  /bin/sh -ec 'echo scratch > /tmp/file; cat /tmp/file'
+```
+
+- Options are separated by commas. `size` takes bytes, a number with `k`, `m` or `g`, or a percentage of the host's memory. Without it the limit is half of that memory. `nr_inodes`, `mode`, `uid` and `gid` set the number of files, the permissions and the owner. `exec`, `suid`, `ro`, `noatime`, `nodiratime` and `strictatime`, and their opposites, work as in Docker. The last of several conflicting options wins.
+- The defaults are `nosuid,nodev,noexec`. A missing target gets mode 1777. An existing folder passes on its own mode, and its files are hidden.
+- The long form is `--mount type=tmpfs,dst=/target` with the optional fields `tmpfs-size`, `tmpfs-mode` and `readonly`.
+- Used memory counts towards [`--memory`](limits.md). A container that fills a large tmpfs can reach its limit.
+- `dev` and the options that share mounts with the host stop the start with an error, because Bolt runs without a host administrator. `uid` and `gid` must be [mapped identities](registry.md#run-as-a-non-root-user).
+
 ## Host requirements
 
-Mounts require Linux 5.12 or newer with [open_tree](https://man7.org/linux/man-pages/man2/open_tree.2.html), [mount_setattr](https://man7.org/linux/man-pages/man2/mount_setattr.2.html) and [move_mount](https://man7.org/linux/man-pages/man2/move_mount.2.html) enabled. Bolt pins sources and targets, applies `nodev`, `nosuid` and the requested read-only flag before attachment, and preserves stricter host mount flags. Bind mounts are non-recursive. Choose a source without nested mount points. A kernel or policy that denies a required operation causes setup to fail before the job command runs.
+Mounts require Linux 5.12 or newer with [open_tree](https://man7.org/linux/man-pages/man2/open_tree.2.html), [mount_setattr](https://man7.org/linux/man-pages/man2/mount_setattr.2.html) and [move_mount](https://man7.org/linux/man-pages/man2/move_mount.2.html) enabled. Bolt pins sources and targets, applies `nodev`, `nosuid` and the requested read-only flag before attachment, and preserves stricter host mount flags. A kernel or policy that denies a required operation causes setup to fail before the job command runs.
 
 ## Manage local volumes
 

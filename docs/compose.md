@@ -232,12 +232,13 @@ In `config`, a service with `profiles: [debug]` is inactive until you enable the
 - `cap_add`, `cap_drop`, `privileged` and `security_opt: [no-new-privileges]` [change capabilities](registry.md#change-capabilities) of one service. `security_opt: [seccomp:FILE]` selects a [system call filter](security-options.md#system-call-filter). A relative path starts at the project directory. It also accepts the other [security options](security-options.md).
 - `user` overrides an image user with a name or number, such as `postgres` or `"1001:1002"`. `group_add` lists extra groups. Both require [delegated Linux IDs](registry.md#run-as-a-non-root-user). Services on the same bridge can use different IDs. An offline setup job can run alongside bridged services in the same project.
 - `working_dir` must be an absolute directory available inside the job after mounting. `hostname` and `read_only` match `bolt run`. Set `cpus`, `pids_limit` and `mem_limit`, or `deploy.resources.limits`, to [limit resources](limits.md).
-- `volumes` accepts bind mounts, named volumes and [anonymous ones](mounts.md#let-a-container-have-its-own-volume) in short and long syntax, such as `["./src:/workspace:ro", "data:/data"]`. `up` creates a missing source directory of a short bind mount. A source that starts with `~` is in your home directory. See [mount restrictions](mounts.md).
+- `volumes` accepts bind mounts, named volumes and [anonymous ones](mounts.md#let-a-container-have-its-own-volume) in short and long syntax, and [`type: tmpfs`](mounts.md#keep-files-in-memory), such as `["./src:/workspace:ro", "data:/data"]`. `up` creates a missing source directory of a short bind mount. A source that starts with `~` is in your home directory. The long syntax also takes `nocopy`, `subpath`, `propagation`, `recursive` and `create_host_path`. See [mount restrictions](mounts.md).
+- `tmpfs` takes one entry or a list such as `["/run", "/tmp:size=64m"]` and keeps these folders in memory.
 - Declare named volumes at the top level. Use `volumes: {data: {name: shared-data}}` to deliberately share a stable volume across projects or CLI jobs.
 
 ### Settings that Bolt cannot run yet
 
-`up` checks the whole project first. It refuses a setting that it cannot provide, names it, and changes nothing. Examples are `secrets`, `configs`, `devices`, `ulimits`, `tmpfs`, `extra_hosts`, `tty` and more than one replica.
+`up` checks the whole project first. It refuses a setting that it cannot provide, names it, and changes nothing. Examples are `secrets`, `configs`, `devices`, `ulimits`, `extra_hosts`, `tty` and more than one replica.
 
 Settings without an effect in Bolt print a warning and the project runs. These are `annotations`, `attach`, `container_name`, `develop`, `expose`, `labels`, `logging`, `mem_reservation`, `pull_policy`, `stop_grace_period`, and the `deploy` settings for a cluster. Check `stop_grace_period` in particular. Pass the time to [`down -t`](services.md#graceful-shutdown) instead.
 

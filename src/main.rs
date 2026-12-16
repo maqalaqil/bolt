@@ -94,8 +94,9 @@ Run options (before tag)
   --rm                  Always remove scratch state on exit
   --network MODE        none (default), loopback, bridge or slirp (outbound)
   -p, --publish [H:]C   Forward localhost TCP to C. Omit H for a free host port
-  -v, --volume SRC:DST[:ro|rw]  Absolute host directory or named volume
-  --mount SPEC          type=bind|volume,src=...,dst=...[,readonly]
+  -v, --volume [SRC:]DST[:ro|rw]  Host file or folder, or a volume
+  --mount SPEC          type=bind|volume|tmpfs,src=...,dst=...[,readonly]
+  --tmpfs DST[:OPTIONS] Files in memory, such as /tmp:size=64m,mode=1777
   --read-only           Make the root filesystem read-only
   --init                Run an init process that reaps processes and passes on signals
   -m, --memory SIZE     Memory limit, e.g. 512m or 2g
@@ -275,10 +276,12 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
             "--network" => job.network.set(&value()?)?,
             key if key.starts_with("--network=") => job.network.set(&key[10..])?,
             "-p" | "--publish" => job.network.publish(&value()?)?,
-            "-v" | "--volume" => job.mounts.push(mounts::parse(&value()?)?),
+            "-v" | "--volume" => job.mounts.push(mounts::parse_cli(&value()?)?),
+            "--tmpfs" => job.mounts.push(mounts::parse_tmpfs(&value()?)?),
+            key if key.starts_with("--tmpfs=") => job.mounts.push(mounts::parse_tmpfs(&key[8..])?),
             "--mount" => job.mounts.push(mounts::parse_long(&value()?)?),
             key if key.starts_with("--mount=") => job.mounts.push(mounts::parse_long(&key[8..])?),
-            key if key.starts_with("--volume=") => job.mounts.push(mounts::parse(&key[9..])?),
+            key if key.starts_with("--volume=") => job.mounts.push(mounts::parse_cli(&key[9..])?),
             key if key.starts_with("--publish=") => job.network.publish(&key[10..])?,
             key if key == "--entrypoint" || key.starts_with("--entrypoint=") => {
                 ensure!(job.entrypoint.is_none(), "duplicate --entrypoint");

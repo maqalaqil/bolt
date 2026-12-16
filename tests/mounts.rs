@@ -246,9 +246,11 @@ fn bind_and_volume_isolation() {
             "-v",
             "results:/missing",
             "local",
-            "/bin/true",
+            "/bin/sh",
+            "-ec",
+            "test -f /missing/data; ! touch /file",
         ],
-        125,
+        0,
     );
     s.call(
         &[
@@ -283,11 +285,12 @@ fn bind_and_volume_isolation() {
 
     let tag = fs::read_to_string(s.0.join("store/tags/local")).unwrap();
     let image = s.0.join("store/images").join(tag);
-    symlink(&host, s.0.join("link")).unwrap();
+    symlink(s.0.join("store"), s.0.join("link")).unwrap();
     for invalid in [
         format!("{}:/etc/alpine-release", host.display()),
         format!("{}:/mnt", s.0.join("link").display()),
-        format!("{}:/mnt", s.0.join("missing").display()),
+        format!("{}:/mnt", s.0.join("link/images").display()),
+        format!("{}:/mnt", s.0.join("link/missing").display()),
         format!("{}:/mnt", host.join("input").display()),
         format!("{}:/mnt", s.0.display()),
         format!("{}:/mnt", image.display()),
@@ -295,7 +298,12 @@ fn bind_and_volume_isolation() {
     ] {
         s.call(&["run", "-v", &invalid, "local", "/bin/true"], 125);
     }
-    assert!(!s.0.join("missing").exists());
+    assert!(!s.0.join("store/missing").exists());
+    // Only `-v` makes a missing folder, as with Docker.
+    let absent = s.0.join("host/input/missing");
+    let strict = format!("type=bind,src={},dst=/mnt", absent.display());
+    s.call(&["run", "--mount", &strict, "local", "/bin/true"], 125);
+    assert!(!absent.exists());
     s.call(
         &[
             "run",
@@ -541,12 +549,33 @@ fn symlinks_in_targets_stay_inside_the_container() {
     assert_eq!(fs::read_dir(&secret).unwrap().count(), 0);
     assert!(!image.join("nowhere").exists());
 
-    // Host paths keep refusing links, devices and anything in the store.
+    // Links of the host lead to what they name, but not into the store or
+    // to a device.
     symlink(&input, host.join("link")).unwrap();
     symlink(&host, s.0.join("folder")).unwrap();
+    for source in [host.join("link"), s.0.join("folder/input")] {
+        let bind = format!("{}:/mnt/file", source.display());
+        s.call(
+            &[
+                "run",
+                "-v",
+                &bind,
+                "local",
+                "/bin/grep",
+                "-q",
+                "host",
+                "/mnt/file",
+            ],
+            0,
+        );
+    }
+    symlink(s.0.join("store/tags/local"), host.join("tag")).unwrap();
+    symlink("/dev/null", host.join("device")).unwrap();
+    symlink("nowhere", host.join("dangling")).unwrap();
     for source in [
-        host.join("link"),
-        s.0.join("folder/input"),
+        host.join("tag"),
+        host.join("device"),
+        host.join("dangling"),
         host.join("input/below"),
         s.0.join("store/tags/local"),
         host.join("../store/tags/local"),
@@ -629,4 +658,227 @@ fn anonymous_volumes_last_as_long_as_their_job() {
     assert!(s.call(&["volume", "ls"], 0).is_empty());
     let trash = s.0.join("store/volume-trash");
     assert_eq!(fs::read_dir(trash).unwrap().count(), 0);
+}
+
+#[test]
+#[ignore = "BOLT_TEST_ROOTFS=/absolute/path/alpine.tgz on Linux with mount_setattr"]
+fn memory_mounts_have_limits_and_private_targets() {
+    let (s, _) = files("tmpfs");
+    let run = |options: &[&str], script: &str, code| {
+        let rest = ["local", "/bin/sh", "-ec", script];
+        s.call(&[&["run"][..], options, &rest].concat(), code)
+    };
+    let script = "test $(stat -c %a:%u:%g /new) = 1777:0:0; test $(stat -c %a /etc/apk) = 755
+        test -z \"$(ls /etc/apk)\"; echo x >/new/file; echo '#!/bin/sh' >/new/run; chmod +x /new/run
+        ! /new/run 2>/dev/null; grep ' /new rw,nosuid,nodev,noexec,relatime ' /proc/self/mountinfo";
+    run(&["--tmpfs", "/new", "--tmpfs=/etc/apk"], script, 0);
+    run(
+        &["--tmpfs", "/new:size=64k,exec,mode=700"],
+        "cp /bin/true /new/run 2>/dev/null || cat /bin/busybox >/new/run && exit 1; test $(stat -c %a /new) = 700",
+        0,
+    );
+    // Read-only ones, and volumes inside one that hides the image's folder.
+    run(
+        &[
+            "--mount",
+            "type=tmpfs,dst=/new,readonly",
+            "-v",
+            "data:/etc/apk/deep",
+            "--tmpfs",
+            "/etc/apk",
+        ],
+        "! touch /new/x 2>/dev/null; echo kept >/etc/apk/deep/file; touch /etc/apk/x",
+        0,
+    );
+    // A read-only root still gets missing targets, and the image never does.
+    let script = "! touch /x 2>/dev/null; ! mkdir /made/up/x 2>/dev/null; touch /made/up/here/file; cat /second/file";
+    let options = [
+        "--read-only",
+        "--tmpfs",
+        "/made/up/here",
+        "-v",
+        "data:/second:ro",
+    ];
+    assert_eq!(run(&options, script, 0), "kept\n");
+    run(&["--read-only"], "! test -e /made && ! test -e /second", 0);
+    run(
+        &["--read-only", "--tmpfs", "/tmp"],
+        "touch /tmp/x; ! touch /x 2>/dev/null",
+        0,
+    );
+    // A link in the image is resolved inside the container.
+    run(
+        &["--tmpfs", "/var/run/app"],
+        "stat -f -c %T /run/app | grep -q tmpfs || test -d /var/run/app",
+        0,
+    );
+    for (options, message) in [
+        (["--tmpfs", "/etc/passwd"], "onto a file"),
+        (["--tmpfs", "/new:uid=4000000000"], "mapped identities"),
+        (["--tmpfs", "/new:shared"], "unsupported tmpfs option"),
+    ] {
+        let out = s
+            .cli()
+            .arg("run")
+            .args(options)
+            .args(["local", "/bin/true"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            out.status.code() == Some(125) && error.contains(message),
+            "{error}"
+        );
+    }
+}
+
+/// Run a script as root of a namespace in which it can mount.
+fn as_mounter(s: &Sandbox, script: &str) -> String {
+    let out = Command::new("unshare")
+        .args(["-Urm", "--propagation", "shared", "/bin/sh", "-euc", script])
+        .env("BOLT_HOME", s.0.join("store"))
+        .env("BOLT", env!("CARGO_BIN_EXE_bolt"))
+        .env("HOST", s.0.join("host"))
+        .env("BASE", &s.0)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+#[ignore = "BOLT_TEST_ROOTFS=/absolute/path/alpine.tgz on Linux with mount_setattr"]
+fn mounts_inside_a_source_come_along() {
+    let (s, host) = files("inner");
+    fs::create_dir(host.join("inner")).unwrap();
+    let script = r#"
+        mount -t tmpfs tmpfs "$HOST/inner"; echo deep >"$HOST/inner/file"
+        "$BOLT" run -v "$HOST:/w" local /bin/cat /w/inner/file
+        "$BOLT" run -v "$HOST:/w:ro" local /bin/sh -ec '! touch /w/x 2>/dev/null; ! touch /w/inner/x 2>/dev/null'
+        "$BOLT" run --mount "type=bind,src=$HOST,dst=/w,ro,bind-recursive=writable" local \
+            /bin/sh -ec '! touch /w/x 2>/dev/null; touch /w/inner/x'
+        ! "$BOLT" run --mount "type=bind,src=$HOST,dst=/w,bind-recursive=disabled" local /bin/true 2>"$BASE/error"
+        grep -q 'host administrator' "$BASE/error"
+        # The store appears inside the source, or under another name.
+        mkdir "$HOST/alias"; mount --bind "$BASE/store" "$HOST/alias"
+        ! "$BOLT" run -v "$HOST:/w" local /bin/true 2>"$BASE/error"
+        grep -q 'shows the Bolt store' "$BASE/error"
+        ! "$BOLT" run -v "$HOST/alias/tags:/w" local /bin/true 2>"$BASE/error"
+        grep -q 'under another path' "$BASE/error"
+        umount "$HOST/alias"
+        # Another mount of the same filesystem without the store is fine.
+        mkdir "$BASE/other" "$BASE/seen"; echo other >"$BASE/other/file"; mount --bind "$BASE/other" "$BASE/seen"
+        "$BOLT" run -v "$BASE/seen:/w" local /bin/cat /w/file"#;
+    assert_eq!(as_mounter(&s, script), "deep\nother\n");
+}
+
+#[test]
+#[ignore = "BOLT_TEST_ROOTFS=/absolute/path/alpine.tgz on Linux with mount_setattr"]
+fn only_slave_mounts_receive_later_mounts_of_the_host() {
+    let (s, host) = files("slave");
+    fs::create_dir(host.join("later")).unwrap();
+    let script = r#"
+        mkfifo "$BASE/go"
+        wait='echo ready >/ready/file; i=0
+            while [ $i -lt 50 ] && ! [ -e /w/later/file ]; do sleep .05; i=$((i+1)); done; ls /w/later; ls /p/later'
+        mkdir "$BASE/ready"
+        "$BOLT" run -v "$HOST:/w:rslave" -v "$HOST:/p" -v "$BASE/ready:/ready" local /bin/sh -ec "$wait" &
+        while ! [ -e "$BASE/ready/file" ]; do sleep .02; done
+        mount -t tmpfs tmpfs "$HOST/later"; touch "$HOST/later/file"
+        wait $!
+        mount --make-rprivate /
+        ! "$BOLT" run -v "$HOST:/w:rslave" local /bin/true 2>"$BASE/error"
+        grep -q 'does not share mounts' "$BASE/error""#;
+    assert_eq!(as_mounter(&s, script), "file\n");
+}
+
+#[test]
+#[ignore = "BOLT_TEST_ROOTFS=/absolute/path/alpine.tgz on Linux with mount_setattr"]
+fn volume_parts_labels_and_missing_folders() {
+    let (s, host) = files("forms");
+    s.call(
+        &["run", "-v", "data:/d", "local", "/bin/sh", "-ec",
+          "mkdir -p /d/a/b; echo part >/d/a/b/file; ln -s /etc /d/a/out; ln -s ../../.. /d/a/up; ln -s a/b /d/short"],
+        0,
+    );
+    let part = |path: &str| format!("src=data,dst=/w,volume-subpath={path}");
+    for path in ["a/b", "short"] {
+        assert_eq!(
+            s.call(
+                &[
+                    "run",
+                    "--mount",
+                    &part(path),
+                    "local",
+                    "/bin/cat",
+                    "/w/file"
+                ],
+                0
+            ),
+            "part\n"
+        );
+    }
+    s.call(
+        &[
+            "run",
+            "--mount",
+            "src=data,dst=/one,volume-subpath=a/b/file",
+            "local",
+            "/bin/grep",
+            "-q",
+            "part",
+            "/one",
+        ],
+        0,
+    );
+    // A link in a volume stays in the volume, whatever it names.
+    for path in ["a/out", "a/out/passwd", "a/missing", "a/up/../x"] {
+        s.call(&["run", "--mount", &part(path), "local", "/bin/true"], 125);
+    }
+    s.call(
+        &[
+            "run",
+            "--mount",
+            &part("a/up"),
+            "local",
+            "/usr/bin/test",
+            "-e",
+            "/w/short",
+        ],
+        0,
+    );
+    s.call(
+        &[
+            "run",
+            "--mount",
+            "src=tagged,dst=/w,volume-label=team=lab",
+            "local",
+            "/bin/true",
+        ],
+        0,
+    );
+    assert_eq!(
+        s.call(&["volume", "ls", "--filter", "label=team=lab"], 0),
+        "tagged\n"
+    );
+    // Only the short form makes a folder, and not at the end of a lost link.
+    let run = |args: &[&str], code| {
+        let out = s
+            .cli()
+            .current_dir(&host)
+            .arg("run")
+            .args(args)
+            .args(["local", "/bin/touch", "/w/file"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+    };
+    run(&["--mount", "type=bind,src=./new,dst=/w"], 125);
+    assert!(!host.join("new").exists());
+    run(&["-v", "./new/deep:/w"], 0);
+    assert!(host.join("new/deep/file").is_file());
+    symlink("nowhere", host.join("lost")).unwrap();
+    run(&["-v", "./lost:/w"], 125);
+    run(&["-v", "./lost/x:/w"], 125);
+    assert!(!host.join("nowhere").exists());
 }

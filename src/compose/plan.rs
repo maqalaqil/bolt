@@ -120,6 +120,8 @@ pub(super) struct Service {
     #[serde(default)]
     volumes: Vec<Mount>,
     #[serde(default)]
+    tmpfs: Vec<String>,
+    #[serde(default)]
     ports: Vec<Port>,
     command: Option<Vec<String>>,
     entrypoint: Option<Vec<String>>,
@@ -478,6 +480,9 @@ impl Service {
         let mut create = Vec::new();
         for mount in &self.volumes {
             args.extend(mount.arguments(context.volumes, notes, &mut create)?);
+        }
+        for mount in &self.tmpfs {
+            args.extend(["--tmpfs".into(), mount.into()]);
         }
         for (flag, on) in [
             ("--read-only", self.read_only),

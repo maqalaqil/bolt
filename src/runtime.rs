@@ -161,7 +161,13 @@ fn setup_root(
 ) -> Result<()> {
     // All subsequent mount points live inside this mount namespace. Paths in
     // overlay options are relative to the store so commas in HOME are harmless.
-    mount(c"none", c"/", c"", libc::MS_REC | libc::MS_PRIVATE, None)?;
+    let follow = job.mounts.iter().any(crate::mounts::Mount::follows_host);
+    let propagation = if follow {
+        libc::MS_SLAVE
+    } else {
+        libc::MS_PRIVATE
+    };
+    mount(c"none", c"/", c"", libc::MS_REC | propagation, None)?;
     let store = image
         .parent()
         .and_then(Path::parent)
@@ -183,8 +189,14 @@ fn setup_root(
     let nameserver = job.network.resolver();
     let mut restored = false;
     let address = job.network.host_address();
-    let complete = || hosts::targets_exist(&Path::new("images").join(digest));
-    if job.read_only && nameserver.is_none() && (address.is_none() || complete()) {
+    let tree = Path::new("images").join(digest);
+    // A missing mount target needs a layer of the job's own to be created in.
+    // Never create it in the shared image.
+    let shared = job.read_only
+        && nameserver.is_none()
+        && (address.is_none() || hosts::targets_exist(&tree))
+        && (job.mounts.is_empty() || crate::mounts::present(&tree, &job.mounts));
+    if shared {
         // A non-recursive private bind needs no tmpfs upper, work directories
         // or overlay superblock.
         let lower = CString::new(format!("images/{digest}"))?;
@@ -247,6 +259,9 @@ fn setup_root(
         }
         std::env::set_current_dir("launch/root")?;
     }
+    if !shared && !job.mounts.is_empty() {
+        crate::mounts::install(store, &job.mounts, !restored)?;
+    }
     if job.read_only {
         mount(
             c"none",
@@ -256,8 +271,8 @@ fn setup_root(
             None,
         )?;
     }
-    if !job.mounts.is_empty() {
-        crate::mounts::install(store, &job.mounts, !restored)?;
+    if shared && !job.mounts.is_empty() {
+        crate::mounts::install(store, &job.mounts, true)?;
     }
     // Privileged containers may change settings of their own namespaces.
     let kernel_flags = if job.privileges.privileged {
