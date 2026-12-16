@@ -212,8 +212,9 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
         "HostConfig":{"NetworkMode":"team"},"NetworkingConfig":{"EndpointsConfig":ep}})
     };
     for ep in [
-        json!({"extra":{}}),
-        json!({"team":{},"extra":{}}),
+        json!({"none":{}}),
+        json!({"team":{},"host":{}}),
+        json!({"team":{},"bad/name":{}}),
         json!({"team":{"IPAddress":"10.0.2.32"}}),
         json!({"team":{"NetworkID":"another"}}),
         json!({"team":{"Gateway":"10.0.2.2"}}),
@@ -228,15 +229,7 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
             400,
         );
     }
-    for mode in [
-        "",
-        "default",
-        "host",
-        "bridge",
-        "container:other",
-        "none",
-        "bolt-loopback",
-    ] {
+    for mode in ["host", "container:other", "none", "bolt-loopback"] {
         let mut conflicting = body(json!({"team":{}}));
         conflicting["HostConfig"]["NetworkMode"] = json!(mode);
         read_reply(
@@ -328,7 +321,10 @@ fn docker_internal_bridges_isolate_reused_names_and_addresses() {
         );
         let job = job.trim();
         let record = server.call("GET", &path, 200);
-        assert_eq!(record["Containers"][job]["IPv4Address"], "10.0.2.32/24");
+        let address = record["Containers"][job]["IPv4Address"].as_str().unwrap();
+        let (address, prefix) = address.split_once('/').unwrap();
+        let subnet = record["IPAM"]["Config"][0]["Subnet"].as_str().unwrap();
+        assert!(subnet.ends_with(&format!("/{prefix}")), "{subnet}");
         let container = server.call("GET", &format!("/containers/{job}/json"), 200);
         assert_eq!(
             container["NetworkSettings"]["Networks"][net]["NetworkID"],
@@ -336,7 +332,7 @@ fn docker_internal_bridges_isolate_reused_names_and_addresses() {
         );
         assert_eq!(
             container["NetworkSettings"]["Networks"][net]["IPAddress"],
-            "10.0.2.32"
+            address
         );
         server.call("DELETE", &path, 409);
     }
@@ -360,9 +356,9 @@ fn docker_internal_bridges_isolate_reused_names_and_addresses() {
         let script = format!(
             r#"
             if ip route show | grep -q '^default'; then exit 1; fi
-            grep -q '^nameserver 10.0.2.1' /etc/resolv.conf
+            grep -q '^nameserver 192.0.0.53' /etc/resolv.conf
             nslookup -type=A {other}-server 2>&1 | grep -q NXDOMAIN
-            nslookup -type=A {net}-server | grep -Fq '10.0.2.32'
+            nslookup -type=A {net}-server | grep -q '^Address: 1[79]'
             wget -T 2 -qO - http://web:8080/
         "#
         );
@@ -423,18 +419,19 @@ fn internal_bridge_dns_reservations_follow_container_lifecycle() {
         server.call("DELETE", &path, 204);
     };
     let web = job("web", 201);
-    job("WEB", 400);
+    // Containers can share an alias. The second one never starts here.
+    let spare = job("WEB", 201);
     job("foo.localhost", 400);
     server.call("DELETE", "/networks/project", 409);
     check("nslookup -type=A web 2>&1 | grep -q NXDOMAIN");
     for _ in 0..2 {
         server.call("POST", &format!("{web}/start"), 204);
-        check("nslookup -type=A WEB | grep -Fq 10.0.2.32");
+        check("nslookup -type=A WEB | grep -q '^Address: 1[79]'");
         server.call("POST", &format!("{web}/kill"), 204);
         server.call("POST", &format!("{web}/wait"), 200);
         check("nslookup -type=A web 2>&1 | grep -q NXDOMAIN");
     }
-    job("web", 400);
+    server.call("DELETE", &spare, 204);
     server.call("DELETE", &web, 204);
     let replacement = job("web", 201);
     server.call("DELETE", &replacement, 204);

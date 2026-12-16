@@ -1,6 +1,8 @@
 //! The socket tests run without user namespaces. Lifecycle tests additionally
 //! need BOLT_TEST_ROOTFS and support for launching rootless containers.
 mod common;
+#[path = "api/connect.rs"]
+mod connect;
 #[path = "api/docker_flow.rs"]
 mod docker_flow;
 #[path = "api/events.rs"]

@@ -232,7 +232,7 @@ impl<'a> Forwarder<'a> {
             self.pending.insert(token, pending);
             return None;
         }
-        Some((query.reply(None, 2, true), client)) // SERVFAIL
+        Some((query.reply(&[], 2, true), client)) // SERVFAIL
     }
 
     pub(super) fn receive(&mut self, token: u64, buffer: &mut [u8]) -> Option<Reply> {
