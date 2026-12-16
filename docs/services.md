@@ -23,7 +23,7 @@ Leave the clock running for the next example, or finish with `bolt stop clock`. 
 | `bolt port NAME [CONTAINER_PORT[/tcp]]` | List all TCP mappings or print only the loopback addresses for a specific container port. |
 | `bolt logs [--id ID] [--tail N] NAME` | Print a snapshot of captured standard output and error. Early calls may return no data if the program has yet to write or flush it. |
 | `bolt exec NAME PROGRAM [args...]` | Run a second process in an active job and return its exit status. |
-| `bolt stop [-t SECONDS] [--id ID] NAME` | Request shutdown, wait for cleanup and release the name. The default grace period is one second. |
+| `bolt stop [-t SECONDS] [--id ID] NAME` | Request shutdown, wait for cleanup and release the name. The default grace period is ten seconds. |
 
 Use the same Linux account and `BOLT_HOME` for all commands. `--detach` is equivalent to `-d`. The `--name` option requires detached mode. Detached jobs cannot produce filesystem snapshots. For an exit code or output from a short command, use foreground `bolt run`.
 
@@ -204,7 +204,7 @@ The supervisor keeps up to 256 KiB of combined output per detached service in me
 
 ## Graceful shutdown
 
-`bolt stop NAME` and `bolt compose down` send SIGTERM to each running service’s PID 1. The supervisor allows one second for clean exit before it sends SIGKILL to survivors. Linux namespace PID 1 needs an explicit SIGTERM handler to act on this signal. Launch the application directly or use shell `exec` so the signal reaches the intended process. Test that your application flushes important writes to a bind mount or named volume.
+`bolt stop NAME` and `bolt compose down` send SIGTERM to each running service’s PID 1. The supervisor allows ten seconds for clean exit before it sends SIGKILL to survivors. Linux namespace PID 1 needs an explicit SIGTERM handler to act on this signal. Launch the application directly or use shell `exec` so the signal reaches the intended process. Test that your application flushes important writes to a bind mount or named volume.
 
 ```sh
 bolt stop --timeout 15 worker
@@ -215,7 +215,7 @@ The timeout accepts whole seconds from 0 to 600. Set it before the name. Zero sk
 
 During shutdown, the supervisor cancels exec commands, probes and retries. `ps` shows `stopping` and `logs` remains available while the supervisor drains output. New exec commands are rejected. A successful stop confirms that cleanup finished, even when Bolt had to force termination. Cleanup can take additional time beyond the grace period. The supervisor reaps children, releases port listeners and volume locks, and removes its control socket. Scratch files disappear even without `--rm`. Named volumes and changes made through writable binds persist.
 
-SIGTERM and SIGINT to the supervisor also request the default grace period. A second signal forces cleanup. Startup failures and automatic teardown after a service failure still trigger immediate cleanup. For [Docker API jobs](api.md#send-a-signal-or-stop-a-job), use `docker stop` with the Bolt socket. The default grace period is also one second. The API accepts a per-job stop signal and timeout.
+SIGTERM and SIGINT to the supervisor also request the default grace period. A second signal forces cleanup. Startup failures and automatic teardown after a service failure still trigger immediate cleanup. For [Docker API jobs](api.md#send-a-signal-or-stop-a-job), use `docker stop` with the Bolt socket. The default grace period is also ten seconds. The API accepts a per-job stop signal and timeout.
 
 If a service disappears from `bolt ps`, check that you are using the same store. Run the command without `-d` and `--name` to see startup errors and the final exit code. If a port cannot bind, choose another host port or stop the service already using it. See the [operations guide](operations.md) for host requirements and recovery.
 

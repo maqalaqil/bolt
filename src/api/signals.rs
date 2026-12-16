@@ -1,6 +1,7 @@
 //! Docker control requests target only a daemon-owned namespace PID 1.
 //! A stop belongs to the container, so its deadline survives client disconnects.
 use super::{error, filters::decode_query_value, query_args, Container, Http, Pending, Reply};
+use crate::supervisor::DEFAULT_GRACE;
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::{
@@ -8,8 +9,6 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
-
-const DEFAULT_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Default)]
 pub(super) struct Config {
