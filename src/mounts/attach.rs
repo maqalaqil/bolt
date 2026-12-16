@@ -180,7 +180,7 @@ fn try_open_in_root(root: &File, path: &CStr) -> io::Result<File> {
 
 /// Open the place to mount on. Missing parts are created, below the deepest
 /// path that exists, as directories or as one empty file.
-fn open_target(root: &File, target: &Path, directory: bool) -> Result<File> {
+fn open_target(root: &File, target: &Path, directory: bool) -> Result<(File, bool)> {
     let parts: Vec<&OsStr> = target.strip_prefix("/")?.iter().collect();
     let mut existing = parts.len();
     let mut current = loop {
@@ -209,7 +209,23 @@ fn open_target(root: &File, target: &Path, directory: bool) -> Result<File> {
         !reserved(root, &current)?,
         "the target resolves into /proc, /sys or /dev"
     );
-    Ok(current)
+    Ok((current, existing < parts.len()))
+}
+
+/// Whether the image has every target, so that no writable layer is needed
+/// to create one. A target inside another mount does not count as missing.
+pub fn present(image: &Path, mounts: &[Mount]) -> bool {
+    let Ok(root) = File::open(image) else {
+        return false;
+    };
+    mounts.iter().all(|m| {
+        let found = CString::new(m.target.as_os_str().as_bytes())
+            .is_ok_and(|path| open_in_root(&root, &path).is_ok());
+        found
+            || mounts
+                .iter()
+                .any(|outer| outer.target != m.target && m.target.starts_with(&outer.target))
+    })
 }
 
 // Another container can create the same entry in a shared volume. A symlink
@@ -285,20 +301,25 @@ pub fn install(store: &Path, mounts: &[Mount], fresh: bool) -> Result<()> {
     let mut ordered: Vec<&Mount> = mounts.iter().collect();
     ordered.sort_by_key(|m| m.target.components().count());
     for m in ordered {
+        let target = |directory| {
+            // Reopen the root each time to see the mounts already in place.
+            open_target(&File::open(".")?, &m.target, directory)
+                .with_context(|| format!("opening mount target {:?}", m.target))
+        };
+        if let Some(tmpfs) = m.tmpfs() {
+            let (target, created) = target(true)?;
+            tmpfs
+                .mount(&target, created)
+                .with_context(|| format!("mounting at {:?}", m.target))?;
+            continue;
+        }
         let source = if m.source.starts_with('/') {
             bind_source(Path::new(&m.source), &store)?
         } else {
             let volume = Path::new("/volumes").join(&m.source);
             walk(File::open(&store)?, &volume, false)?
         };
-        let directory = source.metadata()?.is_dir();
-        // Reopen the root each time to see the mounts already in place.
-        let target = open_target(&File::open(".")?, &m.target, directory).with_context(|| {
-            format!(
-                "opening mount target {:?} (a read-only root needs an existing one)",
-                m.target
-            )
-        })?;
+        let (target, _) = target(source.metadata()?.is_dir())?;
         attach(source, target, m.read_only)
             .with_context(|| format!("mounting {:?} at {:?}", m.source, m.target))?;
     }

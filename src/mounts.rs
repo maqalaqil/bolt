@@ -17,8 +17,13 @@ use std::{
 mod attach;
 mod copy;
 mod fill;
+mod spec;
+mod tmpfs;
 pub(crate) mod trash;
-pub(crate) use attach::{attach, bind_source, install, walk};
+pub(crate) use attach::{attach, bind_source, install, present, walk};
+use spec::clean_path;
+pub use spec::{parse, parse_long, parse_tmpfs};
+pub(crate) use tmpfs::Tmpfs;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
@@ -30,11 +35,24 @@ pub struct Mount {
     copy: bool,
     /// The volume belongs to this container and has a generated name.
     anonymous: bool,
+    /// Keep the files in memory. There is no source then.
+    tmpfs: Option<Box<Tmpfs>>,
 }
 
 impl Mount {
     pub(crate) fn volume_name(&self) -> Option<&str> {
-        (!self.source.starts_with('/')).then_some(self.source.as_str())
+        (!self.source.starts_with('/') && self.tmpfs.is_none()).then_some(self.source.as_str())
+    }
+
+    /// The host path of a bind mount.
+    pub(crate) fn bind(&self) -> Option<&Path> {
+        self.source
+            .starts_with('/')
+            .then_some(Path::new(&self.source))
+    }
+
+    pub(crate) fn tmpfs(&self) -> Option<&Tmpfs> {
+        self.tmpfs.as_deref()
     }
 
     /// Where the data is on the host.
@@ -91,27 +109,6 @@ pub fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Resolve `.`, `..` and repeated slashes by name alone, as Docker does.
-fn clean_path(path: &str) -> Result<String> {
-    ensure!(
-        path.starts_with('/') && !path.contains('\0'),
-        "mount path {path:?} must be absolute"
-    );
-    let mut parts = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => drop(parts.pop()),
-            name => parts.push(name),
-        }
-    }
-    ensure!(
-        !matches!(parts.first(), None | Some(&("proc" | "sys" | "dev"))),
-        "invalid or reserved mount path {path:?}"
-    );
-    Ok(format!("/{}", parts.join("/")))
-}
-
 pub(crate) fn new(source: &str, target: &str, read_only: bool) -> Result<Mount> {
     let target = clean_path(target)?.into();
     let source = if source.starts_with('/') {
@@ -127,6 +124,19 @@ pub(crate) fn new(source: &str, target: &str, read_only: bool) -> Result<Mount> 
         external: false,
         copy: true,
         anonymous: false,
+        tmpfs: None,
+    })
+}
+
+pub(crate) fn memory(target: &str, tmpfs: Tmpfs) -> Result<Mount> {
+    Ok(Mount {
+        source: String::new(),
+        target: clean_path(target)?.into(),
+        read_only: tmpfs.read_only(),
+        external: false,
+        copy: false,
+        anonymous: false,
+        tmpfs: Some(Box::new(tmpfs)),
     })
 }
 
@@ -136,87 +146,6 @@ pub(crate) fn anonymous(target: &str, read_only: bool) -> Result<Mount> {
     Ok(Mount {
         anonymous: true,
         ..new(&generated_name()?, target, read_only)?
-    })
-}
-
-pub fn parse(spec: &str) -> Result<Mount> {
-    let mut parts = spec.split(':');
-    let source = parts.next().unwrap();
-    let Some(target) = parts.next() else {
-        return anonymous(source, false);
-    };
-    let (mut mode, mut nocopy) = (None, false);
-    for option in parts.next().into_iter().flat_map(|list| list.split(',')) {
-        match option {
-            "ro" | "rw" if mode.is_none() => mode = Some(option == "ro"),
-            "nocopy" if !nocopy && !source.starts_with('/') => nocopy = true,
-            _ => bail!("unsupported or duplicate mount option {option:?}"),
-        }
-    }
-    ensure!(parts.next().is_none(), "unexpected mount field");
-    let mount = new(source, target, mode.unwrap_or(false))?;
-    Ok(if nocopy { mount.without_copy() } else { mount })
-}
-
-pub fn parse_long(spec: &str) -> Result<Mount> {
-    let (mut kind, mut source, mut target) = (None, None, None);
-    let (mut read_only, mut nocopy) = (None, None);
-    for field in spec.split(',') {
-        let (key, value) = field.split_once('=').unwrap_or((field, "true"));
-        let switch = match key {
-            "ro" | "readonly" => Some(&mut read_only),
-            "volume-nocopy" => Some(&mut nocopy),
-            _ => None,
-        };
-        if let Some(switch) = switch {
-            let value = value
-                .parse::<bool>()
-                .with_context(|| format!("expected {key}=true or false"))?;
-            ensure!(
-                switch.replace(value).is_none(),
-                "duplicate mount option {key:?}"
-            );
-            continue;
-        }
-        ensure!(field.contains('='), "expected key=value in --mount");
-        let slot = match key {
-            "type" => &mut kind,
-            "src" | "source" => &mut source,
-            "dst" | "target" | "destination" => &mut target,
-            _ => bail!("unsupported mount option {key:?}"),
-        };
-        ensure!(
-            slot.replace(value).is_none(),
-            "duplicate mount option {key:?}"
-        );
-    }
-    let target = target.context("missing mount target")?;
-    let read_only = read_only.unwrap_or(false);
-    let kind = kind.unwrap_or("volume");
-    let source = match source {
-        None if kind == "volume" => {
-            let mount = anonymous(target, read_only)?;
-            return Ok(if nocopy == Some(true) {
-                mount.without_copy()
-            } else {
-                mount
-            });
-        }
-        source => source.context("missing mount source")?,
-    };
-    match kind {
-        "bind" => {
-            clean_path(source)?;
-            ensure!(nocopy.is_none(), "volume-nocopy requires type=volume");
-        }
-        "volume" => validate_name(source)?,
-        _ => bail!("expected type=bind or type=volume"),
-    }
-    let mount = new(source, target, read_only)?;
-    Ok(if nocopy == Some(true) {
-        mount.without_copy()
-    } else {
-        mount
     })
 }
 
@@ -232,7 +161,7 @@ pub(crate) fn own_resolver(mounts: &[Mount]) -> bool {
 }
 
 fn replaces_resolver(m: &Mount) -> bool {
-    m.target == Path::new(RESOLVER) && m.volume_name().is_none()
+    m.target == Path::new(RESOLVER) && m.bind().is_some()
 }
 
 pub fn validate_resolver(mounts: &[Mount]) -> Result<()> {
@@ -782,112 +711,6 @@ mod tests {
         let error = create("third").unwrap_err();
         assert!(error.to_string().contains("volume store is busy"));
         fs::remove_dir_all(store)?;
-        Ok(())
-    }
-
-    #[test]
-    fn mount_syntax_and_modes() -> Result<()> {
-        assert_eq!(
-            parse("/work dir:/src:ro")?,
-            parse_long("type=bind,source=/work dir,target=/src,readonly")?
-        );
-        assert_eq!(
-            parse("cache-1:/tmp:rw")?,
-            parse_long("src=cache-1,dst=/tmp,readonly=false")?
-        );
-        assert_eq!(
-            parse("cache:/tmp")?,
-            parse_long("type=volume,src=cache,destination=/tmp")?
-        );
-        assert_eq!(
-            parse("cache:/tmp:nocopy,ro")?,
-            parse_long("src=cache,dst=/tmp,volume-nocopy,readonly")?
-        );
-        assert_eq!(
-            parse("cache:/tmp")?,
-            parse_long("src=cache,dst=/tmp,volume-nocopy=false")?
-        );
-        for invalid in [
-            "",
-            "tmp",
-            "/proc/x",
-            "../x:/tmp",
-            "a/b:/tmp",
-            "cache:/tmp:Z",
-            "cache:/tmp:ro:rw",
-            "cache:/tmp:ro,rw",
-            "cache:/tmp:",
-            "cache:/tmp:nocopy,nocopy",
-            "/work:/tmp:nocopy",
-            "cache:relative",
-            "cache:/",
-            "cache:/..",
-            "cache:/data/../..",
-            "cache:/data/../proc/x",
-            "cache://dev/null",
-            "/data/../..:/export",
-            "/data/../proc/self:/data",
-            "cache:/dev/null",
-            "cache:/proc",
-            "cache:/sys",
-            "/:/export",
-            "/dev/shm:/data",
-            "/proc/self/fd:/data",
-            "/sys:/data",
-            ":/data",
-        ] {
-            assert!(parse(invalid).is_err(), "{invalid}");
-        }
-        for invalid in [
-            "type=bind,src=cache,dst=/data",
-            "type=volume,src=/work,target=/dest",
-            "type=tmpfs,src=cache,dst=/data",
-            "src=cache",
-            "type=bind,target=/src",
-            "src=cache,dst=/data,readonly,ro",
-            "src=cache,dst=/data,src=other",
-            "src=cache,dst=/data,destination=/other",
-            "src=cache,dst=/data,foo=x",
-            "src=cache,dst=/data,ro=invalid",
-            "src=cache,dst=/data,volume-nocopy=1",
-            "type=bind,src=/work,dst=/data,volume-nocopy",
-        ] {
-            assert!(parse_long(invalid).is_err(), "{invalid}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_target_alone_names_a_new_volume() -> Result<()> {
-        let mounts = [
-            parse("/data")?,
-            parse("/data/")?,
-            parse_long("dst=/data")?,
-            parse_long("type=volume,dst=/data,ro")?,
-        ];
-        for (index, mount) in mounts.iter().enumerate() {
-            assert!(mount.anonymous() && mount.target() == Path::new("/data"));
-            assert_eq!(mount.read_only(), index == 3);
-            let name = mount.volume_name().unwrap();
-            assert!(name.len() == 64 && mounts[..index].iter().all(|m| m.source != name));
-        }
-        assert!(!parse("cache:/data")?.anonymous());
-        Ok(())
-    }
-
-    #[test]
-    fn paths_are_cleaned_by_name_before_any_check() -> Result<()> {
-        for (written, clean) in [
-            ("/a/b/../c//d/./", "/a/c/d"),
-            ("/../../data", "/data"),
-            ("/proc/../srv", "/srv"),
-            ("/a b/...", "/a b/..."),
-        ] {
-            let mount = parse(&format!("{written}:{written}"))?;
-            assert_eq!(mount, new(clean, clean, false)?);
-            assert_eq!(mount.source(), clean);
-            assert_eq!(mount.target(), Path::new(clean));
-        }
         Ok(())
     }
 

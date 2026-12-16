@@ -427,6 +427,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "ConsoleSize"
                 | "Binds"
                 | "Mounts"
+                | "Tmpfs"
                 | "VolumeDriver"
                 | "PortBindings"
                 | "GroupAdd"

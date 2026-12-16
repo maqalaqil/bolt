@@ -118,6 +118,7 @@ impl Container {
                 "PortBindings":self.options.ports.as_ref().map(|p|p.bindings()),
                 "Binds":self.options.mounts.as_ref().map(|info|&info.binds),
                 "Mounts":self.options.mounts.as_ref().map(|info|&info.mounts),
+                "Tmpfs":self.options.mounts.as_ref().filter(|info| !info.tmpfs.is_empty()).map(|info|&info.tmpfs),
                 "GroupAdd":(!job.groups.is_empty()).then_some(&job.groups),
                 "CapAdd":(!job.privileges.add.is_empty()).then_some(&job.privileges.add),
                 "CapDrop":(!job.privileges.drop.is_empty()).then_some(&job.privileges.drop),

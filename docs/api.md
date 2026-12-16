@@ -260,11 +260,11 @@ Choose up to 64 existing, non-overlapping absolute directories. The shares canno
 
 ### Mount options
 
-- Supply a total of at most 64 mounts in `HostConfig.Binds` and `HostConfig.Mounts`. Each target must be absolute and can be used once. Targets may lie inside other mounts. On a read-only root, targets must already exist. A writable mount can still change persistent data on a read-only root.
+- Supply a total of at most 64 mounts in `HostConfig.Binds`, `HostConfig.Mounts`, `HostConfig.Tmpfs` and `Volumes`. Each target must be absolute and can be used once. Targets may lie inside other mounts. Missing targets are created, also on a read-only root. A writable mount can still change persistent data on a read-only root.
 - `Binds` accepts strings such as `cache:/data:rw,nocopy` and `/srv/project:/input:ro`. `rw` is the default. `nocopy` applies only to volumes.
-- `Mounts` accepts objects such as `{"Type":"bind","Source":"/srv/project","Target":"/input","ReadOnly":true}`. Set `Type` to `volume` for a named volume. `VolumeOptions.NoCopy` keeps an empty volume empty. Bind mounts are private and non-recursive. A source may be a [single file](mounts.md#mount-a-single-file). Without `Source` a volume is [anonymous](mounts.md#let-a-container-have-its-own-volume), as are the targets in the top-level `Volumes` object. Shared propagation and volume subpaths are unsupported.
+- `Mounts` accepts objects such as `{"Type":"bind","Source":"/srv/project","Target":"/input","ReadOnly":true}`. Set `Type` to `volume` for a named volume or to `tmpfs` for [files in memory](mounts.md#keep-files-in-memory), with `TmpfsOptions.SizeBytes` and `TmpfsOptions.Mode`. `HostConfig.Tmpfs` is an object from targets to options. `VolumeOptions.NoCopy` keeps an empty volume empty. Bind mounts are private and non-recursive. A source may be a [single file](mounts.md#mount-a-single-file). Without `Source` a volume is [anonymous](mounts.md#let-a-container-have-its-own-volume), as are the targets in the top-level `Volumes` object. Shared propagation and volume subpaths are unsupported.
 - Mounts require [Linux 5.12 or newer and the mount syscalls](mounts.md#host-requirements). Bolt rejects symlinks in bind sources, the filesystem root and paths under `/dev`, `/proc` or `/sys`. `.` and `..` are resolved by name before these checks and before grants are compared.
-- List and inspect show effective `Mounts` including the source, destination and `RW` flag. Inspect also preserves the requested forms in `HostConfig.Binds` and `HostConfig.Mounts`.
+- List and inspect show effective `Mounts` including the source, destination and `RW` flag. Inspect also preserves the requested forms in `HostConfig.Binds`, `HostConfig.Mounts` and `HostConfig.Tmpfs`.
 
 ## Publish a local TCP port
 

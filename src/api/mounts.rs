@@ -72,8 +72,10 @@ impl Shares {
     }
 
     pub(super) fn authorize(&self, store: &Path, entries: &[Mount]) -> Result<()> {
-        for entry in entries.iter().filter(|e| e.volume_name().is_none()) {
-            let path = Path::new(entry.source());
+        for entry in entries {
+            let Some(path) = entry.bind() else {
+                continue;
+            };
             let (_, read_only) = self
                 .0
                 .iter()
@@ -116,9 +118,11 @@ fn structured(value: &Value) -> Result<Mount> {
         "bind" => ensure!(source.starts_with('/'), "bind source must be absolute"),
         "volume" if source.is_empty() => {}
         "volume" => mounts::validate_name(source)?,
+        "tmpfs" => ensure!(source.is_empty(), "a tmpfs mount has no source"),
         _ => bail!("unsupported mount type {kind:?}"),
     }
     let (mut read_only, mut nocopy) = (false, false);
+    let (mut size, mut mode) = (None, None);
     for (key, value) in object {
         match key.as_str() {
             "Type" | "Source" | "Target" => {}
@@ -144,8 +148,24 @@ fn structured(value: &Value) -> Result<Mount> {
                     }
                 }
             }
+            "TmpfsOptions" if kind == "tmpfs" => {
+                for (key, value) in value.as_object().context("expected TmpfsOptions object")? {
+                    let number = value
+                        .as_u64()
+                        .with_context(|| format!("expected a number for {key}"))?;
+                    match key.as_str() {
+                        "SizeBytes" => size = Some(number),
+                        // The API sends the bits, not octal digits.
+                        "Mode" => mode = Some(u32::try_from(number)?),
+                        _ => bail!("unsupported tmpfs option {key:?}"),
+                    }
+                }
+            }
             _ => bail!("unsupported mount field {key:?}"),
         }
+    }
+    if kind == "tmpfs" {
+        return mounts::memory(target, mounts::Tmpfs::new(read_only, size, mode)?);
     }
     let mount = if source.is_empty() {
         mounts::anonymous(target, read_only)?
@@ -160,6 +180,7 @@ fn structured(value: &Value) -> Result<Mount> {
 #[derive(Debug, Default)]
 pub(super) struct Info {
     pub(super) volumes: Map<String, Value>,
+    pub(super) tmpfs: Map<String, Value>,
     pub(super) binds: Vec<Value>,
     pub(super) mounts: Vec<Value>,
     pub(super) points: Vec<Value>,
@@ -169,13 +190,13 @@ pub(super) struct Info {
 impl Info {
     pub(super) fn parse(body: &Value, entries: &mut Vec<Mount>) -> Result<Option<Box<Self>>> {
         let host = &body["HostConfig"];
-        let volumes = match &body["Volumes"] {
-            Value::Null => Map::new(),
-            value => value
-                .as_object()
-                .context("expected Volumes object")?
-                .clone(),
+        let map = |value: &Value, name: &str| match value {
+            Value::Null => Ok(Map::new()),
+            Value::Object(map) => Ok(map.clone()),
+            _ => bail!("expected {name} object"),
         };
+        let volumes = map(&body["Volumes"], "Volumes")?;
+        let tmpfs = map(&host["Tmpfs"], "Tmpfs")?;
         if let Some(driver) = host.get("VolumeDriver") {
             ensure!(
                 driver == "local" || driver == "",
@@ -191,13 +212,11 @@ impl Info {
         };
         let binds = array("Binds")?;
         let mounts = array("Mounts")?;
-        if binds.is_empty() && mounts.is_empty() && volumes.is_empty() {
+        let count = binds.len() + mounts.len() + volumes.len() + tmpfs.len();
+        if count == 0 {
             return Ok(None);
         }
-        ensure!(
-            binds.len() + mounts.len() + volumes.len() <= 64,
-            "at most 64 mounts per job"
-        );
+        ensure!(count <= 64, "at most 64 mounts per job");
         for bind in binds {
             entries.push(mounts::parse(
                 bind.as_str()
@@ -206,6 +225,10 @@ impl Info {
         }
         for value in mounts {
             entries.push(structured(value)?);
+        }
+        for (target, options) in &tmpfs {
+            let options = options.as_str().context("expected string tmpfs options")?;
+            entries.push(mounts::memory(target, mounts::Tmpfs::parse(options)?)?);
         }
         for (target, options) in &volumes {
             ensure!(
@@ -221,6 +244,7 @@ impl Info {
         mounts::validate(entries)?;
         Ok(Some(Box::new(Self {
             volumes,
+            tmpfs,
             binds: binds.to_owned(),
             mounts: mounts.to_owned(),
             ..Self::default()
@@ -238,6 +262,17 @@ impl Info {
         let store = base.canonicalize()?.join("volumes");
         self.leases = mounts::hold_volumes_with(base, entries, on_create)?;
         for entry in entries {
+            if entry.tmpfs().is_some() {
+                // Docker lists those of HostConfig.Tmpfs only over there.
+                if !self.lists(entry) {
+                    self.points.push(json!({
+                        "Type":"tmpfs", "Source":"",
+                        "Destination":entry.target().to_string_lossy(),
+                        "Mode":"", "RW":!entry.read_only(), "Propagation":""
+                    }));
+                }
+                continue;
+            }
             let volume = entry.volume_name();
             let path =
                 volume.map_or_else(|| PathBuf::from(entry.source()), |name| store.join(name));
@@ -253,6 +288,13 @@ impl Info {
             }));
         }
         Ok(())
+    }
+
+    fn lists(&self, entry: &Mount) -> bool {
+        self.tmpfs
+            .keys()
+            .filter_map(|target| mounts::memory(target, mounts::Tmpfs::default()).ok())
+            .any(|mount| mount.target() == entry.target())
     }
 }
 
