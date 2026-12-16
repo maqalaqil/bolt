@@ -1,6 +1,10 @@
 //! Security options of the Docker CLI reach the container and its inspection.
+#[path = "../common/paths.rs"]
+mod paths;
+
 use super::{docker, docker_command, read_reply, Server};
-use std::fs;
+use serde_json::{json, Value};
+use std::{fs, process::Command};
 
 #[test]
 fn invalid_security_options_fail_before_image_lookup() {
@@ -61,5 +65,47 @@ fn docker_selects_the_system_call_filter() {
         }
         docker(&server, &["rm", "-f", id]);
     }
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS"]
+fn created_containers_protect_the_same_kernel_paths_as_run() {
+    let mut server = Server::with_demo("paths");
+    let run = Command::new(env!("CARGO_BIN_EXE_bolt"))
+        .env("BOLT_HOME", &server.base)
+        .args(["run", "demo", "sh", "-c", paths::MOUNTS])
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let mounts = String::from_utf8(run.stdout).unwrap();
+    assert!(mounts.contains("/proc/keys "), "{mounts}");
+
+    let script = format!("{}\n{}", paths::MOUNTS, paths::CHECK);
+    let start = |host: Value| {
+        let job = server.create(&["sh", "-c", &script], host);
+        let mut exit = server.next_exit(&job);
+        server.call("POST", &format!("{job}/start"), 204);
+        std::io::Read::read_to_end(&mut exit, &mut Vec::new()).unwrap();
+        let [out, err] = server.logs(&job, "stdout=1&stderr=1", false);
+        assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
+        let details = server.call("GET", &format!("{job}/json"), 200);
+        let count = |key: &str| details["HostConfig"][key].as_array().unwrap().len();
+        let listed = (count("MaskedPaths"), count("ReadonlyPaths"));
+        (String::from_utf8(out).unwrap(), listed)
+    };
+    // Docker's clients leave the lists out or send null.
+    let expected = (mounts + paths::PROTECTED, (12, 5));
+    for host in [
+        json!({"NetworkMode": "none"}),
+        json!({"NetworkMode": "none", "MaskedPaths": null, "ReadonlyPaths": null}),
+        json!({"NetworkMode": "none", "ReadonlyRootfs": true}),
+    ] {
+        assert_eq!(start(host.clone()), expected, "{host}");
+    }
+    let open = json!({"NetworkMode": "none", "MaskedPaths": [], "ReadonlyPaths": []});
+    let (out, listed) = start(open);
+    assert!(out.contains("reads interrupts"), "{out}");
+    assert_eq!(listed, (0, 0));
     server.shutdown();
 }

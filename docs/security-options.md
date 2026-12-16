@@ -10,7 +10,21 @@ Every container starts with the protections below. They apply to `bolt run`, Com
 | Kernel keys | An empty session keyring | |
 | Terminal | A foreground container has its own, like an [interactive exec](services.md#run-a-command-inside-a-service) | |
 | Setuid programs | Work inside the container | `--security-opt no-new-privileges` |
+| Kernel files | Host details in `/proc` and `/sys` are hidden, and settings are read-only | [`--security-opt systempaths=unconfined`](#kernel-files) |
+| AppArmor and SELinux | No profile or label of its own | [`--security-opt apparmor=PROFILE`](#apparmor-and-selinux) |
 | Root filesystem | Writable scratch layer | `--read-only` |
+
+## Kernel files
+
+Bolt uses Docker's lists. These paths are empty for a container: `/proc/acpi`, `asound`, `interrupts`, `kcore`, `keys`, `latency_stats`, `sched_debug`, `scsi`, `timer_list` and `timer_stats`, and `/sys/firmware`, `/sys/devices/virtual/powercap` and the `thermal_throttle` directory of each processor. These stay readable but not writable: `/proc/bus`, `fs`, `irq`, `sys` and `sysrq-trigger`, and all of `/sys`. A program can write to its own entries, such as `/proc/self/oom_score_adj`.
+
+`--security-opt systempaths=unconfined` shows every path of `/proc` and `/sys` and makes `/proc` writable. `--privileged` does the same and makes `/sys` writable too. Use either only for images you trust. In the API, leave `MaskedPaths` and `ReadonlyPaths` out for these lists or send both empty. Bolt refuses other lists.
+
+## AppArmor and SELinux
+
+`--security-opt apparmor=PROFILE` runs the program and every `exec` under a profile that an administrator has loaded, for example with `sudo apparmor_parser -r FILE`. The container does not start if the profile is not loaded or the host has no AppArmor. Bolt runs without root and cannot load a profile, so unlike Docker Engine it uses none by default. `apparmor=unconfined` states that default.
+
+Bolt does not set SELinux labels. It accepts `label=disable` and refuses other labels. On a host with SELinux, the policy for your own account still applies.
 
 ## System call filter
 

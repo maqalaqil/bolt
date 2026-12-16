@@ -8,7 +8,9 @@ mod exec;
 mod hosts;
 pub(crate) mod identity;
 mod init;
+mod labels;
 mod layer;
+pub(crate) mod paths;
 mod privileges;
 mod probe;
 mod resolver;
@@ -263,13 +265,8 @@ fn setup_root(
     } else {
         libc::MS_RDONLY
     };
-    mount(
-        c"proc",
-        c"proc",
-        c"proc",
-        SAFE | libc::MS_NOEXEC | kernel_flags,
-        None,
-    )?;
+    let unconfined = job.privileges.privileged || job.privileges.paths_unconfined;
+    paths::mount_proc(unconfined)?;
     mount_sys(SAFE | libc::MS_NOEXEC | kernel_flags)?;
     if job.limits.controlled() && Path::new("sys/fs/cgroup").exists() {
         // Language runtimes size their heaps and pools from this.
@@ -302,6 +299,9 @@ fn setup_root(
         // SAFETY: target is a live, NUL-terminated suffix of the host path.
         check(unsafe { libc::mknod(target.as_ptr(), libc::S_IFREG | 0o666, 0) })?;
         mount(&host, target, c"", libc::MS_BIND, None)?;
+    }
+    if !unconfined {
+        paths::mask()?;
     }
     if job.privileges.privileged {
         share_devices(Path::new("/dev"), Path::new("dev"))?;

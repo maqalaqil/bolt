@@ -120,6 +120,8 @@ Run options (before tag)
   --privileged          All capabilities, host devices, writable /proc and /sys
   --security-opt no-new-privileges  Keep setuid programs from raising privileges
   --security-opt seccomp=FILE|unconfined  Replace or turn off the system call filter
+  --security-opt apparmor=PROFILE  Run under an AppArmor profile that the host has loaded
+  --security-opt systempaths=unconfined  Show all of /proc and /sys, writable /proc
   --hostname NAME       Container hostname (default bolt)
   --trace               Show elapsed time for launch stages
 

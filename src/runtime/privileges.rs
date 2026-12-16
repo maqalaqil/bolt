@@ -75,6 +75,9 @@ pub(super) fn confine(
     privileges: &Privileges,
     filter: Option<&Filter>,
 ) -> Result<()> {
+    if account.is_some() {
+        super::labels::enter_on_exec(privileges)?;
+    }
     // With one mapped identity no setuid program can gain anything useful.
     let sealed = privileges.no_new_privileges || !identity::mapped();
     if sealed {

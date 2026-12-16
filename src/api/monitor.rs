@@ -123,6 +123,8 @@ impl Container {
                 "CapDrop":(!job.privileges.drop.is_empty()).then_some(&job.privileges.drop),
                 "Privileged":job.privileges.privileged,
                 "SecurityOpt":job.privileges.security_options(),
+                "MaskedPaths":crate::runtime::paths::masked(&job.privileges),
+                "ReadonlyPaths":crate::runtime::paths::read_only(&job.privileges),
                 "AutoRemove":self.options.auto_remove,
                 "ConsoleSize":self.options.stdio.terminal.unwrap_or_default(),
                 "LogConfig":{"Type":"local","Config":{}}

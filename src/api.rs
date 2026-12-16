@@ -434,6 +434,8 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "CapDrop"
                 | "Privileged"
                 | "SecurityOpt"
+                | "MaskedPaths"
+                | "ReadonlyPaths"
         ) && !crate::limits::HOST_FIELDS.contains(&k.as_str())
     }) {
         anyhow::bail!("unsupported HostConfig option {field:?}");
@@ -510,6 +512,9 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     }
     for option in strings(host, "SecurityOpt")? {
         job.privileges.security(option)?;
+    }
+    if runtime::paths::unconfined(&v["HostConfig"])? {
+        job.privileges.paths_unconfined = true;
     }
     if let Some(value) = host.get("Privileged") {
         job.privileges.privileged = value.as_bool().context("Privileged must be a boolean")?;
