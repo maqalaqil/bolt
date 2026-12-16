@@ -82,7 +82,7 @@ def main():
         raise SystemExit("Requires a GitHub-hosted Windows x64 runner.")
     package = Path(sys.argv[1]).resolve(strict=True)
     with zipfile.ZipFile(DESKTOP.parent / "target/desktop/Bolt-windows-x86_64.zip") as archive:
-        for item in ("Bolt.exe", "bolt-mcp.exe", "MCP-NOTICES.txt", "engine/bolt", "engine/alpine.tar.gz", "engine/SHA256SUMS"):
+        for item in ("Bolt.exe", "bolt-mcp.exe", "MCP-NOTICES.txt", "remote.md", "engine/bolt", "engine/alpine.tar.gz", "engine/SHA256SUMS"):
             if (package / item).read_bytes() != archive.read("Bolt/" + item):
                 raise RuntimeError(f"Installer changed the package contents at {item}.")
     runtime = Path(os.environ["LOCALAPPDATA"]) / "Bolt/Runtime"

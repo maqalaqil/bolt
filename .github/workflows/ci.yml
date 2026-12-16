@@ -296,6 +296,12 @@ jobs:
           BOLT_BIN: ${{ github.workspace }}/target/desktop-engine/bolt
           QT_QPA_PLATFORM: offscreen
         run: python desktop/package.py
+      - name: Check packaged Windows remote management over OpenSSH
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        run: |
+          python -m pip install --only-binary=:all: asyncssh==2.24.2
+          python desktop/tests/live_remote.py target/desktop/Bolt-windows-x86_64.zip
       - name: Install and exercise the Linux package in a clean desktop session
         if: runner.os == 'Linux'
         env:

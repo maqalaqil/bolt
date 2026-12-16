@@ -35,3 +35,9 @@ Verify the exact commit, author, committer and authenticated publishing account.
 ## MCP Code Mode
 
 Building a complete package requires Python 3, curl and Node.js 22 or newer with npm on the build machine. `mcp/package.py` verifies the pinned runtime, installs locked dependencies and embeds the server and sandbox. Include the generated notices. Run `BOLT_TEST_MCP=1 bash scripts/check-linux.sh` and test each packaged server with `python3 mcp/smoke.py /path/to/bolt-mcp`. Add `--run` on a provisioned test host with `alpine:demo` to exercise a real container. Check [client registration](mcp.md) using a disposable account.
+
+## Windows remote management
+
+After packaging, Windows CI runs the Qt Environments dialog with the archived helper, the Windows OpenSSH client and a temporary loopback SSH peer. It verifies rejection before host trust, key authentication, read-only controls, log retrieval and profile removal. The peer serves fixed responses. Linux integration tests cover the actual policy gateway and engine. The separate WSL 2 job checks installation, local workloads, reconnect and data preservation on uninstall.
+
+To repeat the transport check on Windows, use a development environment with the desktop requirements and `asyncssh==2.24.2`. Run `python desktop/tests/live_remote.py target/desktop/Bolt-windows-x86_64.zip`. The test dependency is installed after packaging and is never shipped with Bolt.
