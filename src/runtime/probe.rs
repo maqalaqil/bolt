@@ -57,7 +57,8 @@ pub(super) fn finish(child: &mut Child, deadline: Instant) -> Result<i32> {
     };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        let ms = left.as_nanos().div_ceil(1_000_000) as i32;
+        let ms = left.as_nanos().div_ceil(1_000_000);
+        let ms = i32::try_from(ms).unwrap_or(i32::MAX);
         // SAFETY: the pidfd stays open until the command has been reaped.
         if unsafe { libc::poll(&mut event, 1, ms) } >= 0 {
             break;

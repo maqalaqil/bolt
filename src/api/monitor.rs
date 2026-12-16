@@ -59,7 +59,7 @@ impl Container {
         if let (Some(code), Some(finished)) = (self.exit.get(), self.finished) {
             format!("Exited ({code}) {} seconds ago", elapsed(finished))
         } else if let Some(started) = self.started {
-            format!("Up {} seconds", elapsed(started))
+            format!("Up {} seconds{}", elapsed(started), self.health_note())
         } else {
             "Created".into()
         }
@@ -137,6 +137,12 @@ impl Container {
         if let Some(host) = details["HostConfig"].as_object_mut() {
             job.limits.describe(host);
         }
+        if let Some(config) = &self.options.health {
+            details["Config"]["Healthcheck"] = json!(config);
+        }
+        if let Some(health) = &self.health {
+            details["State"]["Health"] = health.describe();
+        }
         Ok(Http(200, details))
     }
 }
@@ -177,6 +183,7 @@ impl State {
                 if before.is_some_and(|upper| c.sequence >= upper)
                     || since.is_some_and(|lower| c.sequence <= lower)
                     || !filters.matches_exit(c.exit.get())
+                    || !filters.matches_health(c.health.as_ref().map(|health| health.status()))
                     || !filters.matches_labels(&c.options.labels)
                     || !filters.matches_mounts(&c.job.mounts)
                     || images

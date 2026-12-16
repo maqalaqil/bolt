@@ -280,6 +280,24 @@ As a source, `/var/run/docker.sock` stands for the socket of the Bolt server if 
 - Mounts require [Linux 5.12 or newer and the mount syscalls](mounts.md#host-requirements). Bolt resolves symlinks in bind sources first and compares the real path with the grants. It rejects the filesystem root and paths under `/dev`, `/proc` or `/sys`. `.` and `..` are resolved by name before these checks and before grants are compared.
 - List and inspect show effective `Mounts` including the source, destination and `RW` flag. Inspect also preserves the requested forms in `HostConfig.Binds`, `HostConfig.Mounts` and `HostConfig.Tmpfs`.
 
+## Check the health of a container
+
+`docker run` and Compose can define a command that shows whether a container works. Bolt runs it inside the container, as the container's user.
+
+```sh
+client run -d --name web --network none --pull never \
+  --health-cmd 'test -e /tmp/ready' --health-interval 5s --health-retries 2 \
+  local:demo /bin/sh -c 'sleep 3; touch /tmp/ready; sleep 300'
+client ps --filter health=healthy
+client inspect -f '{{json .State.Health}}' web
+```
+
+- `--health-interval` and `--health-timeout` default to 30 seconds and `--health-retries` to 3. The first check starts one interval after the container, and each further one an interval after the last has ended.
+- Failures during `--health-start-period` do not count. `--health-start-interval` sets the pace until the first success or the end of that period, 5 seconds by default. `--no-healthcheck` turns checks off.
+- `docker ps` adds `(health: starting)`, `(healthy)` or `(unhealthy)` to the status. Inspect shows the last five results with up to 4096 bytes of output each. A check that exceeds its timeout is stopped and has exit code -1.
+- `health_status: healthy` and `health_status: unhealthy` appear in `docker events`. An unhealthy container keeps running. A stopped one counts as unhealthy until it starts again, as in Docker.
+- Containers without a check do no extra work. Unlike Docker, Bolt does not report the checks as exec events.
+
 ## Publish a local TCP port
 
 Use `--network bolt-loopback` for a service that needs a private loopback interface. Each job gets its own network namespace. Jobs can listen on the same internal port without seeing one another. This mode does not add a route to the host or the internet.

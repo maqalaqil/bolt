@@ -4,9 +4,11 @@ use crate::{exec::Options, runtime};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::VecDeque,
     fs::File,
+    io::Read,
     os::fd::{AsRawFd, OwnedFd},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Deserialize, Serialize)]
@@ -35,13 +37,64 @@ pub struct Config {
     pub start_interval: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct Check {
-    command: Options,
-    interval: Duration,
-    timeout: Duration,
-    retries: u32,
-    start_period: Duration,
-    start_interval: Duration,
+    pub(crate) command: Options,
+    pub(crate) interval: Duration,
+    pub(crate) timeout: Duration,
+    pub(crate) retries: u32,
+    pub(crate) start_period: Duration,
+    pub(crate) start_interval: Duration,
+}
+
+/// The result of one probe, as Docker's clients show it.
+pub(crate) struct Entry {
+    pub(crate) start: SystemTime,
+    pub(crate) end: SystemTime,
+    pub(crate) code: i32,
+    pub(crate) output: String,
+}
+
+const MAX_OUTPUT: usize = 4096;
+const MAX_ENTRIES: usize = 5;
+
+/// Keeps the start of a probe's output and reads the rest, so that a verbose
+/// probe is neither blocked nor stored.
+struct Output {
+    /// None after the probe has closed it. It would wake the loop forever.
+    pipe: Option<File>,
+    text: Vec<u8>,
+    truncated: bool,
+}
+
+impl Output {
+    fn drain(&mut self) {
+        let mut buffer = [0u8; 8192];
+        // A bounded turn. The pipe stays readable if there is more.
+        for _ in 0..16 {
+            let Some(pipe) = &mut self.pipe else {
+                return;
+            };
+            match pipe.read(&mut buffer) {
+                Ok(0) => self.pipe = None,
+                Ok(count) => {
+                    let room = (MAX_OUTPUT - self.text.len()).min(count);
+                    self.text.extend_from_slice(&buffer[..room]);
+                    self.truncated |= room < count;
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    fn finish(mut self) -> String {
+        self.drain();
+        let mut text = String::from_utf8_lossy(&self.text).into_owned();
+        if self.truncated {
+            text.push_str("...");
+        }
+        text
+    }
 }
 
 // Parse integer components without rounding or saturating malformed input.
@@ -128,6 +181,8 @@ struct Probe {
     child: runtime::Child,
     pidfd: Option<OwnedFd>,
     started: Instant,
+    begun: SystemTime,
+    output: Option<Output>,
 }
 
 impl Probe {
@@ -136,20 +191,32 @@ impl Probe {
         service: &runtime::Child,
         job: &runtime::Job,
         now: Instant,
+        record: bool,
     ) -> Result<Self> {
-        // No inherited stdin or output pipe. A verbose probe cannot fill the
-        // service's log or wait for a reader while the supervisor is polling.
+        // No inherited stdin or output. A probe never writes to the service's
+        // log. Its output is discarded unless there is a record of results.
         let null = File::options().read(true).write(true).open("/dev/null")?;
-        let stdio = [
-            null.try_clone()?.into(),
-            null.try_clone()?.into(),
-            null.into(),
-        ];
+        let (output, stdout) = if record {
+            let (pipe, writer) = crate::api::logs::output_pipe()?;
+            let output = Output {
+                pipe: Some(pipe),
+                text: Vec::new(),
+                truncated: false,
+            };
+            (Some(output), writer)
+        } else {
+            (None, null.try_clone()?.into())
+        };
+        let stderr = stdout.try_clone()?;
+        let stdio = [null.into(), stdout, stderr];
+        let begun = SystemTime::now();
         let mut child = service.spawn_probe(job, &check.command, stdio, now + check.timeout)?;
         Ok(Self {
             pidfd: child.pidfd().ok(),
             child,
             started: now,
+            begun,
+            output,
         })
     }
 }
@@ -168,9 +235,45 @@ pub struct Monitor {
     grace_end: Instant,
     next: Instant,
     probe: Option<Probe>,
+    results: Option<VecDeque<Entry>>,
 }
 
 impl Monitor {
+    /// A monitor that keeps the last results and their output.
+    pub(crate) fn recording(check: Check) -> Self {
+        Self {
+            results: Some(VecDeque::new()),
+            ..Self::new(check)
+        }
+    }
+
+    pub(crate) fn results(&self) -> impl Iterator<Item = &Entry> {
+        self.results.iter().flatten()
+    }
+
+    pub(crate) fn failures(&self) -> u32 {
+        self.failures
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.probe = None;
+    }
+
+    /// The container has exited. Docker reports it as unhealthy from now on.
+    pub(crate) fn end(&mut self) {
+        self.probe = None;
+        self.state = State::Unhealthy;
+    }
+
+    fn note(&mut self, entry: Entry) {
+        if let Some(results) = &mut self.results {
+            if results.len() == MAX_ENTRIES {
+                results.pop_front();
+            }
+            results.push_back(entry);
+        }
+    }
+
     pub fn new(check: Check) -> Self {
         let now = Instant::now();
         let mut monitor = Self {
@@ -180,6 +283,7 @@ impl Monitor {
             grace_end: now,
             next: now,
             probe: None,
+            results: None,
         };
         monitor.reset(now);
         monitor
@@ -244,6 +348,17 @@ impl Monitor {
             return self.next;
         };
         let deadline = probe.started + self.check.timeout + REAP_BUDGET;
+        if let Some(pipe) = probe
+            .output
+            .as_ref()
+            .and_then(|output| output.pipe.as_ref())
+        {
+            fds.push(libc::pollfd {
+                fd: pipe.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
         if let Some(fd) = &probe.pidfd {
             fds.push(libc::pollfd {
                 fd: fd.as_raw_fd(),
@@ -265,23 +380,50 @@ impl Monitor {
         job: &runtime::Job,
     ) -> Result<()> {
         if let Some(probe) = &mut self.probe {
-            let success = match probe.child.try_wait()? {
-                Some(code) => code == 0,
+            if let Some(output) = &mut probe.output {
+                output.drain();
+            }
+            let code = match probe.child.try_wait()? {
+                Some(code) => code,
                 None if now >= probe.started + self.check.timeout + REAP_BUDGET => {
                     probe.child.stop()?;
-                    false
+                    -1
                 }
                 None => return Ok(()),
             };
             let started = probe.started;
-            self.probe = None;
-            self.record(started, now, success);
+            let probe = self.probe.take().expect("a probe in progress");
+            if let Some(output) = probe.output {
+                let text = output.finish();
+                let late = now >= started + self.check.timeout;
+                self.note(Entry {
+                    start: probe.begun,
+                    end: SystemTime::now(),
+                    code: if late { -1 } else { code },
+                    output: if late {
+                        let limit = self.check.timeout;
+                        format!("Health check exceeded timeout ({limit:?}): {text}")
+                    } else {
+                        text
+                    },
+                });
+            }
+            self.record(started, now, code == 0);
         } else if now >= self.next {
-            match Probe::launch(&self.check, service, job, now) {
+            match Probe::launch(&self.check, service, job, now, self.results.is_some()) {
                 Ok(probe) => self.probe = Some(probe),
                 // A missing executable, unsupported setns or full cgroup
                 // consumes one attempt without terminating a live service.
-                Err(_) => self.record(now, now, false),
+                Err(error) => {
+                    let at = SystemTime::now();
+                    self.note(Entry {
+                        start: at,
+                        end: at,
+                        code: -1,
+                        output: format!("{error:#}"),
+                    });
+                    self.record(now, now, false);
+                }
             }
         }
         Ok(())
