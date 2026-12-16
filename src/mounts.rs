@@ -521,7 +521,7 @@ pub(crate) fn remove_volume_if(
     if !selected(&read_labels(store, name)?) {
         return Ok(false);
     }
-    fs::remove_dir(store.join("volumes").join(name))
+    fs::remove_dir_all(store.join("volumes").join(name))
         .context("only empty, unused volumes can be removed")?;
     forget_labels(store, name)?;
     Ok(true)
