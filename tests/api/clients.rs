@@ -37,6 +37,43 @@ fn recorded_client_requests_start_jobs() {
     server.shutdown();
 }
 
+/// The forms in which the Python and Node.js SDKs send other requests.
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn sdk_spellings_of_queries_and_bodies() {
+    let mut server = Server::with_demo("sdk");
+    let exec = r#"{"Container":"job","User":"","Privileged":false,"Tty":false,
+        "AttachStdin":false,"AttachStdout":true,"AttachStderr":true,"Cmd":["true"]}"#;
+    let call =
+        |path: &str, body: &str, code: u16| read_reply(server.request("POST", path, body), code);
+    let body = r#"{"Image":"demo","Cmd":["sleep","60"],"HostConfig":{"NetworkMode":"none"}}"#;
+    for _ in 0..10 {
+        call("/containers/create?name=job", body, 201);
+        call("/containers/job/start", "{}", 204);
+        // Nothing waits for the command between these two requests.
+        let id = call("/containers/job/exec", exec, 201)["Id"].clone();
+        let id = id.as_str().unwrap();
+        call(
+            &format!("/exec/{id}/start"),
+            r#"{"Detach":true,"Tty":false}"#,
+            200,
+        );
+        call("/containers/job/stop?t=0", r#"{"t":1}"#, 400);
+        call("/containers/job/restart?t=0", r#"{"t":0}"#, 204);
+        call("/containers/job/stop?t=0", r#"{"t":0}"#, 204);
+        server.call("DELETE", "/containers/job?v=False&link=True", 400);
+        server.call(
+            "DELETE",
+            "/containers/job?v=False&link=False&force=False",
+            204,
+        );
+    }
+    let images = server.call("GET", "/images/json?only_ids=0&all=0", 200);
+    assert_eq!(images.as_array().unwrap().len(), 1);
+    server.call("GET", "/images/json?only_ids=1", 400);
+    server.shutdown();
+}
+
 #[test]
 #[ignore = "requires Docker CLI, BOLT_TEST_ROOTFS and Linux user namespaces"]
 fn docker_cli_accepts_the_native_platform_and_names_unsupported_options() {

@@ -68,6 +68,9 @@ struct Create {
     // Engine, only the subsequent start request selects attached vs detached.
     #[serde(rename = "Detach")]
     _legacy_detach: bool,
+    // The Python SDK repeats the container from the path. The path decides.
+    #[serde(rename = "Container")]
+    _container: serde::de::IgnoredAny,
 }
 
 impl Create {
@@ -357,6 +360,9 @@ impl State {
         let Some(owner) = self.jobs.get_mut(&record.owner) else {
             return Ok(error(404, "unknown container"));
         };
+        if let Some(pending) = owner.starting()? {
+            return Ok(Reply::Wait(pending));
+        }
         if !owner.can_exec()? {
             return Ok(error(409, "container is not running"));
         }
