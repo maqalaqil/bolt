@@ -32,11 +32,14 @@ impl Shares {
                 _ => bail!("expected --no-standby, --allow-bind DIR or --allow-bind-ro DIR"),
             };
             ensure!(shares.0.len() < 64, "at most 64 shared directories");
-            let path = PathBuf::from(args.next().context("missing shared directory")?);
+            let path = args.next().context("missing shared directory")?;
             let name = path.to_str().context("expected a UTF-8 shared directory")?;
-            ensure!(path.is_absolute(), "expected an absolute shared directory");
+            ensure!(
+                name.starts_with('/'),
+                "expected an absolute shared directory"
+            );
             // Use the same reserved-path and component rules as the runtime.
-            mounts::new(name, "/share", read_only)?;
+            let path = PathBuf::from(mounts::new(name, "/share", read_only)?.source());
             ensure!(
                 shares
                     .0
@@ -58,7 +61,11 @@ impl Shares {
                     !parent.starts_with(root),
                     "a shared directory would expose the API socket"
                 );
-                mounts::bind_source(root, &store)?;
+                // A granted file would stay granted only until it is replaced.
+                ensure!(
+                    mounts::bind_source(root, &store)?.metadata()?.is_dir(),
+                    "expected a shared directory"
+                );
             }
         }
         Ok((shares, standby))
@@ -273,13 +280,13 @@ mod tests {
     }
 
     #[test]
-    fn structured_paths_retain_delimiters_and_targets_cannot_overlap() -> Result<()> {
+    fn structured_paths_retain_delimiters_and_targets_are_unique() -> Result<()> {
         let spec = json!({"Type":"bind","Source":"/work/a,b:c","Target":"/dest","ReadOnly":true});
         assert_eq!(
             structured(&spec)?,
             mounts::new("/work/a,b:c", "/dest", true)?
         );
-        let host = json!({"Binds":["data:/dest/inner"],"Mounts":[spec]});
+        let host = json!({"Binds":["data:/dest/"],"Mounts":[spec]});
         assert!(Info::parse(&host, &mut Vec::new()).is_err());
         Ok(())
     }

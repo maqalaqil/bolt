@@ -1,0 +1,323 @@
+//! Attach directories and single files inside the job's private mount
+//! namespace. Every path is pinned by a descriptor before it is used.
+use super::{overlap, Mount};
+use anyhow::{ensure, Context, Result};
+use std::{
+    ffi::{CStr, CString, OsStr},
+    fs::{self, File},
+    io,
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{ffi::OsStrExt, fs::FileTypeExt, fs::MetadataExt},
+    },
+    path::{Path, PathBuf},
+};
+
+// Pin each component without ever following a symlink. A missing directory
+// may be created only beneath a writable overlay, never on a bind source.
+pub(crate) fn walk(mut dir: File, path: &Path, create: bool) -> Result<File> {
+    for part in path.strip_prefix("/")?.iter() {
+        let name = CString::new(part.as_encoded_bytes())?;
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: name is a single validated component, dir remains open.
+        let open = || unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+        let mut fd = open();
+        if fd < 0 && create && io::Error::last_os_error().kind() == io::ErrorKind::NotFound {
+            // SAFETY: the parent fd is pinned and the name contains no slash.
+            if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755) } < 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            fd = open();
+        }
+        if fd < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        // SAFETY: ownership of the fresh descriptor transfers to File exactly once.
+        dir = unsafe { File::from_raw_fd(fd) };
+    }
+    Ok(dir)
+}
+
+pub(crate) fn attach(source: File, target: File, read_only: bool) -> Result<()> {
+    let flags = libc::OPEN_TREE_CLONE | libc::OPEN_TREE_CLOEXEC | libc::AT_EMPTY_PATH as u32;
+    // SAFETY: every syscall uses pinned fds with an empty C pathname.
+    // This makes a detached, non-recursive clone, excluding host submounts.
+    let fd = unsafe { libc::syscall(libc::SYS_open_tree, source.as_raw_fd(), c"".as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error()).context("open_tree");
+    }
+    // SAFETY: open_tree returned a fresh descriptor.
+    let tree = unsafe { File::from_raw_fd(fd as i32) };
+    let mut attr = libc::mount_attr {
+        attr_set: libc::MOUNT_ATTR_NODEV | libc::MOUNT_ATTR_NOSUID,
+        attr_clr: 0,
+        propagation: 0,
+        userns_fd: 0,
+    };
+    if read_only {
+        attr.attr_set |= libc::MOUNT_ATTR_RDONLY;
+    }
+    // SAFETY: attr is initialized and sized according to the Linux UAPI.
+    // Only add flags, preserving any stricter restrictions on the host.
+    if unsafe {
+        libc::syscall(
+            libc::SYS_mount_setattr,
+            tree.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            &attr,
+            std::mem::size_of_val(&attr),
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error()).context("mount_setattr (Linux 5.12+ required)");
+    }
+    // SAFETY: both file descriptors stay open until attachment completes.
+    if unsafe {
+        libc::syscall(
+            libc::SYS_move_mount,
+            tree.as_raw_fd(),
+            c"".as_ptr(),
+            target.as_raw_fd(),
+            c"".as_ptr(),
+            libc::MOVE_MOUNT_F_EMPTY_PATH | libc::MOVE_MOUNT_T_EMPTY_PATH,
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error()).context("move_mount");
+    }
+    Ok(())
+}
+
+// Two paths on the same filesystem under different mount IDs can alias
+// through a bind mount even when neither path contains a symlink.
+fn mount_id(file: &File) -> Result<u64> {
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
+    let value = info
+        .lines()
+        .find_map(|line| line.strip_prefix("mnt_id:"))
+        .context("missing mount ID")?;
+    Ok(value.trim().parse()?)
+}
+
+pub(crate) fn bind_source(path: &Path, store: &Path) -> Result<File> {
+    ensure!(!overlap(path, store), "bind source overlaps the Bolt store");
+    let source =
+        pin(path).with_context(|| format!("opening bind source {path:?} without symlinks"))?;
+    let root = File::open(store)?;
+    if source.metadata()?.dev() == root.metadata()?.dev() {
+        ensure!(
+            mount_id(&source)? == mount_id(&root)?,
+            "cannot verify bind source on a separate mount of the Bolt store filesystem"
+        );
+    }
+    Ok(source)
+}
+
+/// O_PATH neither reads a file nor connects to a socket or a FIFO.
+fn pin(path: &Path) -> Result<File> {
+    let parent = path.parent().context("expected a path below the root")?;
+    let name = path.file_name().context("expected a file name")?;
+    let source = open_child(&walk(File::open("/")?, parent, false)?, name, libc::O_PATH)?;
+    let kind = source.metadata()?.file_type();
+    ensure!(!kind.is_symlink(), "the path is a symlink");
+    ensure!(
+        !kind.is_char_device() && !kind.is_block_device(),
+        "device nodes cannot be used through a bind mount"
+    );
+    Ok(source)
+}
+
+fn open_child(dir: &File, name: &OsStr, flags: i32) -> Result<File> {
+    let name = CString::new(name.as_bytes())?;
+    let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: the parent is pinned and the name is a single component.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, 0o644) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    // SAFETY: ownership of the fresh descriptor transfers to File exactly once.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// Images use symlinks such as /var/run. Follow them as the container would,
+/// so that neither an absolute link nor `..` can lead out of its root.
+fn open_in_root(root: &File, path: &CStr) -> io::Result<File> {
+    // The kernel gives up on `..` while anything on the host is mounted or
+    // renamed, which other starting containers do all the time.
+    const ATTEMPTS: usize = 1000;
+    let mut result = try_open_in_root(root, path);
+    for _ in 1..ATTEMPTS {
+        match &result {
+            Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => {
+                result = try_open_in_root(root, path);
+            }
+            _ => break,
+        }
+    }
+    result
+}
+
+fn try_open_in_root(root: &File, path: &CStr) -> io::Result<File> {
+    // SAFETY: initialized open_how, a live directory and a terminated path.
+    unsafe {
+        let mut how: libc::open_how = std::mem::zeroed();
+        how.flags = (libc::O_PATH | libc::O_CLOEXEC) as u64;
+        how.resolve = libc::RESOLVE_IN_ROOT | libc::RESOLVE_NO_MAGICLINKS;
+        let fd = libc::syscall(
+            libc::SYS_openat2,
+            root.as_raw_fd(),
+            path.as_ptr(),
+            &how,
+            std::mem::size_of_val(&how),
+        ) as i32;
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(File::from_raw_fd(fd))
+    }
+}
+
+/// Open the place to mount on. Missing parts are created, below the deepest
+/// path that exists, as directories or as one empty file.
+fn open_target(root: &File, target: &Path, directory: bool) -> Result<File> {
+    let parts: Vec<&OsStr> = target.strip_prefix("/")?.iter().collect();
+    let mut existing = parts.len();
+    let mut current = loop {
+        let path = Path::new(".").join(parts[..existing].iter().collect::<PathBuf>());
+        match open_in_root(root, &CString::new(path.as_os_str().as_bytes())?) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && existing > 0 => existing -= 1,
+            result => break result?,
+        }
+    };
+    for (index, name) in parts.iter().enumerate().skip(existing) {
+        current = if directory || index + 1 < parts.len() {
+            make_directory(&current, name)?
+        } else {
+            make_file(&current, name)?
+        };
+    }
+    ensure!(
+        current.metadata()?.is_dir() == directory,
+        if directory {
+            "cannot mount a directory onto a file"
+        } else {
+            "cannot mount a file onto a directory"
+        }
+    );
+    ensure!(
+        !reserved(root, &current)?,
+        "the target resolves into /proc, /sys or /dev"
+    );
+    Ok(current)
+}
+
+// Another container can create the same entry in a shared volume. A symlink
+// in that place is refused when the entry is opened.
+fn make_directory(dir: &File, name: &OsStr) -> Result<File> {
+    let path = CString::new(name.as_bytes())?;
+    // SAFETY: the parent fd is pinned and the name contains no slash.
+    if unsafe { libc::mkdirat(dir.as_raw_fd(), path.as_ptr(), 0o755) } < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(error.into());
+        }
+    }
+    open_child(dir, name, libc::O_PATH | libc::O_DIRECTORY)
+}
+
+fn make_file(dir: &File, name: &OsStr) -> Result<File> {
+    let create = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+    match open_child(dir, name, create) {
+        Err(e)
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::AlreadyExists) =>
+        {
+            let file = open_child(dir, name, libc::O_PATH)?;
+            ensure!(!file.metadata()?.is_symlink(), "the target is a symlink");
+            Ok(file)
+        }
+        result => result,
+    }
+}
+
+/// The runtime mounts these over the image later and would hide the mount.
+fn reserved(root: &File, target: &File) -> Result<bool> {
+    let location = |file: &File| fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
+    let (root, target) = (location(root)?, location(target)?);
+    Ok(target.strip_prefix(&root).is_ok_and(|path| {
+        ["proc", "sys", "dev"]
+            .iter()
+            .any(|dir| path.starts_with(dir))
+    }))
+}
+
+pub fn install(store: &Path, mounts: &[Mount]) -> Result<()> {
+    if mounts.is_empty() {
+        return Ok(());
+    }
+    let store = store.canonicalize()?;
+    // A mount inside another one has to follow it, or it would be hidden.
+    let mut ordered: Vec<&Mount> = mounts.iter().collect();
+    ordered.sort_by_key(|m| m.target.components().count());
+    for m in ordered {
+        let source = if m.source.starts_with('/') {
+            bind_source(Path::new(&m.source), &store)?
+        } else {
+            let volume = Path::new("/volumes").join(&m.source);
+            walk(File::open(&store)?, &volume, false)?
+        };
+        let directory = source.metadata()?.is_dir();
+        // Reopen the root each time to see the mounts already in place.
+        let target = open_target(&File::open(".")?, &m.target, directory).with_context(|| {
+            format!(
+                "opening mount target {:?} (a read-only root needs an existing one)",
+                m.target
+            )
+        })?;
+        attach(source, target, m.read_only)
+            .with_context(|| format!("mounting {:?} at {:?}", m.source, m.target))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn links_with_parents_resolve_while_the_host_renames_files() -> Result<()> {
+        let base = std::env::temp_dir().join(format!("bolt-in-root-{}", std::process::id()));
+        fs::create_dir_all(base.join("var"))?;
+        fs::create_dir_all(base.join("run"))?;
+        std::os::unix::fs::symlink("../run", base.join("var/run"))?;
+        let root = File::open(&base)?;
+        let wanted = fs::metadata(base.join("run"))?.ino();
+        let done = AtomicBool::new(false);
+        let failed = std::thread::scope(|scope| {
+            for name in ["one", "two"] {
+                let (base, done) = (&base, &done);
+                scope.spawn(move || {
+                    let (from, to) = (base.join(name), base.join(format!("{name}-moved")));
+                    fs::write(&from, "").unwrap();
+                    while !done.load(Ordering::Relaxed) {
+                        fs::rename(&from, &to).unwrap();
+                        fs::rename(&to, &from).unwrap();
+                    }
+                });
+            }
+            let failed = (0..20_000)
+                .filter(|_| {
+                    let found = open_in_root(&root, c"./var/run").and_then(|f| f.metadata());
+                    !found.is_ok_and(|m| m.ino() == wanted)
+                })
+                .count();
+            done.store(true, Ordering::Relaxed);
+            failed
+        });
+        fs::remove_dir_all(&base)?;
+        assert_eq!(failed, 0);
+        Ok(())
+    }
+}

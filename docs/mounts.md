@@ -1,6 +1,6 @@
 # Share directories and persist job data
 
-Use a **bind mount** to expose an existing Linux directory to a job. Use a **named volume** when Bolt should manage a directory across runs. Both can be writable, even when the rest of the container is read-only. Native jobs discard temporary writes when they exit. [Docker API restarts](api.md#restart-a-container) retain the writable layer until removal or daemon shutdown. Use a volume for data that must survive either event.
+Use a **bind mount** to expose an existing Linux directory or a single file to a job. Use a **named volume** when Bolt should manage a directory across runs. Both can be writable, even when the rest of the container is read-only. Native jobs discard temporary writes when they exit. [Docker API restarts](api.md#restart-a-container) retain the writable layer until removal or daemon shutdown. Use a volume for data that must survive either event.
 
 **Share only directories you trust the job to access.** Writable mounts let jobs change and delete real files. With a [mapped user](registry.md#run-as-a-non-root-user), check access for the corresponding host IDs. Read-only mounts still expose file contents and may contain live Unix sockets. Keep credentials, runtime sockets and private data out of shared trees. Use a dedicated account and review every mount in a Compose file. See the [security policy](../SECURITY.md).
 
@@ -34,7 +34,7 @@ rmdir "$project"
 
 ## Specify a mount
 
-Place mount flags before the image tag. Repeat them for up to 64 non-overlapping target directories. These two forms give the same read-only access to the current directory.
+Place mount flags before the image tag. Repeat them for up to 64 targets. These two forms give the same read-only access to the current directory.
 
 ```sh
 bolt run -v "$(pwd -P):/work:ro" local:demo /bin/ls /work
@@ -44,12 +44,24 @@ bolt run --mount "type=bind,source=$(pwd -P),target=/work,readonly" local:demo /
 - `-v` and `--volume` accept `SOURCE:/target[:ro|rw]`. An absolute source selects a host directory. A name selects a local volume. The default mode is `rw`. Use the long form for a path containing a colon.
 - `--mount` accepts a comma-separated list of fields. Choose `type=bind` or `type=volume` (default), `source` or `src`, and `target`, `dst` or `destination`. The optional `readonly` or `ro` flag accepts `true` or `false`. Use the short form for a path containing a comma.
 - Bind sources must exist on the Linux host running Bolt. A source cannot contain the Bolt store or lie inside it. Bolt also rejects another mount of the store's filesystem when it cannot rule out aliases. [Compose](compose.md) resolves `.` and `./subdir` relative to its project directory.
-- Targets must be absolute. On writable roots Bolt creates missing target directories in the disposable layer. With `--read-only` the target must already be a directory. Mounted data hides any existing contents until the job exits. Bolt never copies those contents into an empty volume.
-- Paths must name directories. Bolt rejects symlink components, empty components, `.`, `..`, the filesystem root and paths at or under `/dev`, `/proc` or `/sys`. Mounts cannot be used with snapshots. Permissions on the underlying filesystem still apply.
+- Targets must be absolute. On writable roots Bolt creates missing targets in the disposable layer. With `--read-only` the target must already exist. Mounted data hides any existing contents until the job exits. Bolt never copies those contents into an empty volume.
+- A target can lie inside another mount. Bolt attaches the outer one first, in whatever order you list them. If the inner target is missing, an empty directory or file appears in the outer directory or volume, as with Docker. A read-only outer mount must already contain it. The same target cannot be used twice.
+- Symlinks of the image in a target, such as `/var/run`, are followed inside the container and never lead to the host. Symlinks in a bind source are rejected.
+- `.`, `..` and repeated slashes in paths are resolved by name before any other check. Bolt rejects the filesystem root, paths at or under `/dev`, `/proc` or `/sys` and device nodes. Mounts cannot be used with snapshots. Permissions on the underlying filesystem still apply.
+
+## Mount a single file
+
+The source can be a file or a Unix socket. The target must then be a file, or be missing. Directories and files cannot replace each other.
+
+```sh
+bolt run --rm -v "$PWD/app.conf:/etc/app/app.conf:ro" local:demo /bin/cat /etc/app/app.conf
+```
+
+A file mount follows the file, not its name. Many editors save by replacing the file, and a running job then keeps the old version until it starts again. Mount the directory instead if a job must see such changes. A file mounted at `/etc/resolv.conf` replaces the one that Bolt supplies on bridged networks.
 
 ## Host requirements
 
-Directory mounts require Linux 5.12 or newer with [open_tree](https://man7.org/linux/man-pages/man2/open_tree.2.html), [mount_setattr](https://man7.org/linux/man-pages/man2/mount_setattr.2.html) and [move_mount](https://man7.org/linux/man-pages/man2/move_mount.2.html) enabled. Bolt pins source and target directories, applies `nodev`, `nosuid` and the requested read-only flag before attachment, and preserves stricter host mount flags. Bind mounts are non-recursive. Choose a source without nested mount points. A kernel or policy that denies a required operation causes setup to fail before the job command runs.
+Mounts require Linux 5.12 or newer with [open_tree](https://man7.org/linux/man-pages/man2/open_tree.2.html), [mount_setattr](https://man7.org/linux/man-pages/man2/mount_setattr.2.html) and [move_mount](https://man7.org/linux/man-pages/man2/move_mount.2.html) enabled. Bolt pins sources and targets, applies `nodev`, `nosuid` and the requested read-only flag before attachment, and preserves stricter host mount flags. Bind mounts are non-recursive. Choose a source without nested mount points. A kernel or policy that denies a required operation causes setup to fail before the job command runs.
 
 ## Manage local volumes
 

@@ -458,6 +458,8 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
     ] {
         store.refuse(&job(refused));
     }
+    // Paths are cleaned by name, as Docker Compose does.
+    store.compose(&job("volumes: ['./a/../b:/data']"), &["config"], 0);
     for invalid in [
         "services: {job: {image: demo, command: [echo, 7]}}",
         r#"services: {job: {image: demo, command: [echo, "a\0b"]}}"#,

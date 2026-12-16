@@ -254,16 +254,16 @@ docker -H "unix://$socket" run --rm --network none --pull never \
   -v "$HOME/bolt-input-example:/input:ro" local:demo cat /input/message
 ```
 
-Stop the second server with Ctrl-C and remove the example file and directory when finished. A grant covers the directory and its descendants. `--allow-bind-ro DIR` rejects write requests. `--allow-bind DIR` permits both read-only and writable access. All socket clients share those grants. Keep secrets, live sockets and sensitive files outside the shared trees. Even a read-only bind can expose a Unix socket.
+Stop the second server with Ctrl-C and remove the example file and directory when finished. A grant covers the directory and its descendants, including single files mounted from it. `--allow-bind-ro DIR` rejects write requests. `--allow-bind DIR` permits both read-only and writable access. All socket clients share those grants. Keep secrets, live sockets and sensitive files outside the shared trees. Even a read-only bind can expose a Unix socket.
 
 Choose up to 64 existing, non-overlapping absolute directories. The shares cannot overlap the Bolt store or expose the API socket. Bolt checks bind sources at create and walks them again without following symlinks at launch. Missing host directories are never created.
 
 ### Mount options
 
-- Supply a total of at most 64 mounts in `HostConfig.Binds` and `HostConfig.Mounts`. Each target must be an absolute directory path and targets cannot overlap. On a read-only root, targets must already exist. A writable mount can still change persistent data on a read-only root.
+- Supply a total of at most 64 mounts in `HostConfig.Binds` and `HostConfig.Mounts`. Each target must be absolute and can be used once. Targets may lie inside other mounts. On a read-only root, targets must already exist. A writable mount can still change persistent data on a read-only root.
 - `Binds` accepts strings such as `cache:/data:rw,nocopy` and `/srv/project:/input:ro`. `rw` is the default. `nocopy` applies only to volumes.
-- `Mounts` accepts objects such as `{"Type":"bind","Source":"/srv/project","Target":"/input","ReadOnly":true}`. Set `Type` to `volume` for a named volume. `VolumeOptions.NoCopy` may be true. Bind mounts are private and non-recursive. Shared propagation, file mounts, anonymous mounts and volume subpaths are unsupported.
-- Mounts require [Linux 5.12 or newer and the mount syscalls](mounts.md#host-requirements). Bolt rejects symlink components, the filesystem root, paths under `/dev`, `/proc` or `/sys`, and empty, `.` or `..` components.
+- `Mounts` accepts objects such as `{"Type":"bind","Source":"/srv/project","Target":"/input","ReadOnly":true}`. Set `Type` to `volume` for a named volume. `VolumeOptions.NoCopy` may be true. Bind mounts are private and non-recursive. A source may be a [single file](mounts.md#mount-a-single-file). Shared propagation, anonymous mounts and volume subpaths are unsupported.
+- Mounts require [Linux 5.12 or newer and the mount syscalls](mounts.md#host-requirements). Bolt rejects symlinks in bind sources, the filesystem root and paths under `/dev`, `/proc` or `/sys`. `.` and `..` are resolved by name before these checks and before grants are compared.
 - List and inspect show effective `Mounts` including the source, destination and `RW` flag. Inspect also preserves the requested forms in `HostConfig.Binds` and `HostConfig.Mounts`.
 
 ## Publish a local TCP port
