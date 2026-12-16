@@ -41,10 +41,10 @@ bolt run -v "$(pwd -P):/work:ro" local:demo /bin/ls /work
 bolt run --mount "type=bind,source=$(pwd -P),target=/work,readonly" local:demo /bin/ls /work
 ```
 
-- `-v` and `--volume` accept `SOURCE:/target[:ro|rw]`. An absolute source selects a host directory. A name selects a local volume. The default mode is `rw`. Use the long form for a path containing a colon.
-- `--mount` accepts a comma-separated list of fields. Choose `type=bind` or `type=volume` (default), `source` or `src`, and `target`, `dst` or `destination`. The optional `readonly` or `ro` flag accepts `true` or `false`. Use the short form for a path containing a comma.
+- `-v` and `--volume` accept `SOURCE:/target[:OPTIONS]` with the options `ro` or `rw` and, for volumes, `nocopy`, separated by commas. An absolute source selects a host directory. A name selects a local volume. The default mode is `rw`. Use the long form for a path containing a colon.
+- `--mount` accepts a comma-separated list of fields. Choose `type=bind` or `type=volume` (default), `source` or `src`, and `target`, `dst` or `destination`. The optional flags `readonly` or `ro` and, for volumes, `volume-nocopy` accept `true` or `false`. Use the short form for a path containing a comma.
 - Bind sources must exist on the Linux host running Bolt. A source cannot contain the Bolt store or lie inside it. Bolt also rejects another mount of the store's filesystem when it cannot rule out aliases. [Compose](compose.md) resolves `.` and `./subdir` relative to its project directory.
-- Targets must be absolute. On writable roots Bolt creates missing targets in the disposable layer. With `--read-only` the target must already exist. Mounted data hides any existing contents until the job exits. Bolt never copies those contents into an empty volume.
+- Targets must be absolute. On writable roots Bolt creates missing targets in the disposable layer. With `--read-only` the target must already exist. Mounted data hides any existing contents until the job exits. An empty volume [receives those contents](#start-a-volume-with-files-from-the-image).
 - A target can lie inside another mount. Bolt attaches the outer one first, in whatever order you list them. If the inner target is missing, an empty directory or file appears in the outer directory or volume, as with Docker. A read-only outer mount must already contain it. The same target cannot be used twice.
 - Symlinks of the image in a target, such as `/var/run`, are followed inside the container and never lead to the host. Symlinks in a bind source are rejected.
 - `.`, `..` and repeated slashes in paths are resolved by name before any other check. Bolt rejects the filesystem root, paths at or under `/dev`, `/proc` or `/sys` and device nodes. Mounts cannot be used with snapshots. Permissions on the underlying filesystem still apply.
@@ -59,20 +59,41 @@ bolt run --rm -v "$PWD/app.conf:/etc/app/app.conf:ro" local:demo /bin/cat /etc/a
 
 A file mount follows the file, not its name. Many editors save by replacing the file, and a running job then keeps the old version until it starts again. Mount the directory instead if a job must see such changes. A file mounted at `/etc/resolv.conf` replaces the one that Bolt supplies on bridged networks.
 
+## Start a volume with files from the image
+
+When a container starts with an **empty** volume, Bolt copies what the image has at the mount target into it, as Docker does. The copy keeps owners, modes, times, links, file capabilities and extended attributes of users. The volume's own directory gets the owner and mode of the image's directory, so a database image can write to a new volume as its own user. If the image has nothing at the target, the directory belongs to root with mode 755.
+
+```sh
+bolt run --rm -v site:/usr/share/nginx/html nginx ls /usr/share/nginx/html
+```
+
+- A volume with any file in it is never changed, and neither is a bind mount. A restarted container keeps its volume as it is, even if empty.
+- Containers that start together with the same empty volume wait until one of them has finished the copy.
+- An unfinished copy is never used as data. If Bolt is interrupted, the next start repeats or completes it. A directory named `.bolt-copy-in-progress` in the volume is reserved for this.
+- Use `nocopy` or `volume-nocopy` to keep the volume empty. Sockets are left out. A device node at the target stops the start with an error.
+
+## Let a container have its own volume
+
+Leave out the source, as in `-v /data` or `--mount type=volume,dst=/data`, to give a container a new volume under a generated name. It starts with the image's files like any other volume and keeps its data on disk instead of in memory.
+
+- A native job or service deletes its anonymous volumes when it ends. A [pool](pool.md) refuses them, because its jobs would share one.
+- An API container keeps them while its record exists, also across restarts. `docker run --rm` and `docker rm -v` delete them with their data. `docker rm` without `-v` leaves them behind.
+- They carry the label `com.docker.volume.anonymous`, as in Docker. `docker volume prune` without `--all` deletes exactly the unused volumes with this label. `docker volume create` without a name sets it too.
+
 ## Host requirements
 
 Mounts require Linux 5.12 or newer with [open_tree](https://man7.org/linux/man-pages/man2/open_tree.2.html), [mount_setattr](https://man7.org/linux/man-pages/man2/mount_setattr.2.html) and [move_mount](https://man7.org/linux/man-pages/man2/move_mount.2.html) enabled. Bolt pins sources and targets, applies `nodev`, `nosuid` and the requested read-only flag before attachment, and preserves stricter host mount flags. Bind mounts are non-recursive. Choose a source without nested mount points. A kernel or policy that denies a required operation causes setup to fail before the job command runs.
 
 ## Manage local volumes
 
-Bolt creates a missing volume at launch, including for a read-only mount. A later setup failure can leave the empty volume in the store. Use [labels](#volume-labels) to track ownership and [prune empty volumes](#prune-empty-volumes) to clean up. Names must start with an ASCII letter or digit. They may also contain dots, underscores and hyphens, up to 128 bytes.
+Bolt creates a missing volume at launch, including for a read-only mount. A later setup failure can leave the volume in the store. Use [labels](#volume-labels) to track ownership and [prune volumes](#prune-volumes) to clean up. Names must start with an ASCII letter or digit. They may also contain dots, underscores and hyphens, up to 128 bytes.
 
 | Command | Behavior |
 | --- | --- |
 | `bolt volume create NAME` | Create a private directory or reuse the existing one. |
 | `bolt volume ls` | Print one name per line, in lexical order. |
 | `bolt volume inspect NAME` | Print a JSON array with the name, labels, local driver, scope and absolute mountpoint. |
-| `bolt volume rm NAME` | Remove one empty volume. Refuse if a Bolt job is using it or if any files remain. |
+| `bolt volume rm [-f] NAME...` | Delete volumes **with all of their data**. Refuse a volume that a Bolt job or container is using. `-f` ignores missing names. |
 
 Data lives under `$BOLT_HOME/volumes/NAME`. The default store is `$HOME/.local/share/bolt`. Writes bypass the scratch-layer size limit. Monitor free space, stop writers before backup and coordinate concurrent writers at the application level. `--rm` only discards the job's scratch state. Volumes survive job failure and Compose shutdown.
 
@@ -119,11 +140,13 @@ Back up both `$BOLT_HOME/volumes/` and `$BOLT_HOME/volume-labels/` together. The
 
 If a label file is malformed or repeats a key, Bolt refuses to inspect, remove or prune that volume. Stop clients writing to the store and restore the matching label file from a trusted backup. Check the result with `bolt volume inspect NAME` before retrying cleanup. Deleting the label file would remove any protection provided by label filters.
 
-Only the local driver without driver options is supported. An unused **empty** volume can be removed with `docker --host "$socket" volume rm demo-cache` or `bolt volume rm demo-cache`. Both remove its labels. A failed removal of a busy or nonempty volume preserves its data and labels, even with `--force`. Stopped containers can still hold a volume until they are removed. Generated names do not trigger automatic cleanup.
+Only the local driver without driver options is supported. Remove an unused volume with `docker --host "$socket" volume rm demo-cache` or `bolt volume rm demo-cache`. **Both delete its data and labels without asking.** A failed removal of a busy volume preserves everything, even with `--force`. Stopped containers can still hold a volume until they are removed.
 
-## Prune empty volumes
+A removed volume first moves to `$BOLT_HOME/volume-trash/` in one step, which frees its name at once. Its files are then deleted from there. The API answers a removal without waiting for that. If the deletion is interrupted, the next `bolt serve` completes it. A running server logs the path of files that it could not delete and tries again, first after a second and later every five minutes. Links in a volume are deleted and never followed.
 
-Use the Docker CLI against the [Bolt socket](api.md#run-a-job). List unused volumes for a project first, then review the names before confirming the prune. The second command removes matching **empty** volumes unless they carry the `keep` label.
+## Prune volumes
+
+Use the Docker CLI against the [Bolt socket](api.md#run-a-job). List unused volumes for a project first, then review the names before confirming the prune. The second command removes matching volumes **and their data** unless they carry the `keep` label.
 
 ```sh
 socket="unix://${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
@@ -131,11 +154,11 @@ docker --host "$socket" volume ls --filter dangling=true --filter label=project=
 docker --host "$socket" volume prune --all --filter label=project=demo --filter 'label!=keep'
 ```
 
-Without `--all`, Docker requests only anonymous volumes. Bolt gives every volume a persistent name, including generated names, so the default prune removes nothing. With `--all`, an unfiltered prune can remove every empty, unused volume in this store. `--force` skips the confirmation prompt. It cannot bypass the checks for data or active leases.
+Without `--all`, Docker requests only [anonymous volumes](#let-a-container-have-its-own-volume). With `--all`, an unfiltered prune removes every unused volume in this store. `--force` skips the confirmation prompt. It cannot bypass active leases.
 
-Created, running and exited containers hold leases until their records are removed. Leases held by other Bolt processes also prevent deletion. A volume listed as dangling can still contain files, so the list can include more names than the final report.
+Created, running and exited containers hold leases until their records are removed. Leases held by other Bolt processes also prevent deletion.
 
-`POST /volumes/prune` accepts an empty body and URL-encoded `filters` such as `{"all":["true"],"label":["project=demo"],"label!":["keep"]}`. Every inclusion condition must match. A volume matching all exclusion conditions is protected. The response lists `VolumesDeleted` and reports `SpaceReclaimed` as zero because pruning deletes no data files. Each removal emits a volume `destroy` event.
+`POST /volumes/prune` accepts an empty body and URL-encoded `filters` such as `{"all":["true"],"label":["project=demo"],"label!":["keep"]}`. Every inclusion condition must match. A volume matching all exclusion conditions is protected. The response lists `VolumesDeleted` and, once the files are deleted, reports the size of their contents as `SpaceReclaimed`. If some files could not be deleted, it returns HTTP 500 instead of a number. The volumes are gone, and the server keeps trying to delete the files. A file with several names counts once. Each removal emits a volume `destroy` event.
 
 Invalid filters return HTTP 400 before deletion. A scan exceeding 1,024 entries fails before deletion with HTTP 500. A later storage error can interrupt the operation after some removals. If this happens, list the remaining volumes before retrying.
 

@@ -179,6 +179,7 @@ fn setup_root(
         SAFE
     };
     let nameserver = job.network.resolver();
+    let mut restored = false;
     let address = job.network.host_address();
     let complete = || hosts::targets_exist(&Path::new("images").join(digest));
     if job.read_only && nameserver.is_none() && (address.is_none() || complete()) {
@@ -200,7 +201,7 @@ fn setup_root(
                 fs::create_dir(name)?;
             }
         }
-        let restored = job
+        restored = job
             .restart_layer
             .as_ref()
             .map(layer::Layer::restore)
@@ -254,7 +255,7 @@ fn setup_root(
         )?;
     }
     if !job.mounts.is_empty() {
-        crate::mounts::install(store, &job.mounts)?;
+        crate::mounts::install(store, &job.mounts, !restored)?;
     }
     // Privileged containers may change settings of their own namespaces.
     let kernel_flags = if job.privileges.privileged {
@@ -556,14 +557,26 @@ pub fn run(image: &crate::image::Resolved, mut job: Job) -> Result<i32> {
     if let Some(tag) = job.snapshot.as_deref() {
         return crate::snapshot::save(image, &job, tag, &mut session);
     }
-    let (process, code) = match terminal::Private::allocate()? {
-        Some(terminal) => terminal.run(&image.root, &job, &mut session)?,
+    let launched = terminal::Private::allocate().and_then(|terminal| match terminal {
+        Some(terminal) => terminal.run(&image.root, &job, &mut session),
         None => {
             let mut process = spawn(&image.root, &job)?;
             let code = session.wait(&mut process)?;
-            (process, code)
+            Ok((process, code))
+        }
+    });
+    let (mut process, code) = match launched {
+        Ok(result) => result,
+        Err(error) => {
+            crate::mounts::remove_anonymous(store(&image.root)?, &job.mounts);
+            return Err(error);
         }
     };
+    if !job.mounts.is_empty() {
+        // No container is left that could use them again.
+        drop(process.take_volume_leases());
+        crate::mounts::remove_anonymous(store(&image.root)?, &job.mounts);
+    }
     if job.trace {
         eprintln!("bolt: reaped {:?}", process.start.elapsed());
     }

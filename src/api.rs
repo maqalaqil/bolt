@@ -16,6 +16,7 @@ mod mounts;
 mod networks;
 mod ports;
 mod prune;
+mod purge;
 mod restart;
 mod retirement;
 mod shutdown;
@@ -219,6 +220,7 @@ enum Pending {
     Restarted(restart::Completion),
     /// Handle the retained request again once this has a value.
     Replay(PullStatus),
+    Report(purge::Report),
     Logs(logs::Follower),
     Events(Box<events::Stream>),
 }
@@ -234,6 +236,7 @@ impl Pending {
             Self::Job(exit) | Self::NextExit(exit) => exit.get().is_some(),
             Self::Replay(status) | Self::Stopped(status) => status.get().is_some(),
             Self::Restarted(status) => status.get().is_some(),
+            Self::Report(report) => report.borrow().is_some(),
             Self::Logs(stream) => return stream.wake(timeout),
             Self::Events(stream) => return stream.wake(timeout),
         };
@@ -406,6 +409,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "OpenStdin"
                 | "StdinOnce"
                 | "Tty"
+                | "Volumes"
         )
     }) {
         anyhow::bail!("unsupported create option {field:?}");
@@ -485,10 +489,10 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     if let Some(config) = &options.ports {
         config.configure(&mut job.network)?;
     }
-    if host.len() == 1 {
+    if host.len() == 1 && !obj.contains_key("Volumes") {
         return Ok((tag, job, options));
     }
-    options.mounts = mounts::Info::parse(&v["HostConfig"], &mut job.mounts)?;
+    options.mounts = mounts::Info::parse(&v, &mut job.mounts)?;
     if let Some(value) = host.get("AutoRemove") {
         options.auto_remove = value.as_bool().context("AutoRemove must be a boolean")?;
     }
@@ -597,6 +601,7 @@ struct State {
     restarts: Vec<restart::Request>,
     pulls: HashMap<String, Pull>,
     transfers: transfer::Transfers,
+    purges: purge::Purges,
     next: u64,
 }
 impl State {
@@ -617,13 +622,14 @@ impl State {
     // Only opted-in jobs need an extra reference. Avoid scanning the job
     // table for the common explicit-removal path. Waiters and log followers
     // own their copies of the terminal status and final output.
-    fn remove_exited(&mut self) {
+    fn remove_exited(&mut self, base: &Path) {
         // Dispatch accepted restarts before a subsequent client can prune
         // or reuse a container whose previous process has just exited.
         self.advance_restarts();
         if self.auto_remove.is_empty() {
             return;
         }
+        let mut removed = Vec::new();
         self.auto_remove.retain(|(id, exit)| {
             if exit.get().is_none() {
                 return true;
@@ -631,9 +637,20 @@ impl State {
             if let Some(c) = self.jobs.remove(id) {
                 c.events.record("destroy", SystemTime::now());
                 self.execs.retain(|_, r| r.owner != *id);
+                removed.push(c);
             }
             false
         });
+        for container in removed {
+            self.forget(base, container);
+        }
+    }
+
+    /// Drop a record together with the volumes that only it could name.
+    fn forget(&mut self, base: &Path, mut container: Container) {
+        let entries = std::mem::take(&mut container.job.mounts);
+        drop(container);
+        self.remove_anonymous(base, &entries);
     }
 
     fn name_taken(&self, name: &str) -> bool {
@@ -978,14 +995,13 @@ impl State {
                 return Ok(reply);
             }
             ("DELETE", "") => {
+                let mut volumes = false;
                 let force = if query.is_empty() {
                     false
                 } else {
                     let mut args = query_args(query)?;
                     let force = boolean(args.remove("force"))?;
-                    // Docker rm -v only removes anonymous volumes. All Bolt
-                    // volumes are explicitly named and survive job removal.
-                    boolean(args.remove("v"))?;
+                    volumes = boolean(args.remove("v"))?;
                     ensure!(
                         !boolean(args.remove("link"))?,
                         "container links are unsupported"
@@ -1008,7 +1024,10 @@ impl State {
                 self.execs.retain(|_, r| r.owner != id);
                 c.events.record("destroy", SystemTime::now());
                 self.cancel_restart(id);
-                self.jobs.remove(id);
+                let container = self.jobs.remove(id);
+                if let Some(container) = container.filter(|_| volumes) {
+                    self.forget(base, container);
+                }
             }
             _ => return Ok(error(404, "unsupported operation")),
         }
@@ -1408,6 +1427,12 @@ impl Client {
             } else {
                 error(500, "could not terminate container")
             })?;
+        } else if let Some(Pending::Report(report)) = &self.waiting {
+            let Some((code, body)) = report.take() else {
+                return Ok(true);
+            };
+            self.waiting = None;
+            self.respond(Http(code, body))?;
         } else if let Some(Pending::Job(exit)) = &self.waiting {
             let Some(code) = exit.get() else {
                 return Ok(true);
@@ -1510,7 +1535,7 @@ impl Client {
                     };
                     // A wait, stop, exec check or failed start can also
                     // observe an exit. Free the name before the next request.
-                    state.remove_exited();
+                    state.remove_exited(base);
                     self.close = r.close;
                     if !matches!(reply, Reply::Wait(Pending::Replay(_))) {
                         self.input.drain(..r.consumed);
@@ -1581,11 +1606,16 @@ fn run_loop(
         ..State::default()
     };
     state.standby.disabled = !standby;
+    state.purges.recover(base);
     let mut clients: Vec<Client> = Vec::new();
     let mut fds = Vec::with_capacity(MAX_CLIENTS + 4 * 64 + 1);
     while !STOP.load(Ordering::Relaxed) {
         // Bound the idle tick for timeouts and signals just before poll.
-        let mut timeout = if state.pulls.is_empty() { 500 } else { 20 };
+        let mut timeout = if state.pulls.is_empty() && !state.purges.active() {
+            500
+        } else {
+            20
+        };
         let now = Instant::now();
         state.retirement.tick(now, &mut timeout);
         state.standby.tick(
@@ -1667,6 +1697,7 @@ fn run_loop(
             break;
         }
         state.transfers.reap();
+        state.purges.poll(base);
         if !state.pulls.is_empty() {
             let now = Instant::now();
             state.pulls.retain(|tag, pull| pull.running(tag, now));
@@ -1693,7 +1724,7 @@ fn run_loop(
             }
         }
         state.check_bridges(&fds[first_bridge..])?;
-        state.remove_exited();
+        state.remove_exited(base);
         let mut events = fds[1..first_child].iter();
         clients.retain_mut(|c| {
             let event = events.next().unwrap();
@@ -1711,7 +1742,10 @@ fn run_loop(
                 waiters -= usize::from(!keep || !c.pending());
             } else if keep && c.pending() {
                 if waiters >= MAX_WAITERS
-                    && !matches!(c.waiting, Some(Pending::Stopped(_) | Pending::Restarted(_)))
+                    && !matches!(
+                        c.waiting,
+                        Some(Pending::Stopped(_) | Pending::Restarted(_) | Pending::Report(_))
+                    )
                 {
                     c.waiting = None;
                     // Wait and live log headers are staged, never written, on the
@@ -1735,6 +1769,7 @@ fn run_loop(
                 }
             }
         }
+        state.purges.start_queued(base);
         // Dispatch and write replies before optional speculative clones.
         state.standby.refill(state.jobs.values());
     }

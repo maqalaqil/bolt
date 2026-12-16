@@ -2,7 +2,7 @@
 //! grant from the daemon owner, even when the client asks for read-only access.
 use crate::mounts::{self, Mount};
 use anyhow::{bail, ensure, Context, Result};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::{
     ffi::OsString,
     fs::{self, File},
@@ -93,27 +93,6 @@ impl Shares {
     }
 }
 
-fn short(spec: &str) -> Result<Mount> {
-    let mut fields = spec.split(':');
-    let source = fields.next().unwrap();
-    let target = fields
-        .next()
-        .context("anonymous volumes are unsupported, specify NAME:/target")?;
-    let mut mode = None;
-    let mut nocopy = false;
-    if let Some(options) = fields.next() {
-        for option in options.split(',') {
-            match option {
-                "ro" | "rw" if mode.is_none() => mode = Some(option == "ro"),
-                "nocopy" if !nocopy && !source.starts_with('/') => nocopy = true,
-                _ => bail!("unsupported or duplicate bind option {option:?}"),
-            }
-        }
-    }
-    ensure!(fields.next().is_none(), "unexpected bind field");
-    mounts::new(source, target, mode.unwrap_or(false))
-}
-
 fn local_driver(value: &Value) -> Result<()> {
     for (key, value) in value.as_object().context("expected DriverConfig object")? {
         match key.as_str() {
@@ -128,16 +107,18 @@ fn local_driver(value: &Value) -> Result<()> {
 fn structured(value: &Value) -> Result<Mount> {
     let object = value.as_object().context("expected mount object")?;
     let kind = value["Type"].as_str().context("missing mount type")?;
-    let source = value["Source"]
-        .as_str()
-        .context("missing mount source, anonymous volumes are unsupported")?;
+    let source = match &value["Source"] {
+        Value::Null => "",
+        source => source.as_str().context("mount source must be a string")?,
+    };
     let target = value["Target"].as_str().context("missing mount target")?;
     match kind {
         "bind" => ensure!(source.starts_with('/'), "bind source must be absolute"),
+        "volume" if source.is_empty() => {}
         "volume" => mounts::validate_name(source)?,
         _ => bail!("unsupported mount type {kind:?}"),
     }
-    let mut read_only = false;
+    let (mut read_only, mut nocopy) = (false, false);
     for (key, value) in object {
         match key.as_str() {
             "Type" | "Source" | "Target" => {}
@@ -155,7 +136,9 @@ fn structured(value: &Value) -> Result<Mount> {
             "VolumeOptions" if kind == "volume" => {
                 for (key, value) in value.as_object().context("expected VolumeOptions object")? {
                     match key.as_str() {
-                        "NoCopy" if value == true => {}
+                        "NoCopy" => {
+                            nocopy = value.as_bool().context("NoCopy must be boolean")?;
+                        }
                         "DriverConfig" => local_driver(value)?,
                         _ => bail!("unsupported volume option {key:?}"),
                     }
@@ -164,13 +147,19 @@ fn structured(value: &Value) -> Result<Mount> {
             _ => bail!("unsupported mount field {key:?}"),
         }
     }
-    mounts::new(source, target, read_only)
+    let mount = if source.is_empty() {
+        mounts::anonymous(target, read_only)?
+    } else {
+        mounts::new(source, target, read_only)?
+    };
+    Ok(if nocopy { mount.without_copy() } else { mount })
 }
 
 /// Keep the original Docker spelling for inspect and report the effective
 /// locations separately. Unmounted jobs don't allocate any of this state.
 #[derive(Debug, Default)]
 pub(super) struct Info {
+    pub(super) volumes: Map<String, Value>,
     pub(super) binds: Vec<Value>,
     pub(super) mounts: Vec<Value>,
     pub(super) points: Vec<Value>,
@@ -178,7 +167,15 @@ pub(super) struct Info {
 }
 
 impl Info {
-    pub(super) fn parse(host: &Value, entries: &mut Vec<Mount>) -> Result<Option<Box<Self>>> {
+    pub(super) fn parse(body: &Value, entries: &mut Vec<Mount>) -> Result<Option<Box<Self>>> {
+        let host = &body["HostConfig"];
+        let volumes = match &body["Volumes"] {
+            Value::Null => Map::new(),
+            value => value
+                .as_object()
+                .context("expected Volumes object")?
+                .clone(),
+        };
         if let Some(driver) = host.get("VolumeDriver") {
             ensure!(
                 driver == "local" || driver == "",
@@ -194,15 +191,15 @@ impl Info {
         };
         let binds = array("Binds")?;
         let mounts = array("Mounts")?;
-        if binds.is_empty() && mounts.is_empty() {
+        if binds.is_empty() && mounts.is_empty() && volumes.is_empty() {
             return Ok(None);
         }
         ensure!(
-            binds.len() + mounts.len() <= 64,
+            binds.len() + mounts.len() + volumes.len() <= 64,
             "at most 64 mounts per job"
         );
         for bind in binds {
-            entries.push(short(
+            entries.push(mounts::parse(
                 bind.as_str()
                     .context("expected string bind specification")?,
             )?);
@@ -210,8 +207,20 @@ impl Info {
         for value in mounts {
             entries.push(structured(value)?);
         }
+        for (target, options) in &volumes {
+            ensure!(
+                options.as_object().is_some_and(Map::is_empty),
+                "expected an empty object for each volume"
+            );
+            let volume = mounts::anonymous(target, false)?;
+            // Docker clients can declare a target that they also mount.
+            if entries.iter().all(|m| m.target() != volume.target()) {
+                entries.push(volume);
+            }
+        }
         mounts::validate(entries)?;
         Ok(Some(Box::new(Self {
+            volumes,
             binds: binds.to_owned(),
             mounts: mounts.to_owned(),
             ..Self::default()
@@ -255,7 +264,8 @@ mod tests {
         for value in [
             json!({"Type":"bind","Source":"relative","Target":"/data"}),
             json!({"Type":"volume","Source":"/workspace","Target":"/data"}),
-            json!({"Type":"volume","Target":"/data"}),
+            json!({"Type":"volume","Source":1,"Target":"/data"}),
+            json!({"Type":"bind","Target":"/data"}),
             json!({"Type":"volume","Source":"v","Target":"/data","ReadOnly":1}),
             json!({"Type":"bind","Source":"/src","Target":"/data","VolumeOptions":{}}),
             json!({"Type":"bind","Source":"/src","Target":"/data","BindOptions":{"Propagation":"shared"}}),
@@ -267,6 +277,7 @@ mod tests {
         }
         for spec in [
             "cache",
+            "/proc",
             ":/dest",
             "/src:/t:nocopy",
             "v:/t:ro,rw",
@@ -275,7 +286,7 @@ mod tests {
             "v:/t:z",
             "v:/t:",
         ] {
-            assert!(short(spec).is_err(), "{spec}");
+            assert!(mounts::parse(spec).is_err(), "{spec}");
         }
     }
 
@@ -286,8 +297,32 @@ mod tests {
             structured(&spec)?,
             mounts::new("/work/a,b:c", "/dest", true)?
         );
-        let host = json!({"Binds":["data:/dest/"],"Mounts":[spec]});
-        assert!(Info::parse(&host, &mut Vec::new()).is_err());
+        let body = json!({"HostConfig":{"Binds":["data:/dest/"],"Mounts":[spec]}});
+        assert!(Info::parse(&body, &mut Vec::new()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn declared_volumes_yield_to_explicit_mounts() -> Result<()> {
+        let mut entries = Vec::new();
+        let body = json!({
+            "Volumes":{"/data/":{},"/other":{}}, "HostConfig":{"Binds":["cache:/data"]}
+        });
+        assert!(Info::parse(&body, &mut entries)?.is_some());
+        let found: Vec<_> = entries
+            .iter()
+            .map(|m| (m.target().to_str().unwrap(), m.anonymous()))
+            .collect();
+        assert_eq!(found, [("/data", false), ("/other", true)]);
+        for volumes in [
+            json!([]),
+            json!({"/a":{"x":1}}),
+            json!({"a":{}}),
+            json!({"/proc":{}}),
+        ] {
+            let body = json!({"Volumes":volumes,"HostConfig":{}});
+            assert!(Info::parse(&body, &mut Vec::new()).is_err(), "{volumes}");
+        }
         Ok(())
     }
 }

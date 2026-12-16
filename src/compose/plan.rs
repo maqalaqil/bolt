@@ -4,6 +4,7 @@
 use super::{
     dotenv::{self, Variables},
     load::{Loaded, Source},
+    storage::Mount,
     template::Missing,
     units,
 };
@@ -19,7 +20,7 @@ use std::{
 use yaml_serde::{Mapping, Value};
 
 pub(super) type Environments = BTreeMap<String, Variables>;
-type Rest = BTreeMap<String, Value>;
+pub(super) type Rest = BTreeMap<String, Value>;
 
 #[derive(Deserialize)]
 pub(super) struct Project {
@@ -59,26 +60,6 @@ pub(super) struct Build {
     no_cache: bool,
     #[serde(default)]
     pull: bool,
-    #[serde(flatten)]
-    rest: Rest,
-}
-
-#[derive(Deserialize)]
-struct Mount {
-    #[serde(rename = "type")]
-    kind: String,
-    source: Option<String>,
-    target: Option<String>,
-    #[serde(default)]
-    read_only: bool,
-    bind: Option<Bind>,
-    #[serde(flatten)]
-    rest: Rest,
-}
-
-#[derive(Deserialize)]
-struct Bind {
-    create_host_path: Option<bool>,
     #[serde(flatten)]
     rest: Rest,
 }
@@ -195,7 +176,7 @@ impl Notes {
     }
 
     /// Reject settings in `rest` except those without an effect here.
-    fn check(&self, at: &str, rest: &Rest, unused: &[&str]) -> Result<()> {
+    pub(super) fn check(&self, at: &str, rest: &Rest, unused: &[&str]) -> Result<()> {
         let mut refused = Vec::new();
         for (field, value) in rest {
             let empty = match value {
@@ -336,45 +317,6 @@ impl Service {
             None => None,
         };
         Ok((mode, aliases))
-    }
-
-    fn volumes(&self, context: &Inputs, create: &mut Vec<PathBuf>) -> Result<Vec<OsString>> {
-        let mut args = Vec::new();
-        for mount in &self.volumes {
-            let target = mount.target.as_deref().context("a mount needs a target")?;
-            let at = format!("volume {target}");
-            let source = match (mount.kind.as_str(), &mount.source) {
-                ("bind", Some(source)) => {
-                    if let Some(bind) = &mount.bind {
-                        context.notes.check(&at, &bind.rest, &["selinux"])?;
-                        if bind.create_host_path != Some(false) {
-                            create.push(source.into());
-                        }
-                    }
-                    source.clone()
-                }
-                ("volume", Some(source)) => context
-                    .volumes
-                    .get(source.as_str())
-                    .context("undeclared named volume")?
-                    .clone(),
-                ("volume", None) => bail!("{at}: Bolt does not support anonymous volumes yet"),
-                (kind, _) => bail!("{at}: Bolt does not support {kind} mounts yet"),
-            };
-            ensure!(!source.contains(':'), "colon in bind path");
-            let mut rest = mount.rest.clone();
-            if let Some(Value::Mapping(options)) = rest.remove("volume") {
-                let options = options
-                    .iter()
-                    .filter_map(|(k, v)| Some((k.as_str()?.to_owned(), v.clone())));
-                // Bolt never copies image files into a volume.
-                rest.extend(options.filter(|(name, _)| name != "nocopy"));
-            }
-            context.notes.check(&at, &rest, &["consistency"])?;
-            let mode = if mount.read_only { "ro" } else { "rw" };
-            args.extend(["-v".into(), format!("{source}:{target}:{mode}").into()]);
-        }
-        Ok(args)
     }
 
     fn published(&self, notes: &Notes) -> Result<Vec<OsString>> {
@@ -534,7 +476,9 @@ impl Service {
         }
         args.extend(self.published(notes)?);
         let mut create = Vec::new();
-        args.extend(self.volumes(context, &mut create)?);
+        for mount in &self.volumes {
+            args.extend(mount.arguments(context.volumes, notes, &mut create)?);
+        }
         for (flag, on) in [
             ("--read-only", self.read_only),
             ("--init", self.init),
@@ -741,7 +685,7 @@ impl Project {
                 .step(name, loaded, &context, &steps)
                 .with_context(|| format!("service {name}"))?;
             for mount in &mut step.job.mounts {
-                if let Some(name) = mount.volume_name() {
+                if let Some(name) = mount.volume_name().filter(|_| !mount.anonymous()) {
                     if *external.get(name).context("undeclared named volume")? {
                         mount.require_existing();
                     }

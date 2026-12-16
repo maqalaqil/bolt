@@ -3,8 +3,13 @@ use super::{docker, docker_command, read_reply, Server};
 use serde_json::{json, Value};
 use std::{
     fs,
+    io::Read,
+    os::fd::AsRawFd,
     os::unix::fs::{symlink, PermissionsExt},
+    os::unix::net::UnixStream,
+    path::Path,
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 fn create(server: &Server, body: Value, status: u16) -> Value {
@@ -24,10 +29,20 @@ fn names(server: &Server, filters: Value) -> Vec<String> {
         .collect()
 }
 
+/// Files of removed volumes are deleted without delaying other requests.
+fn trash_becomes_empty(server: &Server) {
+    let trash = server.base.join("volume-trash");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_dir(&trash).unwrap().count() != 0 {
+        assert!(Instant::now() < deadline, "removed files remain");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 const PRUNE_ALL: &str = r#"/v1.44/volumes/prune?filters={"all":{"true":true}}"#;
 
 #[test]
-fn volume_prune_validates_every_filter_before_removing_empty_directories() {
+fn volume_prune_validates_every_filter_before_removing_anything() {
     let mut server = Server::start("vol-prune");
     for (name, labels) in [
         ("empty", json!({"project":"ci","cache":""})),
@@ -40,6 +55,7 @@ fn volume_prune_validates_every_filter_before_removing_empty_directories() {
     let generated = create(&server, json!({}), 201);
     let file = server.base.join("volumes/data/keep");
     fs::write(&file, b"important").unwrap();
+    fs::hard_link(&file, file.with_file_name("same")).unwrap();
     let before = names(&server, json!({}));
     read_reply(server.request("POST", PRUNE_ALL, "{}"), 400);
     for query in [
@@ -59,31 +75,33 @@ fn volume_prune_validates_every_filter_before_removing_empty_directories() {
     ] {
         server.call("POST", &format!("/volumes/prune?{query}"), 400);
     }
-    for path in [
-        "/volumes/prune",
-        r#"/volumes/prune?filters={"label":["project"]}"#,
-        r#"/volumes/prune?filters={"all":["false"]}"#,
+    // Without `all`, only the volume that nobody named is selected.
+    for (path, selected) in [
+        (r#"/volumes/prune?filters={"label":["project"]}"#, json!([])),
+        (
+            r#"/volumes/prune?filters={"all":["false"]}"#,
+            json!([generated["Name"]]),
+        ),
+        ("/volumes/prune", json!([])),
     ] {
         assert_eq!(
             server.call("POST", path, 200),
-            json!({"VolumesDeleted":[],"SpaceReclaimed":0})
+            json!({"VolumesDeleted":selected,"SpaceReclaimed":0})
         );
     }
-    assert_eq!(names(&server, json!({})), before);
+    assert_eq!(names(&server, json!({})).len(), before.len() - 1);
     let filtered = r#"/volumes/prune?filters={"all":["1"],"label":["project=ci","cache="],"label!":{"keep=yes":true}}"#;
     assert_eq!(
         server.call("POST", filtered, 200),
-        json!({"VolumesDeleted":["empty"],"SpaceReclaimed":0})
+        json!({"VolumesDeleted":["data","empty"],"SpaceReclaimed":9})
     );
     assert!(!server.base.join("volume-labels/empty").exists());
     assert_eq!(names(&server, json!({"label":["keep"]})), ["kept"]);
     server.call("GET", "/volumes/other", 200);
     let deleted = server.call("POST", PRUNE_ALL, 200);
     let removed = deleted["VolumesDeleted"].as_array().unwrap();
-    assert_eq!(removed.len(), 3);
-    assert!(removed.contains(&generated["Name"]));
-    assert_eq!(names(&server, json!({"label":["cache"]})), ["data"]);
-    assert_eq!(fs::read(file).unwrap(), b"important");
+    assert_eq!(removed, &["kept", "other"]);
+    assert!(names(&server, json!({})).is_empty());
     assert_eq!(
         server.call("POST", PRUNE_ALL, 200)["VolumesDeleted"],
         json!([])
@@ -92,7 +110,7 @@ fn volume_prune_validates_every_filter_before_removing_empty_directories() {
 }
 
 #[test]
-fn volume_api_shares_cli_store_and_never_removes_data() {
+fn volume_api_shares_cli_store_and_removes_data_with_its_volume() {
     let mut server = Server::start("volume-api");
     assert!(names(&server, json!({})).is_empty());
     let name = "my-cache.1";
@@ -109,7 +127,9 @@ fn volume_api_shares_cli_store_and_never_removes_data() {
         info["Mountpoint"],
         path.canonicalize().unwrap().to_str().unwrap()
     );
-    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), 0o755);
+    assert_eq!(mode(path.parent().unwrap()), 0o700);
     assert_eq!(create(&server, json!({"Name":name}), 201), info);
     assert_eq!(server.call("GET", &url, 200), info);
     let output = Command::new(env!("CARGO_BIN_EXE_bolt"))
@@ -144,12 +164,14 @@ fn volume_api_shares_cli_store_and_never_removes_data() {
         json!([info])
     );
     server.call("DELETE", &format!("/volumes/{generated}"), 204);
-    fs::write(path.join("sentinel"), b"keep me").unwrap();
-    for suffix in ["", "?force=1", "?force=true"] {
-        server.call("DELETE", &format!("{url}{suffix}"), 409);
-        assert_eq!(fs::read(path.join("sentinel")).unwrap(), b"keep me");
-    }
-    fs::remove_file(path.join("sentinel")).unwrap();
+    // Data goes with the volume. Its name is free as soon as the call returns.
+    fs::create_dir(path.join("folder")).unwrap();
+    fs::write(path.join("folder/data"), b"old").unwrap();
+    server.call("DELETE", &url, 204);
+    server.call("GET", &url, 404);
+    create(&server, json!({"Name":name}), 201);
+    assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+    trash_becomes_empty(&server);
     server.call("DELETE", &url, 204);
     server.call("GET", &url, 404);
     server.call("DELETE", &url, 404);
@@ -530,9 +552,14 @@ fn volume_labels_survive_restart_and_follow_the_volume_lifetime() {
     }
     assert_eq!(server.call("GET", "/volumes/cache", 200), info);
     fs::write(data.join("keep"), b"data").unwrap();
+    // A refused removal keeps the labels with the data.
+    let lease = fs::File::open(&data).unwrap();
+    // SAFETY: a live descriptor and integer flags.
+    assert_eq!(unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_SH) }, 0);
     server.call("DELETE", "/volumes/cache?force=1", 409);
     assert_eq!(server.call("GET", "/volumes/cache", 200), info);
-    fs::remove_file(data.join("keep")).unwrap();
+    assert_eq!(fs::read(data.join("keep")).unwrap(), b"data");
+    drop(lease);
     server.call("DELETE", "/volumes/cache", 204);
     assert!(!metadata.exists());
     // Simulate a daemon interrupted between rmdir and metadata cleanup.
@@ -673,5 +700,192 @@ fn volume_response_budget_applies_only_to_matching_rows() {
     assert!(response["message"].as_str().unwrap().contains("1 MiB"));
     assert!(response.get("Volumes").is_none());
     assert_eq!(names(&server, json!({"label":["small=yes"]})), ["single"]);
+    server.shutdown();
+}
+
+#[test]
+fn files_of_removed_volumes_are_counted_and_always_deleted() {
+    let mut server = Server::start("vol-trash");
+    create(&server, json!({"Name":"first"}), 201);
+    let volume = server.base.join("volumes/first");
+    for folder in 0..20 {
+        fs::create_dir(volume.join(folder.to_string())).unwrap();
+        for file in 0..200 {
+            fs::write(volume.join(format!("{folder}/{file}")), b"x").unwrap();
+        }
+    }
+    assert_eq!(
+        server.call("POST", PRUNE_ALL, 200),
+        json!({"VolumesDeleted":["first"],"SpaceReclaimed":4000})
+    );
+    trash_becomes_empty(&server);
+    server.shutdown();
+    // The next server finishes what a killed one did not.
+    let left = server.base.join("volume-trash/first.1.1");
+    fs::create_dir(&left).unwrap();
+    fs::write(left.join("data"), b"x").unwrap();
+    restart(&mut server, Stdio::inherit());
+    trash_becomes_empty(&server);
+    server.shutdown();
+}
+
+fn restart(server: &mut Server, log: impl Into<Stdio>) {
+    server.process = Command::new(env!("CARGO_BIN_EXE_bolt"))
+        .env("BOLT_HOME", &server.base)
+        .env_remove("BOLT_CGROUP_PARENT")
+        .args(["serve", "--socket"])
+        .arg(server.base.join("api.sock"))
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    until("the server answers", || {
+        UnixStream::connect(server.base.join("api.sock")).is_ok()
+    });
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "timeout: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// While this lock is held, workers wait before they delete anything.
+fn block_deletion(server: &Server) -> fs::File {
+    let trash = server.base.join("volume-trash");
+    let _ = fs::create_dir(&trash);
+    let file = fs::File::open(trash).unwrap();
+    // SAFETY: the descriptor is open, and closing it releases the lock.
+    assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0);
+    file
+}
+
+/// Kill the one worker of this server without a chance to clean up.
+fn kill_worker(server: &Server) {
+    let base = server.base.to_str().unwrap();
+    let contains = |pid: i32, file: &str, text: &str| {
+        fs::read(format!("/proc/{pid}/{file}"))
+            .is_ok_and(|data| String::from_utf8_lossy(&data).contains(text))
+    };
+    let mut worker = None;
+    until("a worker starts", || {
+        worker = fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+            .find(|pid| {
+                contains(*pid, "cmdline", "__purge-volumes") && contains(*pid, "environ", base)
+            });
+        worker.is_some()
+    });
+    // SAFETY: the worker waits for the lock that the test holds.
+    assert_eq!(unsafe { libc::kill(worker.unwrap(), libc::SIGKILL) }, 0);
+}
+
+fn volume_with(server: &Server, name: &str, data: &str) {
+    create(server, json!({"Name":name,"Labels":{"owner":"old"}}), 201);
+    fs::write(server.base.join("volumes").join(name).join("file"), data).unwrap();
+}
+
+#[test]
+fn a_removed_volume_is_gone_before_the_answer_and_after_a_crash() {
+    let mut server = Server::start("vol-crash");
+    volume_with(&server, "data", "old");
+    volume_with(&server, "other", "old");
+    let blocked = block_deletion(&server);
+    server.call("DELETE", "/volumes/data", 204);
+    assert_eq!(names(&server, json!({})), ["other"]);
+    server.call("GET", "/volumes/data", 404);
+    server.call("DELETE", "/volumes/data", 404);
+    // A new volume by this name has neither the files nor the labels.
+    let new = create(&server, json!({"Name":"data"}), 201);
+    assert!(new["Labels"].as_object().is_none_or(|map| map.is_empty()));
+    let file = server.base.join("volumes/data/file");
+    assert!(!file.exists());
+    fs::write(&file, "new").unwrap();
+    server.call("DELETE", "/volumes/other", 204);
+    // Nothing has been deleted yet. Kill everything at this point.
+    kill_worker(&server);
+    server.process.kill().unwrap();
+    server.process.wait().unwrap();
+    let left = fs::read_dir(server.base.join("volume-trash")).unwrap();
+    assert_eq!(left.count(), 2);
+    // A killed server leaves its socket, and the next one refuses that path.
+    fs::remove_file(server.base.join("api.sock")).unwrap();
+    restart(&mut server, Stdio::inherit());
+    assert_eq!(names(&server, json!({})), ["data"]);
+    drop(blocked);
+    trash_becomes_empty(&server);
+    assert_eq!(fs::read_to_string(file).unwrap(), "new");
+    server.shutdown();
+}
+
+#[test]
+fn prune_reports_only_what_was_deleted_and_a_killed_worker_is_replaced() {
+    let mut server = Server::start("vol-worker");
+    volume_with(&server, "first", "12345");
+    let blocked = block_deletion(&server);
+    let mut waiting = server.request("POST", PRUNE_ALL, "");
+    until("the volume is removed", || {
+        names(&server, json!({})).is_empty()
+    });
+    // There is no answer, and so no number, while the files still exist.
+    waiting
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    assert!(waiting.read(&mut [0]).is_err());
+    waiting
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    kill_worker(&server);
+    let error = read_reply(waiting, 500);
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("still take up space"));
+    drop(blocked);
+    // The same server deletes them, without another request.
+    trash_becomes_empty(&server);
+    volume_with(&server, "second", "1234567");
+    let blocked = block_deletion(&server);
+    let waiting = server.request("POST", PRUNE_ALL, "");
+    until("the volume is removed", || {
+        names(&server, json!({})).is_empty()
+    });
+    drop(blocked);
+    assert_eq!(
+        read_reply(waiting, 200),
+        json!({"VolumesDeleted":["second"],"SpaceReclaimed":7})
+    );
+    server.shutdown();
+}
+
+#[test]
+fn a_failed_deletion_is_logged_with_its_path_and_repeated() {
+    let mut server = Server::start("vol-retry");
+    server.shutdown();
+    let log = server.base.join("log");
+    restart(&mut server, fs::File::create(&log).unwrap());
+    volume_with(&server, "data", "old");
+    let blocked = block_deletion(&server);
+    server.call("DELETE", "/volumes/data", 204);
+    // Permissions do not stop the server, but a file in place of the directory
+    // cannot be deleted like one.
+    let trash = server.base.join("volume-trash");
+    let item = fs::read_dir(&trash).unwrap().next().unwrap().unwrap();
+    let (item, saved) = (item.path(), server.base.join("saved"));
+    fs::rename(&item, &saved).unwrap();
+    fs::write(&item, "").unwrap();
+    drop(blocked);
+    until("the failure is logged twice", || {
+        let log = fs::read_to_string(&log).unwrap();
+        log.contains("next attempt") && log.matches(item.to_str().unwrap()).count() >= 4
+    });
+    // Once the cause is gone, the next attempt deletes the volume's files.
+    let blocked = block_deletion(&server);
+    fs::remove_file(&item).unwrap();
+    fs::rename(&saved, &item).unwrap();
+    drop(blocked);
+    trash_becomes_empty(&server);
     server.shutdown();
 }

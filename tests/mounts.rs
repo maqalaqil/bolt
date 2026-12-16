@@ -49,12 +49,32 @@ fn local_volume_lifecycle() {
         info[0]["Mountpoint"],
         path.canonicalize().unwrap().to_str().unwrap()
     );
-    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o700);
-    fs::write(path.join("data"), b"keep me").unwrap();
-    s.call(&["volume", "rm", "dev_data"], 125);
-    assert_eq!(fs::read(path.join("data")).unwrap(), b"keep me");
-    s.call(&["volume", "rm", "z.cache"], 0);
+    // Container users can enter a volume, other host users cannot reach it.
+    let mode = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), 0o755);
+    assert_eq!(mode(path.parent().unwrap()), 0o700);
+    // Data is deleted with its volume. A link in it does not lead further.
+    let outside = s.0.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("precious"), b"keep me").unwrap();
+    fs::create_dir_all(path.join("deep/locked")).unwrap();
+    fs::write(path.join("deep/locked/data"), b"old").unwrap();
+    symlink(&outside, path.join("deep/link")).unwrap();
+    fs::set_permissions(path.join("deep/locked"), fs::Permissions::from_mode(0o0)).unwrap();
+    assert!(s.call(&["volume", "rm", "missing", ".."], 125).is_empty());
+    assert!(path.exists());
+    assert_eq!(
+        s.call(
+            &["volume", "rm", "--force", "missing", "dev_data", "z.cache"],
+            0
+        ),
+        "dev_data\nz.cache\n"
+    );
     s.call(&["volume", "inspect", "z.cache"], 125);
+    assert!(s.call(&["volume", "ls"], 0).is_empty());
+    let trash = s.0.join("store/volume-trash");
+    assert_eq!(fs::read_dir(trash).unwrap().count(), 0);
+    assert_eq!(fs::read(outside.join("precious")).unwrap(), b"keep me");
     for name in ["..", "../escape", ".hidden", "a/b", ""] {
         s.call(&["volume", "create", name], 125);
     }
@@ -581,4 +601,32 @@ fn sockets_and_replaced_files_follow_the_inode() {
     assert!(child.wait().unwrap().success());
     // Docker behaves the same way: the container keeps the old file.
     assert_eq!(rest, "from the host\n");
+}
+
+#[test]
+#[ignore = "BOLT_TEST_ROOTFS=/absolute/path/alpine.tgz on Linux with mount_setattr"]
+fn anonymous_volumes_last_as_long_as_their_job() {
+    let (s, _) = files("anonymous");
+    let script = "echo x >/data/file; echo x >/more/file; test -s /etc/apk/arch";
+    for (command, code) in [(script, 0), ("echo x >/data/file; exit 7", 7)] {
+        let options = &["run", "-v", "/data", "--mount", "dst=/more"][..];
+        let rest = ["-v", "/etc/apk", "local", "/bin/sh", "-ec", command];
+        s.call(&[options, &rest].concat(), code);
+        assert!(s.call(&["volume", "ls"], 0).is_empty());
+    }
+    let pool = [
+        "pool",
+        "--size",
+        "1",
+        "--runs",
+        "1",
+        "-v",
+        "/data",
+        "local",
+        "/bin/true",
+    ];
+    s.call(&pool, 125);
+    assert!(s.call(&["volume", "ls"], 0).is_empty());
+    let trash = s.0.join("store/volume-trash");
+    assert_eq!(fs::read_dir(trash).unwrap().count(), 0);
 }

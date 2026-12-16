@@ -184,9 +184,9 @@ fn connected_containers_resolve_localhost_and_their_own_name() {
         store.sh(&options, "grep -c other /etc/hosts || true"),
         "0\n"
     );
-    // A volume over /etc provides its own files.
+    // A volume over /etc provides its own files, here none.
     store.ok(&["volume", "create", "conf"]);
-    let options = ["--network", "loopback", "-v", "conf:/etc"];
+    let options = ["--network", "loopback", "-v", "conf:/etc:nocopy"];
     assert_eq!(store.sh(&options, "ls -A /etc | wc -l"), "0\n");
 }
 

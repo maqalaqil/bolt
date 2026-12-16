@@ -721,9 +721,16 @@ fn run<'a>(
     if let Some(stop) = &mut shutdown {
         stop.wait(&control, &mut jobs, detached)?;
     }
+    let anonymous: Vec<_> = jobs
+        .values()
+        .flat_map(|service| &service.task.job.mounts)
+        .filter(|mount| mount.anonymous())
+        .cloned()
+        .collect();
     drop(jobs);
     drop(session);
     drop(external_leases);
+    crate::mounts::remove_anonymous(base, &anonymous);
     drop(control);
     if let Some(stop) = shutdown {
         stop.acknowledge();
