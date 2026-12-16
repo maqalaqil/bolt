@@ -402,20 +402,18 @@ fn exec_uses_the_existing_delegated_cgroup() {
             "app",
             "sh",
             "-ec",
-            "cmp /proc/1/cgroup /proc/self/cgroup; cat /proc/self/cgroup",
+            "cmp /proc/1/cgroup /proc/self/cgroup; cat /proc/self/cgroup /sys/fs/cgroup/pids.max",
         ],
         0,
     );
-    let membership = String::from_utf8(out.stdout).unwrap();
-    let name = membership.trim_end().rsplit('/').next().unwrap();
-    assert!(name.starts_with("bolt-"), "{membership:?}");
-    let leaf = PathBuf::from(parent).join(name);
-    assert_eq!(
-        fs::read_to_string(leaf.join("pids.max")).unwrap().trim(),
-        "8"
-    );
+    // The job and its commands see their leaf as the root of the hierarchy.
+    assert_eq!(out.stdout, b"0::/\n8\n");
     s.call(&["stop", "app"], 0);
-    assert!(!leaf.exists(), "service cgroup still exists after shutdown");
+    let left = fs::read_dir(parent).unwrap().any(|entry| {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        name.starts_with("bolt-")
+    });
+    assert!(!left, "service cgroup still exists after shutdown");
 }
 
 #[test]

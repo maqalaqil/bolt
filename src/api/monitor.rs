@@ -92,48 +92,47 @@ impl Container {
             .iter()
             .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.to_string_lossy()))
             .collect();
-        Ok(Http(
-            200,
-            json!({
-                "Id":id, "Name":self.name(id), "Created":timestamp(Some(self.created)),
-                "Image":self.image_id, "Path":argv[0], "Args":&argv[1..],
-                "State":{
-                    "Status":self.state(), "Running":running, "Pid":pid, "ExitCode":self.exit.get().unwrap_or(0),
-                    "StartedAt":timestamp(self.started), "FinishedAt":timestamp(self.finished)
-                },
-                "Config":{
-                    "Image":self.tag, "User":job.user.as_str(), "Hostname":job.hostname, "Env":env,
-                    "ExposedPorts":self.options.ports.as_ref().map(|p|p.exposed()),
-                    "AttachStdout":self.options.attach[0], "AttachStderr":self.options.attach[1], "AttachStdin":self.options.stdio.attach,
-                    "OpenStdin":self.options.stdio.open, "StdinOnce":self.options.stdio.once,
-                    "StopSignal":self.options.stop.signal.as_deref().unwrap_or_default(),
-                    "StopTimeout":self.options.stop.timeout,
-                    "Entrypoint":(!entrypoint.is_empty()).then_some(entrypoint),
-                    "Cmd":(!cmd.is_empty()).then_some(cmd),
-                    "WorkingDir":job.cwd.to_string_lossy(), "Tty":self.options.stdio.terminal.is_some(),
-                    "Labels":self.options.labels.map()
-                },
-                "HostConfig":{
-                    "NetworkMode":self.network_mode(), "ReadonlyRootfs":job.read_only, "Init":job.init.then_some(true),
-                    "PortBindings":self.options.ports.as_ref().map(|p|p.bindings()),
-                    "Binds":self.options.mounts.as_ref().map(|info|&info.binds),
-                    "Mounts":self.options.mounts.as_ref().map(|info|&info.mounts),
-                    "GroupAdd":(!job.groups.is_empty()).then_some(&job.groups),
-                    "CapAdd":(!job.privileges.add.is_empty()).then_some(&job.privileges.add),
-                    "CapDrop":(!job.privileges.drop.is_empty()).then_some(&job.privileges.drop),
-                    "Privileged":job.privileges.privileged,
-                    "SecurityOpt":job.privileges.security_options(),
-                    "AutoRemove":self.options.auto_remove,
-                    "ConsoleSize":self.options.stdio.terminal.unwrap_or_default(),
-                    "Memory":job.limits.memory_mb.unwrap_or_default() << 20,
-                    "PidsLimit":job.limits.pids,
-                    "NanoCpus":(job.limits.cpus.unwrap_or_default() * 1_000_000_000.0).round() as u64,
-                    "LogConfig":{"Type":"local","Config":{}}
-                },
-                "Mounts":self.mount_points(), "NetworkSettings":{"Ports":self.port_map(),"Networks":self.network_settings(id)},
-                "BoltLogsTruncated":self.logs.truncated
-            }),
-        ))
+        let mut details = json!({
+            "Id":id, "Name":self.name(id), "Created":timestamp(Some(self.created)),
+            "Image":self.image_id, "Path":argv[0], "Args":&argv[1..],
+            "State":{
+                "Status":self.state(), "Running":running, "Pid":pid, "ExitCode":self.exit.get().unwrap_or(0),
+                "OOMKilled":self.child.as_ref().is_some_and(|c| c.out_of_memory()),
+                "StartedAt":timestamp(self.started), "FinishedAt":timestamp(self.finished)
+            },
+            "Config":{
+                "Image":self.tag, "User":job.user.as_str(), "Hostname":job.hostname, "Env":env,
+                "ExposedPorts":self.options.ports.as_ref().map(|p|p.exposed()),
+                "AttachStdout":self.options.attach[0], "AttachStderr":self.options.attach[1], "AttachStdin":self.options.stdio.attach,
+                "OpenStdin":self.options.stdio.open, "StdinOnce":self.options.stdio.once,
+                "StopSignal":self.options.stop.signal.as_deref().unwrap_or_default(),
+                "StopTimeout":self.options.stop.timeout,
+                "Entrypoint":(!entrypoint.is_empty()).then_some(entrypoint),
+                "Cmd":(!cmd.is_empty()).then_some(cmd),
+                "WorkingDir":job.cwd.to_string_lossy(), "Tty":self.options.stdio.terminal.is_some(),
+                "Labels":self.options.labels.map()
+            },
+            "HostConfig":{
+                "NetworkMode":self.network_mode(), "ReadonlyRootfs":job.read_only, "Init":job.init.then_some(true),
+                "PortBindings":self.options.ports.as_ref().map(|p|p.bindings()),
+                "Binds":self.options.mounts.as_ref().map(|info|&info.binds),
+                "Mounts":self.options.mounts.as_ref().map(|info|&info.mounts),
+                "GroupAdd":(!job.groups.is_empty()).then_some(&job.groups),
+                "CapAdd":(!job.privileges.add.is_empty()).then_some(&job.privileges.add),
+                "CapDrop":(!job.privileges.drop.is_empty()).then_some(&job.privileges.drop),
+                "Privileged":job.privileges.privileged,
+                "SecurityOpt":job.privileges.security_options(),
+                "AutoRemove":self.options.auto_remove,
+                "ConsoleSize":self.options.stdio.terminal.unwrap_or_default(),
+                "LogConfig":{"Type":"local","Config":{}}
+            },
+            "Mounts":self.mount_points(), "NetworkSettings":{"Ports":self.port_map(),"Networks":self.network_settings(id)},
+            "BoltLogsTruncated":self.logs.truncated
+        });
+        if let Some(host) = details["HostConfig"].as_object_mut() {
+            job.limits.describe(host);
+        }
+        Ok(Http(200, details))
     }
 }
 

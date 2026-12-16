@@ -114,6 +114,30 @@ jobs:
               sudo usermod "--add-sub${kind}s" "$start-$((start + 65535))" "$account"
             fi
           done
+      - name: Start a user session that delegates cgroups
+        run: |
+          # The resource limit tests skip hosts without a session. Follow
+          # docs/limits.md, because systemd 249 delegates only some controllers.
+          uid=$(id -u)
+          sudo mkdir -p /etc/systemd/system/user@.service.d
+          printf '[Service]\nDelegate=cpu cpuset io memory pids\n' |
+            sudo tee /etc/systemd/system/user@.service.d/delegate.conf
+          sudo systemctl daemon-reload
+          # A manager that already runs keeps the controllers it started with.
+          sudo systemctl stop "user@$uid.service" "user-runtime-dir@$uid.service"
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@$uid.service" || true
+          export XDG_RUNTIME_DIR=/run/user/$uid
+          scope='cat "/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)/cgroup.controllers"'
+          offered=$(systemd-run --user --scope --quiet -p Delegate=yes sh -c "$scope") || true
+          echo "A delegated scope offers: $offered"
+          for name in cpu cpuset memory pids; do
+            case " $offered " in
+              *" $name "*) ;;
+              *) sudo journalctl -b -u "user@$uid.service" -u "user-runtime-dir@$uid.service" --no-pager | tail -40
+                 exit 1 ;;
+            esac
+          done
       - name: Install locked Code Mode test dependencies
         if: matrix.suite == 'isolated jobs'
         run: |

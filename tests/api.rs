@@ -17,6 +17,8 @@ mod info;
 mod init;
 #[path = "api/labels.rs"]
 mod labels;
+#[path = "api/limits.rs"]
+mod limits;
 #[path = "api/log_timestamps.rs"]
 mod log_timestamps;
 #[path = "api/mounts.rs"]
@@ -120,6 +122,9 @@ impl Server {
         Self::start_options(name, &[])
     }
     fn start_options(name: &str, options: &[&str]) -> Self {
+        Self::start_with(name, options, &[])
+    }
+    fn start_with(name: &str, options: &[&str], environment: &[(&str, &str)]) -> Self {
         let base = env::temp_dir().join(format!("bolt-api-{name}-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
         let socket = base.join("api.sock");
@@ -129,6 +134,7 @@ impl Server {
             .args(["serve", "--socket"])
             .arg(&socket)
             .args(options)
+            .envs(environment.iter().copied())
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
@@ -307,7 +313,7 @@ fn shutdown_preserves_replaced_socket_path() {
 #[test]
 #[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
 fn concurrent_wait_stop_and_remove() {
-    let mut server = Server::with_demo("runtime");
+    let mut server = Server::without_cgroups("runtime");
     let readonly = server.create(
         &["/bin/sh", "-c", "if touch /tmp/marker; then exit 7; fi"],
         json!({"NetworkMode":"none", "ReadonlyRootfs":true}),
@@ -494,15 +500,21 @@ impl Server {
         Self::with_demo_options(name, &[])
     }
     fn with_demo_options(name: &str, options: &[&str]) -> Self {
-        let server = Server::start_options(name, options);
+        Self::start_options(name, options).import_demo()
+    }
+    /// Every limit fails, because this directory is not a cgroup.
+    fn without_cgroups(name: &str) -> Self {
+        Self::start_with(name, &[], &[("BOLT_CGROUP_PARENT", "/tmp")]).import_demo()
+    }
+    fn import_demo(self) -> Self {
         let status = Command::new(env!("CARGO_BIN_EXE_bolt"))
-            .env("BOLT_HOME", &server.base)
+            .env("BOLT_HOME", &self.base)
             .args(["import", "demo"])
             .arg(env::var_os("BOLT_TEST_ROOTFS").expect("set BOLT_TEST_ROOTFS"))
             .status()
             .unwrap();
         assert!(status.success());
-        server
+        self
     }
 
     fn pull_configured(&self, config: Value) {
@@ -1147,7 +1159,7 @@ fn early_wait_headers_preserve_pipelined_requests() {
 #[test]
 #[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
 fn auto_remove_releases_waiters_and_names_on_exit_cancel_and_failed_start() {
-    let mut server = Server::with_demo("auto-remove");
+    let mut server = Server::without_cgroups("auto-remove");
     let name = "/containers/reusable";
     for (action, expected) in [("fail", 125), ("run", 13), ("cancel", 125), ("run", 13)] {
         let mut host = json!({"NetworkMode":"none","AutoRemove":true});

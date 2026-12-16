@@ -448,10 +448,11 @@ impl Service {
             &reserved,
             &["cpus", "memory"],
         )?;
-        let mut out = crate::limits::Limits {
-            cpus: self.cpus.or(limits.cpus),
-            ..Default::default()
-        };
+        let mut out = crate::limits::Limits::default();
+        // Docker reads 0 as no limit, like for the other two.
+        if let Some(cpus) = self.cpus.or(limits.cpus).filter(|cpus| *cpus != 0.0) {
+            out.set_cpus(cpus)?;
+        }
         if let Some(pids) = self
             .pids_limit
             .or(limits.pids)
@@ -460,16 +461,9 @@ impl Service {
             out.pids = Some(u64::try_from(pids).context("invalid pids_limit")?);
         }
         if let Some(memory) = self.mem_limit.as_ref().or(limits.memory.as_ref()) {
-            let bytes = units::bytes(memory)?;
-            if bytes > 0 {
-                ensure!(
-                    bytes % (1 << 20) == 0,
-                    "Bolt needs a memory limit in whole MiB"
-                );
-                out.memory_mb = Some(bytes >> 20);
-            }
+            out.memory = Some(units::bytes(memory)?).filter(|bytes| *bytes > 0);
         }
-        out.settings()?;
+        out.validate()?;
         Ok(out)
     }
 
