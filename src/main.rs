@@ -5,6 +5,7 @@ mod bench;
 mod build;
 mod cli;
 mod client;
+mod cluster;
 mod compose;
 mod config;
 mod doctor;
@@ -79,6 +80,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
                              Find known vulnerabilities in a local image with Grype
   bolt oci create|start|state|kill|delete|run ...
                              Run OCI bundles for tools that call runc (bolt oci --help)
+  bolt k8s start [--port PORT] | status [--json] | kubectl [args...] | kubeconfig | stop | delete --force
+                             Run a single Kubernetes node (k3s)
   bolt unshare PROGRAM [args...]         Run a host command with the container ID mapping
   bolt bench [--runs N] [--warmups N] [--network MODE] [--compare SOCKET]... [--json]
                              Measure container start on this machine
@@ -605,6 +608,7 @@ fn execute() -> Result<i32> {
             return runtime::run(&image, job);
         }
         Some("help" | "--help" | "-h") | None => println!("{HELP}"),
+        Some("k8s") => return cluster::execute(&store()?, args.collect()),
         Some("scan") => return scan::execute(&store()?, args.collect()),
         Some(cmd) if cli::handles(cmd) => return cli::execute(&store()?, cmd, args.collect()),
         Some(cmd) => bail!("unknown command {cmd:?}. Try bolt --help"),
