@@ -172,6 +172,14 @@ python3 macos/bench-boot.py 40 before=/path/to/old/Bolt.app after="$PWD/target/B
 
 Set `BOLT_GUEST_DEBUG=1` to print the kernel log when you run `BoltGuest managed FOLDER` yourself. The console makes that start slower.
 
+### Measure container starts
+
+`bench-docker.py` runs short containers through the API of several engines in alternating order. Each container has a unique name and is removed. The image must already exist in each engine.
+
+```sh
+python3 macos/bench-docker.py 100 "bolt=$HOME/Library/Application Support/Bolt/Linux/docker.sock=alpine:demo"
+```
+
 ## Optional external Lima instance
 
 Choose **Runtime** and select **Lima** to work in your own VM. The SwiftUI companion connects to a running Linux VM through [Lima](https://lima-vm.io/docs/reference/limactl_shell/). It checks the Bolt version, lists local images, launches a short shell job with isolated networking, and displays its output and exit status. It uses no TCP endpoint and never starts, stops or replaces the VM.
