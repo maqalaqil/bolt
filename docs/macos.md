@@ -118,6 +118,17 @@ The app and the command use the same engine. If the app started Linux, quitting 
 
 [Docker API limits](compatibility.md) apply. Container records live as long as the engine runs.
 
+### Use the SSH agent of the Mac
+
+A container can use the keys in your SSH agent without seeing them. Mount the agent's socket and name it in `SSH_AUTH_SOCK`.
+
+```sh
+docker --context bolt run --rm -v /run/host-services:/run/host-services \
+  -e SSH_AUTH_SOCK=/run/host-services/ssh-auth.sock my-image ssh-add -l
+```
+
+The engine uses the agent that `SSH_AUTH_SOCK` named when you started it. A container with this mount can sign with every key in the agent for as long as it runs, so mount it only into containers you trust. Containers without the mount cannot reach the agent.
+
 ### Sleep when unused
 
 After 60 seconds without clients, containers and open ports, Linux sleeps. macOS gets its memory back and `bolt engine status` prints `sleeping`. The next Docker command wakes it. Asking for the status does not.
