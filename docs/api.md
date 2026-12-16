@@ -139,7 +139,7 @@ Use `POST /containers/create?name=report-job` or pass `--name report-job` to `do
 - Name and ID expressions match substrings. Use `^` and `$` to anchor the start and end. A dot matches one character, and `\.` matches a literal dot. For example, `--filter 'name=^/worker\.1$'` selects only `worker.1`. Bolt supports these fixed-width patterns and rejects other regex operators. Name matching checks both the bare and slash-prefixed forms. Bolt reports `created`, `running` and `exited`. The other Docker statuses match no jobs.
 - `docker -H "unix://$socket" ps -a --filter volume=cache` matches the exact name of a mounted volume. Use `--filter volume=/data` to match an exact mount destination for either a volume or a bind mount. A host source path does not select containers.
 - Use `--filter ancestor=local:demo` to select the immutable image currently referenced by a local tag, including containers started through another tag for the same image. An image ID can use 12 to 64 unique hexadecimal digits with an optional `sha256:` prefix. An exact materialized tag takes precedence, including tags beginning with `sha256:`. Bolt checks retained records and local tags without pulling an image. Flattened images have no parent layer history.
-- Use `--filter network=none`, `--filter network=bolt-loopback`, a network name or an [API network ID](networking.md#inspect-networks-with-docker) with at least 12 leading characters. Use `--filter publish=8000-8099` for live host ports or `--filter expose=80/tcp` for declared container ports, including bindings. Each port filter takes a single number or an inclusive range with an optional `/tcp` suffix.
+- Use `--filter network=none`, `--filter network=bolt-loopback`, a network name or an [API network ID](networking.md#inspect-networks-with-docker) with at least 12 leading characters. Use `--filter publish=8000-8099` for live host ports or `--filter expose=80/tcp` for declared container ports, including bindings. Each port filter takes a single number or an inclusive range. Add `/udp` for UDP ports.
 - Send the URL-encoded `filters` JSON object to `GET /containers/json`. Both `{"name":["worker"],"status":["running"]}` and Docker's `{"name":{"worker":true},"status":{"running":true}}` are accepted. Use strings even for decimal exit codes, such as `{"exited":["0","17"]}`. Supply 1 to 64 values per key, with just one per creation boundary. Unknown keys or invalid expressions return 400.
 
 ### Find containers by label
@@ -266,7 +266,7 @@ Choose up to 64 existing, non-overlapping absolute directories. The shares canno
 - Mounts require [Linux 5.12 or newer and the mount syscalls](mounts.md#host-requirements). Bolt rejects symlinks in bind sources, the filesystem root and paths under `/dev`, `/proc` or `/sys`. `.` and `..` are resolved by name before these checks and before grants are compared.
 - List and inspect show effective `Mounts` including the source, destination and `RW` flag. Inspect also preserves the requested forms in `HostConfig.Binds` and `HostConfig.Mounts`.
 
-## Publish a local TCP port
+## Publish a port
 
 Use `--network bolt-loopback` for a service that needs a private loopback interface. Each job gets its own network namespace. Jobs can listen on the same internal port without seeing one another. This mode does not add a route to the host or the internet.
 
@@ -292,11 +292,26 @@ This Bash example uses the Alpine `local:demo` image, BusyBox `nc` and curl on t
 )
 ```
 
-For a fixed host port, use `-p 127.0.0.1:18080:8080`. An empty host port or `0` requests a free one. Specify the address explicitly. The API accepts individual TCP port numbers only. Bolt rejects wildcard addresses, bare `-p 8080`, UDP, `-P` and bindings with `--network none`. The limit is 32 exposed TCP ports and 32 bindings per job. `--expose 9000` records a port without opening it.
+Docker’s forms work on the default bridge, named networks and `bolt-loopback`:
 
-The daemon reserves ports before launching the job. A collision fails start, leaving the record available for retry. The relay requires Linux 5.8 or newer with pidfds and `setns` enabled. It starts after the job executes, connects only inside the job’s network namespace and releases host listeners on exit. If the relay fails while the service is running, Bolt stops that job. Other jobs continue. See the [connection limits](services.md#publish-a-local-tcp-port).
+| Option | Listens on |
+| --- | --- |
+| `-p 8080:80` | **Every address of the host**, IPv4 and IPv6, as with Docker |
+| `-p 127.0.0.1:8080:80` | This machine only |
+| `-p 80`, `-p 127.0.0.1::80` | A free port |
+| `-p 8000-8010:80` | The first free port of the range |
+| `-p 53:53/udp` | UDP |
+| `-P` | A free port for each exposed port. Bolt does not read the ports that an image declares, so name them with `--expose`. |
 
-In API requests, use `"ExposedPorts":{"8080/tcp":{}}` at the top level and `"PortBindings":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]}` in `HostConfig`. Inspect preserves the request in `HostConfig.PortBindings` and reports assigned addresses under `NetworkSettings.Ports`. An exposed port with no active binding has a null value. The container list shows mappings in `Ports`.
+**`-p 8080:80` lets other machines connect.** Start the server with `bolt serve --socket PATH --publish-ip 127.0.0.1` to keep ports without an address on this machine. This option matches `--ip` of Docker’s daemon. An explicit address in a request still applies.
+
+- On outbound networks, a service sees the IPv4 address of a client on another machine. Local and IPv6 clients appear as the bridge, `10.0.2.1`, and so do all clients of an internal network.
+- Host ports below 1024 need a higher port number or a lower `net.ipv4.ip_unprivileged_port_start`.
+- SCTP and bindings with `--network none` are rejected. A container can have 1024 exposed ports and 1024 bindings. `--expose 9000` records a port without opening it.
+
+The daemon reserves ports before launching the job. A collision fails start with `port is already allocated`, leaving the record available for retry. Publishing requires Linux 5.8 or newer with pidfds. The helper of a network serves the ports of all its members, starting when a job executes. On exit the host ports close at once, and the last data of a service still reaches its clients. With `bolt-loopback` each container has its own helper. If a helper fails, Bolt stops the containers that depend on it. See [how published ports behave](services.md#publish-a-port).
+
+In API requests, use `"ExposedPorts":{"8080/tcp":{}}` at the top level and `"PortBindings":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]}` in `HostConfig`. A missing or empty `HostIp` means every address. A missing or empty `HostPort`, or `0`, requests a free port. Inspect preserves the request in `HostConfig.PortBindings` and reports assigned addresses under `NetworkSettings.Ports`. An exposed port with no active binding has a null value. The container list shows mappings in `Ports`.
 
 ## Execute a command in a running container
 
@@ -427,7 +442,7 @@ Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.co
 | `OpenStdin` | Set to true to allow input over an upgraded attach connection. Defaults to false. |
 | `StdinOnce` | Set to true to close piped stdin when the first input writer finishes. Requires `OpenStdin`. Defaults to false. |
 | `Tty` | Set to true for a private terminal. Bolt supplies `TERM=xterm` if the image and request leave it unset. Defaults to false. |
-| `ExposedPorts` | A map from `PORT/tcp` to `{}`. This alone does not publish a port. |
+| `ExposedPorts` | A map from `PORT/tcp` or `PORT/udp` to `{}`. This alone does not publish a port. |
 | `StopSignal` | Default stop signal as a string, for example `"HUP"` or `"1"`. Defaults to `SIGTERM`. |
 | `StopTimeout` | Default grace period in whole seconds from 0 to 600. Defaults to ten seconds. |
 | `User` | A string overrides the image user. Use [a name or number](registry.md#run-as-a-non-root-user) such as `"postgres"` or `"1001:1002"`. Exec uses the container identity unless its own `User` selects another. |
@@ -449,7 +464,7 @@ The create query takes `name` and `platform`. Images are stored for the host’s
 | HostConfig field | Accepted value |
 | --- | --- |
 | NetworkMode | `"none"`, `"bolt-loopback"`, or the name or ID of an existing network. Omitted, `"default"` and `"bridge"` select the [default bridge](networking.md#use-the-default-bridge-with-docker), which has outbound access. |
-| PortBindings | Explicit [localhost TCP bindings](#publish-a-local-tcp-port) for `bolt-loopback`, default bridge or named network jobs. |
+| PortBindings, PublishAllPorts | [Host ports](#publish-a-port) for `bolt-loopback`, default bridge or named network jobs. |
 | ConsoleSize | Initial terminal size in rows and columns, for example `[30, 100]`. Without `Tty` it has no effect. |
 | ReadonlyRootfs | Boolean, false by default. |
 | Init | Boolean, false by default. Runs a small [init process](services.md#run-an-init-process) above the command, like `docker run --init`. |
