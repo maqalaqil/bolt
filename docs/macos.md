@@ -4,7 +4,9 @@ The complete Apple silicon app includes the Linux engine, an Alpine image, a ker
 
 ## Start here
 
-For a local disk image, open `Bolt-macOS-arm64.dmg`, drag **Bolt** to **Applications**, then eject the disk image. A locally signed build is intended for its build machine.
+The [Apple Silicon preview](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.18) is **ad-hoc signed and unnotarized**. macOS may block it. Only use the preview for trusted development work. If your Mac blocks the app, use the [local build instructions](#build-the-local-app) or wait for a notarized release. Leave macOS security checks enabled.
+
+Download `Bolt-macOS-arm64.dmg` and its matching `.sha256` file. In the download directory run `shasum -a 256 -c Bolt-macOS-arm64.dmg.sha256`. After verifying the checksum, open the disk image, drag **Bolt** to **Applications**, then eject the disk image.
 
 1. Open **Bolt.app**. The app opens on **Containers**. The runtime card at the bottom of the sidebar shows **Bolt Linux** and then **Ready**. If you previously chose another runtime, click the card, select **Bolt Linux** and click **Done**.
 2. Choose **Run container…**. Leave the image set to `alpine:demo`, accept the suggested name or enter your own, and choose **Run**. The bundled Alpine image has no startup command, so Bolt offers **Keep running**. No script is required.
@@ -121,7 +123,7 @@ bash macos/test-managed.sh "$PWD/target/Bolt.app"
 bash macos/dmg.sh "$PWD/target/Bolt.app" "$PWD/target/Bolt-macOS-arm64.dmg"
 ```
 
-For offline packaging, cache the Rust dependencies first. Set `BOLT_FIXTURE` to a local copy of `alpine-minirootfs-3.22.8-aarch64.tar.gz`, `BOLT_ALPINE_ISO` to `alpine-virt-3.22.8-aarch64.iso` and `BOLT_SQUASHFS_WHEEL` to `PySquashfsImage-0.9.0-py2.py3-none-any.whl`. The wheel is used only during packaging to extract matching virtual socket drivers from the ISO. The packaging script verifies all three SHA-256 digests and builds the boot files, Linux executable, SwiftUI application and virtualization helper. It signs the local build ad hoc by default. Such builds are intended for the build machine. Public binary distribution requires Developer ID signing and notarization.
+To reuse downloaded guest media, cache the Rust dependencies first. The MCP packaging step also needs access to the pinned runtime and npm packages. Set `BOLT_FIXTURE` to a local copy of `alpine-minirootfs-3.22.8-aarch64.tar.gz`, `BOLT_ALPINE_ISO` to `alpine-virt-3.22.8-aarch64.iso` and `BOLT_SQUASHFS_WHEEL` to `PySquashfsImage-0.9.0-py2.py3-none-any.whl`. The wheel is used only during packaging to extract matching virtual socket drivers from the ISO. The packaging script verifies all three SHA-256 digests and builds the boot files, Linux executable, SwiftUI application and virtualization helper. It signs the local build ad hoc by default. The preview uses this local signature. A standard Mac release requires Developer ID signing and notarization.
 
 ## Optional external Lima instance
 

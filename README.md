@@ -30,9 +30,11 @@ The desktop packages include the engine and Alpine image. [Desktop launches](doc
 
 | System | How jobs run | Get started |
 | --- | --- | --- |
-| macOS on Apple Silicon | A private Linux VM using Apple Virtualization | [Build and open Bolt.app](docs/macos.md) |
+| macOS on Apple Silicon | A private Linux VM using Apple Virtualization | [Unnotarized preview and local build](docs/macos.md) |
 | Linux x86-64 or ARM64 | Native rootless engine with Ubuntu packages | [Install Bolt on Linux](docs/linux.md) |
 | Windows x86-64 | A dedicated WSL 2 guest managed by Bolt | [Install Bolt on Windows](docs/windows.md) |
+
+The [prerelease downloads](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.18) include an **unnotarized Mac preview** that macOS may block. Verify the checksums and review the platform instructions before installing.
 
 The [CI workflow](https://github.com/maqalaqil/bolt/actions/workflows/ci.yml?query=branch%3Amaster) builds Ubuntu installers, a Windows installer and portable development archives with SHA-256 checksums. Open a successful run and download the artifact for your platform. These builds are unsigned. For a local build, follow the [desktop build guide](docs/desktop.md#build-and-check-a-package).
 
