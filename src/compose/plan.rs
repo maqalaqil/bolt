@@ -325,19 +325,22 @@ impl Service {
         let mut args = Vec::new();
         for port in &self.ports {
             notes.check("ports", &port.rest, &["name", "mode", "app_protocol"])?;
-            ensure!(
-                port.protocol == "tcp",
-                "Bolt publishes TCP ports only, not {}/{}",
-                port.target,
-                port.protocol
-            );
             // Port zero asks for a free port, like a missing one.
             let published = port.published.as_deref().filter(|p| *p != "0");
             let spec = match (&port.host_ip, published) {
-                (Some(ip), host) => format!("{ip}:{}:{}", host.unwrap_or(""), port.target),
+                (Some(ip), host) => {
+                    let ip = ip.trim_start_matches('[').trim_end_matches(']');
+                    let ip = if ip.contains(':') {
+                        format!("[{ip}]")
+                    } else {
+                        ip.to_owned()
+                    };
+                    format!("{ip}:{}:{}", host.unwrap_or(""), port.target)
+                }
                 (None, Some(host)) => format!("{host}:{}", port.target),
                 (None, None) => port.target.to_string(),
             };
+            let spec = format!("{spec}/{}", port.protocol);
             args.extend(["--publish".into(), spec.into()]);
         }
         Ok(args)

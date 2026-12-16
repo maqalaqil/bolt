@@ -116,6 +116,7 @@ impl Container {
             "HostConfig":{
                 "NetworkMode":self.network_mode(), "ReadonlyRootfs":job.read_only, "Init":job.init.then_some(true),
                 "PortBindings":self.options.ports.as_ref().map(|p|p.bindings()),
+                "PublishAllPorts":self.options.ports.as_ref().is_some_and(|p|p.all()),
                 "Binds":self.options.mounts.as_ref().map(|info|&info.binds),
                 "Mounts":self.options.mounts.as_ref().map(|info|&info.mounts),
                 "VolumesFrom":self.options.mounts.as_ref().filter(|info| !info.others.is_empty()).map(|info|&info.others),

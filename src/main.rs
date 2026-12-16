@@ -107,7 +107,7 @@ Run options (before tag)
   -i, -t                Accepted as in docker run. Input is always connected, and a job
                         started from a terminal gets a terminal of its own
   --network MODE        none (default), loopback, bridge or slirp (outbound)
-  -p, --publish [H:]C   Forward localhost TCP to C. Omit H for a free host port
+  -p, --publish [[IP:]H:]C[/udp]  Forward host port H to C, on localhost without IP
   -v, --volume [SRC:]DST[:ro|rw]  Host file or folder, or a volume
   --mount SPEC          type=bind|volume|tmpfs,src=...,dst=...[,readonly]
   --tmpfs DST[:OPTIONS] Files in memory, such as /tmp:size=64m,mode=1777
@@ -685,7 +685,7 @@ mod tests {
             "--network bridge -v conf:/etc/resolv.conf foo",
             "--network none -p 8000:80 foo",
             "-p 8000:80 --network=none foo",
-            "-p 0.0.0.0:8000:80 foo",
+            "-p 256.0.0.1:8000:80 foo",
             "-v cache:/cache --snapshot leak foo",
             "-v cache:/data -v data:/data/ foo",
             "--mount type=bind,src=relative,dst=/data foo",

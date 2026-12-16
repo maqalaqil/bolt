@@ -203,6 +203,9 @@ impl State {
                 if e.is::<crate::limits::Refused>() {
                     return Ok(error(500, &format!("{e:#}")));
                 }
+                if let Some(refused) = e.downcast_ref::<crate::network::Refused>() {
+                    return Ok(error(500, &refused.to_string()));
+                }
                 return Ok(error(500, "could not launch job, check daemon logs"));
             }
         };

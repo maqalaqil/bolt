@@ -21,7 +21,7 @@ mod terminal;
 use accounts::Account;
 use anyhow::{bail, Context, Result};
 pub(crate) use privileges::{
-    bounding, drop_capabilities, known as known_capabilities, set_capability_sets,
+    bounding, drop_capabilities, known as known_capabilities, set_capability_sets, NO_ROOT,
 };
 use std::{
     ffi::{CStr, CString, OsString},

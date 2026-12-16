@@ -153,7 +153,7 @@ impl Container {
             self.startup = None;
             if self.ready {
                 if let Some(ports) = self.ports.as_mut() {
-                    if let Err(e) = ports.start(self.pidfd.as_ref()) {
+                    if let Err(e) = ports.start(&self.job.network, self.pidfd.as_ref()) {
                         self.relay_failed(e)?;
                     }
                 }
@@ -168,7 +168,7 @@ impl Container {
         if self.reap(false)?.is_some() {
             return Ok(());
         }
-        eprintln!("bolt: job lost its localhost relay: {error:#}");
+        eprintln!("bolt: job lost its port relay: {error:#}");
         self.ready = false;
         self.reap(true)?;
         Ok(())
@@ -456,6 +456,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "VolumesFrom"
                 | "VolumeDriver"
                 | "PortBindings"
+                | "PublishAllPorts"
                 | "GroupAdd"
                 | "CapAdd"
                 | "CapDrop"
@@ -1912,6 +1913,7 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
             }
         }
     }
+    let options = ports::options(options)?;
     let (shares, standby) = mounts::Shares::parse(base, socket, options)?;
     runtime::identity::enter(base)?;
     if let Some(reason) = runtime::identity::limitation() {

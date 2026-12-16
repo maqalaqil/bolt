@@ -73,7 +73,7 @@ Use the same options and `BOLT_HOME` for subsequent control commands.
 | `up --wait` | Detach after checks pass. `--wait-timeout SECONDS` implies `--wait` and accepts 1–3600 whole seconds. The default is 120. Both conflict with `--exit-code-from`. |
 | `up --exit-code-from SERVICE` | Run in the foreground and stop the stack when that service exits. A failing sibling can also end the run. Use this for integration tests. |
 | `ps` | List pending, running, restarting and exited services with health and retry counts while the supervisor is active. |
-| `port SERVICE CONTAINER_PORT[/tcp]` | Read the active supervisor’s published loopback addresses for a service port, one per line. |
+| `port SERVICE CONTAINER_PORT[/tcp\|/udp]` | Read the active supervisor’s published host addresses for a service port, one per line. |
 | `logs [--tail N] [SERVICE]` | Read captured output for one or all detached services. Foreground output goes directly to the terminal. |
 | `exec [-T or -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]` | Run a command inside one running service. Use `-it` for an interactive terminal or `-i` for piped input. `-T` explicitly selects the default pipe mode. |
 | `down [-t SECONDS]` | Send SIGTERM to all running services and allow ten seconds by default before SIGKILL. Use `-t` or `--timeout` with 0–600 whole seconds for the [shared shutdown deadline](services.md#graceful-shutdown). Zero forces immediate cleanup. Images and named volumes remain. |
@@ -292,7 +292,7 @@ To give a service another DNS name, use the map form of `networks` on that servi
 
 **Shared loopback** remains available for existing stacks. A port without a network selection, `network_mode: loopback` or `network_mode: service:web` enables one shared loopback interface. Joining a peer adds a startup dependency. Publish ports on the owner. Connect to `127.0.0.1` and give each server a distinct internal port. Nested peer references and sharing an isolated or bridged owner are rejected.
 
-Choose one mode for connected services. All [published TCP ports](services.md#publish-a-local-tcp-port) use IPv4 localhost. Set `ports: [8080]` or `ports: ["127.0.0.1::8080"]` on a service for a free host port. After startup, run `bolt compose port web 8080` to find the address for the `web` service. For a fixed endpoint use `ports: ["127.0.0.1:18080:8080"]`. Fixed host ports must be distinct.
+Choose one mode for connected services. [Published ports](services.md#publish-a-port) without an address use IPv4 localhost. Name an address such as `0.0.0.0` to accept other machines. Set `ports: [8080]` or `ports: ["127.0.0.1::8080"]` on a service for a free host port. After startup, run `bolt compose port web 8080` to find the address for the `web` service. For a fixed endpoint use `ports: ["127.0.0.1:18080:8080"]`. Fixed host ports must be distinct.
 
 ## Troubleshooting
 
