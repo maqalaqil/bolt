@@ -74,7 +74,7 @@ export BOLT_SERVER_PID=$server
 python3 "$here/endurance_driver.py" "${common[@]}" "${endpoints[@]}" "${matrix[@]}" --output "$out/throughput.json"
 END
 fi
-if [[ $TRIAL == 0 ]]; then export RUNS=3 WARMUPS=1 REPEATS=1 LEVELS=1,4; fi
+if [[ $TRIAL == 0 ]]; then export RUNS=8 WARMUPS=1 REPEATS=1 LEVELS=1,4; fi
 NOTES=$(sha256sum /sys/kernel/notes | cut -d' ' -f1)
 export NOTES
 # Gate immediately before the first timed driver, after all imports.
