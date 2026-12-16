@@ -314,11 +314,9 @@ static void sleepNow(void) {
     }
 }
 
-// macOS encrypts saved memory and cannot read it while the screen is locked.
-static BOOL refused(NSError *error) {
-    for (; error; error = error.userInfo[NSUnderlyingErrorKey])
-        if ([error.domain isEqual:NSPOSIXErrorDomain] && (error.code == EPERM || error.code == EACCES)) return YES;
-    return NO;
+// A macOS process of the former VM can hold the disk for a moment after it ended.
+static BOOL diskInUse(NSError *error) {
+    return [error.domain isEqual:VZErrorDomain] && error.code == VZErrorInvalidVirtualMachineConfiguration;
 }
 
 static void restore(CFAbsoluteTime start) {
@@ -328,8 +326,8 @@ static void restore(CFAbsoluteTime start) {
         device = (VZVirtioSocketDevice *)vm.socketDevices.firstObject;
         awaitBoot();
         [vm restoreMachineStateFromURL:[NSURL fileURLWithPath:@(memoryName)] completionHandler:^(NSError *error) {
-            // The process of the former VM may still hold the disk for a moment.
-            if (error && !refused(error) && CFAbsoluteTimeGetCurrent() - start < wakeLimit) {
+            // Other errors stay. macOS does not load memory while the screen is locked.
+            if (diskInUse(error) && CFAbsoluteTimeGetCurrent() - start < wakeLimit) {
                 vm.delegate = nil;
                 device = nil;
                 vm = nil;
@@ -532,10 +530,8 @@ static void startLinux(void) {
     awaitBoot();
     [vm startWithCompletionHandler:^(NSError *error) {
         if (!error) return;
-        // The configuration was valid before. A macOS process of the former
-        // VM can hold the disk for a moment after that engine has ended.
-        BOOL busy = [error.domain isEqual:VZErrorDomain] && error.code == VZErrorInvalidVirtualMachineConfiguration;
-        if (!busy || stopping || CFAbsoluteTimeGetCurrent() - launched > diskSeconds) fatal(error.localizedDescription);
+        // The configuration was valid before.
+        if (!diskInUse(error) || stopping || CFAbsoluteTimeGetCurrent() - launched > diskSeconds) fatal(error.localizedDescription);
         vm.delegate = nil;
         device = nil;
         vm = nil;
