@@ -25,7 +25,7 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "bolt compose [-f FILE]... [-p NAME] [--env-file FILE]... [--profile NAME]... [--project-directory DIR] config [--services | --images | --volumes | --networks | --profiles | --quiet | -q] [--format yaml|json] [--no-interpolate] | build | pull | up [-d] [--build] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] | ps | logs [--tail N] [SERVICE] | port SERVICE CONTAINER_PORT[/tcp] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down [-t|--timeout SECONDS]";
+const USAGE: &str = "bolt compose [-f FILE]... [-p NAME] [--env-file FILE]... [--profile NAME]... [--project-directory DIR] config [--services | --images | --volumes | --networks | --profiles | --quiet | -q] [--format yaml|json] [--no-interpolate] | build [SERVICE...] | pull [SERVICE...] | up [-d] [--build] [--no-deps] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] [SERVICE...] | ps | logs [--tail N] [SERVICE] | port SERVICE CONTAINER_PORT[/tcp] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down [-t|--timeout SECONDS]";
 
 fn wait_timeout(seconds: &str) -> Result<Duration> {
     let valid = "expected --wait-timeout in whole seconds from 1 to 3600";
@@ -41,11 +41,14 @@ struct Up {
     rebuild: bool,
     wait: Option<Duration>,
     exit_from: Option<String>,
+    alone: bool,
 }
 
 impl Up {
-    fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
+    /// Return the options and the services to start.
+    fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Self, Vec<String>)> {
         let mut up = Self::default();
+        let mut names = Vec::new();
         let mut wait = false;
         while let Some(arg) = args.next() {
             let mut value = || {
@@ -56,9 +59,11 @@ impl Up {
             match arg.to_str().context(USAGE)? {
                 "-d" | "--detach" if !up.detached => up.detached = true,
                 "--build" if !up.rebuild => up.rebuild = true,
+                "--no-deps" => up.alone = true,
                 "--wait" if !wait => wait = true,
                 "--wait-timeout" if up.wait.is_none() => up.wait = Some(wait_timeout(&value()?)?),
                 "--exit-code-from" if up.exit_from.is_none() => up.exit_from = Some(value()?),
+                name if !name.starts_with('-') => names.push(name.to_owned()),
                 key => match key.strip_prefix("--wait-timeout=") {
                     Some(seconds) if up.wait.is_none() => up.wait = Some(wait_timeout(seconds)?),
                     _ => bail!(USAGE),
@@ -71,8 +76,14 @@ impl Up {
             !up.detached || up.exit_from.is_none(),
             "--exit-code-from requires foreground mode"
         );
-        Ok(up)
+        Ok((up, names))
     }
+}
+
+fn service_names(args: impl Iterator<Item = OsString>) -> Result<Vec<String>> {
+    args.map(|arg| arg.into_string().ok().filter(|name| !name.starts_with('-')))
+        .collect::<Option<_>>()
+        .context(USAGE)
 }
 
 /// Options before the command select the project.
@@ -147,13 +158,23 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         return config(base, &mut source, &mut options, args);
     }
     let up = match action.as_str() {
-        "up" => Some(Up::parse(args)?),
-        "pull" | "build" if args.next().is_none() => None,
+        "up" => {
+            let (up, names) = Up::parse(args)?;
+            options.named = names;
+            Some(up)
+        }
+        "pull" | "build" => {
+            options.named = service_names(args)?;
+            None
+        }
         _ => bail!(USAGE),
     };
     let legacy = legacy(base, &source, &options)?;
     let loaded = source.load(&options)?;
-    let project = Project::new(&loaded.root)?;
+    let mut project = Project::new(&loaded.root)?;
+    // Only `up` starts dependencies, so only `up` needs their images.
+    let alone = up.as_ref().is_none_or(|up| up.alone);
+    project.select(&options.named, alone);
     let environments = project.environments(&source)?;
     let notes = Notes::default();
     let mut steps = project.plan(&loaded, &environments, &legacy, &notes)?;

@@ -37,6 +37,8 @@ pub(super) struct Options {
     pub name: Option<String>,
     pub env_files: Vec<PathBuf>,
     pub profiles: Vec<String>,
+    /// Services that the command names. They need no active profile.
+    pub named: Vec<String>,
     pub literal: bool,
 }
 
@@ -309,7 +311,7 @@ impl Source {
             source: self,
             scope: &scope,
         }
-        .complete(&mut root, &profiles)?;
+        .complete(&mut root, &profiles, &options.named)?;
         missing.warn();
         for warning in scope.warnings.take() {
             eprintln!("bolt: warning: {warning}");
@@ -412,13 +414,27 @@ fn unique(items: &mut Vec<Value>, key: impl Fn(&Value) -> Option<String>) {
 
 impl Project<'_> {
     /// Fill in defaults and check references between sections.
-    fn complete(&self, root: &mut Mapping, profiles: &BTreeSet<String>) -> Result<()> {
+    fn complete(
+        &self,
+        root: &mut Mapping,
+        profiles: &BTreeSet<String>,
+        named: &[String],
+    ) -> Result<()> {
         let services = entries(root, "services");
-        services.retain(|_, service| {
+        for name in named {
+            ensure!(
+                services.contains_key(name.as_str()),
+                "no such service: {name}"
+            );
+        }
+        services.retain(|key, service| {
             let Some(wanted) = service.get("profiles").and_then(Value::as_sequence) else {
                 return true;
             };
             wanted.is_empty()
+                || key
+                    .as_str()
+                    .is_some_and(|key| named.iter().any(|name| name == key))
                 || profiles.contains("*")
                 || wanted
                     .iter()
