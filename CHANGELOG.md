@@ -50,6 +50,7 @@
 - A container that started on a [project network](docs/networking.md) right after another one had ended, or that restarted, could lose its connections. Other containers got “Connection refused”, or connections timed out, mostly on busy machines. All releases since dev.17 are affected.
 - Run OCI bundles with [`bolt oci`](docs/oci.md), which has the commands `create`, `start`, `state`, `kill`, `delete` and `run` for tools that call runc.
 - Connect to a running container with [`bolt attach`](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli), with terminal size, signals, detach keys and the container's exit status.
+- Bring images and volumes from Docker Desktop, OrbStack or Kiri with [`bolt import`](docs/registry.md#copy-images-from-docker-orbstack-or-kiri). The other engine keeps its copy.
 
 ## 0.3.0-dev.20 · Prerelease
 
