@@ -41,8 +41,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt image check TAG [TAG ...]
   bolt [image] tag SOURCE TARGET
   bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--pull] [--no-cache] CONTEXT
-  bolt volume create [--label KEY[=VALUE]]... NAME | ls [--filter label=KEY[=VALUE]]...
-  bolt volume inspect NAME | rm NAME
+  bolt volume create [--label KEY[=VALUE]]... [-o KEY=VALUE]... NAME | ls [--filter label=KEY[=VALUE]]...
+  bolt volume inspect NAME | rm [-f] NAME... | prune [-a] [-f] [--filter label[!]=KEY[=VALUE]]...
   bolt pull [--lazy | --platform linux/ARCH] IMAGE [TAG] | docker-archive:FILE TAG
   bolt load [-i FILE]        Load images from a docker save or OCI archive
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]

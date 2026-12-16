@@ -114,6 +114,7 @@ Bolt creates a missing volume at launch, including for a read-only mount. A late
 | `bolt volume create NAME` | Create a private directory or reuse the existing one. |
 | `bolt volume ls` | Print one name per line, in lexical order. |
 | `bolt volume inspect NAME` | Print a JSON array with the name, labels, local driver and its options, scope and absolute mountpoint. |
+| `bolt volume prune [-a] [-f]` | Delete unused [anonymous volumes](#let-a-container-have-its-own-volume), or with `-a` all unused volumes, **with their data**. `--filter label=KEY[=VALUE]` and `--filter label!=KEY[=VALUE]` narrow the choice. Bolt asks first unless `-f` is given. |
 | `bolt volume rm [-f] NAME...` | Delete volumes **with all of their data**. Refuse a volume that a Bolt job or container is using. `-f` ignores missing names. |
 
 Data lives under `$BOLT_HOME/volumes/NAME`. The default store is `$HOME/.local/share/bolt`. Writes bypass the scratch-layer size limit. Monitor free space, stop writers before backup and coordinate concurrent writers at the application level. `--rm` only discards the job's scratch state. Volumes survive job failure and Compose shutdown.

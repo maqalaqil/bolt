@@ -162,6 +162,14 @@ fn failure(e: &anyhow::Error) -> Reply {
     }
 }
 
+/// The message of Docker for a volume that the client named.
+fn named_failure(name: &str, e: &anyhow::Error) -> Reply {
+    match kind(e) {
+        Some(io::ErrorKind::NotFound) => error(404, &format!("get {name}: no such volume")),
+        _ => failure(e),
+    }
+}
+
 impl State {
     /// The record is gone and with it the leases of its volumes.
     pub(super) fn remove_anonymous(&mut self, base: &Path, entries: &[mounts::Mount]) {
@@ -262,7 +270,7 @@ impl State {
                 ensure!(query.is_empty(), "unsupported volume inspect option");
                 Ok(match mounts::volume_info(base, name, None) {
                     Ok((info, _)) => Http(200, json!(info)),
-                    Err(e) => failure(&e),
+                    Err(e) => named_failure(name, &e),
                 })
             }
             "DELETE" => {
@@ -280,7 +288,7 @@ impl State {
                     Err(e) if force && kind(&e) == Some(io::ErrorKind::NotFound) => {
                         Http(204, Value::Null)
                     }
-                    Err(e) => failure(&e),
+                    Err(e) => named_failure(name, &e),
                 })
             }
             _ => Ok(error(404, "unsupported volume operation")),

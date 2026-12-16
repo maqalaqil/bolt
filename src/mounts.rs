@@ -1,9 +1,8 @@
 //! Bind mounts and volumes for trusted jobs. The parent leases named volumes until
 //! reap. Only the child, inside its private mount namespace, attaches them.
 use crate::api::labels;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use std::{
-    ffi::OsString,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read},
     os::{
@@ -16,6 +15,7 @@ use std::{
 
 mod attach;
 mod bind;
+mod command;
 mod copy;
 pub(crate) mod driver;
 mod fill;
@@ -25,6 +25,7 @@ mod tmpfs;
 pub(crate) mod trash;
 pub(crate) use attach::{attach, install, present, walk};
 pub(crate) use bind::{locate, source as bind_source, Options as BindOptions};
+pub use command::execute;
 use metadata::Kind;
 use spec::clean_path;
 pub(crate) use spec::without_effect;
@@ -598,27 +599,6 @@ pub(crate) fn remove_volume_if(
     Ok(Some(removed))
 }
 
-const VOLUME_USAGE: &str = "usage: bolt volume create [--label KEY[=VALUE]]... [-o KEY=VALUE]... NAME | ls [--filter label=KEY[=VALUE]]... | inspect NAME | rm [-f] NAME...";
-
-fn volume_options<'a>(
-    args: &[&'a str],
-    mut apply: impl FnMut(&str, &str) -> Result<()>,
-) -> Result<Option<&'a str>> {
-    let mut name = None;
-    let mut args = args.iter().copied();
-    while let Some(arg) = args.next() {
-        if !arg.starts_with('-') {
-            ensure!(name.replace(arg).is_none(), VOLUME_USAGE);
-            continue;
-        }
-        let (flag, inline) = arg
-            .split_once('=')
-            .map_or((arg, None), |(k, v)| (k, Some(v)));
-        apply(flag, inline.or_else(|| args.next()).context(VOLUME_USAGE)?)?;
-    }
-    Ok(name)
-}
-
 /// Delete the anonymous volumes of a container that no longer exists. One
 /// that another container still uses is kept, as in Docker.
 pub(crate) fn remove_anonymous(store: &Path, mounts: &[Mount]) {
@@ -645,97 +625,6 @@ fn missing(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<io::Error>()
         .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
-}
-
-pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
-    // Volumes can belong to any container user.
-    crate::runtime::identity::enter(store)?;
-    let args = args
-        .iter()
-        .map(|arg| arg.to_str().context("expected UTF-8 volume arguments"))
-        .collect::<Result<Vec<_>>>()?;
-    match args.as_slice() {
-        ["ls", options @ ..] => {
-            let mut filter = labels::Filter::default();
-            let name = volume_options(options, |flag, value| {
-                ensure!(matches!(flag, "-f" | "--filter"), VOLUME_USAGE);
-                filter.push(
-                    value
-                        .strip_prefix("label=")
-                        .context("expected label=KEY[=VALUE]")?,
-                )
-            })?;
-            ensure!(name.is_none(), VOLUME_USAGE);
-            for name in volume_names(store, usize::MAX)? {
-                if !filter.is_empty() {
-                    // Hold a shared lease while checking metadata, just as
-                    // inspect does. Another CLI may remove a listed name.
-                    match volume_info(store, &name, None) {
-                        Ok((info, _)) if filter.matches(&info.labels) => (),
-                        Ok(_) => continue,
-                        Err(e) if missing(&e) => continue,
-                        Err(e) => return Err(e),
-                    }
-                }
-                println!("{name}");
-            }
-        }
-        ["create", options @ ..] => {
-            let mut declared = Declared::default();
-            let name = volume_options(options, |flag, pair| {
-                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-                let map = match flag {
-                    "-l" | "--label" => &mut declared.labels,
-                    "-o" | "--opt" => &mut declared.options,
-                    "-d" | "--driver" => {
-                        ensure!(pair == "local", "only the local volume driver is supported");
-                        return Ok(());
-                    }
-                    _ => bail!(VOLUME_USAGE),
-                };
-                ensure!(
-                    map.insert(key.to_owned(), value.to_owned()).is_none(),
-                    "duplicate volume label or option {key:?}"
-                );
-                Ok(())
-            })?
-            .context(VOLUME_USAGE)?;
-            labels::validate(&declared.labels)?;
-            labels::validate(&declared.options).context("invalid volume options")?;
-            driver::validate(&declared.options)?;
-            volume(store, name, Some(&declared), false)?;
-            println!("{name}");
-        }
-        ["inspect", name] => {
-            let (info, _) = volume_info(store, name, None)?;
-            println!("{}", serde_json::json!([info]));
-        }
-        ["rm", names @ ..] => {
-            let force = matches!(names.first(), Some(&("-f" | "--force")));
-            let names = &names[usize::from(force)..];
-            ensure!(!names.is_empty(), VOLUME_USAGE);
-            let mut code = 0;
-            for name in names {
-                let files = |removed| match removed {
-                    Removed::Files(item) => trash::purge(store, &[item]).map(drop),
-                    Removed::Done => Ok(()),
-                };
-                match remove_volume(store, name).and_then(files) {
-                    Ok(()) => println!("{name}"),
-                    // Like Docker, force only tolerates a missing volume and
-                    // one failure does not keep the others.
-                    Err(e) if force && missing(&e) => (),
-                    Err(e) => {
-                        eprintln!("bolt: removing volume {name:?}: {e:#}");
-                        code = 125;
-                    }
-                }
-            }
-            return Ok(code);
-        }
-        _ => bail!(VOLUME_USAGE),
-    }
-    Ok(0)
 }
 
 #[cfg(test)]
