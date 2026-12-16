@@ -200,6 +200,10 @@ jobs:
             mkdir "$RUNNER_TEMP/desktop-engine-$arch"
             (cd "$RUNNER_TEMP/"bolt-*-linux-"$arch" && cp -R bolt licenses "$RUNNER_TEMP/desktop-engine-$arch/")
           done
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld RUSTUP_TOOLCHAIN=1.97.1 \
+            cargo build --locked --release --manifest-path macos/guest/Cargo.toml --bin bolt-idmap \
+            --target x86_64-unknown-linux-musl --target-dir target/idmap
+          cp target/idmap/x86_64-unknown-linux-musl/release/bolt-idmap "$RUNNER_TEMP/desktop-engine-x86_64/"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-engine-x86_64

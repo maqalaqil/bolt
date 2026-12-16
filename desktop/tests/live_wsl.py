@@ -144,6 +144,13 @@ def docker_endpoint(tool: Path):
             raise RuntimeError("Creating the context selected it.")
         run = ["run", "--rm", "--pull", "never", "--network", "none"]
         expect(b"x86_64", *run, "alpine:demo", "uname", "-m")
+        print((Path(os.environ["LOCALAPPDATA"]) / "Bolt/Runtime/engine.log").read_text(), flush=True)
+        expect(b"1234", *run, "--user", "1234", "alpine:demo", "id", "-u")
+        # 150 MB fit into the first limit and not into the second.
+        big = ["alpine:demo", "sh", "-c", "head -c 150000000 /dev/zero | tail | wc -c"]
+        expect(b"150000000", *run, "--memory", "400m", *big)
+        if docker(*run, "--memory", "64m", *big).stdout.strip() == b"150000000":
+            raise RuntimeError("The memory limit had no effect.")
         if docker(*run, "alpine:demo", "sh", "-c", "exit 37").returncode != 37:
             raise RuntimeError("The pipe lost the exit code.")
         # The container answers only after the end of its input has arrived.
@@ -179,7 +186,7 @@ def main():
         raise SystemExit("Requires a GitHub-hosted Windows x64 runner.")
     package = Path(sys.argv[1]).resolve(strict=True)
     with zipfile.ZipFile(DESKTOP.parent / "target/desktop/Bolt-windows-x86_64.zip") as archive:
-        for item in ("Bolt.exe", "bolt-mcp.exe", "MCP-NOTICES.txt", "remote.md", "bolt-engine.exe", "engine/bolt", "engine/alpine.tar.gz", "engine/SHA256SUMS"):
+        for item in ("Bolt.exe", "bolt-mcp.exe", "MCP-NOTICES.txt", "remote.md", "bolt-engine.exe", "bolt-idmap", "engine/bolt", "engine/alpine.tar.gz", "engine/SHA256SUMS"):
             if (package / item).read_bytes() != archive.read("Bolt/" + item):
                 raise RuntimeError(f"Installer changed the package contents at {item}.")
     runtime = Path(os.environ["LOCALAPPDATA"]) / "Bolt/Runtime"

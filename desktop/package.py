@@ -78,6 +78,8 @@ def stage_endpoint(package: Path):
     subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", target], cwd=folder, check=True,
                    env=dict(os.environ, CARGO_ENCODED_RUSTFLAGS=flags + "\x1f-Ctarget-feature=+crt-static"))
     shutil.copy2(target / "release/bolt-engine.exe", package / "bolt-engine.exe")
+    # A Linux program that the engine command installs in its WSL guest.
+    shutil.copy2(Path(os.environ["BOLT_BIN"]).with_name("bolt-idmap"), package / "bolt-idmap")
     text = subprocess.run([sys.executable, ROOT / "scripts/licenses.py", "x86_64-pc-windows-msvc"],
                           cwd=folder, check=True, stdout=subprocess.PIPE,
                           env=dict(os.environ, PYTHONUTF8="1")).stdout

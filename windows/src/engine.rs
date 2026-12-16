@@ -157,7 +157,11 @@ fn launch(guest: &Guest) -> Result<Child> {
     if !identity.status.success() || !guest.is(&identity.stdout) {
         return Err("This WSL guest is not the one that Bolt set up.".into());
     }
-    Ok(command(guest.relay())
+    let helper = std::env::current_exe()?.with_file_name("bolt-idmap");
+    let helper = helper
+        .to_str()
+        .ok_or("Bolt's folder has an unsupported name.")?;
+    Ok(command(guest.relay(helper))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?)
