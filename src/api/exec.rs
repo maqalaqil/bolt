@@ -252,8 +252,11 @@ impl State {
         let Some(container) = self.jobs.get_mut(owner.as_ref()) else {
             return Ok(error(404, "unknown or ambiguous container"));
         };
+        if let Some(pending) = container.starting()? {
+            return Ok(Reply::Wait(pending));
+        }
         if !container.can_exec()? {
-            return Ok(error(409, "container is not running or still starting"));
+            return Ok(error(409, "container is not running"));
         }
         if self.execs.len() >= MAX_RECORDS {
             // A forgotten create or inspect must not permanently occupy a slot.
