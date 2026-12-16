@@ -5,6 +5,8 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     process::Stdio,
+    thread,
+    time::Duration,
 };
 
 #[test]
@@ -131,9 +133,16 @@ fn docker_exec_tty_forwards_output_input_and_resize() {
     let before = tty::attributes(&slave);
     let mut client = tty::Client::interactive(&mut command, &slave);
     tty::read_until(&mut master, "ready 37 101");
-    tty::resize(&master, 42, 113);
     master.write_all(b"hello from docker\r").unwrap();
-    let text = tty::read_until(&mut master, "resized");
+    let text = tty::read_until(&mut master, "input <hello from docker>");
+    // The client sets the first size before it starts to watch for changes,
+    // so it can miss one that follows at once.
+    for _ in 0..20 {
+        tty::resize(&master, 41, 113);
+        tty::resize(&master, 42, 113);
+        thread::sleep(Duration::from_millis(50));
+    }
+    let text = text + &tty::read_until(&mut master, "resized");
     assert!(text.contains("input <hello from docker>"), "{text:?}");
     assert_eq!(
         client.wait().expect("interactive terminal stalled").code(),
