@@ -35,7 +35,23 @@ digest=$(shasum -a 256 <"$iso" | cut -d' ' -f1)
 /usr/bin/tar -xf "$iso" -C "$work" boot/vmlinuz-virt boot/modloop-virt
 # Keep build folders out of the panic messages of both Linux programs.
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build/home"$'\x1f'"--remap-path-prefix=$PWD=/bolt"
+# The ar of Xcode 27 drops Linux objects and leaves an empty library, which shows
+# only much later as missing symbols. Try each archiver on one small object.
+keeps_linux_objects() {
+    rm -f "$work/probe.a"
+    "$1" cq "$work/probe.a" "$work/probe.o" && "$1" s "$work/probe.a" &&
+        "$1" t "$work/probe.a" | grep -qx probe.o
+} 2>/dev/null
 if [[ -z ${BOLT_BIN:-} ]]; then
+    echo 'int probe;' | cc --target=aarch64-unknown-linux-musl -ffreestanding -x c -c - -o "$work/probe.o"
+    archiver=${AR_aarch64_unknown_linux_musl:-ar}
+    keeps_linux_objects "$archiver" ||
+        archiver=$(rustc --print sysroot)/lib/rustlib/aarch64-apple-darwin/bin/llvm-ar
+    keeps_linux_objects "$archiver" || {
+        echo 'The ar of this Mac creates empty Linux libraries. Run: rustup component add llvm-tools' >&2
+        exit 1
+    }
+    export AR_aarch64_unknown_linux_musl=$archiver
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --locked --release --target aarch64-unknown-linux-musl
     BOLT_BIN="${CARGO_TARGET_DIR:-$repo/target}/aarch64-unknown-linux-musl/release/bolt"
 fi
