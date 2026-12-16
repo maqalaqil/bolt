@@ -11,6 +11,7 @@ mod plan;
 mod schema;
 mod template;
 mod units;
+mod variables;
 
 use crate::{build, mounts, registry, runtime, supervisor};
 use anyhow::{bail, ensure, Context, Result};
@@ -25,7 +26,7 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "bolt compose [-f FILE]... [-p NAME] [--env-file FILE]... [--profile NAME]... [--project-directory DIR] config [--services | --images | --volumes | --networks | --profiles | --quiet | -q] [--format yaml|json] [--no-interpolate] | build [SERVICE...] | pull [SERVICE...] | up [-d] [--build] [--no-deps] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] [SERVICE...] | ps | logs [--tail N] [SERVICE] | port SERVICE CONTAINER_PORT[/tcp] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down [-t|--timeout SECONDS]";
+const USAGE: &str = "bolt compose [-f FILE]... [-p NAME] [--env-file FILE]... [--profile NAME]... [--project-directory DIR] config [--services | --images | --volumes | --networks | --profiles | --quiet | -q] [--format yaml|json] [--no-interpolate] | build [SERVICE...] | pull [SERVICE...] | up [-d] [--build] [--no-deps] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] [SERVICE...] | env [ls [--json] | set NAME[=VALUE]... | rm NAME... | rm --all] | ps | logs [--tail N] [SERVICE] | port SERVICE CONTAINER_PORT[/tcp] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down [-t|--timeout SECONDS]";
 
 fn wait_timeout(seconds: &str) -> Result<Duration> {
     let valid = "expected --wait-timeout in whole seconds from 1 to 3600";
@@ -78,6 +79,12 @@ impl Up {
         );
         Ok((up, names))
     }
+}
+
+fn text_args(args: impl Iterator<Item = OsString>) -> Result<Vec<String>> {
+    args.map(|arg| arg.into_string().ok())
+        .collect::<Option<_>>()
+        .context("arguments must be UTF-8")
 }
 
 fn service_names(args: impl Iterator<Item = OsString>) -> Result<Vec<String>> {
@@ -133,7 +140,11 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         .next()
         .and_then(|a| a.into_string().ok())
         .context(USAGE)?;
-    let mut source = Source::locate(&options)?;
+    if action == "env" {
+        let args = text_args(args)?;
+        return variables::execute(base, &options, &args);
+    }
+    let mut source = Source::locate(base, &options)?;
     if matches!(action.as_str(), "exec" | "port" | "logs" | "down" | "ps") {
         // Only the project name identifies the target. The file may have
         // changed since startup, so never plan or rebuild it here.

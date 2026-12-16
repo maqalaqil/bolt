@@ -16,6 +16,11 @@ const MAX_VARIABLES: usize = 4096;
 
 pub(super) type Variables = BTreeMap<String, String>;
 
+pub(super) fn valid_name(name: &str) -> bool {
+    let valid = |b: u8| b.is_ascii_alphanumeric() || b"_.-[]".contains(&b);
+    !name.is_empty() && name.bytes().all(valid)
+}
+
 /// Read one file into `env`. Return false if an optional file is missing.
 /// A nonblocking open cannot hang on a pipe before its type is checked.
 pub(super) fn load(
@@ -121,11 +126,7 @@ fn statement<'a>(
     let end = text.find(['=', ':', '\n']).unwrap_or(text.len());
     let name = text[..end].trim();
     ensure!(!name.is_empty(), "a variable name cannot be empty");
-    ensure!(
-        name.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.-[]".contains(&b)),
-        "invalid environment variable name"
-    );
+    ensure!(valid_name(name), "invalid environment variable name");
     if text[end..].is_empty() || text[end..].starts_with('\n') {
         // A bare name passes through a variable that is already set.
         if let Some(value) = lookup(name) {
