@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Build Dockerfiles [without BuildKit or any daemon](docs/build.md). `bolt build` and `bolt compose build` run each step in a rootless container, keep unchanged steps in a cache and build independent stages at the same time. Dockerfiles that need more, such as `RUN --mount`, still use BuildKit, and Bolt says why.
+
 ## 0.3.0-dev.18 · Prerelease
 
 - Add [MCP Code Mode](docs/mcp.md) for local agents. Discover operations with `search` and run JavaScript workflows with `execute`.

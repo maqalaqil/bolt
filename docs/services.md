@@ -140,7 +140,7 @@ Retries start after 100 ms, doubling up to 60 seconds. Running for at least 10 s
 
 The default `--network none` creates a network namespace with no active interface. `--network loopback` enables private loopback without publishing anything. A `-p` or `--publish` option selects loopback when no network was specified. It conflicts with explicit `--network none`. Choose [bridge or slirp](networking.md) for a separate service address.
 
-The following example uses the Python image from the [counter project](../examples/stack/). Run it from the repository root with [BuildKit](build.md) available. It serves a single file from a temporary read-only host directory.
+The following example uses the Python image from the [counter project](../examples/stack/). Run it from the repository root. Bolt [builds the image](build.md) itself. It serves a single file from a temporary read-only host directory.
 
 ```sh
 (

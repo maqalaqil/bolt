@@ -20,7 +20,7 @@ The first job prints `prepared` and writes a temporary file. The second prints `
 
 The [counter project](../examples/stack/) builds one Python image. The web service inherits the image command. The other two services pass `init` or `worker` to the same entrypoint. The `init` job creates a SQLite database on a named volume. After a successful initialization, the worker increments the counter and the web service returns its value over HTTP.
 
-Install [BuildKit](build.md) first. The builder needs access to the pinned base image on the first build. Run these commands on the Linux host from the repository root.
+Bolt [builds the image itself](build.md) and pulls the pinned base image on the first build. Run these commands on the Linux host from the repository root.
 
 ```sh
 (

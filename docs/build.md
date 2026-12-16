@@ -67,6 +67,10 @@ These features are not built in yet. With `--builder auto`, Bolt prints one line
 
 BuildKit needs a running daemon and `buildctl` from its [releases](https://github.com/moby/buildkit/releases). Set `BUILDKIT_HOST` if the daemon uses a different socket from the default. It then controls build-time network access, registry credentials and its own cache.
 
+## Compared with Docker
+
+Twelve Dockerfiles were built with Docker 29 and with Bolt on Linux ARM64: projects in Node.js, Go, Python, Rust, Java and PHP, and six that cover edge cases of `COPY`, `ADD`, `ARG`, `USER`, `WORKDIR`, heredocs and deletions. The final images had the same file names, content, owners, modes and links, the same startup settings and the same history text. File times of commands differ between any two builds, and so do image IDs.
+
 There is no command to push, to build for several platforms or to clear the build cache yet.
 
 The same [image limitations](registry.md#work-offline) apply to builds and pulls. Bolt keeps the Dockerfile's runtime defaults alongside the filesystem. Use `bolt image inspect TAG` to check them before launch.

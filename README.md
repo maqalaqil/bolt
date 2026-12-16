@@ -82,7 +82,7 @@ See [background services](docs/services.md) for health checks, restart policies,
 
 ## Run a local web stack
 
-The [three-container example](examples/stack/) builds a Python image from a Dockerfile. A setup job initializes SQLite, a worker increments a counter and a web process serves the value. Install [BuildKit](docs/build.md) on Linux first. The build uses an existing BuildKit daemon. The running stack needs no Docker Engine. Its web service starts from the Dockerfile’s `ENTRYPOINT` and `CMD`. The initializer and worker override just the final argument.
+The [three-container example](examples/stack/) builds a Python image from a Dockerfile. A setup job initializes SQLite, a worker increments a counter and a web process serves the value. Building and running it needs no Docker Engine and no [BuildKit](docs/build.md). Its web service starts from the Dockerfile’s `ENTRYPOINT` and `CMD`. The initializer and worker override just the final argument.
 
 ```bash
 export PATH="$PWD/target/release:$PATH"
