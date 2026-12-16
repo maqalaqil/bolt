@@ -12,11 +12,10 @@ if ! unshare -Urnmpf --mount-proc true; then
     exit 1
 fi
 
-# Upstream SHA-256 values for go-containerregistry v0.22.1, slirp4netns v1.3.8 and Compose v5.1.1.
+# Upstream SHA-256 values for go-containerregistry v0.22.1 and Compose v5.1.1.
 case $(uname -m) in
     x86_64)
         compose_sha=2ac954c9d506b912a12477d72f01601dc72ec918c429c7bae48fd707bdf0f3e5
-        slirp_sha=ceb1be636223078d3f7bac59ac65dc316b4d8b04291ba2781553c52b8199309a
         arch=amd64
         asset=x86_64
         digest=0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
@@ -24,7 +23,6 @@ case $(uname -m) in
         ;;
     aarch64)
         compose_sha=4b5c42952b7dd81f508d01a771df2a9e5dbffe9b8c5c7d983e738504ad38f056
-        slirp_sha=10e7e8e39dd0a88b6d867b3167a98b5fb84209ba5262ad4e33ba49a389ae8d05
         arch=arm64
         asset=arm64
         digest=898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110
@@ -42,13 +40,8 @@ curl -q -fsSL --proto '=https' --retry 2 --max-time 120 -o "$work/crane.tgz" \
     "https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_${asset}.tar.gz"
 (cd "$work" && printf '%s  crane.tgz\n' "$digest" | sha256sum -c -)
 tar -xzf "$work/crane.tgz" -C "$work" crane
-curl -q -fsSL --proto '=https' --retry 2 --max-time 120 -o "$work/slirp4netns" \
-    "https://github.com/rootless-containers/slirp4netns/releases/download/v1.3.8/slirp4netns-$(uname -m)"
-(cd "$work" && printf '%s  slirp4netns\n' "$slirp_sha" | sha256sum -c -)
-chmod 755 "$work/slirp4netns"
 export PATH="$work:$PATH"
 ip -Version
-slirp4netns --version
 crane version
 export BOLT_TEST_ROOTFS="$work/layer.tar"
 if command -v docker >/dev/null; then
@@ -62,7 +55,7 @@ if command -v docker >/dev/null; then
 fi
 export BOLT_TEST_DOCKER_ARCHIVE="$work/alpine.tar"
 python3 bench/mkimage.py "$work/alpine.tgz" "$BOLT_TEST_DOCKER_ARCHIVE" "$arch"
-outbound=outbound_requires_slirp_and_excludes_host_loopback
+outbound=outbound_is_opt_in_and_excludes_host_loopback
 cargo test --locked -- --include-ignored --skip "$outbound"
 # Give the HTTP fixture a non-loopback address in a disposable outer network.
 # No access to the host's interfaces or the public internet is needed here.
@@ -98,7 +91,7 @@ if [[ -x $work/docker-compose ]]; then
         bash scripts/check-compose-discovery.sh
 fi
 if [[ ${BOLT_TEST_USERMAP:-} == 1 ]]; then
-    # Exercise nested ID mappings with the native outbound helper. The
+    # Exercise nested ID mappings with a native outbound network. The
     # command checks identity locally and makes no external request.
     mapped=$("$bolt" run --network slirp --user 1001:1002 alpine:demo id -u)
     [[ $mapped == 1001 ]]

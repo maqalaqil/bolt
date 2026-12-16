@@ -131,7 +131,7 @@ Use `docker -H "unix://$socket" start ID` after an exit or `docker -H "unix://$s
 
 Use `POST /containers/create?name=report-job` or pass `--name report-job` to `docker run`. Names are case-sensitive, with 2 to 128 ASCII characters. Start with a letter or digit, then use letters, digits, dots, underscores or hyphens. Bolt reserves 12 to 64 lowercase hexadecimal characters for IDs and `bolt-` followed by 12 lowercase hexadecimal characters for generated names. Create and rename accept a single leading slash in the query value. Use the bare name in a route. Inspect and list display a leading slash.
 
-- `POST /containers/report-job/rename?name=report-done` returns 204 on success. Internal bridge members cannot be renamed because their names are reserved for DNS. The previous name immediately becomes available. The ID, process, hostname, logs, pending waits and existing exec records stay with the same container.
+- `POST /containers/report-job/rename?name=report-done` returns 204 on success. Members of a named network cannot be renamed because their names are reserved for DNS. The previous name immediately becomes available. The ID, process, hostname, logs, pending waits and existing exec records stay with the same container.
 - A name stays taken after exit until removal or rename. A conflicting name returns 409. Invalid names and renaming to the same name return 400. Names live only in the current daemon. A later request by name can refer to a replacement job, so use the full ID for cleanup as in the example above.
 - The [Docker list filters](https://docs.docker.com/reference/cli/docker/container/ls/#filtering---filter) supported here are `name`, `id`, `status`, `exited`, `before`, `since`, `label`, `volume`, `ancestor`, `network`, `publish` and `expose`. Combine keys to narrow a result, except that `publish` and `expose` match either port condition. Multiple values for one key are alternatives except for `label`, where every condition must match, and `before` and `since`, which each take a single value. Filters apply before the limit. A positive limit or an explicit status includes non-running records. Without those options use `-a` to see stopped jobs.
 - To find jobs that returned 17 or 137, run `docker -H "unix://$socket" ps -a --filter exited=17 --filter exited=137`. Only completed jobs have an exit code. Running and never-started jobs do not match `exited=0`.
@@ -139,7 +139,7 @@ Use `POST /containers/create?name=report-job` or pass `--name report-job` to `do
 - Name and ID expressions match substrings. Use `^` and `$` to anchor the start and end. A dot matches one character, and `\.` matches a literal dot. For example, `--filter 'name=^/worker\.1$'` selects only `worker.1`. Bolt supports these fixed-width patterns and rejects other regex operators. Name matching checks both the bare and slash-prefixed forms. Bolt reports `created`, `running` and `exited`. The other Docker statuses match no jobs.
 - `docker -H "unix://$socket" ps -a --filter volume=cache` matches the exact name of a mounted volume. Use `--filter volume=/data` to match an exact mount destination for either a volume or a bind mount. A host source path does not select containers.
 - Use `--filter ancestor=local:demo` to select the immutable image currently referenced by a local tag, including containers started through another tag for the same image. An image ID can use 12 to 64 unique hexadecimal digits with an optional `sha256:` prefix. An exact materialized tag takes precedence, including tags beginning with `sha256:`. Bolt checks retained records and local tags without pulling an image. Flattened images have no parent layer history.
-- Use `--filter network=none`, `--filter network=bolt-loopback`, an internal bridge name or an [API network ID](networking.md#inspect-networks-with-docker) with at least 12 leading characters. Use `--filter publish=8000-8099` for live host ports or `--filter expose=80/tcp` for declared container ports, including bindings. Each port filter takes a single number or an inclusive range with an optional `/tcp` suffix.
+- Use `--filter network=none`, `--filter network=bolt-loopback`, a network name or an [API network ID](networking.md#inspect-networks-with-docker) with at least 12 leading characters. Use `--filter publish=8000-8099` for live host ports or `--filter expose=80/tcp` for declared container ports, including bindings. Each port filter takes a single number or an inclusive range with an optional `/tcp` suffix.
 - Send the URL-encoded `filters` JSON object to `GET /containers/json`. Both `{"name":["worker"],"status":["running"]}` and Docker's `{"name":{"worker":true},"status":{"running":true}}` are accepted. Use strings even for decimal exit codes, such as `{"exited":["0","17"]}`. Supply 1 to 64 values per key, with just one per creation boundary. Unknown keys or invalid expressions return 400.
 
 ### Find containers by label
@@ -429,7 +429,7 @@ Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.co
 | `StopSignal` | Default stop signal as a string, for example `"HUP"` or `"1"`. Defaults to `SIGTERM`. |
 | `StopTimeout` | Default grace period in whole seconds from 0 to 600. Defaults to one second. |
 | `User` | A string overrides the image user. Use [a name or number](registry.md#run-as-a-non-root-user) such as `"postgres"` or `"1001:1002"`. Exec uses the container identity unless its own `User` selects another. |
-| `NetworkingConfig` | For one [internal bridge](networking.md#share-an-internal-bridge-with-docker), set `EndpointsConfig` with a key matching `NetworkMode`. For example, `{"EndpointsConfig":{"lab":{"Aliases":["server"]}}}` adds a DNS alias on `lab`. |
+| `NetworkingConfig` | For one [named network](networking.md#share-an-internal-bridge-with-docker), set `EndpointsConfig` with a key matching `NetworkMode`. For example, `{"EndpointsConfig":{"lab":{"Aliases":["server"]}}}` adds a DNS alias on `lab`. |
 | `WorkingDir` | An absolute path overrides the image directory. The fallback is `/`. |
 
 Docker sends `Entrypoint: [""]` for `--entrypoint ""`. This clears both defaults and requires a command. The API also accepts `Entrypoint: []` to clear just the entrypoint and keep the image command if one is available. Bolt passes the combined argument list directly to the executable. It returns HTTP 400 if the result has no executable or if the effective user is unsupported. The API never supplies an implicit shell.
@@ -438,8 +438,8 @@ Container inspect shows the effective `Config.Entrypoint` and `Config.Cmd` separ
 
 | HostConfig field | Accepted value |
 | --- | --- |
-| NetworkMode | Required. Use `"none"`, `"bolt-loopback"`, or the name or ID of an existing internal bridge. |
-| PortBindings | Explicit [localhost TCP bindings](#publish-a-local-tcp-port) for `bolt-loopback` or internal bridge jobs. |
+| NetworkMode | `"none"`, `"bolt-loopback"`, or the name or ID of an existing network. Omitted, `"default"` and `"bridge"` select the [default bridge](networking.md#use-the-default-bridge-with-docker), which has outbound access. |
+| PortBindings | Explicit [localhost TCP bindings](#publish-a-local-tcp-port) for `bolt-loopback`, default bridge or named network jobs. |
 | ConsoleSize | Initial terminal size in rows and columns, for example `[30, 100]`. A nonzero size requires `Tty`. |
 | ReadonlyRootfs | Boolean, false by default. |
 | Binds, Mounts | Optional arrays of [mount specifications](#mount-options). Use strings for `Binds` and objects for `Mounts`. |

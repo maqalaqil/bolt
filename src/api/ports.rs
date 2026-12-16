@@ -1,6 +1,6 @@
 //! Opt-in, per-job TCP publishing. Bind only explicit IPv4 localhost
 //! addresses. A Docker client asking for all interfaces must get an error.
-use super::Container;
+use super::{networks::DEFAULT, Container};
 use crate::network;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -30,9 +30,10 @@ fn target(key: &str) -> Result<u16> {
 impl Config {
     pub(super) fn parse(body: &Value) -> Result<Option<Box<Self>>> {
         let host = &body["HostConfig"];
-        let mode = host["NetworkMode"].as_str().context(
-            "HostConfig must specify NetworkMode none, bolt-loopback or a named internal bridge",
-        )?;
+        let mode = match &host["NetworkMode"] {
+            Value::Null => "default",
+            mode => mode.as_str().context("NetworkMode must be a string")?,
+        };
         let loopback = mode == MODE;
         let project = if loopback || mode == "none" {
             ensure!(
@@ -40,6 +41,9 @@ impl Config {
                 "built-in modes have no configurable endpoints"
             );
             None
+        } else if matches!(mode, "" | "default" | DEFAULT) {
+            let aliases = super::networks::endpoint_aliases(body, DEFAULT)?;
+            Some((DEFAULT.to_owned(), aliases))
         } else {
             super::networks::validate_project(mode)
                 .context("unsupported HostConfig.NetworkMode")?;
@@ -270,7 +274,7 @@ mod tests {
         };
         for (mode, port, ip, number) in [
             ("none", "80/tcp", LOCAL, "8080"),
-            ("bridge", "80/tcp", LOCAL, "8080"),
+            ("host", "80/tcp", LOCAL, "8080"),
             (MODE, "80/tcp", "0.0.0.0", "8080"),
             (MODE, "80/tcp", "", "8080"),
             (MODE, "80/udp", LOCAL, "80"),
