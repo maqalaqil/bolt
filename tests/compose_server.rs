@@ -104,17 +104,16 @@ fn yaml(value: u32) -> String {
         r#"services:
   db:
     image: demo
-    command: [sh, -c, "echo start >> /data/starts; touch /tmp/ok; echo ready $X; exec sleep 300"]
+    command: [sh, -c, "echo start >> /data/starts; echo ready $X; exec sleep 300"]
     environment: {{X: "{value}"}}
     init: true
     stop_grace_period: 1s
-    healthcheck: {{test: [CMD, test, -f, /tmp/ok], interval: 200ms, timeout: 2s, retries: 20}}
     volumes: ["data:/data"]
   once:
     image: demo
-    command: [sh, -c, "test -f /data/starts"]
+    command: [sh, -c, "while ! test -f /data/starts; do sleep 0.01; done"]
     volumes: ["data:/data"]
-    depends_on: {{db: {{condition: service_healthy}}}}
+    depends_on: [db]
   web:
     image: demo
     command: [sleep, "300"]
@@ -214,4 +213,31 @@ fn a_changed_service_is_replaced_and_keeps_its_data() {
     let starts = project.ok(&["exec", "-T", "db", "cat", "/data/starts"]);
     assert_eq!(starts.lines().count(), 2, "{starts}");
     assert!(project.ok(&["ps"]).contains("p-db-1"));
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
+fn a_dependent_waits_for_a_healthy_service() {
+    let project = Project::new(
+        "health",
+        r#"services:
+  db:
+    image: demo
+    command: [sh, -c, "sleep 1; echo up > /data/ready; exec sleep 300"]
+    init: true
+    stop_grace_period: 1s
+    healthcheck: {test: [CMD, test, -f, /data/ready], interval: 200ms, timeout: 2s, retries: 50}
+    volumes: ["data:/data"]
+  app:
+    image: demo
+    command: [cat, /data/ready]
+    volumes: ["data:/data"]
+    depends_on: {db: {condition: service_healthy}}
+volumes: {data: }
+networks: {default: {internal: true}}
+"#,
+    );
+    project.ok(&["up", "-d"]);
+    project.wait_for(&["logs", "--no-color", "--no-log-prefix", "app"], "up");
+    assert!(project.ok(&["ps"]).contains("(healthy)"));
 }
