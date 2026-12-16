@@ -118,7 +118,7 @@ fn standalone_metadata_and_guarded_actions_fail_closed_with_older_supervisors() 
         format!("logs-id {id}:"),
         format!("logs-id {id}:tail=0"),
         "logs-tail app:tail=1".to_owned(),
-        format!("stop-id {id}:timeout=1"),
+        format!("stop-id {id}:timeout=10"),
     ];
     let legacy = thread::spawn(move || {
         for header in expected {
@@ -631,6 +631,32 @@ fn stop_drains_the_final_output_and_preserves_a_term_handlers_volume_write() {
         ),
         "saved\n"
     );
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn services_have_ten_seconds_to_save_their_state() {
+    let s = Store::fixture("patience");
+    let script = "trap 'sleep 2; echo saved >>/state/done; exit 0' TERM; echo ready; while :; do sleep .05; done";
+    s.call(
+        &[
+            "run",
+            "-d",
+            "--name",
+            "app",
+            "-v",
+            "state:/state",
+            "demo",
+            "sh",
+            "-c",
+            script,
+        ],
+        0,
+    );
+    s.wait_for(&["logs", "app"], "ready");
+    s.call(&["stop", "app"], 0);
+    let read = ["run", "-v", "state:/state:ro", "demo", "cat", "/state/done"];
+    assert_eq!(s.call(&read, 0), "saved\n");
 }
 
 #[test]

@@ -9,6 +9,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { connect } from './client.js';
 
 const bin = process.env.BOLT_BIN;
+// PID 1 gets no default signal actions, so a plain sleep would use its whole time to stop.
+const service = 'trap "exit 0" TERM; sleep 90 & wait';
 const fixture = process.env.BOLT_TEST_ROOTFS;
 test('bolt mcp controls real native, API and Compose workloads in a fresh Linux store', {
   skip: !(bin && fixture && process.platform === 'linux'), timeout: 60000
@@ -16,7 +18,7 @@ test('bolt mcp controls real native, API and Compose workloads in a fresh Linux 
   const dir = mkdtempSync(join(tmpdir(), 'bolt-mcp-'));
   const socket = join(dir, 'bolt.sock');
   const file = join(dir, 'compose.yaml');
-  writeFileSync(file, 'services:\n  demo:\n    image: alpine:demo\n    command: [sh, -c, "echo ready && exec sleep 50"]\n');
+  writeFileSync(file, 'services:\n  demo:\n    image: alpine:demo\n    command:\n      - sh\n      - -c\n      - \'echo ready; ' + service + '\'\n');
   process.env.BOLT_HOME = join(dir, 'store');
   const cli = (...args) => execFileSync(bin, args, { stdio: 'pipe' });
   cli('import', 'alpine:demo', fixture);
@@ -55,7 +57,7 @@ test('bolt mcp controls real native, API and Compose workloads in a fresh Linux 
     return (await bolt.jobs.run({image:'seeded',script:'cat /tmp/value'})).stdout.trim();
   }`), 'hi');
   assert.deepEqual(await execute(`async () => {
-    await bolt.containers.start({name:'mcpdemo',image:'alpine:demo',script:'echo hello; exec sleep 50'});
+    await bolt.containers.start({name:'mcpdemo',image:'alpine:demo',script:'echo hello; ${service}'});
     const [{name,id}] = await bolt.containers.list();
     try {
       for (let i=0; i<10; i++) {
@@ -76,7 +78,7 @@ test('bolt mcp controls real native, API and Compose workloads in a fresh Linux 
   }`), ['cache']);
   assert.deepEqual(await execute(`async () => {
     const a=bolt.api;
-    const {Id:id}=await a.create({image:"alpine:demo",cmd:["sh","-c","echo ready; exec sleep 50"]});
+    const {Id:id}=await a.create({image:"alpine:demo",cmd:["sh","-c",${JSON.stringify('echo ready; ' + service)}]});
     await a.start({id});
     if (!(await a.inspect({id})).State.Running) throw Error("job failed to start");
     const result=await a.exec({id,cmd:["echo","working"]});
@@ -126,7 +128,7 @@ test('packaged gateway enforces host roles and executes one independently review
   const env = { ...process.env, BOLT_HOME: home };
   mkdirSync(join(home, 'run'), { mode: 0o700, recursive: true });
   const project = join(dir, 'compose.yaml');
-  writeFileSync(project, 'name: remote-check\nservices:\n  demo:\n    image: demo\n    command: [sh, -c, "exec sleep 90"]\n');
+  writeFileSync(project, 'name: remote-check\nservices:\n  demo:\n    image: demo\n    command:\n      - sh\n      - -c\n      - \'' + service + '\'\n');
   writeFileSync(policy, JSON.stringify({ version: 1, environment: 'test', home, projects: { web: project }, members: {
     reader: {}, ops: { role: 'operator' }, admin: { role: 'admin', logs: true }, robot: { role: 'agent', jobImages: ['demo'] }
   } }), { mode: 0o600 });

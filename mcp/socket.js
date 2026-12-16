@@ -53,7 +53,7 @@ export function socketOperations(add, socket, { name, image }) {
   const id = { id: z.string().regex(/^[a-f0-9]{64}$/) };
   const cmd = z.array(z.string().max(8192).refine(v => !v.includes('\0'))).min(1).max(128);
   const item = a => '/containers/' + a.id;
-  const timeout = z.int().min(0).max(10).default(1);
+  const timeout = z.int().min(0).max(10).default(10);
   const call = (key, grant, doc, fields, route) => add('api.' + key, grant, doc, fields, async (args, signal) => {
     const version = await http(socket, signal, 'GET', '/version');
     if (!version.BoltVersion || version.Platform?.Name !== 'Bolt') throw new Error('Expected a Bolt API socket');
@@ -85,7 +85,7 @@ export function socketOperations(add, socket, { name, image }) {
   call('wait', 'read', 'Wait for exit within the tool deadline. Returns {StatusCode}.', id,
     (a, send) => send('POST', item(a) + '/wait?condition=not-running'));
   for (const action of ['stop', 'restart']) {
-    call(action, action === 'stop' ? 'write' : 'run', action + ' an API container with a grace period in seconds',
+    call(action, action === 'stop' ? 'write' : 'run', action + ' an API container. It gets timeout seconds (10 unless set) to exit, out of the 15 that one tool call has.',
       { ...id, timeout }, (a, send) => send('POST', item(a) + '/' + action + '?t=' + a.timeout));
   }
   call('rename', 'write', 'Rename an API container', { ...id, name },

@@ -98,7 +98,7 @@ YAML
 launch() {
     local project=$1 service=$2
     shift 2
-    client run -d --pull never --network none --name "$project-$service-1" \
+    client run -d --stop-timeout 1 --pull never --network none --name "$project-$service-1" \
         --label "com.docker.compose.project=$project" \
         --label "com.docker.compose.service=$service" \
         --label com.docker.compose.config-hash=fixture \
@@ -113,7 +113,7 @@ init=$(launch bolt-lab init /bin/sh -c 'exit 17')
 [[ $(client wait "$init") == 17 ]] || fail "the initializer did not exit with status 17"
 launch bolt-other web /bin/sleep 300 >/dev/null
 # A project label by itself must not enroll an unrelated job in Compose.
-client run -d --pull never --network none --label com.docker.compose.project=unrelated \
+client run -d --stop-timeout 1 --pull never --network none --label com.docker.compose.project=unrelated \
     local:demo /bin/sleep 300 >/dev/null
 client compose ls --all --format json >projects.json
 client compose -f "$work/compose.yaml" -p bolt-lab ps --all --format json >services.json

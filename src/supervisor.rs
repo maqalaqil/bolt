@@ -14,6 +14,7 @@ pub use project::{path_key, project_key, select, vacant, Key};
 pub use service::Restart;
 use service::Service;
 use shutdown::Shutdown;
+pub(crate) use shutdown::DEFAULT_GRACE;
 pub use shutdown::{stop, stop_timeout};
 pub use standalone::{service_request, Identity};
 use std::{
@@ -507,7 +508,7 @@ fn handle(
         return Ok(None);
     }
     if action == "down" {
-        return Ok(Some((client, shutdown::DEFAULT_GRACE)));
+        return Ok(Some((client, DEFAULT_GRACE)));
     }
     client.write_all(&[0])?;
     match action {
@@ -601,7 +602,7 @@ fn run<'a>(
     let mut fds = Vec::new();
     let result = loop {
         if STOP.swap(false, Ordering::Relaxed) {
-            shutdown = Some(Shutdown::new(None, shutdown::DEFAULT_GRACE));
+            shutdown = Some(Shutdown::new(None, DEFAULT_GRACE));
             break 130;
         }
         session.check()?;

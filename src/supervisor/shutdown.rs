@@ -13,7 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const DEFAULT_GRACE: Duration = Duration::from_secs(1);
+/// How long a container has to stop unless it or the caller says otherwise.
+/// The API uses the same time, and so does Docker.
+pub(crate) const DEFAULT_GRACE: Duration = Duration::from_secs(10);
 const TIMEOUT_USAGE: &str = "expected --timeout in whole seconds from 0 to 600";
 
 pub(super) fn parse_seconds(input: &str) -> Result<Duration> {

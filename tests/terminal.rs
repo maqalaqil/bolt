@@ -174,7 +174,7 @@ fn compose_interactive_tty_forwards_input_and_resizes_then_restores_the_caller()
     );
     assert_eq!(out, b"one\n");
     assert_eq!(err, b"two\n");
-    s.call(&["compose", "down"], 0);
+    s.call(&["compose", "down", "-t", "1"], 0);
 }
 
 #[test]
