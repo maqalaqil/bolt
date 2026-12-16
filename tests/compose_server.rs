@@ -82,7 +82,7 @@ impl Drop for Project {
                 continue;
             };
             let read = |name: &str| fs::read(entry.path().join(name)).unwrap_or_default();
-            let serves = read("cmdline").split(|b| *b == 0).nth(1) == Some(b"serve");
+            let serves = read("cmdline").split(|b| *b == 0).nth(1) == Some(&b"serve"[..]);
             let mut variables = read("environ");
             variables.push(0);
             if serves && variables.split(|b| *b == 0).any(|v| v == store.as_bytes()) {
