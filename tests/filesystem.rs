@@ -199,3 +199,17 @@ fn every_user_can_use_shared_memory() {
         assert_eq!(store.sh(options, script), "1777\nshared\n");
     }
 }
+
+/// Unmounting a normal overlay writes the whole disk back. Next to a large
+/// build or copy, every short job would take seconds to end.
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn a_job_does_not_wait_for_the_disk_when_it_ends() {
+    let store = Store::new("volatile");
+    let mounts = store.ok(&["run", "demo", "cat", "/proc/mounts"]);
+    let root = mounts.lines().find(|line| line.contains(" / ")).unwrap();
+    assert!(
+        root.contains(",volatile") || root.contains("upperdir=launch/"),
+        "{root}"
+    );
+}

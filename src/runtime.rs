@@ -215,13 +215,17 @@ fn setup_root(
                     fs::Permissions::from_mode(lower.mode() & 0o777),
                 )?;
             }
-            mount(
-                c"overlay",
-                c"launch/root",
-                c"overlay",
-                image_flags,
-                Some(&overlay),
-            )?;
+            let attach = |options: &CStr| {
+                let target = c"launch/root";
+                mount(c"overlay", target, c"overlay", image_flags, Some(options))
+            };
+            // Nobody reads a disposable layer after the job. Do not wait for
+            // the disk at exit. Kernels before 5.10 lack this option.
+            let disposable = disk.is_some() && job.restart_layer.is_none();
+            let fast = [overlay.as_bytes(), b",volatile"].concat();
+            if !disposable || attach(&CString::new(fast)?).is_err() {
+                attach(&overlay)?;
+            }
         }
         if let Some(channel) = publish {
             layer::publish_root(channel, c"launch/root")?;
