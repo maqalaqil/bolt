@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0-dev.24 · Unreleased
+
+- The managed Mac VM runs [x86-64 Linux programs](docs/macos.md#run-x86-64-images) if Rosetta is installed.
+
 ## 0.3.0-dev.23 · Prerelease
 
 **Security release. Upgrade from 0.3.0-dev.21 and 0.3.0-dev.22.** A malicious image that those versions pulled or loaded could change the permissions of files that the user owns. See the [security advisory](https://github.com/maqalaqil/bolt/security/advisories/GHSA-24rv-jprh-pp9g).
