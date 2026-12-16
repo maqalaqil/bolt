@@ -2,6 +2,28 @@
 
 For setup and container lifecycle commands, start with [the Docker CLI walkthrough](api.md#use-the-docker-cli). The examples here use a private Bolt socket on Linux.
 
+## Use bolt instead of the docker CLI
+
+These `bolt` commands send the same requests as their Docker counterparts to the server at `$BOLT_HOME/run/bolt.sock`. You need no Docker CLI and no `-H` option. Start [the local API](api.md#run-a-job) first.
+
+| Command | Notes |
+| --- | --- |
+| `bolt inspect [-f FORMAT] NAME...` | One JSON array, or one formatted line per container. |
+| `bolt start NAME...`, `bolt restart [-t SECONDS] NAME...` | Keep the [writable layer](api.md#restart-a-container). |
+| `bolt kill [-s SIGNAL] NAME...` | Sends SIGKILL unless you name another signal. |
+| `bolt wait NAME...` | Prints each exit code once the container has stopped. |
+| `bolt rename NAME NEW_NAME`, `bolt rm [-f] [-v] NAME...` | `-f` also stops a running container. |
+| `bolt container prune -f [--filter KEY=VALUE]...` | Accepts the [prune filters](api.md#remove-completed-containers). Without `-f` it does nothing and exits with status 125. |
+| `bolt network create`, `ls`, `inspect`, `rm` | Subject to the [network limits](networking.md#share-an-internal-bridge-with-docker) of the API. |
+| `bolt events [--since TIME] [--until TIME] [--filter KEY=VALUE]...` | Follows until you interrupt it. Times are Unix seconds. |
+| `bolt info [-f FORMAT]` | Also available as `bolt system info`. |
+
+The container commands also work after `bolt container`. With several names, each is handled in turn. A failure is printed to standard error, the others continue and the exit status is 1. Wrong usage or a server that is not running gives status 125.
+
+`--format` accepts `json` or text with `{{.Field.Name}}` and `{{json .Field}}`, for example `bolt inspect -f '{{.State.Status}}' web`. Other template functions and unknown fields are errors.
+
+These commands manage containers that were created through the API. Services started with `bolt run -d` have [their own commands](services.md#start-inspect-and-stop) and do not appear here.
+
 ## Inspect a Bolt server
 
 Start [the local API](api.md#run-a-job), then point the Docker CLI at its private Unix socket. This keeps your current Docker context unchanged.

@@ -41,6 +41,7 @@ These features are available in [source builds](#linux-quick-start) and [current
 - **[`bolt doctor`](docs/operations.md#check-the-host-with-bolt-doctor)** checks the Linux host before your first run. `bolt diag report` writes a local diagnostic file that omits logs, command lines and environment values.
 - **[Container isolation](docs/security-options.md)** now includes a default seccomp filter and a private terminal for foreground runs launched from a terminal.
 - **[`bolt bench`](docs/benchmarking.md#measure-your-own-machine)** measures container starts on your own machine, alone or next to another engine.
+- **[Docker-style commands](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli)** such as `bolt inspect`, `start`, `rm` and `events` manage the containers of the Bolt API without the Docker CLI.
 
 [View the changelog](CHANGELOG.md) · [Follow open pull requests](https://github.com/maqalaqil/bolt/pulls)
 

@@ -9,7 +9,7 @@ fn seconds(t: SystemTime) -> u64 {
 }
 
 // Docker inspect timestamps are RFC 3339 UTC, with year 1 for unset events.
-pub(super) fn timestamp(at: Option<SystemTime>) -> String {
+pub(crate) fn timestamp(at: Option<SystemTime>) -> String {
     let Some(at) = at else {
         return "0001-01-01T00:00:00Z".into();
     };
