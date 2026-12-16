@@ -14,6 +14,7 @@ use std::{
     },
     path::{Component, Path},
     process::{Command, Stdio},
+    time::{Duration, UNIX_EPOCH},
 };
 use tar::EntryType;
 
@@ -182,10 +183,13 @@ fn unpack(path: &Path, archive: &mut impl Read) -> Result<()> {
     for mut entry in directories.into_iter().rev() {
         let name = entry.path()?.into_owned();
         if name.components().all(|part| part == Component::CurDir) {
-            // Databases check the owner and mode of their directory.
+            // Databases check the owner and mode of their directory. This is
+            // the first entry, so nothing changes its time afterwards.
             let header = entry.header();
             chown(path, Some(header.uid()? as u32), Some(header.gid()? as u32))?;
-            File::open(path)?.set_permissions(fs::Permissions::from_mode(header.mode()?))?;
+            let root = File::open(path)?;
+            root.set_permissions(fs::Permissions::from_mode(header.mode()?))?;
+            root.set_modified(UNIX_EPOCH + Duration::from_secs(header.mtime()?))?;
             continue;
         }
         let inside = entry.unpack_in(path)?;

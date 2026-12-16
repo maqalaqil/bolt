@@ -103,6 +103,8 @@ fn volume(name: &str) -> Vec<u8> {
         header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
         header.set_entry_type(kind);
         header.set_mode(mode);
+        header.set_uid(0);
+        header.set_gid(0);
         header.set_mtime(1_000_000_000);
         header.set_size(data.len() as u64);
         if kind == tar::EntryType::Symlink {
@@ -278,7 +280,8 @@ fn volumes_are_copied_through_a_container_that_never_runs() {
 
     let volumes = setup.base.join("store/volumes");
     let data = volumes.join("data");
-    assert_eq!(data.metadata().unwrap().mode() & 0o7777, 0o750);
+    let root = data.metadata().unwrap();
+    assert_eq!((root.mode() & 0o7777, root.mtime()), (0o750, 1_000_000_000));
     let site = data.join("site").metadata().unwrap();
     assert_eq!((site.mode() & 0o7777, site.mtime()), (0o500, 1_000_000_000));
     assert_eq!(
