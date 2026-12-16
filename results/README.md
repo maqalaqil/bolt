@@ -1,5 +1,11 @@
 # Benchmark results
 
+## Published dev.22
+
+The [dev.22 Linux ARM64 release](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.22) led **84/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Bolt led on maximum latency for sustained single-client no-ops in **6/6 rounds**. It led all 84 comparisons in **6/6** rounds against Kiri Lite and **6/6** against Docker.
+
+[All dev.22 results and verification steps](./0.3-dev.22/) cover 280,800 competitive jobs across 18 VMs and 43,200 separate diagnostic jobs on three more VMs. The report includes both release hashes, the CPU idle records and a direct comparison with dev.21.
+
 ## Source builds
 
 [Source build 5409a6d](./5409a6d/) includes 280,800 competitive measurements on 18 fresh ARM64 VMs and 64,800 separate phase measurements on six VMs. Bolt led all 84 comparisons against each engine in **all six rounds**, including maximum latency for sustained single-client no-ops.

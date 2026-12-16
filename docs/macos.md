@@ -134,7 +134,7 @@ The isolated helper passes `fb_tunnels=initns` to its disposable Linux VM. This 
 
 The editor accepts up to 16 KiB of UTF-8 shell text. The app sends isolated scripts to the helper through standard input, keeping them out of its Mac command line. The shell has no interactive input. Keep secrets out of scripts and output. Use only trusted jobs and images.
 
-The app displays combined standard output and errors as the guest sends them, retaining the first 256 KiB. Commands that buffer output may wait until exit to flush it. The guest limits execution to 60 seconds. The helper stops waiting for the VM after 70 seconds. Click **Stop job** or press Command-period to stop the local guest. The app timer includes VM startup, image import and teardown. For sustained throughput, use the Linux CLI or API in a running guest. Both the [Ubuntu ARM64 benchmarks](../results/0.3-dev.21-idle/) and [Mac LinuxKit measurements](../results/0.3-dev.21/) exclude VM startup.
+The app displays combined standard output and errors as the guest sends them, retaining the first 256 KiB. Commands that buffer output may wait until exit to flush it. The guest limits execution to 60 seconds. The helper stops waiting for the VM after 70 seconds. Click **Stop job** or press Command-period to stop the local guest. The app timer includes VM startup, image import and teardown. For sustained throughput, use the Linux CLI or API in a running guest. Both the [dev.22 Ubuntu ARM64 benchmarks](../results/0.3-dev.22/) and [Mac LinuxKit measurements](../results/0.3-dev.21/) exclude VM startup.
 
 ### Boot files and recovery
 

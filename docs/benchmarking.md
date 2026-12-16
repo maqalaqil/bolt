@@ -2,6 +2,38 @@
 
 The native benchmark compares complete container lifecycles on a single Linux host. It records throughput, median, p95 and p99 latency for both a no-op and a shell job that checks that the target file is absent, writes a unique token, reads it back and verifies the value.
 
+## Published dev.22 results
+
+The [dev.22 Linux ARM64 release](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.22) led **84/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Bolt led on maximum latency for sustained single-client no-ops in **6/6 rounds**. It led all 84 comparisons in **6/6** rounds against Kiri Lite and **6/6** against Docker.
+
+The two series cover 280,800 timed jobs on 18 fresh Ubuntu ARM64 VMs. Each VM had to report at least 95% idle CPU for a 30-second window before measurement. These tests cover container lifecycles with cached images and networking disabled. Host load, kernel version and workload can change the ranking. The first three rounds use one runner image. The other three allow the runner image to vary and stay separate from the pooled results. The [release report](../results/0.3-dev.22/) includes the binary hash, raw observations and every round.
+
+In the fixed series, the slowest of 3,600 sustained single-client no-ops per engine took **14.734 ms** for Bolt and **21.075 ms** for Kiri Lite. The p99 was 3.408 ms and 11.473 ms respectively.
+
+| Series | vs. Kiri Lite | vs. Docker | Bolt maximum (ms) | Kiri Lite maximum (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed 1 | 84/84 | 84/84 | 3.123 | 15.451 |
+| Fixed 2 | 84/84 | 84/84 | 14.734 | 16.003 |
+| Fixed 3 | 84/84 | 84/84 | 5.430 | 21.075 |
+| Repeat 1 | 84/84 | 84/84 | 3.735 | 12.947 |
+| Repeat 2 | 84/84 | 84/84 | 3.812 | 12.640 |
+| Repeat 3 | 84/84 | 84/84 | 4.048 | 16.250 |
+
+Bolt led every measured comparison in all six rounds. These observations do not guarantee a future sweep.
+
+### Comparing dev.22 with dev.21
+
+The [standby worker policy](api.md#standby-workers-for-sustained-offline-jobs) prepares up to four single-use workers for eligible offline jobs when repeated setup is expensive. Three additional VMs measured both released binaries in alternating order. On the same three VMs, 10 jobs took more than 10 ms with dev.21 and 1 with dev.22, out of 21,600 jobs per release. Median end-to-end time was 2.311 ms for dev.21 and 1.330 ms for dev.22. The p99 was **3.326 ms and 3.311 ms**, respectively. The maximum was 12.407 ms and 12.160 ms. See the [paired diagnostics](../results/0.3-dev.22/README.md#paired-diagnostics) for start and total times. These jobs are separate from the competitive scores.
+
+### Verify the released binary
+
+Download the [Linux ARM64 archive](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.22/bolt-0.3.0-dev.22-linux-aarch64.tar.gz) to the repository root. The first command checks the archive and executable against the hashes recorded by the runners. The second recomputes the fixed series independently.
+
+```sh
+python3 -B results/0.3-dev.22/verify.py --archive bolt-0.3.0-dev.22-linux-aarch64.tar.gz
+python3 -B results/0.3-dev.21/independent.py results/0.3-dev.22/fixed
+```
+
 ## Source build 5409a6d
 
 Source build [`5409a6d`](https://github.com/maqalaqil/bolt/commit/5409a6db272e59afa63ea83ff82c1bb899cde920) led **84/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Bolt led all 84 comparisons against each engine in **all six rounds**, including maximum latency for sustained single-client no-ops. The [full report](../results/5409a6d/) includes raw timings, CPU idle records and all six rounds. This build uses the [four-worker reserve](api.md#standby-workers-for-sustained-offline-jobs) for costly loopback-only launches. The dev.21 downloads predate the change. The dev.22 packages include it. The figures in this section refer to the earlier source build.
