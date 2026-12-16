@@ -200,6 +200,67 @@ pub(crate) fn alternate(name: &str) -> Option<String> {
     }
 }
 
+/// Where an image lives: registry, repository path and version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Remote {
+    pub registry: String,
+    pub path: String,
+    pub tag: Option<String>,
+    pub digest: Option<String>,
+}
+
+impl Remote {
+    pub fn parse(name: &str) -> Result<Self> {
+        ensure!(
+            name.len() <= 2 * MAX && full(name),
+            "expected a registry reference without URL scheme or credentials, found {name:?}"
+        );
+        let name = familiar(name);
+        let (tagged, digest) = match name.split_once('@') {
+            Some((tagged, digest)) => (tagged, Some(digest.to_ascii_lowercase())),
+            None => (name, None),
+        };
+        let (repository, tag) = split_tag(tagged);
+        let (registry, path) = match repository.split_once('/') {
+            Some((first, path)) if is_registry(first) => (first, path.to_owned()),
+            Some(_) => ("docker.io", repository.to_owned()),
+            None => ("docker.io", format!("library/{repository}")),
+        };
+        Ok(Self {
+            registry: registry.to_owned(),
+            path,
+            tag: tag.map(str::to_owned),
+            digest,
+        })
+    }
+
+    /// What to ask the registry for.
+    pub fn reference(&self) -> &str {
+        self.digest
+            .as_deref()
+            .or(self.tag.as_deref())
+            .unwrap_or("latest")
+    }
+
+    /// The repository as users write it.
+    pub fn familiar(&self) -> String {
+        if self.registry == "docker.io" {
+            familiar(&self.path).to_owned()
+        } else {
+            format!("{}/{}", self.registry, self.path)
+        }
+    }
+
+    /// The local name for a pulled image.
+    pub fn local(&self) -> String {
+        let repository = self.familiar();
+        match &self.digest {
+            Some(digest) => format!("{repository}@{digest}"),
+            None => format!("{repository}:{}", self.reference()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

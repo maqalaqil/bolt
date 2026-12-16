@@ -53,7 +53,7 @@ fn app() -> Value {
 const DEFAULT_OUTPUT: &str = "/etc|image|x=y|2|two words|$HOME\n";
 
 #[test]
-#[ignore = "requires Linux namespaces, crane and BOLT_TEST_ROOTFS"]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
 fn lazy_run_applies_image_defaults_and_explicit_overrides() {
     let s = Store::new("run");
     let source = s.source("app", app());
@@ -92,7 +92,7 @@ fn lazy_run_applies_image_defaults_and_explicit_overrides() {
 }
 
 #[test]
-#[ignore = "requires Linux namespaces, crane and BOLT_TEST_ROOTFS"]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
 fn clones_snapshots_and_parallel_jobs_share_only_image_defaults() {
     let s = Store::new("branches");
     let source = s.source("app", app());
@@ -141,7 +141,7 @@ fn clones_snapshots_and_parallel_jobs_share_only_image_defaults() {
 }
 
 #[test]
-#[ignore = "requires Linux namespaces, crane and BOLT_TEST_ROOTFS"]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
 fn same_filesystem_keeps_distinct_defaults_across_refresh_and_import() {
     let s = Store::new("refresh");
     let first = s.source("first", app());
@@ -193,7 +193,7 @@ fn same_filesystem_keeps_distinct_defaults_across_refresh_and_import() {
 }
 
 #[test]
-#[ignore = "requires crane and BOLT_TEST_ROOTFS"]
+#[ignore = "requires BOLT_TEST_ROOTFS"]
 fn image_user_applies_to_a_command_override() {
     if std::env::var("BOLT_TEST_USERMAP").as_deref() != Ok("1") {
         return;
@@ -210,7 +210,7 @@ fn image_user_applies_to_a_command_override() {
 }
 
 #[test]
-#[ignore = "requires Linux namespaces, crane and BOLT_TEST_ROOTFS"]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
 fn detached_cli_uses_the_configured_program() {
     let s = Store::new("detached");
     let source = s.source(

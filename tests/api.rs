@@ -356,7 +356,7 @@ fn concurrent_wait_stop_and_remove() {
 
 // Block a first use on the same advisory tag lock held by a real importer.
 // The intentionally incomplete source will fail locally if we release the
-// lock without publishing. This exercises both paths without crane or a VM.
+// lock without publishing. This exercises both paths without a network or a VM.
 fn block_pull(server: &Server, tag: &str) -> fs::File {
     use std::os::fd::AsRawFd;
     let locks = server.base.join("pull-locks");
@@ -743,7 +743,7 @@ fn api_exec_status_output_reaping_and_cleanup() {
 }
 
 #[test]
-#[ignore = "requires BOLT_TEST_ROOTFS, crane and Linux user namespaces"]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
 fn image_defaults_overrides_and_pinned_identity() {
     let mut server = Server::with_demo("defaults");
     let create = |image: &str, mut options: Value| {
@@ -1311,7 +1311,7 @@ fn finish_live(mut child: Child) -> std::process::Output {
 }
 
 #[test]
-#[ignore = "requires BOLT_TEST_ROOTFS, BOLT_TEST_DOCKER_CLI, crane and Linux user namespaces"]
+#[ignore = "requires BOLT_TEST_ROOTFS, BOLT_TEST_DOCKER_CLI and Linux user namespaces"]
 fn docker_client_monitoring() {
     let Some(executable) = env::var_os("BOLT_TEST_DOCKER_CLI") else {
         return;

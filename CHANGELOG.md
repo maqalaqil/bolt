@@ -8,6 +8,7 @@
 - Run images built from scratch and distroless images without `/bin`, `/dev`, `/proc` or `/tmp`.
 - `bolt compose` merges [several files](docs/compose.md#several-files) from repeated `-f` options, `COMPOSE_FILE` and `compose.override.yaml`, and supports `extends`, `include`, `!reset` and `!override`.
 - Use [full image names](docs/registry.md#name-an-image) such as `registry.example:5000/team/app:v1` in every command, Compose file and Docker client. Docker Hub spellings share one entry.
+- Pull images without crane. `bolt pull`, `docker pull` and the first run of a missing image [download directly](docs/registry.md), with parallel layers, resumed downloads, Docker's credentials, mirrors, proxies and private certificates.
 
 ## 0.3.0-dev.20 · Prerelease
 

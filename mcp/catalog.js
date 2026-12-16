@@ -46,7 +46,7 @@ export function operations(options, run, platform = process.platform) {
   cli('containers.stop', 'write', 'Stop that exact native service and discard logs and scratch files.',
     service, a => ['stop', '--id', a.id, a.name]);
   const job = { image, script, readOnly: z.boolean().default(true) };
-  const command = (a, prefix) => ['run', ...prefix, '--network', 'none', ...(a.readOnly ? ['--read-only'] : []),
+  const command = (a, prefix) => ['run', ...prefix, '--pull', 'never', '--network', 'none', ...(a.readOnly ? ['--read-only'] : []),
     ...(a.script === undefined ? [a.image] : ['--entrypoint', '/bin/sh', a.image, '-ec', a.script])];
   cli('jobs.run', 'run', 'Offline container shell job. Returns {exitCode,stdout,stderr}. Mac combines output.',
     job, a => command(a, ['--rm']), null);

@@ -10,6 +10,8 @@ The bundled [MCP server](docs/mcp.md) uses the MIT-licensed Model Context Protoc
 
 The locked Rust dependency graph is in [Cargo.lock](Cargo.lock). Run `python3 scripts/licenses.py aarch64-unknown-linux-musl` or use the x86_64 target to generate third-party notices for a build. The executable also links the Rust standard library and the musl C runtime. See [Rust's licensing information](https://github.com/rust-lang/rust/blob/master/COPYRIGHT) and [musl's copyright notices](https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT). Distributors should include the notices for the actual toolchain and target they build.
 
+TLS uses rustls and ring. ring contains C and assembly code derived from BoringSSL and OpenSSL. The Mozilla root certificates from webpki-roots are data under CDLA-Permissive-2.0.
+
 ## Desktop builds
 
 Linux and Windows builds include the SHA-256 pinned [Alpine 3.22.8 minirootfs](https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/) matching the target architecture. Windows uses this archive to create a private WSL guest with a locked local account. Its changes are in `desktop/windows_runtime.py`. The source archive and package database remain inside the installation.
