@@ -251,11 +251,12 @@ fn a_foreground_job_gets_its_own_terminal() {
     assert_eq!(after.c_lflag, before.c_lflag);
     assert_eq!(after.c_oflag, before.c_oflag);
 
-    // Ctrl-C also ends a program that does not handle it.
+    // Ctrl-C also ends a program that does not handle it. A shell would not
+    // do, because `sh -c` catches SIGINT until it executes another program.
     let mut cmd = s.cli();
-    cmd.args(["run", "demo", "sh", "-c", "echo waiting; exec sleep 60"]);
+    cmd.args(["run", "demo", "cat", "/etc/os-release", "-"]);
     let mut client = Client::interactive(&mut cmd, &slave);
-    read_until(&mut master, "waiting");
+    read_until(&mut master, "Alpine Linux");
     master.write_all(b"\x03").unwrap();
     let status = client.wait().expect("foreground job ignored Ctrl-C");
     assert_eq!(status.code(), Some(128 + libc::SIGINT));
