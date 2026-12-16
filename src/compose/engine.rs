@@ -111,7 +111,12 @@ fn open_sources(base: &Path, body: &mut Json) -> Result<Vec<File>> {
         if mount["Type"] == "bind" {
             let source = mount["Source"].as_str().unwrap_or_default();
             let create = mount["BindOptions"]["CreateMountpoint"] == true;
-            mount["Source"] = open(source, create)?.into();
+            let source = open(source, create)?;
+            mount["Source"] = source.into();
+            // The directory exists now, so the server need not create it.
+            if let Some(options) = mount["BindOptions"].as_object_mut() {
+                options.remove("CreateMountpoint");
+            }
         }
     }
     for bind in list(host, "Binds") {
