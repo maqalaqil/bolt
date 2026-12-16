@@ -161,6 +161,14 @@ impl Container {
         Ok(())
     }
 
+    /// Docker has no state between created and running. Requests that need
+    /// the program wait here until it is clear whether it runs.
+    fn starting(&mut self) -> Result<Option<Pending>> {
+        self.refresh_startup()?;
+        let startup = self.startup.as_mut();
+        Ok(startup.map(|s| Pending::Pull(s.waiter.get_or_insert_default().clone())))
+    }
+
     fn can_exec(&mut self) -> Result<bool> {
         self.refresh_startup()?;
         Ok(self.ready
@@ -213,6 +221,11 @@ enum Pending {
 }
 
 impl Pending {
+    /// A container waits for attached clients, so that they may pause.
+    fn attached(&self) -> bool {
+        matches!(self, Self::Logs(stream) if stream.attached())
+    }
+
     fn wake(&self, timeout: &mut i32) {
         let ready = match self {
             Self::Job(exit) | Self::NextExit(exit) => exit.get().is_some(),
@@ -1319,9 +1332,8 @@ impl Client {
                     return Ok(true);
                 }
                 self.deadline = Instant::now() + IO_TIMEOUT;
-            } else if Instant::now() >= self.deadline {
-                return Ok(false);
             } else if events & libc::POLLOUT == 0 {
+                // The command waits for its reader, however long it pauses.
                 return Ok(true);
             }
         } else if let Some(
@@ -1361,7 +1373,7 @@ impl Client {
                     _ => unreachable!(),
                 }
                 self.deadline = Instant::now() + IO_TIMEOUT;
-            } else if Instant::now() >= self.deadline {
+            } else if Instant::now() >= self.deadline && !pending.attached() {
                 return Ok(false);
             } else if events & libc::POLLOUT == 0 {
                 return Ok(true);
@@ -1873,7 +1885,11 @@ mod tests {
     #[test]
     fn only_ack_close_completes_startup_and_only_own_exit_triggers_reap() -> Result<()> {
         let (ack, writer) = logs::output_pipe()?;
-        let mut startup = crate::supervisor::Startup { ack, ready: false };
+        let mut startup = crate::supervisor::Startup {
+            ack,
+            ready: false,
+            waiter: None,
+        };
         let mut writer = fs::File::from(writer);
         // Two pipe readers stand in for two independently pollable pidfds.
         let (first, _hold) = logs::output_pipe()?;
@@ -1908,7 +1924,11 @@ mod tests {
     #[test]
     fn failed_exec_is_detected_even_if_both_bytes_arrive_before_poll() -> Result<()> {
         let (mut gate, ack) = crate::pool::Gate::immediate()?;
-        let mut startup = crate::supervisor::Startup { ack, ready: false };
+        let mut startup = crate::supervisor::Startup {
+            ack,
+            ready: false,
+            waiter: None,
+        };
         let mut fds = Vec::new();
         let mut timeout = 500;
         let watch = ChildWatch::register(&mut fds, Some(&startup), None, &mut timeout, 5);

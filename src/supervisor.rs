@@ -15,6 +15,7 @@ use shutdown::Shutdown;
 pub use shutdown::{stop, stop_timeout};
 pub use standalone::{service_request, Identity};
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     fs::{self, DirBuilder, File},
     io::{self, Read, Write},
@@ -26,6 +27,7 @@ use std::{
         },
     },
     path::{Path, PathBuf},
+    rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -253,6 +255,16 @@ fn response(base: &Path, key: &str, header: &str, grace: Duration) -> Result<Uni
 pub(crate) struct Startup {
     pub(crate) ack: File,
     pub(crate) ready: bool,
+    /// Told when this attempt has started or failed, whichever comes first.
+    pub(crate) waiter: Option<Rc<Cell<Option<bool>>>>,
+}
+
+impl Drop for Startup {
+    fn drop(&mut self) {
+        if let Some(waiter) = &self.waiter {
+            waiter.set(Some(true));
+        }
+    }
 }
 impl Startup {
     pub(crate) fn executed(&mut self) -> Result<bool> {
