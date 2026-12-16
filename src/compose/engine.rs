@@ -6,9 +6,13 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::{json, Value as Json};
 use std::{
+    ffi::CString,
     fs::{self, File},
-    io::{BufReader, Write},
-    os::unix::{fs::OpenOptionsExt, net::UnixStream},
+    io::{self, BufReader, Write},
+    os::{
+        fd::FromRawFd,
+        unix::{ffi::OsStrExt, net::UnixStream},
+    },
     path::Path,
 };
 
@@ -92,10 +96,7 @@ fn open_sources(base: &Path, body: &mut Json) -> Result<Vec<File>> {
         files.push(match real.is_dir() {
             true => mounts::bind_source(&real, base)?,
             // A handle to a file or a socket. The server decides about it.
-            false => File::options()
-                .read(true)
-                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-                .open(&real)?,
+            false => handle(&real)?,
         });
         let real = real.to_str().context("bind sources must be UTF-8")?;
         Ok(real.to_owned())
@@ -120,6 +121,21 @@ fn open_sources(base: &Path, body: &mut Json) -> Result<Vec<File>> {
         }
     }
     Ok(files)
+}
+
+/// Name a file without opening it, so a pipe cannot block and a file that
+/// this account cannot read still gets its error from the mount.
+fn handle(path: &Path) -> Result<File> {
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    let flags = libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: a live string that ends with a zero byte.
+    let fd = unsafe { libc::open(name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error())
+            .with_context(|| format!("bind source {}", path.display()));
+    }
+    // SAFETY: open returned a new descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 /// Encode text for a query string or a path segment.
