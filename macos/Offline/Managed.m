@@ -1,12 +1,13 @@
 // A single private Linux VM per data folder. Requests and Docker clients go
 // through user-only Unix sockets and a separate VZ socket per connection. The
-// VM reaches the network through the NAT of macOS. It has no shared folders or
-// clipboard.
+// VM reaches the network through the NAT of macOS. It shares the
+// home and temporary folders of the Mac user, for bind mounts only.
 #import <Foundation/Foundation.h>
 #import <Virtualization/Virtualization.h>
 #import "Engine.h"
 #import "Names.h"
 #import "Relay.h"
+#import "Share.h"
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -17,7 +18,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-enum { readyPort = 4220, port = 4221, dockerPort = 4222, namePort = 4227, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
+enum { readyPort = 4220, port = 4221, dockerPort = 4222, namePort = 4227, changePort = 4224, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
 static const off_t diskBytes = 4LL << 30;
 static const double diskSeconds = 10;
 static const rlim_t openFiles = 65536;
@@ -208,12 +209,33 @@ static NSDictionary *status(void) {
              @"memoryBytes": @(vm ? vmConfiguration.memorySize : 0)};
 }
 
+// One connection carries all file changes: a length, then paths that each end
+// with a zero byte. A guest that falls behind loses events, not this process.
+static void sendChanges(void) {
+    [device connectToPort:changePort completionHandler:^(VZVirtioSocketConnection *conn, NSError *error) {
+        if (error || !conn) return;
+        dispatch_queue_t queue = dispatch_queue_create("changes", DISPATCH_QUEUE_SERIAL);
+        __block int waiting = 0;
+        watchShares(^(NSData *paths) {
+            if (stopping || waiting > 64) return;
+            ++waiting;
+            dispatch_async(queue, ^{
+                uint32_t size = htonl((uint32_t)paths.length);
+                (void)(transfer(conn.fileDescriptor, &size, sizeof size, YES)
+                    && transfer(conn.fileDescriptor, (void *)paths.bytes, paths.length, YES));
+                dispatch_async(dispatch_get_main_queue(), ^{ --waiting; });
+            });
+        });
+    }];
+}
+
 static void listenForClients(void) {
     if (stopping) return;
     bootTime = CFAbsoluteTimeGetCurrent();
     ready = YES;
     accepting(0, ^(int client) { forward(client, port); });
     accepting(1, ^(int client) { forward(client, dockerPort); });
+    sendChanges();
     puts("READY");
     fflush(stdout);
 }
@@ -367,8 +389,9 @@ int managedMain(int argc, char **argv) {
     loader.initialRamdiskURL = [resources URLByAppendingPathComponent:@"initramfs"];
     BOOL debug = getenv("BOLT_GUEST_DEBUG") != NULL;
     // Without a console the kernel skips printing thousands of boot messages.
-    loader.commandLine = debug ? @"console=hvc0 panic=1 rdinit=/init fb_tunnels=initns bolt.managed"
-                               : @"panic=1 quiet loglevel=0 rdinit=/init fb_tunnels=initns bolt.managed";
+    loader.commandLine = [debug ? @"console=hvc0 panic=1 rdinit=/init fb_tunnels=initns bolt.managed"
+                               : @"panic=1 quiet loglevel=0 rdinit=/init fb_tunnels=initns bolt.managed"
+                                stringByAppendingString:shareArguments()];
     VZVirtualMachineConfiguration *config = vmConfiguration = [VZVirtualMachineConfiguration new];
     config.bootLoader = loader;
     NSInteger cpus = argc == 5 ? [@(argv[3]) integerValue] : 2;
@@ -386,6 +409,7 @@ int managedMain(int argc, char **argv) {
     network.attachment = [[VZNATNetworkDeviceAttachment alloc] init];
     network.MACAddress = networkAddress();
     config.networkDevices = @[network];
+    config.directorySharingDevices = shareDevices();
     config.socketDevices = @[[[VZVirtioSocketDeviceConfiguration alloc] init]];
     if (debug) {
         VZVirtioConsoleDeviceSerialPortConfiguration *serial = [[VZVirtioConsoleDeviceSerialPortConfiguration alloc] init];
