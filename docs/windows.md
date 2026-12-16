@@ -81,8 +81,12 @@ that installer in a path containing spaces, invokes the installed app on an
 empty Bolt profile, and requires a real job in WSL 2. It then reconnects
 through Qt, runs the four examples, exercises container logs and guarded stop,
 and checks that uninstall preserves the guest. It runs only on a disposable
-GitHub-hosted Windows x64 machine. The Windows administrator prompt and
-post-restart sign-in flow require separate testing on a clean Windows host.
+GitHub-hosted Windows x64 machine, in its own CI job after the packages are
+uploaded. Hosted machines have occasionally frozen while WSL 2 was running.
+When that job ends without a log, repeat only that job with
+`gh run rerun RUN --failed`. A check that ran and failed prints its reason.
+The Windows administrator prompt and post-restart sign-in flow require
+separate testing on a clean Windows host.
 
 ## MCP Code Mode
 

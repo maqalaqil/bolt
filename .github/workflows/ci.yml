@@ -299,15 +299,13 @@ jobs:
         run: |
           python desktop/linux/package.py
           bash desktop/tests/check_linux_install.sh
-      - name: Build the per-user installer and exercise a clean Windows installation
+      - name: Build the per-user Windows installer
         if: runner.os == 'Windows'
-        timeout-minutes: 12
+        timeout-minutes: 5
         shell: pwsh
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: |
-          ./desktop/windows/build.ps1 -InstallCompiler
-          ./desktop/tests/live_wsl.ps1
+        run: ./desktop/windows/build.ps1 -InstallCompiler
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Bolt-${{ matrix.platform }}-${{ matrix.arch }}
@@ -318,3 +316,34 @@ jobs:
             target/desktop/Bolt-${{ matrix.platform }}-${{ matrix.arch }}${{ matrix.installer }}.sha256
           if-no-files-found: error
           retention-days: 7
+
+  # WSL 2 has frozen hosted Windows runners. A frozen runner ignores its step
+  # limit and uploads no log, so keep WSL apart from the package build. Only
+  # this short job needs a rerun, and the packages are already uploaded.
+  windows:
+    if: github.event_name != 'schedule'
+    needs: desktop
+    name: Windows · WSL 2 installation
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: desktop/requirements*.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Bolt-windows-x86_64
+          path: target/desktop
+      - name: Install the desktop dependencies
+        run: python -m pip install -r desktop/requirements.txt
+      - name: Install Bolt, run containers in WSL 2 and uninstall
+        timeout-minutes: 7
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./desktop/tests/live_wsl.ps1
