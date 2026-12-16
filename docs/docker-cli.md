@@ -84,6 +84,17 @@ Tagging, inspecting and creating a container also accept a local image ID or an 
 
 Invalid names or options return HTTP 400. A missing or pending source returns 404. An ambiguous ID or occupied destination returns 409. If another writer holds the destination lock, Bolt returns 503 so the client can retry.
 
+## Mount host directories
+
+`docker run -v "$PWD:/work"` and `--mount type=bind` need a permission that you give once:
+
+```bash
+bolt bind allow "$PWD"
+docker -H "unix://$(bolt socket)" run --rm --network none -v "$PWD:/work" local:demo ls /work
+```
+
+Without it, the request fails and the message names the command to run. Docker has no such step, because its socket gives access to every file. See [all options](api.md#share-a-host-directory).
+
 ## Container log timestamps
 
 Use Docker’s `logs --timestamps` (or `-t`) against a [running Bolt API server](api.md#run-a-job). Replace `report-job` with a container name or ID.

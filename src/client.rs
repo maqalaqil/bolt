@@ -1,10 +1,12 @@
 //! A small blocking HTTP/1.1 client for an engine's local Unix socket. It
 //! reads bodies as a stream, so an image never has to fit in memory.
+use crate::handover;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{
+    fs::File,
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::net::UnixStream,
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -24,6 +26,8 @@ pub(crate) struct Client {
     // Absent before the first request and after a reply that ends the
     // connection or was not read to its end.
     stream: Option<BufReader<UnixStream>>,
+    /// Open files that go with the next request.
+    files: Vec<OwnedFd>,
 }
 
 impl Client {
@@ -32,6 +36,7 @@ impl Client {
             target: Target::Socket(path.to_owned()),
             timeout,
             stream: None,
+            files: Vec::new(),
         }
     }
 
@@ -41,6 +46,7 @@ impl Client {
             target: Target::Store(base.to_owned()),
             timeout: None,
             stream: None,
+            files: Vec::new(),
         }
     }
 
@@ -56,6 +62,18 @@ impl Client {
         stream.set_read_timeout(self.timeout)?;
         stream.set_write_timeout(self.timeout)?;
         Ok(BufReader::new(stream))
+    }
+
+    /// Let the server of the store mount these host files for the next request.
+    /// Open them with `mounts::bind_source`, the server compares the files.
+    #[expect(dead_code, reason = "for bolt run -d and bolt compose")]
+    pub(crate) fn share(&mut self, sources: Vec<File>) -> Result<()> {
+        self.files.clear();
+        if !sources.is_empty() {
+            self.files.push(handover::namespace()?.into());
+            self.files.extend(sources.into_iter().map(OwnedFd::from));
+        }
+        Ok(())
     }
 
     /// Send one request. `target` must already be escaped.
@@ -93,7 +111,12 @@ impl Client {
         head.push_str("\r\n");
         let mut message = head.into_bytes();
         message.extend_from_slice(data);
-        stream.get_mut().write_all(&message)?;
+        let files = std::mem::take(&mut self.files);
+        let sent = match files.is_empty() {
+            true => 0,
+            false => handover::send(stream.get_ref(), &message, &files)?,
+        };
+        stream.get_mut().write_all(&message[sent..])?;
         let (status, framing, reusable) = read_head(&mut stream, method)?;
         Ok(Reply {
             client: self,

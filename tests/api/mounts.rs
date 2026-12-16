@@ -168,11 +168,9 @@ fn bind_sources_are_rechecked_at_start_and_writes_reach_only_shared_paths() {
     );
     fs::rename(&input, project.0.join("work/saved")).unwrap();
     symlink(project.0.join("work-other"), &input).unwrap();
-    server.call("POST", &format!("{job}/start"), 204);
-    assert_eq!(
-        server.call("POST", &format!("{job}/wait"), 200)["StatusCode"],
-        125
-    );
+    let refused = server.call("POST", &format!("{job}/start"), 409);
+    let message = refused["message"].as_str().unwrap();
+    assert!(message.contains("without symlinks"), "{message}");
     for name in ["work-other/unexpected", "work/saved/unexpected"] {
         assert!(!project.0.join(name).exists());
     }
