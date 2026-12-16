@@ -14,7 +14,7 @@ on:
       scope:
         description: Trial selection
         type: choice
-        options: [smoke, full]
+        options: [smoke, full, phases]
         default: smoke
 permissions:
   contents: read
@@ -26,8 +26,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        series: [short, kiri, docker]
-        trial: ${{ fromJSON(inputs.scope == 'full' && '[1,2,3]' || '[0]') }}
+        series: ${{ fromJSON(inputs.scope == 'phases' && '["phases"]' || '["short","kiri","docker"]') }}
+        trial: ${{ fromJSON(inputs.scope != 'smoke' && '[1,2,3]' || '[0]') }}
     name: ${{ matrix.series }} · ${{ matrix.trial }}
     steps:
       - name: Check runner image before any measurements

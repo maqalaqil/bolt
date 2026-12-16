@@ -2,7 +2,7 @@
 # Only for an empty GitHub-hosted VM. One series per disposable runner.
 set -euo pipefail
 [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_ACTIONS:-} == true ]]
-[[ $(uname -m) == aarch64 && $TRIAL =~ ^[0-3]$ && $SERIES =~ ^(short|docker|kiri)$ ]]
+[[ $(uname -m) == aarch64 && $TRIAL =~ ^[0-3]$ && $SERIES =~ ^(short|docker|kiri|phases)$ ]]
 work=$(mktemp -d)
 export RESULT_DIR="$PWD/measurements" BOLT_BIN="$work/bolt" PYTHONUNBUFFERED=1
 export BOLT_FIXTURE="$work/alpine.tgz"
@@ -10,21 +10,34 @@ fetch() {
     curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 180 -o "$work/$1" "$3"
     printf '%s  %s\n' "$2" "$work/$1" | sha256sum -c -
 }
-case "$BUILD" in
-    dev.21)
-        fetch cli.tgz 494a28d39b50ccc4c7357230ef3efe2b9118855a45b5e65a87016fecc1d8d793 \
-            https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/bolt-0.3.0-dev.21-linux-aarch64.tar.gz
-        tar -xzf "$work/cli.tgz" -C "$work" --strip-components=1 bolt-0.3.0-dev.21-linux-aarch64/bolt
-        ;;
-    source) cp target/aarch64-unknown-linux-musl/release/bolt "$BOLT_BIN" ;;
-    *) exit 1 ;;
-esac
+fetch alpine.tgz 36091efacd083c1cf5a8c837272530bff4fc72db1fbfdef559f52de0d890bca4 \
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/alpine-minirootfs-3.22.8-aarch64.tar.gz
+NOTES=$(sha256sum /sys/kernel/notes | cut -d' ' -f1)
+export NOTES
+if [[ $BUILD == dev.21 || $SERIES == phases ]]; then
+    fetch cli.tgz 494a28d39b50ccc4c7357230ef3efe2b9118855a45b5e65a87016fecc1d8d793 \
+        https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/bolt-0.3.0-dev.21-linux-aarch64.tar.gz
+    tar -xzf "$work/cli.tgz" -C "$work" --strip-components=1 bolt-0.3.0-dev.21-linux-aarch64/bolt
+fi
+if [[ $SERIES == phases ]]; then
+    # shellcheck source=bench/alpine.sh
+    source bench/alpine.sh
+    mkdir "$RESULT_DIR" "$work/fixture"
+    prepare_alpine "$work/fixture"
+    export BOLT_HOME="$work/store"
+    bins=("$BOLT_BIN")
+    if [[ $BUILD == source ]]; then bins+=(target/aarch64-unknown-linux-musl/release/bolt); fi
+    sha256sum "${bins[@]}" >"$RESULT_DIR/bolt.sha256"
+    python3 bench/idle/quiet.py
+    PYTHONPATH=bench python3 bench/idle/phases.py "$RESULT_DIR/phases.json" "$work/fixture/layer.tar" "${bins[@]}"
+    mv preflight.json "$RESULT_DIR/"
+    exit 0
+fi
+if [[ $BUILD == source ]]; then cp target/aarch64-unknown-linux-musl/release/bolt "$BOLT_BIN"; fi
 fetch docker.tgz 99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f \
     https://download.docker.com/linux/static/stable/aarch64/docker-29.10.2.tgz
 fetch kiri.deb 8b14f15d7e42545b664f8ee094ab3c3272d9b33fed3c82c367922ba8c47bb0e0 \
     https://github.com/libracoder/kiri/releases/download/v0.3.3/kiri-lite_0.3.3_arm64.deb
-fetch alpine.tgz 36091efacd083c1cf5a8c837272530bff4fc72db1fbfdef559f52de0d890bca4 \
-    https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/alpine-minirootfs-3.22.8-aarch64.tar.gz
 tar -xzf "$work/docker.tgz" -C "$work"
 dpkg-deb -x "$work/kiri.deb" "$work/kiri"
 export PATH="$work/docker:$work/kiri/usr/bin:$PATH"
@@ -75,8 +88,6 @@ python3 "$here/endurance_driver.py" "${common[@]}" "${endpoints[@]}" "${matrix[@
 END
 fi
 if [[ $TRIAL == 0 ]]; then export RUNS=8 WARMUPS=1 REPEATS=1 LEVELS=1,4; fi
-NOTES=$(sha256sum /sys/kernel/notes | cut -d' ' -f1)
-export NOTES
 # Gate immediately before the first timed driver, after all imports.
 # Expand here in the guest script.
 # shellcheck disable=SC2016
