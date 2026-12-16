@@ -123,6 +123,7 @@ fn yaml(value: u32) -> String {
     scale: 2
     depends_on: {{once: {{condition: service_completed_successfully}}}}
 volumes: {{data: }}
+networks: {{default: {{internal: true}}}}
 "#
     )
     .replace("$X", "$$X")
@@ -141,6 +142,7 @@ fn host_folders_reach_containers_of_the_shared_server() {
     stop_grace_period: 1s
     volumes: ["./in:/in:ro", "./linked:/linked", "./missing/deep:/new", "data:/data"]
 volumes: {data: }
+networks: {default: {internal: true}}
 "#,
     );
     fs::create_dir(project.0.join("in")).unwrap();
