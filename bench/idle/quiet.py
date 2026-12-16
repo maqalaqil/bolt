@@ -1,5 +1,6 @@
 """Check actual aggregate CPU idle ticks before timing. Keep all attempted windows."""
 import json
+import platform
 import os
 from pathlib import Path
 import time
@@ -32,7 +33,13 @@ def main():
             break
     else:
         raise SystemExit("No quiet window within three minutes")
-    record = dict(windows=windows, cpus=os.cpu_count(), run=os.environ["GITHUB_RUN_ID"],
+    fields = ("CPU implementer", "CPU architecture", "CPU variant", "CPU part", "CPU revision", "model name")
+    cpu = {}
+    for line in Path("/proc/cpuinfo").read_text().splitlines():
+        key, _, value = line.partition(":")
+        if key.strip() in fields:
+            cpu[key.strip()] = value.strip()
+    record = dict(cpu=cpu, kernel=platform.release(), windows=windows, cpus=os.cpu_count(), run=os.environ["GITHUB_RUN_ID"],
                   attempt=os.environ["GITHUB_RUN_ATTEMPT"], commit=os.environ["GITHUB_SHA"],
                   build=os.environ["BUILD"], series=os.environ["SERIES"], trial=int(os.environ["TRIAL"]),
                   kernel_notes_sha256=os.environ["NOTES"], image=os.environ["ImageVersion"])

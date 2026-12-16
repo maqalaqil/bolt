@@ -7,6 +7,10 @@ on:
         type: choice
         options: [dev.21, source]
         default: dev.21
+      image:
+        description: Optional exact runner ImageVersion to require before benchmarking
+        type: string
+        required: false
       scope:
         description: Trial selection
         type: choice
@@ -26,6 +30,15 @@ jobs:
         trial: ${{ fromJSON(inputs.scope == 'full' && '[1,2,3]' || '[0]') }}
     name: ${{ matrix.series }} · ${{ matrix.trial }}
     steps:
+      - name: Check runner image before any measurements
+        env:
+          EXPECTED: ${{ inputs.image }}
+        run: |
+          echo "Runner image $ImageVersion, kernel $(uname -r)"
+          if [[ -n $EXPECTED && $ImageVersion != "$EXPECTED" ]]; then
+            echo "Runner image mismatch. No measurements started."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false

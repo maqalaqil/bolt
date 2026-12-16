@@ -21,7 +21,7 @@ The shared Apple M4 Max was busy. [Host load samples](../results/0.3-dev.21/host
 
 ## Repeat on fresh ARM64 runners
 
-Use the [Idle ARM64 comparison workflow](../.github/workflows/idle-bench.yml) on master. It runs only on manual dispatch. Choose `dev.21` for the pinned release or `source` to compile the selected commit. Choose `smoke` to exercise all three paths with small samples. Only `full` runs three trials of each series, with one disposable Ubuntu VM for each of the nine trials. Each VM runs only its assigned series. Trial numbers group independent runners for comparison.
+Use the [Idle ARM64 comparison workflow](../.github/workflows/idle-bench.yml) on master. It runs only on manual dispatch. Choose `dev.21` for the pinned release or `source` to compile the selected commit. Choose `smoke` to exercise all three paths with small samples. Only `full` runs three trials of each series, with one disposable Ubuntu VM for each of the nine trials. Each VM runs only its assigned series. Trial numbers group independent runners for comparison. During an Ubuntu image rollout, set the optional `image` input to the exact `ImageVersion` from a smoke artifact. A mismatch stops that job before setup. Retry the failed jobs to obtain matching runners. Never replace a completed trial because of its score.
 
 The [preflight](../bench/idle/quiet.py) reads aggregate CPU counters after setup. It requires at least 95% idle time in a 30-second window, counting I/O wait and stolen CPU time as non-idle. It saves all windows and stops after six unsuccessful attempts. This measures guest activity before timing. The physical host may be shared and activity can change during a trial. Compare results only within matching environments.
 
