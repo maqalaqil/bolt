@@ -62,9 +62,10 @@ struct LaunchPanel: View {
                         lines("TCP ports", "One host:container pair per line, such as 8080:80. A single port chooses a free port on the Linux guest.", $launch.settings.ports)
                     }
                 }
-                lines("Persistent volumes", managed
-                      ? "One name:/path per line, such as data:/data. Add :ro for read-only. Named volumes stay in the VM after stop."
-                      : "One name:/path or /linux/source:/path per line. Add :ro for read-only. Use Linux guest paths.", $launch.settings.mounts)
+                lines("Persistent volumes", (managed
+                      ? "One name:/path per line, such as data:/mnt. Named volumes stay in the VM after stop."
+                      : "One data:/mnt or /linux/source:/path per line. Use Linux guest paths.")
+                      + " Add :ro to prevent writes. On read-only roots, target directories must already exist.", $launch.settings.mounts)
             case "Resources":
                 Section {
                     TextField("Writable layer (MiB)", text: $launch.settings.scratch, prompt: Text("128"))

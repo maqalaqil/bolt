@@ -62,7 +62,7 @@ Choose **Run container…** to configure a new background service. Review each t
 | --- | --- |
 | General | Image, unique name, command and read-only or temporary writes. |
 | Process | Hostname, [user and group](registry.md#run-as-a-non-root-user), absolute working directory, one `NAME=value` per line and whether to prevent privilege gains. A non-root identity may require delegated IDs in Linux. |
-| Network & storage | Start offline, enable container loopback, or choose [bridge or slirp](networking.md) on a prepared Linux runtime. Enter one TCP port or `8080:80` per line to publish on Linux localhost. Use `data:/data` for a named volume or `/srv/files:/files:ro` for a Linux directory. Paths refer to the host running the engine, including a WSL or Lima guest. [Volume data](mounts.md) survives stop. |
+| Network & storage | Start offline, enable container loopback, or choose [bridge or slirp](networking.md) on a prepared Linux runtime. Enter one TCP port or `8080:80` per line to publish on Linux localhost. Use `data:/mnt` for a named volume or `/srv/files:/opt:ro` for a Linux directory. On a read-only root, the target directory must already exist in the image. Paths refer to the host running the engine, including a WSL or Lima guest. [Volume data](mounts.md) survives stop. |
 | Resources | Temporary writable layer size in MiB. CPU, memory and task limits require [delegated cgroup controllers](limits.md). A launch fails if enforcement is unavailable. |
 | Lifecycle | Restart policy, optional retry limit and shell health command with interval and failure threshold. An unhealthy check alone never restarts a service. |
 

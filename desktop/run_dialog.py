@@ -106,9 +106,10 @@ class RunDialog(QDialog):
         field(net, "ports", "TCP ports", "8080:80\n5432", True)
         net.addRow(label("One host:container mapping per line. Omit the host port to choose a free one. "
                          "Ports bind to Linux localhost. Bridge and outbound modes require Linux networking tools.", "caption", True))
-        field(net, "mounts", "Volumes and binds", "data:/data\n/srv/files:/files:ro", True)
+        field(net, "mounts", "Volumes and binds", "data:/mnt\n/srv/files:/opt:ro", True)
         net.addRow(label("One source:/target per line. A name creates or reuses a persistent volume. "
-                         "Absolute sources share Linux or WSL directories, writable unless marked :ro.", "caption", True))
+                         "Absolute paths share Linux or WSL directories. Add :ro to prevent writes. "
+                         "On read-only roots, target directories must already exist.", "caption", True))
         limits = section(self.tabs, "Resources")
         field(limits, "scratch", "Writable layer (MiB)", "128")
         if prefs["scratch"] != 128:

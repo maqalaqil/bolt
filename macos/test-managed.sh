@@ -67,8 +67,8 @@ with tempfile.TemporaryDirectory(prefix="bolt-managed-") as folder:
         call("run", "-d", "--name", "invalid", "--network", "none", "--volume", "/store:/tmp",
              "alpine:demo", expected=125)
         call("run", "-d", "--name", "prefs", "--network", "loopback", "--read-only", "--restart", "on-failure:2",
-             "--hostname", "bolt-test", "--env", "CHECK=literal value", "--workdir", "/tmp",
-             "--volume", "settings:/tmp", "--security-opt", "no-new-privileges",
+             "--hostname", "bolt-test", "--env", "CHECK=literal value", "--workdir", "/mnt",
+             "--volume", "settings:/mnt", "--security-opt", "no-new-privileges",
              "--health-cmd", "true", "--health-interval", "1s", "--health-retries", "2",
              "--entrypoint", "/bin/sh", "alpine:demo", "-ec", 'echo "$CHECK"; exec sleep 60')
         raw = call("ps", "--json")
