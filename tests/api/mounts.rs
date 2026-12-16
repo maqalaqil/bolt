@@ -374,3 +374,32 @@ fn docker_mounts_single_files_and_nested_targets() {
     assert!(server.base.join("volumes/cache/conf/state").is_file());
     server.shutdown();
 }
+
+#[test]
+#[ignore = "requires Docker CLI, BOLT_TEST_ROOTFS, Linux user namespaces and mount_setattr"]
+fn docker_volumes_start_with_image_content_only_when_created() {
+    if env::var_os("BOLT_TEST_DOCKER_CLI").is_none() {
+        return;
+    }
+    let mut server = Server::with_demo_options("content-client", &[]);
+    let run = |name: &str, mount: &str, script: &str| {
+        let options = ["run", "--network", "none", "--pull", "never", "--name"];
+        let rest = [name, "--mount", mount, "demo", "sh", "-ec", script];
+        docker(&server, &[&options[..], &rest].concat())
+    };
+    let script = "ls /etc/apk | wc -l; rm -rf /etc/apk/*";
+    let filled = run("first", "type=volume,src=apk,dst=/etc/apk", script);
+    assert_ne!(filled.trim(), "0");
+    // The same container continues with its own, now empty, volume.
+    docker(&server, &["start", "first"]);
+    assert_eq!(docker(&server, &["wait", "first"]), "0\n");
+    let logs = docker(&server, &["logs", "first"]);
+    assert_eq!(logs.lines().last(), Some("0"), "{logs}");
+    let bare = run(
+        "bare",
+        "type=volume,src=none,dst=/etc/apk,volume-nocopy",
+        script,
+    );
+    assert_eq!(bare.trim(), "0");
+    server.shutdown();
+}

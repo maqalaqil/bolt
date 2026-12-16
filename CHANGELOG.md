@@ -10,6 +10,8 @@
 - Use [full image names](docs/registry.md#name-an-image) such as `registry.example:5000/team/app:v1` in every command, Compose file and Docker client. Docker Hub spellings share one entry.
 - Accept the [unset options](docs/api.md#unset-fields) that the Docker CLI, Compose and the Docker SDKs send with every container, also from a terminal and with `--platform` for the host's architecture. Options that Bolt lacks return an error with their name.
 - Mount [single files and sockets](docs/mounts.md#mount-a-single-file), place mounts inside other mounts and mount through image links such as `/var/run`. Paths may contain `.`, `..` and trailing slashes.
+- Empty volumes [start with the image's files](docs/mounts.md#start-a-volume-with-files-from-the-image), including owners and modes, so database images can use new volumes as their own user. Use `nocopy` to prevent it.
+- **Removing or pruning a volume now deletes its data**, as in Docker. Before, only empty volumes could be removed. Volumes in use stay protected.
 
 ## 0.3.0-dev.20 · Prerelease
 
@@ -53,7 +55,7 @@ Upgrade from dev.18 or earlier. Stop containers, Compose projects and `bolt serv
 - [Publish localhost services through Docker Compose](docs/compatibility.md#publish-a-web-service-with-docker-compose). Reject ambiguous duplicate labels in restored volume metadata before cleanup.
 - Start and remove [offline Docker Compose projects](docs/compatibility.md#run-a-docker-compose-project-offline) on the Bolt socket with local images, ordered startup and shared named volumes.
 - [Inspect API networks](docs/networking.md#inspect-networks-with-docker) and [filter container logs by time](docs/docker-cli.md#container-log-timestamps) through the Docker CLI.
-- [Check local images](docs/registry.md#check-image-compatibility-offline) before migration and [prune empty, unused volumes](docs/mounts.md#prune-empty-volumes) with Docker label filters.
+- [Check local images](docs/registry.md#check-image-compatibility-offline) before migration and [prune empty, unused volumes](docs/mounts.md#prune-volumes) with Docker label filters.
 - [Reran 140,400 timed jobs](results/0.3-dev.17/) against Kiri Lite and Docker. Bolt led 81 of 84 pooled comparisons against Kiri and all 84 against Docker. Kiri won three sustained maximum-latency comparisons.
 - Serve ready API clients before preparing the next single-use worker. Reap unused workers and the cleanup helper between requests when a reserve expires.
 - Inspect the server with [`docker info`](docs/docker-cli.md#inspect-a-bolt-server), [inspect and tag local images](docs/docker-cli.md#tag-a-local-image) by name or ID and [show timestamps](docs/docker-cli.md#container-log-timestamps) on retained and live container logs.

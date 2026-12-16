@@ -16,6 +16,7 @@ mod mounts;
 mod networks;
 mod ports;
 mod prune;
+mod purge;
 mod restart;
 mod retirement;
 mod signals;
@@ -208,6 +209,7 @@ enum Pending {
     Stopped(Rc<Cell<Option<bool>>>),
     Restarted(restart::Completion),
     Pull(PullStatus),
+    Report(purge::Report),
     Logs(logs::Follower),
     Events(Box<events::Stream>),
 }
@@ -218,6 +220,7 @@ impl Pending {
             Self::Job(exit) | Self::NextExit(exit) => exit.get().is_some(),
             Self::Pull(status) | Self::Stopped(status) => status.get().is_some(),
             Self::Restarted(status) => status.get().is_some(),
+            Self::Report(report) => report.borrow().is_some(),
             Self::Logs(stream) => return stream.wake(timeout),
             Self::Events(stream) => return stream.wake(timeout),
         };
@@ -573,6 +576,7 @@ struct State {
     auto_remove: Vec<(String, Exit)>,
     restarts: Vec<restart::Request>,
     pulls: HashMap<String, Pull>,
+    purges: purge::Purges,
     next: u64,
 }
 impl State {
@@ -1381,6 +1385,12 @@ impl Client {
             } else {
                 error(500, "could not terminate container")
             })?;
+        } else if let Some(Pending::Report(report)) = &self.waiting {
+            let Some((code, body)) = report.take() else {
+                return Ok(true);
+            };
+            self.waiting = None;
+            self.respond(Http(code, body))?;
         } else if let Some(Pending::Job(exit)) = &self.waiting {
             let Some(code) = exit.get() else {
                 return Ok(true);
@@ -1541,11 +1551,16 @@ fn run_loop(
         ..State::default()
     };
     state.standby.disabled = !standby;
+    state.purges.recover(base);
     let mut clients: Vec<Client> = Vec::new();
     let mut fds = Vec::with_capacity(MAX_CLIENTS + 4 * 64 + 1);
     while !STOP.load(Ordering::Relaxed) {
         // Bound the idle tick for timeouts and signals just before poll.
-        let mut timeout = if state.pulls.is_empty() { 500 } else { 20 };
+        let mut timeout = if state.pulls.is_empty() && !state.purges.active() {
+            500
+        } else {
+            20
+        };
         let now = Instant::now();
         state.retirement.tick(now, &mut timeout);
         state.standby.tick(
@@ -1626,6 +1641,7 @@ fn run_loop(
         if STOP.load(Ordering::Relaxed) {
             break;
         }
+        state.purges.poll();
         if !state.pulls.is_empty() {
             let now = Instant::now();
             state.pulls.retain(|tag, pull| pull.running(tag, now));
@@ -1670,7 +1686,10 @@ fn run_loop(
                 waiters -= usize::from(!keep || !c.pending());
             } else if keep && c.pending() {
                 if waiters >= MAX_WAITERS
-                    && !matches!(c.waiting, Some(Pending::Stopped(_) | Pending::Restarted(_)))
+                    && !matches!(
+                        c.waiting,
+                        Some(Pending::Stopped(_) | Pending::Restarted(_) | Pending::Report(_))
+                    )
                 {
                     c.waiting = None;
                     // Wait and live log headers are staged, never written, on the

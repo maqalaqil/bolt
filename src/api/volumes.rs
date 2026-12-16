@@ -162,7 +162,6 @@ fn failure(e: &anyhow::Error) -> Reply {
     match kind(e) {
         Some(io::ErrorKind::NotFound) => error(404, "no such volume"),
         Some(io::ErrorKind::WouldBlock) => error(409, "volume is in use"),
-        Some(io::ErrorKind::DirectoryNotEmpty) => error(409, "only empty volumes can be removed"),
         Some(io::ErrorKind::InvalidInput | io::ErrorKind::NotADirectory) => {
             error(409, "expected a real volume directory")
         }
@@ -180,7 +179,7 @@ impl State {
         };
         // Even generated names are persistent. Never infer anonymous status
         // from a name's length, contents or user-controlled labels.
-        let mut deleted = Vec::new();
+        let (mut deleted, mut files) = (Vec::new(), Vec::new());
         if all {
             let names = match mounts::volume_names(base, MAX_LIST) {
                 Ok(names) => names,
@@ -191,17 +190,16 @@ impl State {
                     filters.label.matches(labels)
                         && (filters.exclude.is_empty() || !filters.exclude.matches(labels))
                 }) {
-                    Ok(true) => {
+                    Ok(Some(removed)) => {
                         self.events.volume(&name, "destroy");
                         deleted.push(name);
+                        if let mounts::Removed::Files(item) = removed {
+                            files.push(item);
+                        }
                     }
-                    Ok(false) => (),
+                    Ok(None) => (),
                     Err(e) => match kind(&e) {
-                        Some(
-                            io::ErrorKind::WouldBlock
-                            | io::ErrorKind::DirectoryNotEmpty
-                            | io::ErrorKind::NotFound,
-                        ) => (),
+                        Some(io::ErrorKind::WouldBlock | io::ErrorKind::NotFound) => (),
                         _ => {
                             return Ok(error(
                                 500,
@@ -212,10 +210,7 @@ impl State {
                 }
             }
         }
-        Ok(Http(
-            200,
-            json!({"VolumesDeleted":deleted,"SpaceReclaimed":0}),
-        ))
+        Ok(self.purges.report(base, deleted, &files))
     }
 
     pub(super) fn volume_request(
@@ -264,10 +259,13 @@ impl State {
                 ensure!(args.is_empty(), "unsupported volume removal option");
                 // All registered containers (including stopped ones) retain
                 // shared leases. Force tolerates a missing volume only. It
-                // never bypasses a lease or recursively deletes volume data.
+                // never bypasses a lease.
                 Ok(match mounts::remove_volume(base, name) {
-                    Ok(()) => {
+                    Ok(removed) => {
                         self.events.volume(name, "destroy");
+                        if let mounts::Removed::Files(item) = removed {
+                            self.purges.discard(base, item);
+                        }
                         Http(204, Value::Null)
                     }
                     Err(e) if force && kind(&e) == Some(io::ErrorKind::NotFound) => {

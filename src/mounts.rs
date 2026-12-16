@@ -8,12 +8,16 @@ use std::{
     io::{self, Read, Write},
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 mod attach;
+mod copy;
+mod fill;
+pub(crate) mod trash;
 pub(crate) use attach::{attach, bind_source, install, walk};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +26,8 @@ pub struct Mount {
     target: PathBuf,
     read_only: bool,
     external: bool,
+    /// Start an empty volume with the image's files.
+    copy: bool,
 }
 
 impl Mount {
@@ -31,6 +37,11 @@ impl Mount {
 
     pub(crate) fn require_existing(&mut self) {
         self.external = true;
+    }
+
+    pub(crate) fn without_copy(mut self) -> Self {
+        self.copy = false;
+        self
     }
 
     pub(crate) fn source(&self) -> &str {
@@ -90,32 +101,46 @@ pub(crate) fn new(source: &str, target: &str, read_only: bool) -> Result<Mount> 
         target,
         read_only,
         external: false,
+        copy: true,
     })
 }
 
 pub fn parse(spec: &str) -> Result<Mount> {
     let mut parts = spec.split(':');
     let source = parts.next().unwrap();
-    let target = parts.next().context("expected SOURCE:/target[:ro|rw]")?;
-    let read_only = match parts.next() {
-        Some("ro") => true,
-        None | Some("rw") => false,
-        _ => bail!("expected mount mode ro or rw"),
-    };
-    ensure!(parts.next().is_none(), "unexpected mount option");
-    new(source, target, read_only)
+    let target = parts
+        .next()
+        .context("expected SOURCE:/target[:OPTIONS], anonymous volumes are unsupported")?;
+    let (mut mode, mut nocopy) = (None, false);
+    for option in parts.next().into_iter().flat_map(|list| list.split(',')) {
+        match option {
+            "ro" | "rw" if mode.is_none() => mode = Some(option == "ro"),
+            "nocopy" if !nocopy && !source.starts_with('/') => nocopy = true,
+            _ => bail!("unsupported or duplicate mount option {option:?}"),
+        }
+    }
+    ensure!(parts.next().is_none(), "unexpected mount field");
+    let mount = new(source, target, mode.unwrap_or(false))?;
+    Ok(if nocopy { mount.without_copy() } else { mount })
 }
 
 pub fn parse_long(spec: &str) -> Result<Mount> {
-    let (mut kind, mut source, mut target, mut read_only) = (None, None, None, None);
+    let (mut kind, mut source, mut target) = (None, None, None);
+    let (mut read_only, mut nocopy) = (None, None);
     for field in spec.split(',') {
         let (key, value) = field.split_once('=').unwrap_or((field, "true"));
-        if matches!(key, "ro" | "readonly") {
-            ensure!(read_only.is_none(), "duplicate read-only option");
-            read_only = Some(
-                value
-                    .parse::<bool>()
-                    .context("expected readonly=true or false")?,
+        let switch = match key {
+            "ro" | "readonly" => Some(&mut read_only),
+            "volume-nocopy" => Some(&mut nocopy),
+            _ => None,
+        };
+        if let Some(switch) = switch {
+            let value = value
+                .parse::<bool>()
+                .with_context(|| format!("expected {key}=true or false"))?;
+            ensure!(
+                switch.replace(value).is_none(),
+                "duplicate mount option {key:?}"
             );
             continue;
         }
@@ -133,15 +158,23 @@ pub fn parse_long(spec: &str) -> Result<Mount> {
     }
     let source = source.context("missing mount source")?;
     match kind.unwrap_or("volume") {
-        "bind" => drop(clean_path(source)?),
+        "bind" => {
+            clean_path(source)?;
+            ensure!(nocopy.is_none(), "volume-nocopy requires type=volume");
+        }
         "volume" => validate_name(source)?,
         _ => bail!("expected type=bind or type=volume"),
     }
-    new(
+    let mount = new(
         source,
         target.context("missing mount target")?,
         read_only.unwrap_or(false),
-    )
+    )?;
+    Ok(if nocopy == Some(true) {
+        mount.without_copy()
+    } else {
+        mount
+    })
 }
 
 fn overlap(a: &Path, b: &Path) -> bool {
@@ -248,15 +281,24 @@ fn forget_labels(store: &Path, name: &str) -> Result<()> {
 
 // Serialize publication and removal across the CLI and all daemons. This
 // lock is never held for the life of a job, nor when opening an existing
-// volume for use. Its acquisition must not block the API event loop.
+// volume for use. A holder needs it for a moment, so wait for that, but never
+// long enough to block the API event loop noticeably.
 fn lock_volume_root(root: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(root)?;
+    let deadline = Instant::now() + Duration::from_secs(1);
     // SAFETY: the lock stays with this open file description until close.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(io::Error::last_os_error()).context("volume store is busy");
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = io::Error::last_os_error();
+        match error.kind() {
+            io::ErrorKind::WouldBlock if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            io::ErrorKind::Interrupted => {}
+            _ => return Err(error).context("volume store is busy"),
+        }
     }
     Ok(file)
 }
@@ -290,7 +332,10 @@ fn create_volume(store: &Path, name: &str, labels: &VolumeLabels) -> Result<bool
             output.write_all(&serde_json::to_vec(labels)?)?;
             output.sync_all()?;
         }
-        DirBuilder::new().mode(0o700).create(&path)?;
+        // Container users other than root need to enter it. The private
+        // directory around all volumes keeps other host users out.
+        DirBuilder::new().mode(0o755).create(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
         Ok(())
     };
     if let Err(e) = publish() {
@@ -476,29 +521,41 @@ pub(crate) fn volume_in_use(store: &Path, name: &str) -> Result<bool> {
     }
 }
 
-pub(crate) fn remove_volume(store: &Path, name: &str) -> Result<()> {
-    remove_volume_if(store, name, |_| true).map(|_| ())
+/// What is left to do for a volume whose name no longer exists.
+pub(crate) enum Removed {
+    Done,
+    /// Files wait in the trash under this name, see [`trash::purge`].
+    Files(String),
+}
+
+pub(crate) fn remove_volume(store: &Path, name: &str) -> Result<Removed> {
+    remove_volume_if(store, name, |_| true)?.context("volume was not removed")
 }
 
 pub(crate) fn remove_volume_if(
     store: &Path,
     name: &str,
     selected: impl FnOnce(&VolumeLabels) -> bool,
-) -> Result<bool> {
+) -> Result<Option<Removed>> {
     let _lease = volume(store, name, None, true)?;
     let _guard = lock_volume_root(&store.join("volumes"))?;
     // Read and match the current labels under both locks. Another client
     // may have replaced a volume by the same name since enumeration.
     if !selected(&read_labels(store, name)?) {
-        return Ok(false);
+        return Ok(None);
     }
-    fs::remove_dir(store.join("volumes").join(name))
-        .context("only empty, unused volumes can be removed")?;
+    let removed = match fs::remove_dir(store.join("volumes").join(name)) {
+        Ok(()) => Removed::Done,
+        Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {
+            Removed::Files(trash::retire(store, name)?)
+        }
+        Err(e) => return Err(e.into()),
+    };
     forget_labels(store, name)?;
-    Ok(true)
+    Ok(Some(removed))
 }
 
-const VOLUME_USAGE: &str = "usage: bolt volume create [--label KEY[=VALUE]]... NAME | ls [--filter label=KEY[=VALUE]]... | inspect NAME | rm NAME";
+const VOLUME_USAGE: &str = "usage: bolt volume create [--label KEY[=VALUE]]... NAME | ls [--filter label=KEY[=VALUE]]... | inspect NAME | rm [-f] NAME...";
 
 fn volume_options<'a>(
     args: &[&'a str],
@@ -522,7 +579,15 @@ fn volume_options<'a>(
     Ok(name)
 }
 
+fn missing(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
 pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
+    // Volumes can belong to any container user.
+    crate::runtime::identity::enter(store)?;
     let args = args
         .iter()
         .map(|arg| arg.to_str().context("expected UTF-8 volume arguments"))
@@ -545,12 +610,7 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
                     match volume_info(store, &name, None) {
                         Ok((info, _)) if filter.matches(&info.labels) => (),
                         Ok(_) => continue,
-                        Err(e)
-                            if e.downcast_ref::<io::Error>()
-                                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
-                        {
-                            continue
-                        }
+                        Err(e) if missing(&e) => continue,
                         Err(e) => return Err(e),
                     }
                 }
@@ -576,9 +636,28 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
             let (info, _) = volume_info(store, name, None)?;
             println!("{}", serde_json::json!([info]));
         }
-        ["rm", name] => {
-            remove_volume(store, name)?;
-            println!("{name}");
+        ["rm", names @ ..] => {
+            let force = matches!(names.first(), Some(&("-f" | "--force")));
+            let names = &names[usize::from(force)..];
+            ensure!(!names.is_empty(), VOLUME_USAGE);
+            let mut code = 0;
+            for name in names {
+                let files = |removed| match removed {
+                    Removed::Files(item) => trash::purge(store, &[item]).map(drop),
+                    Removed::Done => Ok(()),
+                };
+                match remove_volume(store, name).and_then(files) {
+                    Ok(()) => println!("{name}"),
+                    // Like Docker, force only tolerates a missing volume and
+                    // one failure does not keep the others.
+                    Err(e) if force && missing(&e) => (),
+                    Err(e) => {
+                        eprintln!("bolt: removing volume {name:?}: {e:#}");
+                        code = 125;
+                    }
+                }
+            }
+            return Ok(code);
         }
         _ => bail!(VOLUME_USAGE),
     }
@@ -614,6 +693,26 @@ mod tests {
     }
 
     #[test]
+    fn creating_a_volume_waits_for_another_creation_but_not_forever() -> Result<()> {
+        let store = std::env::temp_dir().join(format!("bolt-busy-{}", std::process::id()));
+        fs::create_dir(&store)?;
+        volume(&store, "first", Some(&VolumeLabels::new()), false)?;
+        let held = lock_volume_root(&store.join("volumes"))?;
+        let create = |name| volume(&store, name, Some(&VolumeLabels::new()), false).map(drop);
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| create("second"));
+            std::thread::sleep(Duration::from_millis(50));
+            drop(held);
+            second.join().unwrap()
+        })?;
+        let _held = lock_volume_root(&store.join("volumes"))?;
+        let error = create("third").unwrap_err();
+        assert!(error.to_string().contains("volume store is busy"));
+        fs::remove_dir_all(store)?;
+        Ok(())
+    }
+
+    #[test]
     fn mount_syntax_and_modes() -> Result<()> {
         assert_eq!(
             parse("/work dir:/src:ro")?,
@@ -627,6 +726,14 @@ mod tests {
             parse("cache:/tmp")?,
             parse_long("type=volume,src=cache,destination=/tmp")?
         );
+        assert_eq!(
+            parse("cache:/tmp:nocopy,ro")?,
+            parse_long("src=cache,dst=/tmp,volume-nocopy,readonly")?
+        );
+        assert_eq!(
+            parse("cache:/tmp")?,
+            parse_long("src=cache,dst=/tmp,volume-nocopy=false")?
+        );
         for invalid in [
             "",
             "tmp",
@@ -634,6 +741,10 @@ mod tests {
             "a/b:/tmp",
             "cache:/tmp:Z",
             "cache:/tmp:ro:rw",
+            "cache:/tmp:ro,rw",
+            "cache:/tmp:",
+            "cache:/tmp:nocopy,nocopy",
+            "/work:/tmp:nocopy",
             "cache:relative",
             "cache:/",
             "cache:/..",
@@ -664,6 +775,8 @@ mod tests {
             "src=cache,dst=/data,destination=/other",
             "src=cache,dst=/data,foo=x",
             "src=cache,dst=/data,ro=invalid",
+            "src=cache,dst=/data,volume-nocopy=1",
+            "type=bind,src=/work,dst=/data,volume-nocopy",
         ] {
             assert!(parse_long(invalid).is_err(), "{invalid}");
         }

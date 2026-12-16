@@ -176,6 +176,7 @@ fn setup_root(
         SAFE
     };
     let nameserver = job.network.resolver();
+    let mut restored = false;
     let address = job.network.host_address();
     let complete = || hosts::targets_exist(&Path::new("images").join(digest));
     if job.read_only && nameserver.is_none() && (address.is_none() || complete()) {
@@ -197,7 +198,7 @@ fn setup_root(
                 fs::create_dir(name)?;
             }
         }
-        let restored = job
+        restored = job
             .restart_layer
             .as_ref()
             .map(layer::Layer::restore)
@@ -251,7 +252,7 @@ fn setup_root(
         )?;
     }
     if !job.mounts.is_empty() {
-        crate::mounts::install(store, &job.mounts)?;
+        crate::mounts::install(store, &job.mounts, !restored)?;
     }
     // Privileged containers may change settings of their own namespaces.
     let kernel_flags = if job.privileges.privileged {

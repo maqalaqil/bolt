@@ -93,27 +93,6 @@ impl Shares {
     }
 }
 
-fn short(spec: &str) -> Result<Mount> {
-    let mut fields = spec.split(':');
-    let source = fields.next().unwrap();
-    let target = fields
-        .next()
-        .context("anonymous volumes are unsupported, specify NAME:/target")?;
-    let mut mode = None;
-    let mut nocopy = false;
-    if let Some(options) = fields.next() {
-        for option in options.split(',') {
-            match option {
-                "ro" | "rw" if mode.is_none() => mode = Some(option == "ro"),
-                "nocopy" if !nocopy && !source.starts_with('/') => nocopy = true,
-                _ => bail!("unsupported or duplicate bind option {option:?}"),
-            }
-        }
-    }
-    ensure!(fields.next().is_none(), "unexpected bind field");
-    mounts::new(source, target, mode.unwrap_or(false))
-}
-
 fn local_driver(value: &Value) -> Result<()> {
     for (key, value) in value.as_object().context("expected DriverConfig object")? {
         match key.as_str() {
@@ -137,7 +116,7 @@ fn structured(value: &Value) -> Result<Mount> {
         "volume" => mounts::validate_name(source)?,
         _ => bail!("unsupported mount type {kind:?}"),
     }
-    let mut read_only = false;
+    let (mut read_only, mut nocopy) = (false, false);
     for (key, value) in object {
         match key.as_str() {
             "Type" | "Source" | "Target" => {}
@@ -155,7 +134,9 @@ fn structured(value: &Value) -> Result<Mount> {
             "VolumeOptions" if kind == "volume" => {
                 for (key, value) in value.as_object().context("expected VolumeOptions object")? {
                     match key.as_str() {
-                        "NoCopy" if value == true => {}
+                        "NoCopy" => {
+                            nocopy = value.as_bool().context("NoCopy must be boolean")?;
+                        }
                         "DriverConfig" => local_driver(value)?,
                         _ => bail!("unsupported volume option {key:?}"),
                     }
@@ -164,7 +145,8 @@ fn structured(value: &Value) -> Result<Mount> {
             _ => bail!("unsupported mount field {key:?}"),
         }
     }
-    mounts::new(source, target, read_only)
+    let mount = mounts::new(source, target, read_only)?;
+    Ok(if nocopy { mount.without_copy() } else { mount })
 }
 
 /// Keep the original Docker spelling for inspect and report the effective
@@ -202,7 +184,7 @@ impl Info {
             "at most 64 mounts per job"
         );
         for bind in binds {
-            entries.push(short(
+            entries.push(mounts::parse(
                 bind.as_str()
                     .context("expected string bind specification")?,
             )?);
@@ -275,7 +257,7 @@ mod tests {
             "v:/t:z",
             "v:/t:",
         ] {
-            assert!(short(spec).is_err(), "{spec}");
+            assert!(mounts::parse(spec).is_err(), "{spec}");
         }
     }
 

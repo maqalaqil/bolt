@@ -3,8 +3,11 @@ use super::{docker, docker_command, read_reply, Server};
 use serde_json::{json, Value};
 use std::{
     fs,
+    os::fd::AsRawFd,
     os::unix::fs::{symlink, PermissionsExt},
+    path::Path,
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 fn create(server: &Server, body: Value, status: u16) -> Value {
@@ -24,10 +27,20 @@ fn names(server: &Server, filters: Value) -> Vec<String> {
         .collect()
 }
 
+/// Files of removed volumes are deleted without delaying other requests.
+fn trash_becomes_empty(server: &Server) {
+    let trash = server.base.join("volume-trash");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_dir(&trash).unwrap().count() != 0 {
+        assert!(Instant::now() < deadline, "removed files remain");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 const PRUNE_ALL: &str = r#"/v1.44/volumes/prune?filters={"all":{"true":true}}"#;
 
 #[test]
-fn volume_prune_validates_every_filter_before_removing_empty_directories() {
+fn volume_prune_validates_every_filter_before_removing_anything() {
     let mut server = Server::start("vol-prune");
     for (name, labels) in [
         ("empty", json!({"project":"ci","cache":""})),
@@ -40,6 +53,7 @@ fn volume_prune_validates_every_filter_before_removing_empty_directories() {
     let generated = create(&server, json!({}), 201);
     let file = server.base.join("volumes/data/keep");
     fs::write(&file, b"important").unwrap();
+    fs::hard_link(&file, file.with_file_name("same")).unwrap();
     let before = names(&server, json!({}));
     read_reply(server.request("POST", PRUNE_ALL, "{}"), 400);
     for query in [
@@ -73,17 +87,16 @@ fn volume_prune_validates_every_filter_before_removing_empty_directories() {
     let filtered = r#"/volumes/prune?filters={"all":["1"],"label":["project=ci","cache="],"label!":{"keep=yes":true}}"#;
     assert_eq!(
         server.call("POST", filtered, 200),
-        json!({"VolumesDeleted":["empty"],"SpaceReclaimed":0})
+        json!({"VolumesDeleted":["data","empty"],"SpaceReclaimed":9})
     );
     assert!(!server.base.join("volume-labels/empty").exists());
     assert_eq!(names(&server, json!({"label":["keep"]})), ["kept"]);
     server.call("GET", "/volumes/other", 200);
     let deleted = server.call("POST", PRUNE_ALL, 200);
     let removed = deleted["VolumesDeleted"].as_array().unwrap();
-    assert_eq!(removed.len(), 3);
+    assert_eq!(removed.len(), 3, "{removed:?}");
     assert!(removed.contains(&generated["Name"]));
-    assert_eq!(names(&server, json!({"label":["cache"]})), ["data"]);
-    assert_eq!(fs::read(file).unwrap(), b"important");
+    assert!(names(&server, json!({})).is_empty());
     assert_eq!(
         server.call("POST", PRUNE_ALL, 200)["VolumesDeleted"],
         json!([])
@@ -92,7 +105,7 @@ fn volume_prune_validates_every_filter_before_removing_empty_directories() {
 }
 
 #[test]
-fn volume_api_shares_cli_store_and_never_removes_data() {
+fn volume_api_shares_cli_store_and_removes_data_with_its_volume() {
     let mut server = Server::start("volume-api");
     assert!(names(&server, json!({})).is_empty());
     let name = "my-cache.1";
@@ -109,7 +122,9 @@ fn volume_api_shares_cli_store_and_never_removes_data() {
         info["Mountpoint"],
         path.canonicalize().unwrap().to_str().unwrap()
     );
-    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), 0o755);
+    assert_eq!(mode(path.parent().unwrap()), 0o700);
     assert_eq!(create(&server, json!({"Name":name}), 201), info);
     assert_eq!(server.call("GET", &url, 200), info);
     let output = Command::new(env!("CARGO_BIN_EXE_bolt"))
@@ -144,12 +159,14 @@ fn volume_api_shares_cli_store_and_never_removes_data() {
         json!([info])
     );
     server.call("DELETE", &format!("/volumes/{generated}"), 204);
-    fs::write(path.join("sentinel"), b"keep me").unwrap();
-    for suffix in ["", "?force=1", "?force=true"] {
-        server.call("DELETE", &format!("{url}{suffix}"), 409);
-        assert_eq!(fs::read(path.join("sentinel")).unwrap(), b"keep me");
-    }
-    fs::remove_file(path.join("sentinel")).unwrap();
+    // Data goes with the volume. Its name is free as soon as the call returns.
+    fs::create_dir(path.join("folder")).unwrap();
+    fs::write(path.join("folder/data"), b"old").unwrap();
+    server.call("DELETE", &url, 204);
+    server.call("GET", &url, 404);
+    create(&server, json!({"Name":name}), 201);
+    assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+    trash_becomes_empty(&server);
     server.call("DELETE", &url, 204);
     server.call("GET", &url, 404);
     server.call("DELETE", &url, 404);
@@ -530,9 +547,14 @@ fn volume_labels_survive_restart_and_follow_the_volume_lifetime() {
     }
     assert_eq!(server.call("GET", "/volumes/cache", 200), info);
     fs::write(data.join("keep"), b"data").unwrap();
+    // A refused removal keeps the labels with the data.
+    let lease = fs::File::open(&data).unwrap();
+    // SAFETY: a live descriptor and integer flags.
+    assert_eq!(unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_SH) }, 0);
     server.call("DELETE", "/volumes/cache?force=1", 409);
     assert_eq!(server.call("GET", "/volumes/cache", 200), info);
-    fs::remove_file(data.join("keep")).unwrap();
+    assert_eq!(fs::read(data.join("keep")).unwrap(), b"data");
+    drop(lease);
     server.call("DELETE", "/volumes/cache", 204);
     assert!(!metadata.exists());
     // Simulate a daemon interrupted between rmdir and metadata cleanup.
@@ -673,5 +695,36 @@ fn volume_response_budget_applies_only_to_matching_rows() {
     assert!(response["message"].as_str().unwrap().contains("1 MiB"));
     assert!(response.get("Volumes").is_none());
     assert_eq!(names(&server, json!({"label":["small=yes"]})), ["single"]);
+    server.shutdown();
+}
+
+#[test]
+fn files_of_removed_volumes_are_counted_and_always_deleted() {
+    let mut server = Server::start("vol-trash");
+    create(&server, json!({"Name":"first"}), 201);
+    let volume = server.base.join("volumes/first");
+    for folder in 0..20 {
+        fs::create_dir(volume.join(folder.to_string())).unwrap();
+        for file in 0..200 {
+            fs::write(volume.join(format!("{folder}/{file}")), b"x").unwrap();
+        }
+    }
+    assert_eq!(
+        server.call("POST", PRUNE_ALL, 200),
+        json!({"VolumesDeleted":["first"],"SpaceReclaimed":4000})
+    );
+    trash_becomes_empty(&server);
+    server.shutdown();
+    // The next server finishes what a killed one did not.
+    let left = server.base.join("volume-trash/first.1.1");
+    fs::create_dir(&left).unwrap();
+    fs::write(left.join("data"), b"x").unwrap();
+    server.process = Command::new(env!("CARGO_BIN_EXE_bolt"))
+        .env("BOLT_HOME", &server.base)
+        .args(["serve", "--socket"])
+        .arg(server.base.join("api.sock"))
+        .spawn()
+        .unwrap();
+    trash_becomes_empty(&server);
     server.shutdown();
 }
