@@ -2,14 +2,14 @@
 //! `-nVALUE` and grouped flags such as `-fv`. Unknown options are errors.
 use anyhow::{bail, ensure, Result};
 
-pub(super) struct Opt {
+pub(crate) struct Opt {
     long: &'static str,
     short: Option<&'static str>,
     value: bool,
 }
 
 impl Opt {
-    pub(super) fn flag(long: &'static str, short: Option<&'static str>) -> Self {
+    pub(crate) fn flag(long: &'static str, short: Option<&'static str>) -> Self {
         Self {
             long,
             short,
@@ -17,7 +17,7 @@ impl Opt {
         }
     }
 
-    pub(super) fn value(long: &'static str, short: Option<&'static str>) -> Self {
+    pub(crate) fn value(long: &'static str, short: Option<&'static str>) -> Self {
         Self {
             long,
             short,
@@ -27,14 +27,14 @@ impl Opt {
 }
 
 #[derive(Debug)]
-pub(super) struct Args {
+pub(crate) struct Args {
     usage: &'static str,
     options: Vec<(&'static str, String)>,
     names: Vec<String>,
 }
 
 impl Args {
-    pub(super) fn parse(args: Vec<String>, usage: &'static str, known: &[Opt]) -> Result<Self> {
+    pub(crate) fn parse(args: Vec<String>, usage: &'static str, known: &[Opt]) -> Result<Self> {
         let mut parsed = Self {
             usage,
             options: Vec::new(),
@@ -107,23 +107,23 @@ impl Args {
         Ok(())
     }
 
-    pub(super) fn has(&self, long: &str) -> bool {
+    pub(crate) fn has(&self, long: &str) -> bool {
         self.options.iter().any(|(name, _)| *name == long)
     }
 
     /// The last value wins, as in Docker.
-    pub(super) fn get<'a>(&'a self, long: &'a str) -> Option<&'a str> {
+    pub(crate) fn get<'a>(&'a self, long: &'a str) -> Option<&'a str> {
         self.all(long).last()
     }
 
-    pub(super) fn all<'a>(&'a self, long: &'a str) -> impl Iterator<Item = &'a str> {
+    pub(crate) fn all<'a>(&'a self, long: &'a str) -> impl Iterator<Item = &'a str> {
         self.options
             .iter()
             .filter(move |(name, _)| *name == long)
             .map(|(_, value)| value.as_str())
     }
 
-    pub(super) fn names(&self, least: usize, most: usize) -> Result<&[String]> {
+    pub(crate) fn names(&self, least: usize, most: usize) -> Result<&[String]> {
         ensure!((least..=most).contains(&self.names.len()), "{}", self.usage);
         Ok(&self.names)
     }
