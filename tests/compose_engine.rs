@@ -735,6 +735,13 @@ fn files_go_into_every_replica() {
         .collect();
     assert_eq!(puts.len(), 1);
     assert!(puts[0].1.as_str().unwrap().starts_with("new\0"));
+    // Docker cannot unpack the special entries for files with holes.
+    let holes = fs::File::create(engine.dir.join("holes")).unwrap();
+    holes.set_len(1 << 20).unwrap();
+    let requests = engine.requests(&["cp", "--index", "1", "holes", "a:/new"]);
+    let (_, body) = requests.iter().find(|(r, _)| r.starts_with("PUT")).unwrap();
+    let body = body.as_str().unwrap().as_bytes();
+    assert!(body.len() > 1 << 20 && body[156] == b'0', "{}", body[156]);
     for bad in [&["cp", "a:/x", "a:/y"][..], &["cp", "s.txt", "t"]] {
         assert!(!engine.run(bad).status.success(), "{bad:?}");
     }

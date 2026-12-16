@@ -345,6 +345,8 @@ impl Launch<'_> {
 /// Docker. Return the container paths to delete as well.
 fn pack(files: &BTreeMap<PathBuf, Option<PathBuf>>) -> Result<(Option<Vec<u8>>, Vec<String>)> {
     let mut archive = tar::Builder::new(Vec::new());
+    // Docker cannot unpack the entries that tar uses for files with holes.
+    archive.sparse(false);
     let (mut any, mut gone) = (false, Vec::new());
     for (inside, source) in files {
         let name = inside.strip_prefix("/").unwrap_or(inside);
