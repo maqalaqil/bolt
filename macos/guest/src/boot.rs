@@ -88,7 +88,13 @@ fn filesystems() -> io::Result<()> {
 /// Only this directory holds programs that gain privileges. Everything else is
 /// mounted without set-user-ID support or belongs to the read-only image.
 fn mapping_helpers() -> io::Result<()> {
-    sys::mount("tmpfs", "/setid", "tmpfs", libc::MS_NODEV, "mode=755,size=4m")?;
+    sys::mount(
+        "tmpfs",
+        "/setid",
+        "tmpfs",
+        libc::MS_NODEV,
+        "mode=755,size=4m",
+    )?;
     let first = "/setid/newuidmap";
     fs::write(first, fs::read("/usr/libexec/bolt-idmap")?)?;
     fs::set_permissions(first, fs::Permissions::from_mode(0o4755))?;

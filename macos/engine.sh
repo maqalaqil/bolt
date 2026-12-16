@@ -62,7 +62,7 @@ mke2fs -q -F -t ext4 -E lazy_itable_init=1,lazy_journal_init=1 "$work/store.img"
 python3 "$here/Offline/prepare-store.py" "$work" "$res"
 # Init copies the mapping helpers to a RAM disk that it owns, because files in
 # this image keep the account of the build machine. They enforce these ranges.
-mkdir "$work/root/setid"
+mkdir -p "$work/root/setid" "$work/root/usr/libexec"
 install -m 755 "$guest" "$work/root/usr/libexec/bolt-idmap"
 for kind in uid gid; do
     ln -s "/setid/new${kind}map" "$work/root/usr/bin/new${kind}map"

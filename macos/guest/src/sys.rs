@@ -47,7 +47,13 @@ pub fn mount(
 }
 
 pub fn remount_read_only(target: &str, flags: libc::c_ulong) -> io::Result<()> {
-    mount("", target, "", flags | libc::MS_REMOUNT | libc::MS_RDONLY, "")
+    mount(
+        "",
+        target,
+        "",
+        flags | libc::MS_REMOUNT | libc::MS_RDONLY,
+        "",
+    )
 }
 
 pub fn unmount(target: &str) -> io::Result<()> {
