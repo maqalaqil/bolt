@@ -105,7 +105,14 @@ fn unsafe_and_unsupported_mounts_fail_before_lookup_or_creation() {
         json!({"Binds":["cache:/data","another:/data/"]}),
         json!({"Binds":["cache:/data/../proc/private"]}),
         json!({"Binds":["cache:/data"],"Mounts":[{"Type":"volume","Source":"other","Target":"/data"}]}),
-        json!({"Mounts":[{"Type":"tmpfs","Target":"/data"}]}),
+        json!({"Mounts":[{"Type":"tmpfs","Target":"/proc/data"}]}),
+        json!({"Mounts":[{"Type":"tmpfs","Source":"x","Target":"/data"}]}),
+        json!({"Mounts":[{"Type":"tmpfs","Target":"/data","TmpfsOptions":{"Options":[["exec"]]}}]}),
+        json!({"Mounts":[{"Type":"tmpfs","Target":"/data","TmpfsOptions":{"Mode":4096}}]}),
+        json!({"Tmpfs":["/data"]}),
+        json!({"Tmpfs":{"/data":"size=big"}}),
+        json!({"Tmpfs":{"/data":"dev"}}),
+        json!({"Tmpfs":{"/data":""},"Binds":["cache:/data"]}),
         json!({"Mounts":[{"Type":"bind","Target":"/data"}]}),
         json!({"Mounts":[{"Type":"volume","Source":"/tmp","Target":"/data"}]}),
         json!({"Mounts":[{"Type":"volume","Source":"cache","Target":"/data","ReadOnly":"false"}]}),
@@ -477,5 +484,49 @@ fn docker_removes_anonymous_volumes_only_on_request() {
     let report = docker(&server, &["volume", "prune", "--force"]);
     assert!(report.contains(&name) && report.contains("4B"), "{report}");
     assert_eq!(volumes(), "named\n");
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires Docker CLI, BOLT_TEST_ROOTFS, Linux user namespaces and mount_setattr"]
+fn docker_mounts_files_in_memory() {
+    if env::var_os("BOLT_TEST_DOCKER_CLI").is_none() {
+        return;
+    }
+    let mut server = Server::with_demo_options("tmpfs", &[]);
+    let options = [
+        "create", "--name", "memory", "--network", "none", "--pull", "never",
+        "--tmpfs", "/a:size=1m,exec", "--tmpfs", "/tmp",
+        "--mount", "type=tmpfs,dst=/b,tmpfs-size=4k,tmpfs-mode=700", "demo", "sh", "-ec",
+        "stat -f -c %T /a /b /tmp; stat -c %a /a /b /tmp; grep -c ' /a rw,nosuid,nodev,relatime ' /proc/self/mountinfo
+         ls /a; echo x >/a/file",
+    ];
+    docker(&server, &options);
+    let shown = docker(
+        &server,
+        &[
+            "inspect",
+            "-f",
+            "{{json .Mounts}} {{json .HostConfig.Tmpfs}}",
+            "memory",
+        ],
+    );
+    assert_eq!(
+        shown,
+        "[{\"Type\":\"tmpfs\",\"Source\":\"\",\"Destination\":\"/b\",\"Mode\":\"\",\"RW\":true,\"Propagation\":\"\"}] {\"/a\":\"size=1m,exec\",\"/tmp\":\"\"}\n"
+    );
+    // Every start has empty ones, and nothing reaches the store.
+    for _ in 0..2 {
+        docker(&server, &["start", "memory"]);
+        assert_eq!(docker(&server, &["wait", "memory"]), "0\n");
+    }
+    // The first start creates /a, and the second one takes its mode. Docker
+    // does the same.
+    assert_eq!(
+        docker(&server, &["logs", "memory"]),
+        "tmpfs\ntmpfs\ntmpfs\n1777\n700\n1777\n1\ntmpfs\ntmpfs\ntmpfs\n755\n700\n1777\n1\n"
+    );
+    assert_eq!(docker(&server, &["volume", "ls", "-q"]), "");
+    docker(&server, &["rm", "memory"]);
     server.shutdown();
 }

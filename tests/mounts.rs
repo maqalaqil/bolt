@@ -246,9 +246,11 @@ fn bind_and_volume_isolation() {
             "-v",
             "results:/missing",
             "local",
-            "/bin/true",
+            "/bin/sh",
+            "-ec",
+            "test -f /missing/data; ! touch /file",
         ],
-        125,
+        0,
     );
     s.call(
         &[
@@ -629,4 +631,76 @@ fn anonymous_volumes_last_as_long_as_their_job() {
     assert!(s.call(&["volume", "ls"], 0).is_empty());
     let trash = s.0.join("store/volume-trash");
     assert_eq!(fs::read_dir(trash).unwrap().count(), 0);
+}
+
+#[test]
+#[ignore = "BOLT_TEST_ROOTFS=/absolute/path/alpine.tgz on Linux with mount_setattr"]
+fn memory_mounts_have_limits_and_private_targets() {
+    let (s, _) = files("tmpfs");
+    let run = |options: &[&str], script: &str, code| {
+        let rest = ["local", "/bin/sh", "-ec", script];
+        s.call(&[&["run"][..], options, &rest].concat(), code)
+    };
+    let script = "test $(stat -c %a:%u:%g /new) = 1777:0:0; test $(stat -c %a /etc/apk) = 755
+        test -z \"$(ls /etc/apk)\"; echo x >/new/file; echo '#!/bin/sh' >/new/run; chmod +x /new/run
+        ! /new/run 2>/dev/null; grep ' /new rw,nosuid,nodev,noexec,relatime ' /proc/self/mountinfo";
+    run(&["--tmpfs", "/new", "--tmpfs=/etc/apk"], script, 0);
+    run(
+        &["--tmpfs", "/new:size=64k,exec,mode=700"],
+        "cp /bin/true /new/run 2>/dev/null || cat /bin/busybox >/new/run && exit 1; test $(stat -c %a /new) = 700",
+        0,
+    );
+    // Read-only ones, and volumes inside one that hides the image's folder.
+    run(
+        &[
+            "--mount",
+            "type=tmpfs,dst=/new,readonly",
+            "-v",
+            "data:/etc/apk/deep",
+            "--tmpfs",
+            "/etc/apk",
+        ],
+        "! touch /new/x 2>/dev/null; echo kept >/etc/apk/deep/file; touch /etc/apk/x",
+        0,
+    );
+    // A read-only root still gets missing targets, and the image never does.
+    let script = "! touch /x 2>/dev/null; ! mkdir /made/up/x 2>/dev/null; touch /made/up/here/file; cat /second/file";
+    let options = [
+        "--read-only",
+        "--tmpfs",
+        "/made/up/here",
+        "-v",
+        "data:/second:ro",
+    ];
+    assert_eq!(run(&options, script, 0), "kept\n");
+    run(&["--read-only"], "! test -e /made && ! test -e /second", 0);
+    run(
+        &["--read-only", "--tmpfs", "/tmp"],
+        "touch /tmp/x; ! touch /x 2>/dev/null",
+        0,
+    );
+    // A link in the image is resolved inside the container.
+    run(
+        &["--tmpfs", "/var/run/app"],
+        "stat -f -c %T /run/app | grep -q tmpfs || test -d /var/run/app",
+        0,
+    );
+    for (options, message) in [
+        (["--tmpfs", "/etc/passwd"], "onto a file"),
+        (["--tmpfs", "/new:uid=4000000000"], "mapped identities"),
+        (["--tmpfs", "/new:shared"], "unsupported tmpfs option"),
+    ] {
+        let out = s
+            .cli()
+            .arg("run")
+            .args(options)
+            .args(["local", "/bin/true"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            out.status.code() == Some(125) && error.contains(message),
+            "{error}"
+        );
+    }
 }

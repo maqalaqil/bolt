@@ -368,7 +368,11 @@ mod tests {
             ("Privileged", json!("true")),
             ("Binds", json!(["/src:/dst:shared"])),
             ("CapAdd", json!(["NET"])),
-            ("Mounts", json!([{"Type":"tmpfs","Target":"/tmp"}])),
+            ("Mounts", json!([{"Type":"cluster","Target":"/tmp"}])),
+            (
+                "Mounts",
+                json!([{"Type":"tmpfs","Source":"x","Target":"/tmp"}]),
+            ),
             ("Memory", json!(1)),
             ("PidsLimit", json!(-2)),
             ("SecurityOpt", json!(["foo"])),

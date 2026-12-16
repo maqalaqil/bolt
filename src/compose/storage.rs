@@ -14,6 +14,7 @@ pub(super) struct Mount {
     read_only: bool,
     bind: Option<Bind>,
     volume: Option<Volume>,
+    tmpfs: Option<Memory>,
     #[serde(flatten)]
     rest: Rest,
 }
@@ -31,6 +32,26 @@ struct Volume {
     nocopy: bool,
     #[serde(flatten)]
     rest: Rest,
+}
+
+#[derive(Deserialize)]
+struct Memory {
+    size: Option<String>,
+    mode: Option<String>,
+    #[serde(flatten)]
+    rest: Rest,
+}
+
+impl Memory {
+    /// The loader has checked both values.
+    fn options(&self) -> String {
+        // Compose uses zero for no limit of its own.
+        let size = self.size.as_deref().filter(|size| *size != "0");
+        [("tmpfs-size", size), ("tmpfs-mode", self.mode.as_deref())]
+            .iter()
+            .filter_map(|(name, value)| Some(format!(",{name}={}", (*value)?)))
+            .collect()
+    }
 }
 
 impl Mount {
@@ -51,6 +72,17 @@ impl Mount {
         if let Some(volume) = &self.volume {
             notes.check(&at, &volume.rest, &[])?;
         }
+        let memory = match &self.tmpfs {
+            Some(memory) => {
+                notes.check(&at, &memory.rest, &[])?;
+                memory.options()
+            }
+            None => String::new(),
+        };
+        ensure!(
+            memory.is_empty() || self.kind == "tmpfs",
+            "{at}: tmpfs options need type: tmpfs"
+        );
         let nocopy = self.volume.as_ref().is_some_and(|volume| volume.nocopy);
         let source = match (self.kind.as_str(), &self.source) {
             ("bind", Some(source)) => {
@@ -73,6 +105,13 @@ impl Mount {
                 }
                 return Ok(["--mount".into(), spec.into()]);
             }
+            ("tmpfs", None) => {
+                ensure!(!target.contains(','), "comma in mount target");
+                let read_only = if self.read_only { ",readonly" } else { "" };
+                let spec = format!("type=tmpfs,dst={target}{read_only}{memory}");
+                return Ok(["--mount".into(), spec.into()]);
+            }
+            ("tmpfs", Some(_)) => bail!("{at}: a tmpfs mount has no source"),
             (kind, _) => bail!("{at}: Bolt does not support {kind} mounts yet"),
         };
         ensure!(!source.contains(':'), "colon in bind path");

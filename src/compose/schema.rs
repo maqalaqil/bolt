@@ -17,6 +17,9 @@ pub(super) enum Kind {
     Text,
     /// Text or a number, stored as text.
     Scalar,
+    /// Permissions as a number or octal text, stored as octal text with a
+    /// leading zero. YAML reads 0o750 as a number and keeps 0750 as text.
+    Mode,
     Bool,
     /// A switch that is off by default. Explicit false is the same as absent.
     Flag,
@@ -276,7 +279,7 @@ const MOUNT: Kind = Short(
                     &[],
                 ),
             ),
-            ("tmpfs", Object(&[("size", Bytes), ("mode", Scalar)], &[])),
+            ("tmpfs", Object(&[("size", Bytes), ("mode", Mode)], &[])),
             ("image", Object(&[("subpath", Text)], &[])),
         ],
         &["type"],
@@ -874,6 +877,19 @@ fn leaf(kind: &Kind, value: Value, scope: &Scope) -> Result<Option<Value>> {
                 .ok_or_else(|| expect("text or a number", &value))?
                 .into(),
         },
+        Mode => {
+            let bits = match text {
+                Some(text) => {
+                    let digits = text.trim_start_matches("0o");
+                    u32::from_str_radix(digits, 8).ok()
+                }
+                None => value.as_u64().and_then(|n| n.try_into().ok()),
+            };
+            let bits = bits
+                .filter(|bits| *bits <= 0o7777)
+                .ok_or_else(|| expect("permissions such as 0750", &value))?;
+            format!("0{bits:o}").into()
+        }
         Bool | Flag => {
             let state = match (&value, text) {
                 (Value::Bool(state), _) => *state,

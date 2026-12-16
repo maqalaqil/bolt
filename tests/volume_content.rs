@@ -256,11 +256,21 @@ services:
     command: [ls, -A, /seed]
     volumes: [{type: volume, source: long, target: /seed, volume: {nocopy: true}}]
   anonymous: {image: seeded, command: [cat, /seed/config], volumes: [/seed]}
+  memory:
+    image: seeded
+    command: [sh, -ec, "stat -c %a /seed /long /text; df -k /seed /long | awk '{print $2}'; ls -A /seed"]
+    tmpfs: "/seed:size=1m,mode=700"
+    volumes:
+      - {type: tmpfs, target: /long, tmpfs: {size: 2m, mode: 0o750}}
+      - {type: tmpfs, target: /text, tmpfs: {mode: "0711"}}
 volumes: {copied: {}, short: {}, long: {}}
 "#;
     fs::write(&project, text).unwrap();
     let output = s.run(&["compose", "-f", project.to_str().unwrap(), "up"], 0);
-    assert_eq!(output, "original\noriginal\n");
+    assert_eq!(
+        output,
+        "original\noriginal\n700\n750\n711\n1K-blocks\n1024\n2048\n"
+    );
     // The anonymous one is gone.
     assert_eq!(s.run(&["volume", "ls"], 0).lines().count(), 3);
 }

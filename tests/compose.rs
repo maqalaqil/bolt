@@ -404,6 +404,8 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
         "volumes: ['missing:/data']",
         "network_mode: service:missing",
         "privileged: maybe",
+        "volumes: [{type: tmpfs, target: /data, tmpfs: {mode: rwx}}]",
+        "volumes: [{type: tmpfs, target: /data, tmpfs: {mode: 0o17777}}]",
         "ports: ['80:80/foo']",
         "ports: ['1-2:1-3']",
         "ports: [{published: 80}]",
@@ -430,7 +432,7 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
     for refused in [
         "volumes: [{type: volume, target: /data, volume: {subpath: a}}]",
         "volumes: ['T:/dir:/data:ro']",
-        "volumes: [{type: tmpfs, target: /data}]",
+        "volumes: [{type: tmpfs, source: a, target: /data}]",
         "volumes: [{type: bind, source: ., target: /data, tmpfs: {size: 1m}}]",
         "ports: ['0.0.0.0:1000:1000']",
         "ports: ['127.0.0.1:9000:80/udp']",
