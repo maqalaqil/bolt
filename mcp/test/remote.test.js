@@ -139,6 +139,18 @@ test('agent images are restricted and all jobs require review even in developmen
   assert.doesNotMatch(f.audit(), /secret-value/);
 });
 
+test('one member cannot fill the approval queue', async t => {
+  const f = fixture(t);
+  const r = await f.connect('robot'), ops = await f.connect('ops'), a = await f.connect('alice');
+  const submit = () => f.call('robot','run',{ image: 'demo', name: 'test', script: 'true' },r);
+  const first = (await submit()).data.pending;
+  for (let i = 1; i < 8; i++) await submit();
+  await assert.rejects(submit());
+  assert.ok((await f.call('ops','stop',{ id },ops)).data.pending);
+  await f.call('alice','reject',{ request: first },a);
+  await submit();
+});
+
 test('the local presenter derives permitted actions and renders review text unambiguously', () => {
   const result = { role: 'admin', actor: 'alice', production: true, session: id, environment: 'lab',
     rights: ['approvals','approve','reject'], data: [{ actor: 'bob', op: 'run', args: { script: 'echo \u202e' },

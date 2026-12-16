@@ -150,7 +150,8 @@ export async function dispatch(path, principal, input, perform, now = Date.now()
         return response(pending.map(({ request, actor, op, args, created, fingerprint }) =>
           ({ request, actor, op, args, fingerprint, expires: new Date(created + ttl).toISOString() })));
       }
-      if (pending.length >= 32) throw new Error();
+      // One member, such as a busy agent, cannot crowd out the others.
+      if (pending.length >= 32 || pending.filter(p => p.actor === actor).length >= 8) throw new Error();
       const identity = await fingerprint(config, op, args);
       const request = randomUUID();
       record.request = request;
