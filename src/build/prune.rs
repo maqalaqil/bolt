@@ -10,7 +10,7 @@ use std::{
     io,
     os::fd::AsRawFd,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Without a limit, builds would fill the disk. They may keep this share of
@@ -20,6 +20,8 @@ const MIN_LIMIT: u64 = 2 << 30;
 const CLEAN_EVERY: Duration = Duration::from_secs(24 * 3600);
 /// Entries that were used within this time belong to the same build.
 const SAME_BUILD: u64 = 600;
+/// How long a requested cleanup waits for the end of a build.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -155,11 +157,30 @@ fn remove_directory(path: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// The caller has entered the identity mapping of the store.
+/// Try again until nobody uses the store, or until the time is over. The last
+/// build still writes its files to the disk for a moment.
+fn alone<T>(wait: Duration, mut action: impl FnMut() -> Result<T>) -> Result<T> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match action() {
+            Err(error) if error.is::<Conflict>() && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Waits a moment for builds that are ending. The caller has entered the
+/// identity mapping of the store.
 pub(crate) fn prune(base: &Path, limits: &Limits) -> Result<Pruned> {
+    prune_within(base, limits, PATIENCE)
+}
+
+fn prune_within(base: &Path, limits: &Limits, wait: Duration) -> Result<Pruned> {
     let mut pruned = Pruned::default();
     {
-        let _alone = layers::exclusive(base)?.ok_or_else(busy)?;
+        let _alone = alone(wait, || Ok(layers::exclusive(base)?.ok_or_else(busy)?))?;
         for entry in select(entries(base)?, limits) {
             if entry.kind == Kind::Layer {
                 for record in &entry.paths {
@@ -182,7 +203,7 @@ pub(crate) fn prune(base: &Path, limits: &Limits) -> Result<Pruned> {
     }
     // Layers go with the files of removed images. Another process may have
     // begun to use the store, then a later removal does this.
-    match remove::prune(base, None) {
+    match alone(wait, || remove::prune(base, None)) {
         Ok(files) => pruned.space += files.space,
         Err(error) if error.is::<Conflict>() => {}
         Err(error) => return Err(error),
@@ -203,7 +224,7 @@ pub(crate) fn clean(base: &Path) -> Result<()> {
         until: None,
         keep: Some((disk(base)? / SHARE).max(MIN_LIMIT)),
     };
-    match prune(base, &limits) {
+    match prune_within(base, &limits, Duration::ZERO) {
         // Try again after the next build.
         Err(error) if error.is::<Conflict>() => Ok(fs::remove_file(marker)?),
         result => result.map(drop),
