@@ -29,6 +29,12 @@ final class ServiceChanges: ObservableObject {
         }
     }
 
+    func update(_ info: ContainerInfo, policy: String, on target: RuntimeTarget) {
+        perform(on: target) {
+            _ = try await self.query(.updatePolicy(name: info.name, id: info.id, policy: policy), on: target)
+        }
+    }
+
     func stop(name: String, id: String, on target: RuntimeTarget) {
         perform(on: target) {
             _ = try await self.query(.stopContainer(name: name, id: id), on: target)

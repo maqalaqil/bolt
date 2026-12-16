@@ -217,6 +217,23 @@ fn standalone_id_survives_retries_and_protects_a_reused_name() {
     assert_eq!(first["status"], "running");
     assert_eq!(first["health"], "healthy");
     assert_eq!(first["restarts"], 0);
+    assert_eq!(first["restart_policy"], "on-failure:1");
+    assert_eq!(first["mount_count"], 1);
+    s.call(&["update", "--restart", "no", "app"], 125);
+    s.call(
+        &["update", "--id", id, "--restart", "on-failure:0", "app"],
+        125,
+    );
+    s.call(&["update", "--restart", "always", "--id", id, "app"], 0);
+    let changed = inspect();
+    assert_eq!(changed["restart_policy"], "always");
+    assert_eq!(changed["pid"], first["pid"]);
+    assert_eq!(changed["id"], first["id"]);
+    s.call(
+        &["update", "--id", id, "--restart", "on-failure:2", "app"],
+        0,
+    );
+    assert_eq!(inspect()["restart_policy"], "on-failure:2");
     assert!(first["pid"].as_u64().unwrap() > 0);
     assert!(first["exit_code"].is_null());
     assert!((before..=now()).contains(&first["started_at"].as_u64().unwrap()));
@@ -274,6 +291,8 @@ fn standalone_id_survives_retries_and_protects_a_reused_name() {
         s.wait_for(&["logs", "--id", new_id, "app"], "replacement"),
         "replacement\n"
     );
+    s.call(&["update", "--id", id, "--restart", "always", "app"], 125);
+    assert_eq!(inspect()["restart_policy"], "no");
     s.call(&["stop", "--id", new_id, "-t", "0", "app"], 0);
 }
 

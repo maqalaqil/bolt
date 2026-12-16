@@ -20,6 +20,7 @@ from containers import ContainerPage
 from run_dialog import RunDialog
 from style import ART, STYLE, Selector, ShellColors, box, button, code_font, editor, icon, label, line, row
 from tasks import Task
+from preferences import preferences, Preferences, ContainerSettings, DEFAULTS
 
 CONTAINERS, IMAGES, SCRIPTS, HISTORY, RUNTIME = range(5)
 NAVIGATION = [
@@ -66,6 +67,7 @@ class Window(QMainWindow):
         self.version = ""
         self.images = {}
         self.history = []
+        self.prefs = dict(DEFAULTS) if smoke else preferences()
         self.closing = False
         self.dirty = False
         self.last_output = ""
@@ -89,6 +91,7 @@ class Window(QMainWindow):
         for n, (title, glyph, _) in enumerate(NAVIGATION):
             if n == RUNTIME:
                 sidebar.addStretch()
+                sidebar.addWidget(button("  Settings", self.open_preferences, "settings", "railButton"))
                 sidebar.addWidget(button("  Quick start", self.help, "book", "railButton"))
             item = button("  " + title, lambda i=n: self.go(i), glyph, "railButton")
             item.setCheckable(True)
@@ -129,13 +132,16 @@ class Window(QMainWindow):
         self.containers.open_runtime.connect(lambda: self.go(RUNTIME))
         self.containers.launch.connect(self.run_container)
         self.containers.stop.connect(self.stop)
+        self.containers.settings.connect(self.container_settings)
         self.image_page()
         heading.addWidget(self.image_actions)
         self.workspace()
         self.history_page()
         self.runtime_page()
         self.example(0)
-        self.go(CONTAINERS)
+        self.apply_preferences()
+        self.go(self.prefs["home"])
+        QShortcut(QKeySequence("Ctrl+,"), self, activated=self.open_preferences)
         self.timer = QTimer(self)
         self.timer.setInterval(200)
         self.timer.timeout.connect(self.elapsed)
@@ -478,6 +484,8 @@ class Window(QMainWindow):
             item.setChecked(i == index)
         title, _, subtitle = NAVIGATION[index]
         self.title.setText(title)
+        if index == HISTORY and not self.prefs["history"]:
+            subtitle = "History is off. Enable it in Settings to keep runs in memory."
         self.subtitle.setVisible(bool(subtitle))
         self.subtitle.setText(subtitle)
         self.controls()
@@ -595,7 +603,7 @@ class Window(QMainWindow):
         self.status.setToolTip(f"{self.engine.label} · {self.version}")
         self.indicator.setStyleSheet("color:#12734b")
         self.connection_info.setText(f"Connected to {self.engine.label}   ·   {self.version}\n{self.engine.cli}")
-        self.go(CONTAINERS)
+        self.go(self.prefs["home"])
 
     def connection_error(self, message):
         self.engine = None
@@ -798,7 +806,8 @@ class Window(QMainWindow):
         self.outcome.setText(f"   {state}    ·    {elapsed:.2f} s")
         self.outcome.setObjectName("success" if state == "Exit 0" else "screenError")
         self.outcome.style().polish(self.outcome)
-        self.history.insert(0, (self.name, image, read_only, text, result.text, state, self.engine))
+        if self.prefs["history"]:
+            self.history.insert(0, (self.name, image, read_only, text, result.text, state, self.engine))
         del self.history[20:]
         self.filter_history()
         self.go(SCRIPTS)
@@ -853,7 +862,48 @@ class Window(QMainWindow):
         if self.valid():
             self.run_container(self.image.currentText(), self.script.toPlainText(), self.access.currentIndex() == 0)
 
-    def run_container(self, image=None, script=None, read_only=True):
+    def apply_preferences(self):
+        page = self.containers
+        page.default_follow = self.prefs["follow"]
+        page.follow.setChecked(page.default_follow)
+        page.poll.setInterval(self.prefs["refresh"] * 1000)
+        page.follow.setToolTip(f"Refresh and follow logs every {self.prefs['refresh']} seconds")
+        page.summary.setToolTip(f"Refreshes every {self.prefs['refresh']} seconds while Containers is open.")
+        page.line_limit = self.prefs["lines"]
+        for field in (self.script, self.output, page.logs, self.details):
+            field.setStyleSheet(f"QPlainTextEdit {{ font-size: {self.prefs['font']}px; }}")
+        if not self.prefs["history"]:
+            self.history.clear()
+            self.filter_history()
+        page.render_output()
+
+    def open_preferences(self):
+        sheet = Preferences(self, self.prefs)
+        if sheet.exec():
+            self.prefs = preferences()
+            self.apply_preferences()
+            self.go(self.pages.currentIndex())
+        sheet.deleteLater()
+
+    def container_settings(self, target):
+        runtime = self.engine
+        if self.task or not runtime or not target.id:
+            return
+        sheet = ContainerSettings(self, target, target.image in self.images)
+        try:
+            result = sheet.exec()
+            if runtime != self.engine or self.task:
+                return
+            if result == sheet.NEW:
+                self.run_container(target.image, read_only=target.read_only)
+            elif result == sheet.DialogCode.Accepted:
+                command = runtime.update_restart(target, sheet.restart.currentText())
+                self.begin(lambda runner: runner.run(command, 65).checked(),
+                           lambda _: self.containers.refresh(), "Updating restart policy")
+        finally:
+            sheet.deleteLater()
+
+    def run_container(self, image=None, script=None, read_only=None):
         if self.task or not self.engine or not self.images:
             return
         if image is None:
@@ -861,6 +911,8 @@ class Window(QMainWindow):
         if image not in self.images:
             return
         runtime = self.engine
+        if read_only is None:
+            read_only = self.prefs["readOnly"]
         review = RunDialog(self, runtime, self.images, image, script, read_only)
         try:
             if not review.exec() or runtime != self.engine or self.task:
@@ -870,7 +922,7 @@ class Window(QMainWindow):
                 dialog(self, "Image changed", "Review the current image before running it.")
                 return
             name = review.name.text()
-            command = runtime.job(tag, review.script(), review.read_only.isChecked(), name)
+            command = runtime.job(tag, review.script(), review.read_only.isChecked(), name, review.options())
             self.change_service(command, name, expected=(tag, review.images[tag], review.image_args))
         finally:
             review.deleteLater()

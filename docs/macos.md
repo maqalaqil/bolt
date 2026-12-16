@@ -33,12 +33,13 @@ Choose **Run container…** from Containers or Images, or choose **Run…** besi
 | **Keep running** | Selected for images without a command. Prints the time every five seconds until stopped. The image needs `/bin/sh`, `date` and `sleep`. Expand **Show command** to review it. |
 | **Custom command** | Runs your text with `/bin/sh -ec` instead of the image command. The container exits when the command finishes. |
 
-The launch sheet defaults to a read-only filesystem. Uncheck **Read-only filesystem** to allow temporary changes. Networking stays off. Click **Run** to start the container. The app checks the image digest and startup settings again before launching. These checks and the final launch are separate CLI calls. Avoid changing the tag from another process during review or launch.
+The launch sheet defaults to a read-only filesystem. Uncheck **Read-only filesystem** to allow temporary changes. Networking starts off. Use the [container settings tabs](desktop.md#container-settings) for process options, environment, storage, networking, resource limits and health checks. In Bolt Linux, loopback is confined to the container and named volumes stay on the private Linux disk. Click **Run** to start the container. The app checks the image digest and startup settings again before launching. These checks and the final launch are separate CLI calls. Avoid changing the tag from another process during review or launch.
 
 Background containers have no 60-second execution limit. If a short command exits before the list refreshes, Bolt reports the exit. Use **Run script** under Scripts to keep a short command’s output and exit code.
 
-- The list refreshes every three seconds while the page is open. Search by name, ID, image, PID, status or health. Click **Name**, **Image**, **Status** or **Started** to sort. Click again to reverse the order.
-- Select a row for **Logs** or use the row’s log button. **Follow** scrolls to the latest output every three seconds. Turn it off to pause. **Refresh** or Command-R reads the latest output. Search filters by line and **Copy** copies the visible text. Expand the details pane for more room.
+- Select a running container and open **Settings** to inspect its configuration or change its restart policy. Use **New from image…** to review a separate launch.
+- By default the list refreshes every three seconds while the page is open. Search by name, ID, image, PID, status or health. Click **Name**, **Image**, **Status** or **Started** to sort. Click again to reverse the order.
+- Select a row for **Logs** or use the row’s log button. **Follow** scrolls to the latest output at the selected refresh interval. Turn it off to pause. **Refresh** or Command-R reads the latest output. Search filters by line and **Copy** copies the visible text. Expand the details pane for more room.
 - **Inspect** shows the supervisor ID, Linux PID, image tag, start time, status, restarts, network, file access, published TCP ports and available health or exit status.
 - Copy any output you need before choosing **Stop…**. Confirm the name, runtime and ID. Stopping discards the container’s logs and temporary files. Check the list after an interrupted request before retrying.
 
@@ -50,7 +51,7 @@ Log and stop requests include the supervisor ID. If another container takes the 
 
 **Refresh** reloads the list. **Inspect** shows the image configuration and digest. Settings can contain secrets, so review them before sharing. Choose **…** beside an image to copy its digest or **Open in Scripts** to use it with the editor. Bolt Linux has no registry connection. This app supports adding, inspecting and selecting images. It does not yet remove imported tags or resize the disk.
 
-The managed VM uses two virtual CPUs, 1 GiB of memory and a private sparse 4 GiB Linux disk in `~/Library/Application Support/Bolt/Linux/`. Keep free space for the archive and its extracted filesystem. The app never recreates an existing disk as a recovery step. To back up the store, quit Bolt, wait for Linux to shut down and copy the complete private folder. Keep the backup private. If another copy of Bolt is using the store, close it before retrying. Do not alter the disk while the VM is running.
+The managed VM defaults to two virtual CPUs and 1 GiB of memory. Change these under **Bolt → Settings → Resources**. Changes take effect at the next VM start. Quitting Bolt ends all managed containers. The VM uses a private sparse 4 GiB Linux disk in `~/Library/Application Support/Bolt/Linux/`. Keep free space for the archive and its extracted filesystem. The app never recreates an existing disk as a recovery step. To back up the store, quit Bolt, wait for Linux to shut down and copy the complete private folder. Keep the backup private. If another copy of Bolt is using the store, close it before retrying. Do not alter the disk while the VM is running.
 
 ### Isolation and limits
 
@@ -82,7 +83,7 @@ Use the **Image** menu above the editor to switch images. **Files** controls whe
 
 Drag between the editor and output to resize the panes. Double-click the divider to reset it, or use the arrows in Output to expand the result. **Clear** removes only the displayed result. **Copy** sends it to the system clipboard. Open **Quick start** in the sidebar for a short walkthrough.
 
-**Bolt → Settings** adjusts the appearance and font size and toggles session history. Bolt remembers these preferences, the pane split, the chosen runtime and the Lima instance name. The last 20 runs stay in memory until you clear the list, disable history or quit. If Lima was previously selected and is no longer installed, the complete Apple silicon app starts Bolt Linux without changing your saved choice.
+**Bolt → Settings** (Command+,) opens [desktop settings](desktop.md#desktop-settings) for appearance, text size, history, opening page, container defaults, VM resources, logs and agent connections. Changes save automatically. Bolt remembers these preferences, the pane split, the chosen runtime and the Lima instance name. The last 20 runs stay in memory until you clear the list, disable history or quit. If Lima was previously selected and is no longer installed, the complete Apple silicon app starts Bolt Linux without changing your saved choice.
 
 ## Run one isolated job per VM
 

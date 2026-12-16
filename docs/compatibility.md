@@ -14,13 +14,13 @@ The desktop controls native background services in the selected runtime. It list
 
 | Task | Desktop | Where to do more |
 | --- | --- | --- |
-| Run an image | Choose a local image, name, command and read-only setting. | Specify [`--user USER[:GROUP]`](registry.md#run-as-a-non-root-user) on a configured Linux host. The form has no user override. |
-| Connect services | The launch form runs offline. **Inspect** shows an existing service’s network and published ports. | Set up [bridge DNS and port mappings](networking.md) with the Linux CLI or Compose. |
-| Stop or restart | Stop a running service. **Inspect** reports its restart count. | Set [native retry policies](services.md) when launching a service. Use the [Docker API](api.md#restart-a-container) to restart an API container in place. |
-| Diagnose a problem | Follow, search and copy recent logs. **Scripts** starts a separate job. | Use [`bolt exec`](services.md) to run a command inside an existing service. |
-| Manage project data | The form has no mount or volume selector. | Configure [bind mounts and volumes](mounts.md) with the CLI, API or Compose. |
+| Run an image | Set command, hostname, working directory, environment, read-only access, [user and group](registry.md#run-as-a-non-root-user) and no-new-privileges. | Linux ID mapping and host prerequisites still apply. |
+| Connect services | Choose offline, loopback, bridge or slirp on supported Linux runtimes. Publish TCP ports on Linux localhost. | Use [Compose](compose.md) for multi-service DNS and project configuration. |
+| Stop or restart | Stop a running service or [change its restart policy live](services.md#change-a-running-services-restart-policy). | Use the [Docker API](api.md#restart-a-container) for manual in-place restart of retained API jobs. |
+| Diagnose a problem | Configure health checks. Follow, search and copy recent logs. | Use [`bolt exec`](services.md) to run a command inside an existing service. |
+| Manage data and resources | Configure named volumes, Linux binds, scratch and [delegated quotas](limits.md) at launch. | Use the CLI for [volume management](mounts.md). Changing these fields requires a new container. |
 
-The [managed Mac guest](macos.md#isolation-and-limits) is offline and accepts a limited set of commands. Use a separate Linux host or guest for the CLI workflows above. See [Linux and Windows](desktop.md) for runtime selection and shutdown behavior.
+The [settings controls](desktop.md#container-settings) require dev.19 builds. The [managed Mac guest](macos.md#isolation-and-limits) is offline and accepts a limited set of commands. Use a separate Linux host or guest for the CLI workflows above. See [Linux and Windows](desktop.md) for runtime selection and shutdown behavior.
 
 ## Run and inspect jobs
 

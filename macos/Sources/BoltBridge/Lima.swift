@@ -87,6 +87,8 @@ public enum OfflineGuest {
 public enum Action: Sendable {
     case version, images, inspectImage(String), services, logs(String), stop(String)
     case containers, containerLogs(name: String, id: String), stopContainer(name: String, id: String)
+    case updatePolicy(name: String, id: String, policy: String)
+    case configured(name: String, image: String, script: String?, readOnly: Bool, settings: LaunchSettings)
     case start(name: String, image: String, script: String, readOnly: Bool)
     case startImage(name: String, image: String, readOnly: Bool)
     case run(image: String, script: String, readOnly: Bool)
@@ -141,6 +143,19 @@ public struct Lima: Sendable {
         case let .logs(name):
             guard Self.valid(name, extras: "._-", max: 128) else { throw BridgeError.invalidService }
             return ["logs", name]
+        case let .updatePolicy(name, id, policy):
+            guard valid(name, extras: "._-", max: 128), ContainerInfo.validID(id), LaunchSettings.validPolicy(policy)
+            else { throw BridgeError.invalidService }
+            return ["update", "--id", id, "--restart", policy, name]
+        case let .configured(name, image, script, readOnly, settings):
+            guard valid(name, extras: "._-", max: 128), ManagedGuest.validTag(image) else { throw BridgeError.invalidService }
+            let options = try settings.arguments(readOnly: readOnly, managed: false)
+            var argv = ["run", "-d", "--name", name] + options
+            if let script {
+                try validateScript(script)
+                argv += ["--entrypoint", "/bin/sh", image, "-ec", script]
+            } else { argv.append(image) }
+            return argv
         case let .startImage(name, image, readOnly):
             guard valid(name, extras: "._-", max: 128) else { throw BridgeError.invalidService }
             guard valid(image, extras: "_.:-", max: 128) else { throw BridgeError.invalidImage }

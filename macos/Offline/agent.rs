@@ -52,6 +52,48 @@ fn valid(value: &str, image: bool) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b) || (image && b == b':'))
 }
 
+fn restart(value: &str) -> bool {
+    matches!(value, "no" | "always" | "unless-stopped" | "on-failure")
+        || value
+            .strip_prefix("on-failure:")
+            .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
+}
+
+// Accept typed options only. In particular, never expose bind mounts, outbound
+// networking, arbitrary entrypoints or privilege escalation through the VM.
+fn detached(mut args: &[&str]) -> bool {
+    if let ["--read-only", rest @ ..] = args {
+        args = rest;
+    }
+    loop {
+        match args {
+            [tag] => return valid(tag, true),
+            ["--entrypoint", "/bin/sh", tag, "-ec", script] => {
+                return valid(tag, true) && !script.is_empty() && script.len() <= 16_384
+            }
+            [flag, value, rest @ ..] if !value.is_empty() => {
+                let allowed = match *flag {
+                    "--restart" => restart(value),
+                    "--volume" => value.split_once(':').is_some_and(|(name, target)| {
+                        valid(name, false) && target.starts_with('/')
+                    }),
+                    "--env" => value.contains('='),
+                    "--workdir" => value.starts_with('/'),
+                    "--hostname" | "--user" | "--scratch-mb" | "--health-cmd"
+                    | "--health-interval" | "--health-retries" => true,
+                    "--security-opt" => *value == "no-new-privileges",
+                    _ => false,
+                };
+                if !allowed {
+                    return false;
+                }
+                args = rest;
+            }
+            _ => return false,
+        }
+    }
+}
+
 fn permitted(args: &[&str]) -> bool {
     match args {
         ["--version"] | ["images"] | ["ps"] | ["ps", "--json"] => true,
@@ -59,15 +101,18 @@ fn permitted(args: &[&str]) -> bool {
         ["logs" | "stop", "--id", id, name] => {
             valid(name, false) && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
         }
-        // Only named, detached containers may use an image's own command.
-        ["run", "-d", "--name", name, "--network", "none", "--read-only", tag]
-        | ["run", "-d", "--name", name, "--network", "none", tag] => {
-            valid(name, false) && valid(tag, true)
+        ["update", "--id", id, "--restart", policy, name] => {
+            valid(name, false)
+                && id.len() == 32
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && restart(policy)
+        }
+        ["run", "-d", "--name", name, "--network", "none" | "loopback", rest @ ..] => {
+            valid(name, false) && detached(rest)
         }
         ["run", rest @ ..] => {
             let tail = match rest {
                 ["--rm", tail @ ..] => tail,
-                ["-d", "--name", name, tail @ ..] if valid(name, false) => tail,
                 _ => return false,
             };
             match tail {
@@ -301,6 +346,28 @@ mod tests {
 
     #[test]
     fn restrict_desktop_requests() {
+        let prefix = ["run", "-d", "--name", "demo", "--network", "loopback"];
+        let check = |tail: &[&str]| permitted(&[prefix.as_slice(), tail].concat());
+        assert!(check(&[
+            "--env",
+            "FLAG=1",
+            "--volume",
+            "data:/tmp",
+            "--restart",
+            "always",
+            "app"
+        ]));
+        assert!(!check(&["--volume", "/store:/tmp", "app"]));
+        assert!(!check(&["--privileged", "app"]));
+        assert!(!check(&["--network", "slirp", "app"]));
+        assert!(permitted(&[
+            "update",
+            "--id",
+            &"a".repeat(32),
+            "--restart",
+            "on-failure:2",
+            "app"
+        ]));
         assert!(permitted(&[
             "run",
             "--rm",

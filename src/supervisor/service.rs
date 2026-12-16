@@ -1,4 +1,4 @@
-//! A service keeps its immutable launch settings, logs and volume leases.
+//! A service keeps its launch settings, logs and volume leases. Only its restart policy can change.
 //! Every retry gets a fresh PID 1, namespace set and disposable scratch layer.
 use super::{Startup, Task};
 use crate::{
@@ -45,6 +45,18 @@ impl FromStr for Restart {
                 Self::OnFailure(Some(n))
             }
         })
+    }
+}
+
+impl std::fmt::Display for Restart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Never => f.write_str("no"),
+            Self::Always => f.write_str("always"),
+            Self::UnlessStopped => f.write_str("unless-stopped"),
+            Self::OnFailure(None) => f.write_str("on-failure"),
+            Self::OnFailure(Some(count)) => write!(f, "on-failure:{count}"),
+        }
     }
 }
 
@@ -339,7 +351,10 @@ impl<'a> Service<'a> {
             "status": status, "exit_code": exit_code, "restarts": self.restarts,
             "health": self.health.as_ref().filter(|_| status == "running").map(Monitor::status),
             "network": job.network.mode_name(), "ports": ports.lines().collect::<Vec<_>>(),
-            "read_only": job.read_only,
+            "read_only": job.read_only, "restart_policy": self.task.restart.to_string(),
+            "scratch_mb": job.scratch_mb, "memory_mb": job.limits.memory_mb,
+            "cpus": job.limits.cpus, "pids_limit": job.limits.pids,
+            "mount_count": job.mounts.len(), "env_count": job.env.len(),
         }))
     }
 }

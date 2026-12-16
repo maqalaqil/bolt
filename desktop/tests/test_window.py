@@ -53,6 +53,65 @@ class WindowTests(unittest.TestCase):
         self.assertIsNone(review.worker)
         self.gui.processEvents()
 
+    def test_preferences_roundtrip_and_reconnect(self):
+        from tempfile import TemporaryDirectory
+        from PySide6.QtCore import QSettings
+        import preferences
+        with TemporaryDirectory() as directory:
+            store = QSettings(str(Path(directory) / "settings.ini"), QSettings.IniFormat)
+            with patch.object(preferences, "QSettings", wraps=QSettings, return_value=store) as factory:
+                factory.NoError = QSettings.NoError
+                sheet = preferences.Preferences(self.win, preferences.preferences())
+                sheet.home.setCurrentIndex(app.IMAGES)
+                sheet.refresh.setValue(12)
+                sheet.font_size.setValue(19)
+                sheet.lines.setValue(2)
+                sheet.follow.setChecked(False)
+                sheet.restart.setCurrentText("always")
+                sheet.accept()
+                self.win.prefs = preferences.preferences()
+                self.win.apply_preferences()
+                self.connect({})
+                self.assertEqual(self.win.pages.currentIndex(), app.IMAGES)
+                self.assertEqual(self.win.containers.poll.interval(), 12000)
+                self.assertFalse(self.win.containers.follow.isChecked())
+                self.assertEqual(self.win.containers.line_limit, 2)
+                self.assertEqual(self.win.script.font().pixelSize(), 19)
+                self.assertEqual(self.win.prefs["restart"], "always")
+                sheet.load(preferences.DEFAULTS)
+                sheet.accept()
+                self.assertEqual(preferences.preferences(), preferences.DEFAULTS)
+
+    def test_launch_settings_review_and_guarded_policy(self):
+        self.connect({"alpine:demo": "sha256:" + "a"*64})
+        w = self.win
+        with patch.object(engine.Engine, "image_command", return_value=()):
+            sheet = app.RunDialog(w, w.engine, w.images, "alpine:demo")
+            sheet.show()
+            self.wait_review(sheet)
+            sheet.fields["ports"].setPlainText("8080:80")
+            self.assertFalse(sheet.run.isEnabled())
+            sheet.network.setCurrentIndex(1)
+            sheet.fields["env"].setPlainText("DATA=value with spaces=$HOME")
+            sheet.fields["mounts"].setPlainText("data:/data")
+            sheet.restart.setCurrentText("on-failure:2")
+            self.assertTrue(sheet.run.isEnabled(), sheet.feedback.text())
+            command = w.engine.job("alpine:demo", None, True, "web", sheet.options())
+            self.assertIn("DATA=value with spaces=$HOME", command)
+            self.assertIn("on-failure:2", command)
+            self.assertIn("8080:80", command)
+            self.assertIn("data:/data", command)
+            sheet.fields["env"].setPlainText("A=1\nA=2")
+            self.assertFalse(sheet.run.isEnabled())
+            sheet.reject()
+        target = engine.Container("web", 42, "running", "a"*32, "alpine:demo", restart_policy="no")
+        self.assertEqual(w.engine.update_restart(target, "always")[-6:],
+                         ["update", "--id", target.id, "--restart", "always", target.name])
+        with self.assertRaises(ValueError):
+            w.engine.update_restart(target, "on-failure:0")
+        with self.assertRaises(ValueError):
+            w.engine.update_restart(engine.Container("web", 42, "running"), "always")
+
     def test_container_browser_follows_filters_and_stops_original_id(self):
         w, page = self.win, self.win.containers
         calls = []

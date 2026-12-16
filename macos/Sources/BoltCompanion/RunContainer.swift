@@ -17,6 +17,13 @@ struct RunContainer: View {
     @State private var launch: ContainerLaunch
     @State private var inspectionError: String?
     @State private var retry = 0
+    @State private var section = "General"
+    private var optionError: String? {
+        do {
+            _ = try launch.settings.arguments(readOnly: launch.readOnly, managed: request.target.managed)
+            return nil
+        } catch { return error.localizedDescription }
+    }
     @Environment(\.dismiss) private var dismiss
 
     init(request: LaunchRequest, changes: ServiceChanges, run: @escaping (ContainerLaunch) -> Void) {
@@ -27,7 +34,7 @@ struct RunContainer: View {
     }
 
     private var valid: Bool {
-        launch.defaults != nil && !changes.busy && (try? launch.action(available: request.images)) != nil
+        optionError == nil && launch.defaults != nil && !changes.busy && (try? launch.action(available: request.images)) != nil
     }
 
     private var title: some View {
@@ -38,14 +45,30 @@ struct RunContainer: View {
                 Text(request.target.title).font(.callout).foregroundColor(.muted)
             }
             Spacer()
-            Label("Network off", systemImage: "network.slash").foregroundColor(.muted).font(.callout)
+            Label(launch.settings.network == "none" ? "Offline" : launch.settings.network.capitalized, systemImage: launch.settings.network == "none" ? "network.slash" : "network").foregroundColor(.muted).font(.callout)
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 17) {
             title
+            Picker("Container settings", selection: $section) {
+                ForEach(["General", "Process", "Network & storage", "Resources", "Lifecycle"], id: \.self) { Text($0).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            Group {
+                if section == "General" { ScrollView { general.padding(3) } }
+                else { LaunchPanel(launch: $launch, managed: request.target.managed, section: section) }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let optionError { Text(optionError).foregroundColor(.danger).font(.callout) }
             Rule()
+            footer
+        }.padding(22).frame(width: 610, height: 568)
+            .background(Color.base).foregroundColor(.title).tint(.accentInk)
+            .task(id: "\(launch.image)/\(retry)") { await inspect(launch.image) }
+    }
+
+    private var general: some View {
+        VStack(alignment: .leading, spacing: 15) {
             VStack(alignment: .leading, spacing: 7) {
                 Text("Image").font(.headline)
                 Picker("Image", selection: Binding(get: { launch.image }, set: { value in
@@ -72,7 +95,10 @@ struct RunContainer: View {
             commandOptions
             Toggle("Read-only filesystem", isOn: $launch.readOnly).toggleStyle(.checkbox)
                 .help("Turn this off for temporary writes. Changes disappear when the container stops.")
-            Rule()
+        }
+    }
+
+    private var footer: some View {
             HStack(spacing: 12) {
                 Text(request.target.managed ? "Quitting Bolt stops this container." :
                      "This container can keep running after you quit Bolt.")
@@ -87,9 +113,6 @@ struct RunContainer: View {
                     Label("Run", systemImage: "play.fill")
                 }.buttonStyle(ActionStyle()).disabled(!valid)
             }
-        }.padding(24).frame(width: 520).fixedSize(horizontal: false, vertical: true)
-            .background(Color.base).foregroundColor(.title).tint(.accentInk)
-            .task(id: "\(launch.image)/\(retry)") { await inspect(launch.image) }
     }
 
     @ViewBuilder private var commandOptions: some View {

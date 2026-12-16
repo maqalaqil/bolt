@@ -1,6 +1,8 @@
 """Local Bolt commands. The only user-supplied shell text runs inside a job."""
 from __future__ import annotations
 
+from launch_settings import LaunchSettings, policy
+
 import hashlib
 import json
 import os
@@ -88,6 +90,8 @@ class Container:
     restarts: int = 0
     ports: tuple[str, ...] = ()
     exit_code: int | None = None
+    restart_policy: str | None = None
+    resources: tuple = ()
 
     @property
     def key(self):
@@ -106,6 +110,9 @@ class Container:
                        ("Restarts", self.restarts), ("Network", self.network),
                        ("Root", "Read only" if self.read_only else "Temporary writes"),
                        ("TCP ports", "\n" + "\n".join(self.ports) if self.ports else "None")]
+            if self.restart_policy is not None:
+                fields.append(("Restart", self.restart_policy))
+                fields.extend(self.resources)
             if self.exit_code is not None:
                 fields.append(("Last exit", self.exit_code))
         return "\n".join(f"{key:<13}{value}" for key, value in fields)
@@ -138,8 +145,15 @@ def containers(text: str) -> list[Container]:
                 raise ValueError
             names.add(name)
             ids.add(guard)
+            restart = entry.get("restart_policy")
+            if restart is not None:
+                policy(restart)
+            values = tuple((title, entry[k]) for k, title in (
+                ("scratch_mb", "Scratch MiB"), ("cpus", "CPU quota"), ("memory_mb", "Memory MiB"),
+                ("pids_limit", "Task limit"), ("mount_count", "Mounts"), ("env_count", "Env entries"))
+                if type(entry.get(k)) in (int, float) and not (read_only and k == "scratch_mb"))
             items.append(Container(name, pid, status, guard, image, health, network, read_only,
-                                   start, restarts, tuple(ports), code))
+                                   start, restarts, tuple(ports), code, restart, values))
     except (TypeError, ValueError, KeyError, RecursionError):
         raise ValueError("Could not verify the container list. Check the Bolt version and refresh.") from None
     return items
@@ -341,17 +355,25 @@ class Engine:
         except (TypeError, KeyError, ValueError, RecursionError):
             raise ValueError("Could not read the image command. Check the image and refresh.") from None
 
-    def job(self, image: str, script: str | None, read_only: bool, name: str | None = None) -> list[str]:
+    def job(self, image: str, script: str | None, read_only: bool, name: str | None = None,
+            settings: LaunchSettings | None = None) -> list[str]:
         valid_name(image, image=True)
         mode = ["--rm"] if name is None else ["-d", "--name", valid_name(name)]
-        access = ["--read-only"] if read_only else []
-        args = self.arguments("run", *mode, "--network", "none", *access)
+        if settings is not None and name is None:
+            raise ValueError("Container settings require a detached job.")
+        args = self.arguments("run", *mode, *(settings or LaunchSettings()).arguments(read_only))
         if script is None:
             if name is None:
                 raise ValueError("Choose a container name to run the image command.")
             return [*args, image]
         check_script(script)
         return [*args, "--entrypoint", "/bin/sh", image, "-ec", script]
+
+    def update_restart(self, target: Container, value: str) -> list[str]:
+        if not target.id or target.status != "running" or target.restart_policy is None:
+            raise ValueError("Refresh and select a running container with policy support.")
+        return self.arguments("update", "--id", checked_id(target.id), "--restart", policy(value),
+                              valid_name(target.name))
 
     def service(self, action: str, name: str, guard: str | None = None) -> list[str]:
         if action not in ("logs", "stop"):

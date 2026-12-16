@@ -1,5 +1,7 @@
 # Bolt Desktop on Windows
 
+In dev.19, open [Settings](desktop.md#desktop-settings) with Ctrl+, to set desktop defaults. Select a container for [configuration and live restart policy changes](desktop.md#container-settings).
+
 Use the x64 installer on an up-to-date Windows 11 PC or Windows 10 22H2 x64
 with current servicing updates. Hardware virtualization and WSL 2 support are
 required. An ARM64 Windows host needs a different Linux engine and is outside

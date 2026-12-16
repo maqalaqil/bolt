@@ -69,6 +69,7 @@ public struct ContainerLaunch: Equatable, Sendable {
     public var mode: Mode
     public var command: String
     public var readOnly: Bool
+    public var settings = LaunchSettings()
     public private(set) var defaults: ImageCommand?
     private var suggestion: String
 
@@ -123,6 +124,13 @@ public struct ContainerLaunch: Equatable, Sendable {
             throw BridgeError.invalidImage
         }
         guard validName else { throw BridgeError.invalidService }
+        if settings != LaunchSettings() {
+            _ = try settings.arguments(readOnly: readOnly, managed: false)
+            let script = mode == .imageCommand ? nil : (mode == .custom ? command : Self.clock)
+            if let script { try validateScript(script) }
+            else if defaults?.configured != true { throw BridgeError.invalidCommand }
+            return .configured(name: name, image: image, script: script, readOnly: readOnly, settings: settings)
+        }
         if mode == .imageCommand {
             guard defaults?.configured == true else { throw BridgeError.invalidCommand }
             return .startImage(name: name, image: image, readOnly: readOnly)

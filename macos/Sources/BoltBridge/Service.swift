@@ -8,13 +8,16 @@ public struct ContainerInfo: Decodable, Equatable, Sendable {
     public let health: String?
     public let readOnly: Bool
     public let ports: [String]
+    public let restartPolicy: String?
+    public let memoryMb, scratchMb, pidsLimit, mountCount, envCount: Int?
+    public let cpus: Double?
 
     public static func validID(_ id: String) -> Bool {
         id.utf8.count == 32 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
     var valid: Bool {
-        Self.validID(id) && Lima.valid(name, extras: "._-", max: 128) &&
+        (restartPolicy.map(LaunchSettings.validPolicy) ?? true) && Self.validID(id) && Lima.valid(name, extras: "._-", max: 128) &&
         Lima.valid(image, extras: "_.:-", max: 128) &&
         ["pending", "starting", "running", "restarting", "stopping", "exited"].contains(status) &&
         ["none", "loopback", "bridge", "slirp"].contains(network) &&
@@ -43,6 +46,17 @@ public struct Service: Identifiable, Equatable, Sendable {
             else { throw BridgeError.invalidService }
             return Service(name: item.name, pid: item.pid, status: item.status, info: item)
         }
+    }
+
+    public static func tail(_ text: String, count: Int) -> String {
+        guard count > 0 else { return text }
+        var end = text.endIndex
+        if text.last?.isNewline == true { end = text.index(before: end) }
+        for _ in 0..<count {
+            guard let index = text[..<end].lastIndex(where: \.isNewline) else { return text }
+            end = index
+        }
+        return String(text[text.index(after: end)...])
     }
 
     public static func matchingLines(_ text: String, query: String) -> String {

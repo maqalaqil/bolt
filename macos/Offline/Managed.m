@@ -124,7 +124,7 @@ static int request(int argc, char **argv) {
         archive = (uint32_t)s.st_size;
         args = @[@"import", @(argv[3])];
     }
-    if (![args isKindOfClass:NSArray.class] || !args.count || args.count > 32)
+    if (![args isKindOfClass:NSArray.class] || !args.count || args.count > 128)
         fatal(@"Expected a Bolt command.");
     NSMutableData *payload = [NSMutableData data];
     for (NSString *arg in args) {
@@ -282,7 +282,7 @@ int managedMain(int argc, char **argv) {
                          URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"Resources"];
     privateDirectory(argv[2]);
     if (strcmp(argv[1], "managed")) return request(argc, argv);
-    if (argc != 3 || !VZVirtualMachine.isSupported) fatal(@"Virtualization is unavailable on this Mac.");
+    if ((argc != 3 && argc != 5) || !VZVirtualMachine.isSupported) fatal(@"Virtualization is unavailable on this Mac.");
     owner = getppid();
     provision(resources);
     VZLinuxBootLoader *loader = [[VZLinuxBootLoader alloc]
@@ -291,8 +291,14 @@ int managedMain(int argc, char **argv) {
     loader.commandLine = @"console=hvc0 panic=1 quiet rdinit=/bolt-boot fb_tunnels=initns bolt.managed";
     VZVirtualMachineConfiguration *config = [VZVirtualMachineConfiguration new];
     config.bootLoader = loader;
-    config.CPUCount = 2;
-    config.memorySize = 1UL << 30;
+    NSInteger cpus = argc == 5 ? [@(argv[3]) integerValue] : 2;
+    NSInteger gib = argc == 5 ? [@(argv[4]) integerValue] : 1;
+    if (cpus < 1 || cpus > 16 || gib < 1 || gib > 32 ||
+        (NSUInteger)cpus > VZVirtualMachineConfiguration.maximumAllowedCPUCount ||
+        ((uint64_t)gib << 30) > VZVirtualMachineConfiguration.maximumAllowedMemorySize)
+        fatal(@"Choose fewer CPUs or less memory in Settings.");
+    config.CPUCount = cpus;
+    config.memorySize = (uint64_t)gib << 30;
     config.storageDevices = @[drive([resources URLByAppendingPathComponent:@"guest.img"], YES),
                               drive([NSURL fileURLWithPath:@(storeName)], NO)];
     config.entropyDevices = @[[[VZVirtioEntropyDeviceConfiguration alloc] init]];

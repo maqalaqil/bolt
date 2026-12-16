@@ -43,9 +43,36 @@ Bolt checks the local tag, image digest and command again immediately before lau
 
 Choose **Import archive…** to add a trusted Linux root filesystem tar or gzip archive for the engine architecture. Use an unused local tag. An explicit import can replace a pending lazy pull. **Get Alpine** downloads a verified starter when it is missing and asks for confirmation first. Select a row and **Use in Scripts** to switch the script editor to that image.
 
+## Desktop settings
+
+These controls ship in dev.19 builds from source or CI. Open **Settings** in the Linux or Windows sidebar (Ctrl+,), or **Bolt → Settings** on a Mac (Command+,).
+
+- **General** selects the opening page, text size and whether to keep up to 20 recent scripts and their output in memory. Disabling history clears those records. On Mac you can also choose an appearance.
+- **Container defaults** sets the initial read-only switch, temporary layer size and restart policy for new background jobs. The defaults are read-only, 128 MiB when writable and no retries. Existing jobs retain their settings.
+- **Logs** controls the refresh interval (1–60 seconds), automatic following and how many retained lines to display. Search and copy use that selection. The engine's buffer is unchanged.
+- Use **Runtime** for engine selection and agent connections. On [macOS](macos.md), **Resources** sets the next managed VM's CPU and memory budget.
+
+Linux and Windows save per user when you choose **Save settings**. On Mac changes save automatically. **Restore defaults** resets desktop preferences and leaves the engine, images, volumes and agent connections alone.
+
+## Container settings
+
+Choose **Run container…** to configure a new background service. Review each tab before **Run**. Only use trusted images. Keep credentials out of commands and environment fields because other local processes may see arguments.
+
+| Tab | What to choose |
+| --- | --- |
+| General | Image, unique name, command and read-only or temporary writes. |
+| Process | Hostname, [user and group](registry.md#run-as-a-non-root-user), absolute working directory, one `NAME=value` per line and whether to prevent privilege gains. A non-root identity may require delegated IDs in Linux. |
+| Network & storage | Start offline, enable container loopback, or choose [bridge or slirp](networking.md) on a prepared Linux runtime. Enter one TCP port or `8080:80` per line to publish on Linux localhost. Use `data:/data` for a named volume or `/srv/files:/files:ro` for a Linux directory. Paths refer to the host running the engine, including a WSL or Lima guest. [Volume data](mounts.md) survives stop. |
+| Resources | Temporary writable layer size in MiB. CPU, memory and task limits require [delegated cgroup controllers](limits.md). A launch fails if enforcement is unavailable. |
+| Lifecycle | Restart policy, optional retry limit and shell health command with interval and failure threshold. An unhealthy check alone never restarts a service. |
+
+The managed Mac VM offers offline or loopback networking and named volumes. It has no host port forwarding, Mac folder sharing or per-container CPU, memory and task controls. Isolated Mac jobs use their own fixed limits.
+
+For a running native service, select **Containers → Settings** to inspect configuration and choose **Apply policy**. Set `on-failure:3` for up to three total retries. This [live change](services.md#change-a-running-services-restart-policy) preserves the current process. Other fields require a fresh launch. **New from image…** opens the current local tag for review and leaves the original running. Check the image because tags can change. Re-enter commands, variables, mounts and ports yourself. Do not reuse an occupied port or attach a volume to concurrent writers unless the application supports it.
+
 ## Logs and inspection
 
-The list refreshes every three seconds while **Containers** is visible. Search by container name, image, status or Linux PID. Select a row to follow its logs. Turn **Follow** off to pause the log snapshot. **Refresh** updates both the list and selected logs. Search filters individual log lines. **Copy** copies the displayed text. A snapshot can omit earlier lines after the supervisor's buffer fills.
+By default the list refreshes every three seconds while **Containers** is visible. Search by container name, image, status or Linux PID. Select a row to follow its logs. Turn **Follow** off to pause the log snapshot. **Refresh** updates both the list and selected logs. Search filters individual log lines. **Copy** copies the displayed text. A snapshot can omit earlier lines after the supervisor's buffer fills.
 
 Bolt checks the supervisor ID with every log and stop request. If another container replaces one with the same name, a stale request fails safely. Older clients and supervisors may only support a basic list. Upgrade the CLI and recreate those containers to enable full controls.
 
@@ -57,6 +84,7 @@ Open **Scripts → Examples → Environment**. Review the source, choose **Run s
 
 | Shortcut | Action |
 | --- | --- |
+| Ctrl+, | Desktop settings |
 | Ctrl+1 through Ctrl+5 | Containers, Images, Scripts, History and Runtime, in order |
 | Ctrl+N, Ctrl+O, Ctrl+S | Create, open or save a copy of a script |
 | Ctrl+Enter | Run the visible script |
@@ -65,7 +93,7 @@ Open **Scripts → Examples → Environment**. Review the source, choose **Run s
 
 ## Execution limits
 
-Use trusted images and commands. Bolt calls the local CLI with an argument list. Shell scripts can appear in process listings, so keep secrets out of scripts and output. Desktop launches have networking disabled, no interactive input and a read-only root by default. Temporary writes disappear on exit. The editor accepts up to 16 KiB of UTF-8 text. Combined standard output and errors appear after foreground jobs finish, capped at 256 KiB.
+Use trusted images and commands. Bolt calls the local CLI with an argument list. Shell scripts can appear in process listings, so keep secrets out of scripts and output. Desktop launches default to offline networking and a read-only root. They have no interactive input. Temporary writes disappear on exit. The editor accepts up to 16 KiB of UTF-8 text. Combined standard output and errors appear after foreground jobs finish, capped at 256 KiB.
 
 Foreground jobs have a 60-second Linux timeout and two seconds of grace. A WSL job can continue until its guest timeout. Detached containers have no 60-second execution limit. Cancelling the launch request can leave the container running. Check **Containers** before retrying.
 

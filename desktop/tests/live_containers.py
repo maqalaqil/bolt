@@ -105,6 +105,16 @@ def check_containers(gui, window, configured=None):
         launch(page.action, "desktop-default")
         wait_for(lambda: page.selected and page.selected.name == "desktop-default" and "Hello from Bolt!" in page.raw_logs,
                  "first container using Keep running")
+        original = page.selected
+        def change_policy(sheet):
+            sheet.restart.setCurrentText("on-failure:2")
+            return sheet.DialogCode.Accepted
+
+        with patch.object(app.ContainerSettings, "exec", change_policy):
+            page.configure_button.click()
+        wait_for(lambda: page.selected and page.selected.restart_policy == "on-failure:2"
+                 and page.selected.pid == original.pid and page.selected.id == original.id,
+                 "live restart policy edit without replacing the process")
         page.stop_button.click()
         wait_for(lambda: not page.rows and page.selected is None, "stop first container")
         window.go(app.IMAGES)

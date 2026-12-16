@@ -27,11 +27,25 @@ enum RuntimeTarget: Hashable, Sendable {
     }
 }
 
+struct VMResources {
+    static var maxCPUs: Int { max(2, min(16, ProcessInfo.processInfo.activeProcessorCount)) }
+    static var maxMemory: Int { max(1, min(32, Int(ProcessInfo.processInfo.physicalMemory >> 31))) }
+    let cpus: Int
+    let memory: Int
+    init(defaults: UserDefaults = .standard) {
+        let processors = defaults.integer(forKey: "bolt.vmCPUs")
+        let gib = defaults.integer(forKey: "bolt.vmGiB")
+        cpus = (1...Self.maxCPUs).contains(processors) ? processors : 2
+        memory = (1...Self.maxMemory).contains(gib) ? gib : 1
+    }
+}
+
 /// The app delegate retains this owner across window closure. A second client
 /// may only talk to a helper after this same process observed READY.
 @MainActor
 final class ManagedRuntime {
     let guest: ManagedGuest
+    private(set) var resources = VMResources()
     private var owner: Client?
     private var startupTimeout: Task<Void, Never>?
     private var observer: Task<Void, Never>?
@@ -44,7 +58,8 @@ final class ManagedRuntime {
 
     func start() throws {
         guard !running else { return }
-        let client = try guest.start()
+        resources = VMResources()
+        let client = try guest.start(cpus: resources.cpus, memoryGiB: resources.memory)
         owner = client
         stopping = false
         startupTimeout = Task { [weak self] in

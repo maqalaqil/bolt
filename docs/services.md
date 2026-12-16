@@ -40,7 +40,7 @@ Use the ID when a script or desktop app will act on a service after displaying i
 )
 ```
 
-The supervisor checks the ID on the same connection that reads logs or requests shutdown. A service can restart with a new PID and keep its ID. Stopping it and creating another `clock` assigns a fresh ID. A stale ID returns status 125 without printing the replacement's logs or stopping it. Without `--id`, the command targets whichever service owns that name at connection time. Anyone with access to the store can read the ID.
+The supervisor checks the ID on the same connection that reads logs or requests shutdown. A service can restart with a new PID and keep its ID. Stopping it and creating another `clock` assigns a fresh ID. A stale ID returns status 125 without printing the replacement's logs or stopping it. Without `--id`, logs and stop target whichever service owns that name at connection time. Anyone with access to the store can read the ID.
 
 `bolt ps --json` sorts by name and queries each supervisor separately. A job may change state while the list is being collected. Each record contains these fields.
 
@@ -51,6 +51,8 @@ The supervisor checks the ID on the same connection that reads logs or requests 
 | `status`, `pid`, `exit_code` | State is `pending`, `starting`, `running`, `restarting`, `stopping` or `exited`. PID is a number only for an executed, live attempt. Exit code is a number during backoff or after exit. Unavailable values are `null`. |
 | `health` | `starting`, `healthy` or `unhealthy` on a running job with a configured check, otherwise `null`. |
 | `read_only`, `network`, `ports` | Root filesystem policy as a boolean, network mode and an array of mappings such as `["8080/tcp -> 127.0.0.1:49152"]`. |
+
+Dev.19 supervisors also report `restart_policy`, `scratch_mb`, `memory_mb`, `cpus`, `pids_limit`, `mount_count` and `env_count`. Unset quotas are null. The scratch size only applies to writable roots.
 
 The JSON omits command arguments, environment variables, health commands, mount paths and captured output. It has no historical records after supervisor exit. Older supervisors can still answer the text commands. If any active service lacks JSON support, the list command fails without printing a partial array. Guarded actions also fail on older supervisors. Refresh the list after restarting those services with the current CLI.
 
@@ -106,6 +108,18 @@ For containers created through [Bolt’s Docker API](api.md), use the same priva
 Each wait prints the exit code. The logs show counts of `1` and `2`. A running service can use `docker -H "unix://$socket" restart -t 5 ID` to allow up to five seconds for a graceful stop before the next launch. Existing log followers and exit waiters finish with the old process. Reconnect for the next process, which has its own terminal, stdin and exec sessions. Host ports are reserved again on each launch, so check the current mapping with `docker port`.
 
 The API keeps the same ID, image, configuration, bounded logs and writable layer while the record exists. Removing the container or shutting down the server discards that layer. Keep durable data in a [named volume or authorized bind](mounts.md). A container created with `--rm` cannot restart. If Bolt cannot retain the writable layer, it rejects a restart before stopping a running job. Check important files before choosing to recreate a container.
+
+## Change a running service’s restart policy
+
+With a dev.19 or newer supervisor, select **Settings** on a running native container or use the CLI with its current ID. For a running `clock` service and `jq` installed, run these commands before stopping the service.
+
+```sh
+id=$(bolt ps --json | jq -er '.[] | select(.name == "clock") | .id')
+bolt update --id "$id" --restart on-failure:3 clock
+bolt ps --json
+```
+
+The change affects the next process exit. It preserves the current PID, logs, files, mounts and network. Previous retries count toward the limit. Choose `no`, `always`, `unless-stopped`, `on-failure` or `on-failure:N` with a positive retry count. An explicit stop always ends the service. The change lasts only for this supervisor. A missing or stale ID, invalid policy, older supervisor or service that is no longer running causes an error. Refresh the list before retrying. Compose and Docker API jobs have separate controls.
 
 ## Health checks and restarts
 

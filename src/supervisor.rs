@@ -347,13 +347,34 @@ fn control_header(client: &mut UnixStream) -> Result<String> {
 fn handle(
     mut client: UnixStream,
     commands: Option<&mut Vec<Invocation>>,
-    jobs: &BTreeMap<&str, Service<'_>>,
+    jobs: &mut BTreeMap<&str, Service<'_>>,
     detached: bool,
 ) -> Result<Option<(UnixStream, Duration)>> {
     let timeout = Some(Duration::from_millis(250));
     client.set_write_timeout(timeout)?;
     let command = control_header(&mut client)?;
     let (action, filter) = command.split_once(' ').context("invalid command")?;
+    if action == "restart-policy" {
+        let update = filter.split_once(':').and_then(|(id, policy)| {
+            let service = jobs.values_mut().next()?;
+            if service.task.identity.as_ref()?.id != id
+                || commands.is_none()
+                || service.live().is_none()
+            {
+                return None;
+            }
+            Some((service, policy.parse::<Restart>().ok()?))
+        });
+        if let Some((service, policy)) = update {
+            service.task.restart = policy;
+            client.write_all(&[0])?;
+        } else {
+            client.write_all(
+                b"\x01invalid policy or container changed or stopped, refresh the list",
+            )?;
+        }
+        return Ok(None);
+    }
     let (action, filter, log_option) = if matches!(action, "inspect-job" | "stop-id" | "logs-id") {
         let Some((service, identity)) = jobs
             .values()
@@ -676,7 +697,7 @@ fn run<'a>(
         if fds[0].revents & libc::POLLIN != 0 {
             if let Ok((client, _)) = control.listener.accept() {
                 if let Ok(Some((client, grace))) =
-                    handle(client, Some(&mut commands), &jobs, detached)
+                    handle(client, Some(&mut commands), &mut jobs, detached)
                 {
                     shutdown = Some(Shutdown::new(Some(client), grace));
                     break 0;

@@ -24,6 +24,8 @@ Bolt opens on [**Containers**](assets/bolt-home.png). Click [**Run container**](
 
 You can also click **Run** beside an image in **Images**. Bolt uses the image’s configured command when available. Choose **Custom command** to override it. **Scripts** and **History** are separate views for short tasks.
 
+On `master` (dev.19), open [**Settings**](docs/desktop.md#desktop-settings) for startup, container defaults and logs. **Run container** has tabs for process, storage, network, resources and health checks. Select a running container and open **Settings** to change its restart policy without interrupting it. The dev.18 download predates these controls.
+
 The desktop packages include the engine and Alpine image. [Desktop launches](docs/compatibility.md#what-can-i-do-in-bolt-desktop) start offline. You can get started without installing Docker Desktop or Lima.
 
 ![Bolt showing the container list and live logs on macOS](assets/bolt-containers.png)

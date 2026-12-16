@@ -20,6 +20,7 @@ class ContainerPage(QWidget):
     open_images = Signal()
     launch = Signal()
     stop = Signal(object)
+    settings = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -31,6 +32,8 @@ class ContainerPage(QWidget):
         self.pending_name = self.log_key = None
         self.updated = self.notice = ""
         self.raw_logs = self.log_error = self.list_error = ""
+        self.default_follow = True
+        self.line_limit = 0
         self.poll = QTimer(self)
         self.poll.setInterval(3000)
         self.poll.timeout.connect(lambda: self.refresh(False))
@@ -111,6 +114,8 @@ class ContainerPage(QWidget):
             item.setCheckable(True)
             header.addWidget(item)
         self.show_logs.setChecked(True)
+        self.configure_button = button("Settings", self.open_settings, "settings", "screen", "#d2d4db")
+        header.addWidget(self.configure_button)
         self.copy = button("Copy", self.copy_visible, "copy", "screen", "#d2d4db")
         self.copy.setToolTip("Copy the visible log lines or inspection details")
         header.addWidget(self.copy)
@@ -198,7 +203,7 @@ class ContainerPage(QWidget):
             self.show_logs.setChecked(True)
             self.inspect.setChecked(False)
             self.tools.show()
-            self.follow.setChecked(True)
+            self.follow.setChecked(self.default_follow)
         # Only consume this preference when a fresh listing has arrived.
         self.pending_name = name
         self.notice = ""
@@ -363,9 +368,13 @@ class ContainerPage(QWidget):
             self.split.setSizes([top, available - top])
         self.name.setText(self.name.fontMetrics().elidedText(entry.name, Qt.ElideMiddle, 210))
         self.name.setToolTip(entry.name)
+        self.configure_button.setEnabled(bool(entry.id))
         self.stop_button.setEnabled(bool(entry.id) and entry.status not in ("stopping", "exited"))
         self.stop_button.setToolTip("Stop this container" if entry.id else "Update Bolt for identity-checked stop")
         if changed:
+            with QSignalBlocker(self.follow):
+                self.follow.setChecked(self.default_follow)
+            self.set_follow_icon(self.default_follow)
             self.raw_logs = self.log_error = ""
             self.log_key = None
             self.search.clear()
@@ -373,6 +382,10 @@ class ContainerPage(QWidget):
             if entry.id and not self.inspecting:
                 self.refresh()
         self.render_output()
+
+    def open_settings(self):
+        if self.selected and self.selected.id:
+            self.settings.emit(self.selected)
 
     def confirm_stop(self):
         if self.selected and self.selected.id:
@@ -389,8 +402,11 @@ class ContainerPage(QWidget):
         if not inspect:
             self.refresh()
 
-    def follow_changed(self, enabled):
+    def set_follow_icon(self, enabled):
         self.follow.setIcon(icon("check" if enabled else "pause", "#ffbb9e" if enabled else "#d2d4db"))
+
+    def follow_changed(self, enabled):
+        self.set_follow_icon(enabled)
         if enabled:
             self.follow_tail()
             self.refresh()
@@ -412,7 +428,8 @@ class ContainerPage(QWidget):
         elif self.inspecting:
             text, hint = entry.inspect(self.engine.label), ""
         else:
-            text = engine.matching_lines(self.raw_logs, self.search.text())
+            data = "".join(self.raw_logs.splitlines(keepends=True)[-self.line_limit:]) if self.line_limit else self.raw_logs
+            text = engine.matching_lines(data, self.search.text())
             hint = self.log_error or ("Reading logs…" if self.log_key != entry.key else
                                        "No matching lines." if self.raw_logs else "Waiting for the first log line.")
         if self.logs.toPlainText() != text:

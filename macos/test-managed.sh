@@ -26,7 +26,7 @@ script = ["--network", "none", "--read-only", "--entrypoint", "/bin/sh", "alpine
 
 @contextmanager
 def boot(directory):
-    owner = subprocess.Popen([helper, "managed", directory], stdout=subprocess.PIPE)
+    owner = subprocess.Popen([helper, "managed", directory, "1", "1"], stdout=subprocess.PIPE)
     try:
         assert select.select([owner.stdout], [], [], 36)[0] and owner.stdout.readline() == b"READY\n"
         yield owner
@@ -64,6 +64,24 @@ with tempfile.TemporaryDirectory(prefix="bolt-managed-") as folder:
         call("run", "-d", "--name", "invalid", "--network", "host", "alpine:demo", expected=125)
         call("run", "-d", "--name", "invalid", "--network", "none", "--privileged", expected=125)
         assert json.loads(call("ps", "--json")) == []
+        call("run", "-d", "--name", "invalid", "--network", "none", "--volume", "/store:/tmp",
+             "alpine:demo", expected=125)
+        call("run", "-d", "--name", "prefs", "--network", "loopback", "--read-only", "--restart", "on-failure:2",
+             "--hostname", "bolt-test", "--env", "CHECK=literal value", "--workdir", "/tmp",
+             "--volume", "settings:/tmp", "--security-opt", "no-new-privileges",
+             "--health-cmd", "true", "--health-interval", "1s", "--health-retries", "2",
+             "--entrypoint", "/bin/sh", "alpine:demo", "-ec", 'echo "$CHECK"; exec sleep 60')
+        raw = call("ps", "--json")
+        assert b"literal value" not in raw
+        before, = json.loads(raw)
+        assert before["restart_policy"] == "on-failure:2" and before["network"] == "loopback"
+        assert before["mount_count"] == 1 and before["env_count"] >= 1
+        call("update", "--id", "0"*32, "--restart", "always", "prefs", expected=125)
+        call("update", "--id", before["id"], "--restart", "always", "prefs")
+        after, = json.loads(call("ps", "--json"))
+        assert after["restart_policy"] == "always" and after["pid"] == before["pid"] and after["id"] == before["id"]
+        assert b"literal value" in call("logs", "--id", before["id"], "prefs")
+        call("stop", "--id", before["id"], "prefs")
         call("api", expected=125)
         call("logs", "unguarded", expected=125)
         call("run", "--rm", *script, "bad\0argument", expected=125)

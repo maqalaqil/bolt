@@ -220,20 +220,94 @@ struct Preferences: View {
     @AppStorage("bolt.appearance") private var appearance = Appearance.system
     @AppStorage("bolt.editorSize") private var editorSize = 14
     @AppStorage("bolt.keepHistory") private var keepHistory = true
+    @AppStorage("bolt.home") private var home = Page.services
+    @AppStorage("bolt.follow") private var follow = true
+    @AppStorage("bolt.refresh") private var refresh = 3
+    @AppStorage("bolt.lines") private var lines = 0
+    @AppStorage("bolt.readOnly") private var readOnly = true
+    @AppStorage("bolt.restart") private var restart = "no"
+    @AppStorage("bolt.scratch") private var scratch = 128
+    @AppStorage("bolt.vmCPUs") private var cpus = 2
+    @AppStorage("bolt.vmGiB") private var memory = 1
+    @State private var section = "General"
+    @State private var resetting = false
 
     var body: some View {
-        Form {
-            Section("Scripts") {
-                Picker("Appearance", selection: $appearance) {
-                    ForEach(Appearance.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
-                }.pickerStyle(.segmented)
-                Stepper("Editor and output font size: \(editorSize) pt", value: $editorSize, in: 11...22)
-                Toggle("Keep recent runs in memory", isOn: $keepHistory)
-                Text("Bolt keeps up to 20 scripts and their output until you quit. Turning this off clears recent runs.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: 12) {
+            Picker("Settings", selection: $section) {
+                ForEach(["General", "Containers", "Resources", "Logs", "Agents"], id: \.self) { Text($0).tag($0) }
+            }.labelsHidden().pickerStyle(.segmented)
+            Form {
+                switch section {
+                case "General":
+                    Section {
+                        Picker("Open on launch", selection: $home) {
+                            ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        Picker("Appearance", selection: $appearance) {
+                            ForEach(Appearance.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        Stepper("Editor and output text  ·  \(editorSize) pt", value: $editorSize, in: 11...22)
+                    }
+                    Section {
+                        Toggle("Keep recent runs in memory", isOn: $keepHistory)
+                        Text("Bolt keeps up to 20 scripts and their output until you quit. Turning this off clears recent runs.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                case "Containers":
+                    Section("New background containers") {
+                        Toggle("Read-only filesystem", isOn: $readOnly)
+                        Picker("Restart policy", selection: $restart) {
+                            Text("Never").tag("no")
+                            Text("On failure").tag("on-failure")
+                            Text("Always").tag("always")
+                            Text("Unless stopped").tag("unless-stopped")
+                        }
+                        Stepper("Writable layer  ·  \(scratch) MiB", value: $scratch, in: 16...65536, step: 16)
+                        Text("These defaults apply to new containers. Read-only launches ignore the writable layer size. Scripts retain their own access setting.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                case "Resources":
+                    Section("Bolt Linux virtual machine") {
+                        Stepper("Virtual CPUs  ·  \(cpus)", value: $cpus, in: 1...VMResources.maxCPUs)
+                        Stepper("Memory  ·  \(memory) GiB", value: $memory, in: 1...VMResources.maxMemory)
+                        Text("Applies the next time Bolt Linux starts. Quitting Bolt stops its running containers. Isolated jobs and Lima use their own budgets.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Section("Storage") {
+                        LabeledContent("Private image disk", value: "4 GiB maximum")
+                        Button("Show data folder in Finder") {
+                            if let guest = try? ManagedGuest.bundled() { NSWorkspace.shared.open(guest.directory) }
+                        }
+                    }
+                case "Logs":
+                    Section {
+                        Stepper("Refresh every \(refresh) s", value: $refresh, in: 1...60)
+                        Toggle("Follow logs when opening a container", isOn: $follow)
+                        Picker("Show latest", selection: $lines) {
+                            Text("All retained lines").tag(0)
+                            ForEach([100, 500, 1000, 5000], id: \.self) { Text("\($0) lines").tag($0) }
+                        }
+                        Text("The display limit applies before searching and copying. It does not delete engine logs.").font(.callout).foregroundStyle(.secondary)
+                    }
+                default:
+                    Section { AgentConnection() }
+                }
+            }.formStyle(.grouped)
+            HStack {
+                Button("Restore defaults…") { resetting = true }
+                Spacer()
+                Text("Changes save automatically").font(.callout).foregroundStyle(.secondary)
             }
-            Button("Restore defaults") { editorSize = 14; keepHistory = true; appearance = .system }
-        }.formStyle(.grouped).frame(width: 410, height: 300)
+        }.padding(18).frame(width: 550, height: 426)
+            .alert("Restore desktop defaults?", isPresented: $resetting) {
+                Button("Restore defaults") {
+                    editorSize = 14; keepHistory = true; appearance = .system; home = .services
+                    follow = true; refresh = 3; lines = 0; readOnly = true; restart = "no"
+                    scratch = 128; cpus = 2; memory = 1
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("Running containers, images and agent connections stay unchanged.") }
     }
 }
 

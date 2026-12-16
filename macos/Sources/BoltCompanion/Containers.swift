@@ -32,6 +32,7 @@ private extension Service {
                 "Root         \(info.readOnly ? "Read only" : "Temporary writes")",
                 "TCP ports    \(info.ports.isEmpty ? "None" : info.ports.joined(separator: "\n             "))"
             ]
+            if let policy = info.restartPolicy { lines.append("Policy       \(policy)") }
             if let code = info.exitCode { lines.append("Last exit    \(code)") }
         }
         return lines.joined(separator: "\n")
@@ -49,6 +50,8 @@ struct Containers: View {
     let openImages: () -> Void
     let run: (String) -> Void
     let canRun: Bool
+    let availableImages: [String]
+    @State private var nextImage: String?
     @State private var items = [Service]()
     @State private var selection: String?
     @State private var query = ContainerQuery()
@@ -59,6 +62,9 @@ struct Containers: View {
     @State private var refresh = 0
     @State private var stopTarget: Service?
     @State private var inspecting = false
+    @AppStorage("bolt.follow") private var defaultFollow = true
+    @AppStorage("bolt.refresh") private var seconds = 3
+    @State private var settingsTarget: Service?
     @State private var follow = true
     @State private var expanded = false
 
@@ -91,7 +97,7 @@ struct Containers: View {
             if let selected = chosen {
                 ContainerOutput(item: selected, target: target, fontSize: fontSize, changes: changes,
                                 refresh: $refresh, inspecting: $inspecting, follow: $follow, expanded: $expanded,
-                                stop: { stopTarget = selected })
+                                settings: { settingsTarget = selected }, stop: { stopTarget = selected })
                     .id(selected.identity)
             } else if !rows.isEmpty {
                 Text("Select a container to view its logs and settings.").foregroundColor(.muted)
@@ -100,7 +106,21 @@ struct Containers: View {
                 empty
             }
         }
-        .onChange(of: chosen?.identity) { _ in expanded = false }
+        .onAppear { follow = defaultFollow }
+        .onChange(of: defaultFollow) { follow = $0 }
+        .onChange(of: chosen?.identity) { _ in expanded = false; follow = defaultFollow }
+        .sheet(item: $settingsTarget, onDismiss: {
+            if let tag = nextImage {
+                nextImage = nil
+                run(tag)
+            }
+        }) { service in
+            if let info = service.info {
+                ContainerSettings(info: info, canLaunch: canRun && !changes.busy && availableImages.contains(info.image), save: { policy in
+                    changes.update(info, policy: policy, on: target)
+                }, new: { nextImage = info.image })
+            }
+        }
         .alert("Stop this container?", isPresented: .init(get: { stopTarget != nil },
                set: { if !$0 { stopTarget = nil } }), presenting: stopTarget) { item in
             Button("Stop container", role: .destructive) {
@@ -122,7 +142,7 @@ struct Containers: View {
             }
             while !Task.isCancelled {
                 await update()
-                do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { break }
+                do { try await Task.sleep(nanoseconds: UInt64(min(60, max(1, seconds))) * 1_000_000_000) } catch { break }
             }
         }
     }
@@ -141,7 +161,7 @@ struct Containers: View {
                     Circle().fill(Color.healthy).frame(width: 7, height: 7)
                     Text(query.search.isEmpty ? "\(items.count) active" : "\(count) of \(items.count) active")
                         .font(.system(size: 12.5, weight: .medium)).monospacedDigit()
-                }.foregroundColor(.bodyText).help("The container list updates every three seconds.")
+                }.foregroundColor(.bodyText).help("The container list updates every \(seconds) s.")
             }
             Tool("arrow.clockwise", "Refresh containers and logs (⌘R)", caption: "Refresh") { refresh += 1 }
                 .disabled(!connected || changes.busy).keyboardShortcut("r", modifiers: .command)
@@ -226,7 +246,7 @@ struct Containers: View {
                 Tool("text.alignleft", "View logs for \(item.name)") {
                     select(item)
                     inspecting = false
-                    follow = true
+                    follow = defaultFollow
                 }.disabled(item.info == nil)
                 Tool("stop.fill", "Stop \(item.name)…") { stopTarget = item }
                     .disabled(changes.busy || !item.canStop)
@@ -316,7 +336,7 @@ struct Containers: View {
                 query.search = ""
                 expanded = false
                 inspecting = false
-                follow = true
+                follow = defaultFollow
                 launchNotice = nil
                 arrival = ContainerArrival(name: launch.name)
             }
@@ -348,7 +368,10 @@ private struct ContainerOutput: View {
     @Binding var inspecting: Bool
     @Binding var follow: Bool
     @Binding var expanded: Bool
+    let settings: () -> Void
     let stop: () -> Void
+    @AppStorage("bolt.refresh") private var seconds = 3
+    @AppStorage("bolt.lines") private var lines = 0
     @State private var logs = ""
     @State private var error = ""
     @State private var query = ""
@@ -362,7 +385,9 @@ private struct ContainerOutput: View {
     }
 
     private var visible: String {
-        inspecting ? item.description(in: target) : Service.matchingLines(logs, query: query)
+        if inspecting { return item.description(in: target) }
+        let data = lines > 0 ? Service.tail(logs, count: lines) : logs
+        return Service.matchingLines(data, query: query)
     }
 
     private var hint: String {
@@ -382,6 +407,8 @@ private struct ContainerOutput: View {
                     Text("Logs").tag(false)
                     Text("Inspect").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 144)
+                Tool("gearshape", "Container settings", caption: "Settings", action: settings)
+                    .disabled(changes.busy || item.info == nil)
                 CopyTool(text: visible, labeled: true)
                 Button("Stop…", role: .destructive, action: stop)
                     .disabled(changes.busy || !item.canStop)
@@ -448,7 +475,7 @@ private struct ContainerOutput: View {
                 loaded = true
                 lastRefresh = refresh
                 guard follow else { return }
-                do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+                do { try await Task.sleep(nanoseconds: UInt64(min(60, max(1, seconds))) * 1_000_000_000) } catch { return }
             } while !Task.isCancelled
         }
     }

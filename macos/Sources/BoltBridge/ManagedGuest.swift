@@ -56,13 +56,15 @@ public struct ManagedGuest: Sendable, Hashable {
         else { throw ManagedError.unsafeDirectory }
     }
 
-    public func start() throws -> Client {
+    public func start(cpus: Int = 2, memoryGiB: Int = 1) throws -> Client {
         try prepareDirectory()
-        return try Client(executable: helper, arguments: ["managed", directory.path])
+        return try Client(executable: helper, arguments: ["managed", directory.path, String(cpus), String(memoryGiB)])
     }
 
     public func request(_ action: Action) throws -> (arguments: [String], input: Data) {
         switch action {
+        case let .configured(_, _, _, readOnly, options):
+            _ = try options.arguments(readOnly: readOnly, managed: true)
         case .logs, .stop: throw BridgeError.invalidService
         default: break
         }

@@ -46,6 +46,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt compose [-f FILE] port SERVICE CONTAINER_PORT[/tcp]
   bolt port NAME [CONTAINER_PORT[/tcp]]
   bolt ps [--json]                       List detached CLI jobs
+  bolt update --id ID --restart POLICY NAME  Change a running job’s restart policy
   bolt logs [--id ID] [--tail N] NAME    Read captured output, optionally the last N lines
   bolt stop [-t SECONDS] [--id ID] NAME  Stop a detached job
   bolt unshare PROGRAM [args...]         Run a host command with the container ID mapping
@@ -437,7 +438,7 @@ fn execute() -> Result<i32> {
             );
             return supervisor::list(&store()?, json.is_some());
         }
-        Some(action @ ("logs" | "stop")) => {
+        Some(action @ ("logs" | "stop" | "update")) => {
             return supervisor::service_request(&store()?, action, args);
         }
         Some("run") => {

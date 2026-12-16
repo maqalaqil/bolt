@@ -69,7 +69,10 @@ struct Dashboard: View {
     @AppStorage("bolt.editorSize") private var editorSize = 14
     @AppStorage("bolt.keepHistory") private var keepHistory = true
     @ObservedObject private var session: Session
-    @State private var page = Page.services
+    @State private var page = Page(rawValue: UserDefaults.standard.string(forKey: "bolt.home") ?? "") ?? .services
+    @AppStorage("bolt.readOnly") private var defaultReadOnly = true
+    @AppStorage("bolt.restart") private var defaultRestart = "no"
+    @AppStorage("bolt.scratch") private var defaultScratch = 128
     @ObservedObject var application: ApplicationState
     private var draft: Draft {
         get { application.draft }
@@ -135,7 +138,7 @@ struct Dashboard: View {
                                    starting: session.connecting, image: session.selection, fontSize: fontSize, changes: changes,
                                    configure: { showingRuntime = true },
                                    openImages: { page = .images },
-                                   run: { review($0) }, canRun: session.ready && !session.busy)
+                                   run: { review($0) }, canRun: session.ready && !session.busy, availableImages: session.tags)
                             .id(target)
                     } else {
                         Text(session.notice ?? "Open Runtime to choose a Linux environment.")
@@ -371,8 +374,8 @@ struct Dashboard: View {
                 Label("Network off", systemImage: "network.slash")
                 Label("60 s limit", systemImage: "timer")
                 if session.backend != .lima {
-                    Label(session.backend == .managed ? "1 GiB" : "512 MiB", systemImage: "memorychip")
-                    Label("2 vCPU", systemImage: "cpu")
+                    Label(session.backend == .managed ? "\(session.managed?.resources.memory ?? 1) GiB" : "512 MiB", systemImage: "memorychip")
+                    Label("\(session.backend == .managed ? session.managed?.resources.cpus ?? 2 : 2) vCPU", systemImage: "cpu")
                 }
             case .history:
                 Label(keepHistory ? "Up to 20 runs in memory" : "Session history is off", systemImage: "clock")
@@ -402,8 +405,12 @@ struct Dashboard: View {
     private func review(_ image: String, draft: Draft? = nil) {
         guard session.ready, !session.busy, !changes.busy,
               let target = session.target(instance), session.tags.contains(image) else { return }
+        var launch = ContainerLaunch(image: image, draft: draft)
+        if draft == nil { launch.readOnly = defaultReadOnly }
+        if LaunchSettings.policies.contains(defaultRestart) { launch.settings.restart = defaultRestart }
+        if defaultScratch != 128 { launch.settings.scratch = String(defaultScratch) }
         pendingLaunch = LaunchRequest(target: target, images: session.tags, digests: session.imageDigests,
-                                      initial: ContainerLaunch(image: image, draft: draft))
+                                      initial: launch)
     }
 
     private func run() {

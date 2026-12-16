@@ -50,6 +50,7 @@ pub fn service_request(
     let mut grace = None;
     let mut id = None;
     let mut tail = None;
+    let mut policy = None;
     loop {
         if args.peek().is_some_and(|arg| arg == "--id") {
             ensure!(id.is_none(), "duplicate --id");
@@ -66,6 +67,14 @@ pub fn service_request(
                 "expected the 32-character ID from bolt ps --json"
             );
             id = Some(value);
+        } else if action == "update" && args.peek().is_some_and(|a| a == "--restart") {
+            ensure!(policy.is_none(), "duplicate --restart");
+            args.next();
+            let value = args
+                .next()
+                .and_then(|v| v.into_string().ok())
+                .context("expected restart policy")?;
+            policy = Some(value.parse::<super::Restart>()?);
         } else if action == "logs" && tail.is_none() {
             tail = logs::tail_option(&mut args)?;
             if tail.is_none() {
@@ -87,6 +96,16 @@ pub fn service_request(
     ensure!(args.next().is_none(), "expected one job name");
     crate::mounts::validate_name(&name)?;
     let key = format!("run-{name}");
+    if action == "update" {
+        let id = id.context("update requires --id from bolt ps --json")?;
+        let policy = policy.context("update requires --restart POLICY")?;
+        return send(
+            base,
+            &key,
+            &format!("restart-policy {id}:{policy}"),
+            Duration::ZERO,
+        );
+    }
     if action == "logs" {
         return logs::snapshot(base, &key, &name, id.as_deref(), tail);
     }
