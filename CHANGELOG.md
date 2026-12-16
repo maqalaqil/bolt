@@ -12,6 +12,7 @@
 - [Limit memory, swap, CPU and processes](docs/limits.md) without host setup on systemd distributions. Docker's options also cover CPU sets, weights, `--ulimit` and `--shm-size`. Jobs see their own limits in `/sys/fs/cgroup`, and API inspect reports `OOMKilled`.
 - [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits.
 - Connect to a running container with [`bolt attach`](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli), with terminal size, signals, detach keys and the container's exit status.
+- Pause, limit and watch containers with [`bolt pause`, `unpause`, `update`, `top` and `stats`](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli).
 
 ## 0.3.0-dev.20 · Prerelease
 
