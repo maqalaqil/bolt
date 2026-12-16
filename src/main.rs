@@ -542,6 +542,9 @@ fn execute() -> Result<i32> {
             let base = store()?;
             let image = registry::obtain(&base, &tag, opts.pull.unwrap_or_default())?;
             image.apply(&mut job, true)?;
+            if job.snapshot.is_none() {
+                image.declare_volumes(&mut job)?;
+            }
             if opts.detach {
                 let name = opts
                     .name

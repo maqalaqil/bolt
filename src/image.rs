@@ -57,7 +57,7 @@ pub(crate) struct Reference {
 
 impl Reference {
     fn read(base: &Path, tag: &str) -> Result<Self> {
-        const LIMIT: usize = crate::config::MAX_CONFIG + 512;
+        const LIMIT: usize = crate::config::MAX_CONFIG + crate::config::MAX_METADATA + 512;
         // The API event loop also reads these records. A malformed FIFO
         // or symlink in the store must not block it or redirect a lookup.
         let mut file = File::options()
@@ -159,6 +159,22 @@ impl Resolved {
         crate::config::apply(self.defaults(), job, allow_shell)
     }
 
+    pub(crate) fn metadata(&self) -> Option<&crate::config::Metadata> {
+        self.defaults()?.metadata()
+    }
+
+    /// Give the job a volume for every `VOLUME` of the image at which the
+    /// user has not mounted anything.
+    pub(crate) fn declare_volumes(&self, job: &mut crate::runtime::Job) -> Result<()> {
+        match self.metadata() {
+            Some(metadata) if metadata.volumes().next().is_some() => {
+                crate::mounts::declare(&mut job.mounts, metadata.volumes())
+                    .context("creating the volumes that the image declares")
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Look the configured user up in the image's own account files. This is
     /// an offline estimate. A container resolves it again inside its root.
     pub(crate) fn check_user(&self) -> Result<()> {
@@ -224,7 +240,7 @@ impl Resolved {
         Ok(serde_json::json!({
             "Id":format!("sha256:{}", self.id()),
             "RepoTags":[tag],
-            "Config":self.defaults().unwrap_or(&Defaults::default()),
+            "Config":self.defaults().unwrap_or(&Defaults::default()).describe()?,
             "RootFS":{"Type":"layers","Layers":diffs},
             "BoltRootFSDigest":format!("sha256:{}", layers::root_digest(digest))
         }))
@@ -244,7 +260,7 @@ impl Resolved {
             "Id": format!("sha256:{id}"),
             "RepoTags": [tag],
             "RepoDigests": digests,
-            "Config": self.defaults().unwrap_or(&Defaults::default()),
+            "Config": self.defaults().unwrap_or(&Defaults::default()).describe()?,
             "RootFS": {"Type": "layers", "Layers": original["rootfs"]["diff_ids"]},
             "Architecture": original["architecture"],
             "Os": original["os"],

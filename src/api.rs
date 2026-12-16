@@ -9,6 +9,7 @@ mod filters;
 pub(crate) mod health;
 mod images;
 mod info;
+mod inherit;
 pub(crate) mod labels;
 pub(crate) mod logs;
 pub(crate) mod monitor;
@@ -61,6 +62,8 @@ struct CreateOptions {
     mounts: Option<Box<mounts::Info>>,
     health: Option<Box<health::Config>>,
     ports: Option<Box<ports::Config>>,
+    /// Ports that the image names, such as `53/udp`.
+    exposed: Box<[String]>,
 }
 
 struct Container {
@@ -888,6 +891,9 @@ impl State {
                     Err(reply) => return Ok(reply),
                 };
                 image.apply(&mut job, false)?;
+                if let Some(metadata) = image.metadata() {
+                    options.inherit(metadata, &mut job.mounts)?;
+                }
                 if !job.user.is_root() || !job.groups.is_empty() {
                     runtime::identity::require()?;
                 }

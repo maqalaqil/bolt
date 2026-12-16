@@ -259,8 +259,10 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     // A missing executable in a later service must fail before the first
     // job can run, even in a sequential batch.
     for step in &mut steps {
-        images[&step.image]
+        let image = &images[&step.image];
+        image
             .apply(&mut step.job, false)
+            .and_then(|()| image.declare_volumes(&mut step.job))
             .with_context(|| format!("service {}", step.name))?;
     }
     for path in steps.iter().flat_map(|step| &step.create) {

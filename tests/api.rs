@@ -13,6 +13,8 @@ mod filters;
 mod health;
 #[path = "api/image_list.rs"]
 mod image_list;
+#[path = "api/image_metadata.rs"]
+mod image_metadata;
 #[path = "api/info.rs"]
 mod info;
 #[path = "api/init.rs"]

@@ -47,14 +47,30 @@ pub(super) struct Stop {
     pub(super) requested: bool,
 }
 
+/// Real-time signals as Docker names them. The C library reserves two.
+fn real_time(name: &str) -> Option<i32> {
+    const FIRST: i32 = 34;
+    const LAST: i32 = 64;
+    let offset = |digits: &str| digits.parse::<u8>().ok().map(i32::from);
+    let number = match name {
+        "RTMIN" => FIRST,
+        "RTMAX" => LAST,
+        _ => match name.strip_prefix("RTMIN+") {
+            Some(digits) => FIRST + offset(digits)?,
+            None => LAST - offset(name.strip_prefix("RTMAX-")?)?,
+        },
+    };
+    (FIRST..=LAST).contains(&number).then_some(number)
+}
+
 pub(crate) fn signal(value: &str) -> Result<i32> {
     ensure!(value.len() <= 16, "invalid signal");
     let value = value.to_ascii_uppercase();
     if value.bytes().all(|b| b.is_ascii_digit()) {
         let number = value.parse().context("invalid signal")?;
         ensure!(
-            (1..=31).contains(&number),
-            "expected a Linux signal from 1 to 31"
+            matches!(number, 1..=31 | 34..=64),
+            "expected a Linux signal from 1 to 31 or 34 to 64"
         );
         return Ok(number);
     }
@@ -90,7 +106,7 @@ pub(crate) fn signal(value: &str) -> Result<i32> {
         "IO" | "POLL" => libc::SIGIO,
         "PWR" => libc::SIGPWR,
         "SYS" => libc::SIGSYS,
-        _ => anyhow::bail!("unrecognized Linux signal"),
+        name => real_time(name).context("unrecognized Linux signal")?,
     })
 }
 
@@ -235,6 +251,15 @@ mod tests {
         for name in ["INT", "sigInt", "2", "%53IGINT"] {
             assert_eq!(options(false, &format!("signal={name}"))?.0, libc::SIGINT);
         }
+        for (name, number) in [
+            ("SIGRTMIN%2B3", 37),
+            ("RTMIN", 34),
+            ("rtmax", 64),
+            ("RTMAX-14", 50),
+            ("64", 64),
+        ] {
+            assert_eq!(options(false, &format!("signal={name}"))?.0, number);
+        }
         assert_eq!(
             options(true, "signal=USR1&t=600")?,
             (libc::SIGUSR1, Duration::from_secs(600))
@@ -244,6 +269,10 @@ mod tests {
             "signal=0",
             "signal=-1",
             "signal=32",
+            "signal=65",
+            "signal=RTMIN%2B31",
+            "signal=RTMAX-31",
+            "signal=RTMIN%2B-1",
             "signal=NO",
             "signal=SIG",
             "signal=",

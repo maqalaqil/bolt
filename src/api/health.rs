@@ -44,6 +44,19 @@ impl Config {
         Ok(Some(config))
     }
 
+    /// Take from the image's check what this one leaves open, as Docker does.
+    pub(super) fn or(self, image: Self) -> Self {
+        let first = |own: i64, other: i64| if own == 0 { other } else { own };
+        Self {
+            test: self.test.filter(|test| !test.is_empty()).or(image.test),
+            interval: first(self.interval, image.interval),
+            timeout: first(self.timeout, image.timeout),
+            start_period: first(self.start_period, image.start_period),
+            start_interval: first(self.start_interval, image.start_interval),
+            retries: first(self.retries, image.retries),
+        }
+    }
+
     /// The probe to run, or none if the check is off or was never defined.
     pub(super) fn check(&self) -> Result<Option<Check>> {
         let time = |name: &str, value: i64, default: u64| match value {
