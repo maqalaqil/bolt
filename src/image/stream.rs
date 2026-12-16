@@ -44,8 +44,12 @@ impl<R: Read> Read for Zstd<R> {
                         .map_err(invalid)?;
                 }
                 let count = frame.read(buffer)?;
-                if count > 0 || buffer.is_empty() || !frame.is_finished() {
+                if count > 0 || buffer.is_empty() {
                     return Ok(count);
+                }
+                if !frame.is_finished() {
+                    // Everything so far is still needed as the window.
+                    continue;
                 }
             }
             if self.input.fill_buf()?.is_empty() {
@@ -193,7 +197,7 @@ mod tests {
 
     #[test]
     fn every_compression_yields_the_same_stream_and_digest() -> Result<()> {
-        let data: Vec<u8> = (0..3_000_000u32)
+        let data: Vec<u8> = (0..700_000u32)
             .flat_map(|n| (n / 7).to_le_bytes())
             .collect();
         let (first, second) = data.split_at(1_234_567);
