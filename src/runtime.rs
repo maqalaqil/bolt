@@ -7,11 +7,11 @@ pub(crate) mod capabilities;
 mod exec;
 mod hosts;
 pub(crate) mod identity;
-mod layer;
+pub(crate) mod layer;
 mod privileges;
 mod probe;
 mod resolver;
-mod scratch;
+pub(crate) mod scratch;
 pub(crate) mod seccomp;
 pub(crate) mod standby;
 mod terminal;
@@ -209,7 +209,9 @@ fn setup_root(
             ))?;
             // The merged root directory takes its attributes from the upper.
             let lower = fs::metadata(format!("images/{digest}"))?;
-            if lower.mode() & 0o777 != 0o755 {
+            // Restarting keeps changes that the container made to it.
+            let used = || Path::new(&format!("{layer}/work/work")).exists();
+            if lower.mode() & 0o777 != 0o755 && !used() {
                 fs::set_permissions(
                     format!("{layer}/upper"),
                     fs::Permissions::from_mode(lower.mode() & 0o777),
@@ -724,15 +726,20 @@ const PRIVATE_NAMESPACES: i32 =
 
 /// A restarted container continues with the layer it already has.
 fn writable_layer(image: &Path, job: &Job) -> Result<Option<Rc<scratch::Directory>>> {
-    let retained = job.restart_layer.as_ref();
-    if retained.is_some_and(layer::Layer::saved) {
-        return Ok(retained.and_then(layer::Layer::held));
+    let store = store(image)?;
+    let Some(layer) = &job.restart_layer else {
+        return Ok(scratch::Directory::prepare(store, job)?.map(Rc::new));
+    };
+    if layer.used() {
+        return Ok(layer.held());
     }
-    let directory = scratch::Directory::prepare(store(image)?, job)?.map(Rc::new);
-    if let Some(layer) = retained {
-        layer.hold(directory.clone());
+    // An explicit size limit needs memory, which alone enforces it.
+    if job.scratch_mb.is_some() {
+        return Ok(None);
     }
-    Ok(directory)
+    let directory = Rc::new(scratch::Directory::retained(store)?);
+    layer.hold(Some(directory.clone()));
+    Ok(Some(directory))
 }
 
 /// Several Linux users need delegated IDs. A root-only job runs without them.
@@ -751,7 +758,7 @@ fn prepare_identity(image: &Path, job: &Job) -> Result<Option<Account>> {
         digest.context("invalid image digest")?,
         root_only,
     )?;
-    let fresh = job.mounts.is_empty() && job.restart_layer.as_ref().is_none_or(|l| !l.saved());
+    let fresh = job.mounts.is_empty() && job.restart_layer.as_ref().is_none_or(|l| !l.used());
     Ok(root.filter(|_| fresh && root_only && job.user.parts().1.is_none()))
 }
 

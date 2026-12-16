@@ -3,6 +3,7 @@
 use super::{ChildWatch, Container, State, FORCE};
 use anyhow::Result;
 use std::{
+    fs::File,
     io,
     os::{fd::AsRawFd, unix::net::UnixListener},
     sync::atomic::Ordering,
@@ -19,6 +20,26 @@ impl Container {
 pub(super) fn refuse(listener: &UnixListener) {
     // SAFETY: a live socket and an integer operation.
     unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
+}
+
+/// Closing the last reference to a writable layer waits until the disk has its
+/// files. Layers that are closed together share that wait. All threads have
+/// ended when this returns, so processes can be started safely afterwards.
+pub(super) fn unmount(mut layers: Vec<File>) {
+    const THREADS: usize = 16;
+    let share = layers.len().div_ceil(THREADS).max(1);
+    let mut threads = Vec::new();
+    while layers.len() > share {
+        let part = layers.split_off(layers.len() - share);
+        // If no thread can start, the files are closed right here.
+        if let Ok(thread) = std::thread::Builder::new().spawn(move || drop(part)) {
+            threads.push(thread);
+        }
+    }
+    drop(layers);
+    for thread in threads {
+        let _ = thread.join();
+    }
 }
 
 impl State {

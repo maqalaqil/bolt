@@ -3,6 +3,8 @@
 mod common;
 #[path = "api/docker_flow.rs"]
 mod docker_flow;
+#[path = "api/durable.rs"]
+mod durable;
 #[path = "api/events.rs"]
 mod events;
 #[path = "api/filters.rs"]
@@ -50,7 +52,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     os::fd::AsRawFd,
     os::unix::{fs::DirBuilderExt, fs::PermissionsExt, net::UnixStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -118,21 +120,30 @@ impl Server {
     fn start_options(name: &str, options: &[&str]) -> Self {
         let base = env::temp_dir().join(format!("bolt-api-{name}-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
-        let socket = base.join("api.sock");
-        let process = Command::new(env!("CARGO_BIN_EXE_bolt"))
-            .env("BOLT_HOME", &base)
+        let process = Self::spawn(&base, options);
+        let mut server = Server { base, process };
+        server.await_socket();
+        server
+    }
+
+    fn spawn(base: &Path, options: &[&str]) -> Child {
+        Command::new(env!("CARGO_BIN_EXE_bolt"))
+            .env("BOLT_HOME", base)
             .env_remove("BOLT_CGROUP_PARENT")
             .args(["serve", "--socket"])
-            .arg(&socket)
+            .arg(base.join("api.sock"))
             .args(options)
             .stdin(Stdio::null())
             .spawn()
-            .unwrap();
-        let mut server = Server { base, process };
+            .unwrap()
+    }
+
+    fn await_socket(&mut self) {
+        let socket = self.base.join("api.sock");
         let deadline = Instant::now() + TIMEOUT;
         while UnixStream::connect(&socket).is_err() {
             assert!(
-                server.process.try_wait().unwrap().is_none(),
+                self.process.try_wait().unwrap().is_none(),
                 "daemon exited early"
             );
             assert!(Instant::now() < deadline, "daemon did not start");
@@ -142,7 +153,6 @@ impl Server {
             fs::metadata(socket).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        server
     }
 
     fn connect(&self) -> UnixStream {

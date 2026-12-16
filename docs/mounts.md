@@ -1,6 +1,6 @@
 # Share directories and persist job data
 
-Use a **bind mount** to expose an existing Linux directory to a job. Use a **named volume** when Bolt should manage a directory across runs. Both can be writable, even when the rest of the container is read-only. Native jobs discard temporary writes when they exit. [Docker API restarts](api.md#restart-a-container) retain the writable layer until removal or daemon shutdown. Use a volume for data that must survive either event.
+Use a **bind mount** to expose an existing Linux directory to a job. Use a **named volume** when Bolt should manage a directory across runs. Both can be writable, even when the rest of the container is read-only. Native jobs discard temporary writes when they exit. [Docker API containers](api.md#restart-a-container) keep their files until you remove them. Use a volume for data that must outlive the container.
 
 **Share only directories you trust the job to access.** Writable mounts let jobs change and delete real files. With a [mapped user](registry.md#run-as-a-non-root-user), check access for the corresponding host IDs. Read-only mounts still expose file contents and may contain live Unix sockets. Keep credentials, runtime sockets and private data out of shared trees. Use a dedicated account and review every mount in a Compose file. See the [security policy](../SECURITY.md).
 

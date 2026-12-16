@@ -372,6 +372,7 @@ fn execute() -> Result<i32> {
         }
         Some("unshare") => return runtime::identity::unshare(&store()?, args),
         Some("__mount-cleanup") if args.next().is_none() => return api::cleanup::run(),
+        Some(api::reclaim::COMMAND) if args.next().is_none() => return api::reclaim::run(),
         Some("--resolve-pending") => {
             let tag = args
                 .next()

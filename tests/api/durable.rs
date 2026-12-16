@@ -1,0 +1,290 @@
+//! Containers belong to the store, not to one server process. They stay until
+//! they are removed, with their files, settings and last result.
+use super::*;
+
+impl Server {
+    /// Start another server on the same store. Forced means that the old one
+    /// gets no chance to write anything, as after a crash.
+    fn replace(&mut self, forced: bool, options: &[&str]) {
+        if forced {
+            self.process.kill().unwrap();
+            self.process.wait().unwrap();
+            let _ = fs::remove_file(self.base.join("api.sock"));
+        } else {
+            self.shutdown();
+        }
+        self.process = Self::spawn(&self.base, options);
+        self.await_socket();
+    }
+
+    fn finish(&self, job: &str) -> Value {
+        self.call("POST", &format!("{job}/wait"), 200)["StatusCode"].clone()
+    }
+
+    /// Records reach the store shortly after the change that they describe.
+    fn settle(&self) {
+        thread::sleep(Duration::from_millis(300));
+    }
+
+    fn entries(&self, directory: &str) -> Vec<String> {
+        let Ok(found) = fs::read_dir(self.base.join(directory)) else {
+            return Vec::new();
+        };
+        found
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != "lock")
+            .collect()
+    }
+
+    fn eventually_empty(&self, directory: &str) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !self.entries(directory).is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "{directory} still has {:?}",
+                self.entries(directory)
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+const COUNT: &str = r#"
+    n=$(cat /data.txt 2>/dev/null || echo 0)
+    n=$((n + 1))
+    echo "$n" >/data.txt
+    rm -rf /etc/replaced && mkdir /etc/replaced && echo "$n" >/etc/replaced/value
+    exit "$n"
+"#;
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn containers_survive_a_server_restart_until_removal() {
+    for forced in [false, true] {
+        let mut server = Server::with_demo(if forced { "durable-kill" } else { "durable" });
+        let body = json!({
+            "Image":"demo", "Cmd":["sh","-c",COUNT], "Env":["COLOR=blue"],
+            "Labels":{"team":"web"}, "Hostname":"counter", "StopSignal":"INT",
+            "HostConfig":{"NetworkMode":"none"}
+        });
+        let create = server.request(
+            "POST",
+            "/v1.44/containers/create?name=counter",
+            &body.to_string(),
+        );
+        let id = read_reply(create, 201)["Id"].as_str().unwrap().to_owned();
+        let job = format!("/containers/{id}");
+        let idle = server.create(&["true"], json!({"NetworkMode":"none"}));
+        server.call("POST", &format!("{job}/start"), 204);
+        assert_eq!(server.finish(&job), 1);
+        server.settle();
+        let before = server.call("GET", &format!("{job}/json"), 200);
+        let listed = server.call("GET", "/containers/json?all=1", 200);
+
+        server.replace(forced, &[]);
+        let after = server.call("GET", "/containers/counter/json", 200);
+        assert_eq!(before, after);
+        let mut again = server.call("GET", "/containers/json?all=1", 200);
+        for (row, old) in again
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(listed.as_array().unwrap())
+        {
+            row["Status"] = old["Status"].clone();
+        }
+        assert_eq!(listed, again);
+        // The tag may name another image by now.
+        fs::remove_file(server.base.join("tags/demo")).unwrap();
+        for expected in [2, 3] {
+            server.call("POST", &format!("{job}/start"), 204);
+            assert_eq!(server.finish(&job), expected);
+            server.settle();
+            server.replace(forced, &[]);
+        }
+        server.call("POST", &format!("{idle}/start"), 204);
+        assert_eq!(server.finish(&idle), 0);
+
+        for path in [&job, &idle] {
+            server.call("DELETE", path, 204);
+        }
+        server.eventually_empty("containers");
+        server.eventually_empty("writable");
+        server.replace(forced, &[]);
+        server.call("GET", &format!("{job}/json"), 404);
+        server.shutdown();
+    }
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn running_containers_stop_with_the_server_and_keep_their_files() {
+    let mut server = Server::with_demo("durable-running");
+    let script = "echo kept >>/kept; test $(wc -l </kept) = 1 || exit 7; sleep 60";
+    let job = server.launch(&["sh", "-c", script]);
+    let deadline = Instant::now() + TIMEOUT;
+    let ready = json!({"Cmd":["test","-s","/kept"],"AttachStdout":true});
+    loop {
+        let exec = server.exec_create(&job, ready.clone());
+        read_reply(
+            server.request("POST", &format!("{exec}/start"), r#"{"Detach":true}"#),
+            200,
+        );
+        thread::sleep(Duration::from_millis(50));
+        if server.call("GET", &format!("{exec}/json"), 200)["ExitCode"] == 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the container never wrote");
+    }
+    server.settle();
+    server.replace(true, &[]);
+    let state = &server.call("GET", &format!("{job}/json"), 200)["State"];
+    assert_eq!(state["Status"], "exited");
+    assert_eq!(state["ExitCode"], 255);
+    assert_ne!(state["FinishedAt"], "0001-01-01T00:00:00Z");
+    server.call("POST", &format!("{job}/start"), 204);
+    assert_eq!(server.finish(&job), 7);
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn disposable_and_removed_containers_leave_nothing_behind() {
+    let mut server = Server::with_demo("durable-disposable");
+    let job = server.create(
+        &["sh", "-c", "echo data >/file; sleep 60"],
+        json!({"NetworkMode":"none","AutoRemove":true}),
+    );
+    server.call("POST", &format!("{job}/start"), 204);
+    server.settle();
+    assert_eq!(server.entries("containers"), Vec::<String>::new());
+    assert_eq!(server.entries("writable"), Vec::<String>::new());
+    let full = server.launch(&[
+        "sh",
+        "-c",
+        "mkdir -p /many; for i in 1 2 3 4 5 6 7 8 9; do mkdir /many/$i; echo $i >/many/$i/f; done; chmod 0 /many/3",
+    ]);
+    assert_eq!(server.finish(&full), 0);
+    server.call("DELETE", &full, 204);
+    server.eventually_empty("containers");
+    server.eventually_empty("writable");
+    server.replace(true, &[]);
+    server.call("GET", &format!("{job}/json"), 404);
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn a_restart_restores_networks_volumes_ports_and_bind_checks() {
+    let mut server = Server::with_demo("durable-resources");
+    let shared = env::temp_dir().join(format!("bolt-durable-share-{}", std::process::id()));
+    fs::create_dir_all(&shared).unwrap();
+    let grant = ["--allow-bind", shared.to_str().unwrap()];
+    server.replace(false, &grant);
+    let network = r#"{"Name":"backend","Internal":true,"Labels":{"a":"b"}}"#;
+    let created = read_reply(server.request("POST", "/networks/create", network), 201);
+    let bound = server.create(
+        &[
+            "sh",
+            "-c",
+            "echo bind >>/shared/out; echo volume >>/cache/out",
+        ],
+        json!({"NetworkMode":"backend","Binds":[
+            format!("{}:/shared", shared.display()), "data:/cache"]}),
+    );
+    server.settle();
+    server.replace(true, &[]);
+    let restored = server.call("GET", "/networks/backend", 200);
+    assert_eq!(restored["Id"], created["Id"]);
+    assert_eq!(restored["Labels"]["a"], "b");
+    let inspected = server.call("GET", &format!("{bound}/json"), 200);
+    assert_eq!(inspected["HostConfig"]["NetworkMode"], "backend");
+    assert_eq!(inspected["Mounts"].as_array().unwrap().len(), 2);
+    // This server was started without access to the directory.
+    server.call("POST", &format!("{bound}/start"), 409);
+    assert!(!shared.join("out").exists());
+    // The container still protects its volume.
+    server.call("DELETE", "/volumes/data", 409);
+    server.replace(false, &grant);
+    server.call("POST", &format!("{bound}/start"), 204);
+    assert_eq!(server.finish(&bound), 0);
+    assert_eq!(fs::read_to_string(shared.join("out")).unwrap(), "bind\n");
+    assert_eq!(
+        fs::read_to_string(server.base.join("volumes/data/out")).unwrap(),
+        "volume\n"
+    );
+    server.call("DELETE", &bound, 204);
+    server.call("DELETE", "/networks/backend", 204);
+    server.replace(false, &grant);
+    server.call("GET", "/networks/backend", 404);
+    server.shutdown();
+    fs::remove_dir_all(shared).unwrap();
+}
+
+#[test]
+fn one_server_owns_the_containers_of_a_store() {
+    let mut server = Server::start("durable-owner");
+    let output = Command::new(env!("CARGO_BIN_EXE_bolt"))
+        .env("BOLT_HOME", &server.base)
+        .args(["serve", "--socket"])
+        .arg(server.base.join("other.sock"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(message.contains("another server"), "{message}");
+    server.call("GET", "/version", 200);
+    server.shutdown();
+}
+
+#[test]
+fn an_unreadable_record_is_reported_and_kept() {
+    let mut server = Server::start("durable-damaged");
+    server.shutdown();
+    let record = server
+        .base
+        .join("containers")
+        .join(format!("{}.json", "a".repeat(64)));
+    let layer = server.base.join("writable/1-1/upper");
+    fs::create_dir_all(&layer).unwrap();
+    fs::write(&record, "{").unwrap();
+    server.process = Server::spawn(&server.base, &[]);
+    server.await_socket();
+    assert_eq!(server.call("GET", "/containers/json?all=1", 200), json!([]));
+    assert!(record.exists() && layer.exists());
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS, Linux user namespaces and Docker CLI"]
+fn docker_client_finds_its_containers_again() {
+    if env::var_os("BOLT_TEST_DOCKER_CLI").is_none() {
+        return;
+    }
+    let mut server = Server::with_demo("durable-cli");
+    docker(
+        &server,
+        &[
+            "run",
+            "--name",
+            "web",
+            "--network",
+            "none",
+            "demo",
+            "sh",
+            "-c",
+            "n=$(cat /n 2>/dev/null || echo 0); echo $((n + 1)) | tee /n",
+        ],
+    );
+    server.replace(false, &[]);
+    assert_eq!(docker(&server, &["start", "web"]), "web\n");
+    assert_eq!(docker(&server, &["wait", "web"]), "0\n");
+    assert_eq!(docker(&server, &["logs", "web"]), "2\n");
+    assert_eq!(
+        docker(&server, &["ps", "-a", "--format", "{{.Names}}"]),
+        "web\n"
+    );
+    docker(&server, &["rm", "web"]);
+    assert_eq!(docker(&server, &["ps", "-aq"]), "");
+    server.shutdown();
+}
