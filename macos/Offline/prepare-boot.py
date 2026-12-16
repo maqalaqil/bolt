@@ -6,6 +6,7 @@ decompresses an archive nor starts a shell.
 """
 import gzip
 from pathlib import Path, PurePosixPath
+import re
 import struct
 import sys
 import zlib
@@ -16,6 +17,15 @@ STAGES = {
     "disks": ["virtio_blk", "crc32c_generic", "ext4"],
     "services": ["vmw_vsock_virtio_transport", "virtio-rng", "overlay"],
 }
+
+# The kernel loads these on demand from the system image through modprobe.
+ON_DEMAND = re.compile(r"""kernel/(
+    net/(802|8021q|bridge|core|ipv4|ipv6|key|llc|netfilter|netlink|packet|sched|sctp|tls|unix|vmw_vsock|xfrm)/
+    | drivers/net/(bonding/|dummy|geneve|ifb|ipvlan/|macvlan|macvtap|net_failover|tap|tun|veth|virtio_net|vrf|vxlan/|wireguard/)
+    | drivers/(md|virtio)/ | drivers/block/(loop|nbd|virtio_blk|zram/)
+    | fs/(binfmt_misc|btrfs|fat|fuse|isofs|nfs|nfs_common|lockd|nls|overlayfs|squashfs|xfs|netfs|smb)\b | net/(sunrpc|dns_resolver)/
+    | (arch/arm64/)?crypto/ | drivers/crypto/ | lib/ | mm/ | net/core/
+)""", re.VERBOSE)
 
 
 def kernel(source):
@@ -33,24 +43,31 @@ def kernel(source):
 
 
 def module_tree(image):
-    """Map each module path to its contents, plus the dependency index."""
+    """Return the index, the contents of wanted modules, and the alias list."""
     from PySquashfsImage import SquashFsImage
-    files, index = {}, None
+    files, index, aliases, version = {}, None, None, None
     with SquashFsImage.from_file(str(image)) as fs:
         for item in fs.root.riter():
             path = str(item.path)
             if item.is_file and item.name == "modules.dep":
                 index = fs.read_file(item.inode).decode()
+                version = PurePosixPath(path).parent.name
+            elif item.is_file and item.name == "modules.alias":
+                aliases = fs.read_file(item.inode).decode()
             elif item.is_file and "/kernel/" in path and ".ko" in item.name:
                 files["kernel/" + path.split("/kernel/", 1)[1]] = item.inode
-        if not index:
+        if not index or not aliases:
             raise ValueError("The kernel image has no module index")
         dependencies = {}
         for line in index.splitlines():
             name, _, needs = line.partition(":")
             dependencies[name] = needs.split()
-        return dependencies, {name: fs.read_file(inode) for name, inode in files.items()
-                              if name in wanted(dependencies)}
+        keep = wanted(dependencies)
+        contents = {}
+        for name in keep:
+            data = fs.read_file(files[name])
+            contents[name] = gzip.decompress(data) if name.endswith(".gz") else data
+        return dependencies, contents, aliases, version
 
 
 def stem(path):
@@ -72,7 +89,25 @@ def order(dependencies, names):
 
 
 def wanted(dependencies):
-    return {path for names in STAGES.values() for path in order(dependencies, names)}
+    boot = {path for names in STAGES.values() for path in order(dependencies, names)}
+    later = {path for path in dependencies if ON_DEMAND.match(path)}
+    return boot | later | {item for path in later for item in dependencies[path]}
+
+
+def install(root, dependencies, contents, aliases, version):
+    """Write an uncompressed /lib/modules tree for the guest's modprobe."""
+    def plain(path):
+        return path.split(".ko", 1)[0] + ".ko"
+    base = root / "lib/modules" / version
+    for path, data in contents.items():
+        target = base / plain(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    index = [" ".join([plain(path) + ":", *map(plain, dependencies[path])]) for path in sorted(contents)]
+    (base / "modules.dep").write_text("\n".join(index) + "\n")
+    names = {stem(path) for path in contents}
+    kept = [line for line in aliases.splitlines() if line.startswith("alias ") and line.split()[-1] in names]
+    (base / "modules.alias").write_text("\n".join(kept) + "\n")
 
 
 def cpio(entries):
@@ -94,8 +129,9 @@ def cpio(entries):
     return bytes(out)
 
 
-def prepare(boot, init, dest):
-    dependencies, contents = module_tree(boot / "modloop-virt")
+def prepare(boot, root, init, dest):
+    dependencies, contents, aliases, version = module_tree(boot / "modloop-virt")
+    install(root, dependencies, contents, aliases, version)
     entries = [(name, 0o40755, b"") for name in ("dev", "proc", "newroot", "modules")]
     # Without a console the first process starts with closed standard streams.
     entries.append(("dev/null", 0o20666, (1, 3)))
@@ -109,9 +145,7 @@ def prepare(boot, init, dest):
         for path in paths:
             if path not in packed:
                 packed.add(path)
-                data = contents[path]
-                data = gzip.decompress(data) if path.endswith(".gz") else data
-                entries.append((f"modules/{stem(path)}.ko", 0o100644, data))
+                entries.append((f"modules/{stem(path)}.ko", 0o100644, contents[path]))
     (dest / "vmlinuz").write_bytes(kernel(boot / "vmlinuz-virt"))
     (dest / "initramfs").write_bytes(cpio(entries))
 
@@ -120,4 +154,4 @@ if __name__ == "__main__":
     work, init, resources = map(Path, sys.argv[1:])
     # The build script verifies the exact wheel hash before importing it.
     sys.path.insert(0, str(work / "squashfs.whl"))
-    prepare(work / "boot", init, resources)
+    prepare(work / "boot", work / "root", init, resources)

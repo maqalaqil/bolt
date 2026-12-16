@@ -194,6 +194,25 @@ pub fn allow_open_files(usual: u64, most: u64) -> io::Result<()> {
     check(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE as _, &limit) }).map(drop)
 }
 
+pub fn set_link_up(name: &str) -> io::Result<()> {
+    // SAFETY: the request is zeroed and the name is shorter than its field.
+    unsafe {
+        let socket = check(libc::socket(
+            libc::AF_INET,
+            libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
+            0,
+        ))?;
+        let mut request: libc::ifreq = std::mem::zeroed();
+        for (to, from) in request.ifr_name.iter_mut().zip(name.bytes().take(15)) {
+            *to = from as libc::c_char;
+        }
+        request.ifr_ifru.ifru_flags = libc::IFF_UP as libc::c_short;
+        let result = check(libc::ioctl(socket, libc::SIOCSIFFLAGS as _, &request));
+        libc::close(socket);
+        result.map(drop)
+    }
+}
+
 pub fn power_off() -> ! {
     // SAFETY: plain system calls without pointers.
     unsafe {

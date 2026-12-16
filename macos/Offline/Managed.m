@@ -1,9 +1,11 @@
 // A single private Linux VM per data folder. Requests and Docker clients go
 // through user-only Unix sockets and a separate VZ socket per connection. The
-// VM has no shared folders or clipboard.
+// VM reaches the network through the NAT of macOS. It has no shared folders or
+// clipboard.
 #import <Foundation/Foundation.h>
 #import <Virtualization/Virtualization.h>
 #import "Engine.h"
+#import "Names.h"
 #import "Relay.h"
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -15,7 +17,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-enum { readyPort = 4220, port = 4221, dockerPort = 4222, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
+enum { readyPort = 4220, port = 4221, dockerPort = 4222, namePort = 4227, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
 static const off_t diskBytes = 4LL << 30;
 static const double diskSeconds = 10;
 static const rlim_t openFiles = 65536;
@@ -231,11 +233,33 @@ static void listenForClients(void) {
 @end
 static ReadyListener *readyDelegate;
 
+@interface NameListener : NSObject <VZVirtioSocketListenerDelegate>
+@end
+@implementation NameListener
+- (BOOL)listener:(VZVirtioSocketListener *)socket
+    shouldAcceptNewConnection:(VZVirtioSocketConnection *)connection
+               fromSocketDevice:(VZVirtioSocketDevice *)source {
+    (void)socket; (void)source;
+    NSThread *thread = [[NSThread alloc] initWithBlock:^{
+        answerNameQuery(connection.fileDescriptor);
+        [connection close];
+    }];
+    thread.stackSize = 256 * 1024;
+    [thread start];
+    return YES;
+}
+@end
+static NameListener *nameDelegate;
+
 static void awaitBoot(void) {
     VZVirtioSocketListener *socket = [VZVirtioSocketListener new];
     readyDelegate = [ReadyListener new];
     socket.delegate = readyDelegate;
     [device setSocketListener:socket forPort:readyPort];
+    VZVirtioSocketListener *names = [VZVirtioSocketListener new];
+    nameDelegate = [NameListener new];
+    names.delegate = nameDelegate;
+    [device setSocketListener:names forPort:namePort];
 }
 
 static void stop(void) {
@@ -305,6 +329,17 @@ static void attach(void) {
     exit(getppid() == owner ? 125 : 0);
 }
 
+// A stable address keeps the DHCP lease of this VM across restarts.
+static VZMACAddress *networkAddress(void) {
+    static NSString *const name = @"network-address";
+    NSString *saved = [NSString stringWithContentsOfFile:name encoding:NSASCIIStringEncoding error:nil];
+    VZMACAddress *address = saved ? [[VZMACAddress alloc] initWithString:saved] : nil;
+    if (address.isLocallyAdministeredAddress && address.isUnicastAddress) return address;
+    address = VZMACAddress.randomLocallyAdministeredAddress;
+    [address.string writeToFile:name atomically:YES encoding:NSASCIIStringEncoding error:nil];
+    return address;
+}
+
 int managedMain(int argc, char **argv) {
     if (argc >= 2 && !strcmp(argv[1], "engine")) return engineCommand(argc, argv);
     if (argc < 3) fatal(@"Expected a private Linux data folder.");
@@ -347,6 +382,10 @@ int managedMain(int argc, char **argv) {
     config.storageDevices = @[drive([resources URLByAppendingPathComponent:@"guest.img"], YES),
                               drive([NSURL fileURLWithPath:@(storeName)], NO)];
     config.entropyDevices = @[[[VZVirtioEntropyDeviceConfiguration alloc] init]];
+    VZVirtioNetworkDeviceConfiguration *network = [[VZVirtioNetworkDeviceConfiguration alloc] init];
+    network.attachment = [[VZNATNetworkDeviceAttachment alloc] init];
+    network.MACAddress = networkAddress();
+    config.networkDevices = @[network];
     config.socketDevices = @[[[VZVirtioSocketDeviceConfiguration alloc] init]];
     if (debug) {
         VZVirtioConsoleDeviceSerialPortConfiguration *serial = [[VZVirtioConsoleDeviceSerialPortConfiguration alloc] init];

@@ -68,9 +68,13 @@ for kind in uid gid; do
     ln -s "/setid/new${kind}map" "$work/root/usr/bin/new${kind}map"
     echo 'nobody:100000:65536' > "$work/root/etc/sub$kind"
 done
-mke2fs -q -t ext4 -O ^has_journal -F -d "$work/root" "$res/guest.img" 32M
+# The Mac answers names. See guest/src/names.rs.
+rm -f "$work/root/etc/resolv.conf"
+ln -s /run/resolv.conf "$work/root/etc/resolv.conf"
+printf 'RESOLV_CONF=no\n' > "$work/root/etc/udhcpc/udhcpc.conf"
+mke2fs -q -t ext4 -O ^has_journal -F -d "$work/root" "$res/guest.img" 96M
 clang -Wall -Wextra -Werror -mmacosx-version-min=13.0 -fobjc-arc -framework Foundation \
-    -framework Virtualization "$here/Offline/"{Guest,Managed,Engine,Relay}.m -o "$bin/BoltGuest"
+    -framework Virtualization "$here/Offline/"{Guest,Managed,Engine,Names,Relay}.m -o "$bin/BoltGuest"
 install -d "$res/bin"
 install -m 755 "$here/cli/bolt" "$res/bin/bolt"
 codesign --force --sign - --entitlements "$here/Offline/entitlements.plist" "$bin/BoltGuest"

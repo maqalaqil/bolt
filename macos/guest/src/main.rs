@@ -12,6 +12,8 @@ mod boot;
 mod docker;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod idmap;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod names;
 mod policy;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod pump;
