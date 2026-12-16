@@ -577,6 +577,8 @@ fn forward(mut client: TcpStream, target: SocketAddrV4) -> io::Result<()> {
     for socket in [&client, &server] {
         socket.set_read_timeout(Some(Duration::from_secs(120)))?;
         socket.set_write_timeout(Some(Duration::from_secs(120)))?;
+        // Both ends already decided how to cut their data into packets.
+        socket.set_nodelay(true)?;
     }
     let mut input = client.try_clone()?;
     let mut output = server.try_clone()?;
@@ -648,6 +650,71 @@ fn relay_loop(listeners: Vec<(TcpListener, SocketAddrV4)>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+
+    /// Both ends delay their acknowledgements on purpose. A relay that waits
+    /// for them adds 40 ms to every message that arrives in two parts.
+    #[test]
+    fn the_relay_never_waits_for_acknowledgements() {
+        const ROUNDS: u32 = 25;
+        fn expect(socket: &mut TcpStream, message: &[u8]) {
+            let mut got = Vec::new();
+            while got.len() < message.len() {
+                let off = 0i32;
+                // SAFETY: the option is one integer that outlives the call.
+                let set = unsafe {
+                    libc::setsockopt(
+                        socket.as_raw_fd(),
+                        libc::IPPROTO_TCP,
+                        libc::TCP_QUICKACK,
+                        (&raw const off).cast(),
+                        size_of::<i32>() as libc::socklen_t,
+                    )
+                };
+                assert_eq!(set, 0);
+                let mut part = [0; 64];
+                let n = socket.read(&mut part).unwrap();
+                assert!(n > 0, "the relay closed the connection");
+                got.extend_from_slice(&part[..n]);
+            }
+            assert_eq!(got, message);
+        }
+        fn send(socket: &mut TcpStream, parts: [&[u8]; 2]) {
+            socket.write_all(parts[0]).unwrap();
+            // Lets the relay pass on the first part by itself.
+            thread::sleep(Duration::from_millis(1));
+            socket.write_all(parts[1]).unwrap();
+        }
+        let local = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (outside, inside) = (local(), local());
+        let mut client = TcpStream::connect(outside.local_addr().unwrap()).unwrap();
+        let (accepted, _) = outside.accept().unwrap();
+        let std::net::SocketAddr::V4(target) = inside.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let relay = thread::spawn(move || forward(accepted, target));
+        let (mut server, _) = inside.accept().unwrap();
+        client.set_nodelay(true).unwrap();
+        server.set_nodelay(true).unwrap();
+        let start = std::time::Instant::now();
+        let service = thread::spawn(move || {
+            for _ in 0..ROUNDS {
+                expect(&mut server, b"GET /page");
+                send(&mut server, [b"head ", b"body"]);
+            }
+        });
+        for _ in 0..ROUNDS {
+            send(&mut client, [b"GET ", b"/page"]);
+            expect(&mut client, b"head body");
+        }
+        let spent = start.elapsed();
+        service.join().unwrap();
+        drop(client);
+        relay.join().unwrap().unwrap();
+        // One direction alone would add 40 ms to each round.
+        assert!(spent < Duration::from_millis(40) * ROUNDS, "{spent:?}");
+    }
+
     #[test]
     fn one_service_can_have_aliases_but_two_cannot_own_the_same_port() {
         let mut web = Mode::default();
