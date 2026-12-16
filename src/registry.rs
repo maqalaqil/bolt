@@ -111,7 +111,7 @@ fn publish(base: &Path, tag: &str, archive: &Path) -> Result<String> {
 }
 
 /// Pull lines for people. Scripts read the result from standard output.
-struct Terminal;
+pub(crate) struct Terminal;
 
 impl pull::Progress for Terminal {
     fn message(&self, text: &str) {
@@ -504,6 +504,90 @@ pub(crate) fn obtain(base: &Path, tag: &str, policy: Policy) -> Result<image::Re
         .create(&base)?;
     download(&base, &["pull".as_ref(), tag.as_ref()])?;
     image::resolve(&base, tag)
+}
+
+/// Store a single image from an archive under this name.
+pub(crate) fn load_archive(base: &Path, archive: &Path, tag: &str) -> Result<String> {
+    let archive = archive.to_str().context("expected UTF-8 store path")?;
+    let _lock = lock(base, tag)?;
+    let source = format!("{ARCHIVE}{archive}");
+    fetch(base, tag, &source, Platform::native(), base)
+}
+
+/// Where an image for another platform is kept, so that it never replaces the
+/// one that this machine runs under the normal name.
+pub(crate) fn foreign_name(remote: &Remote, platform: &Platform) -> String {
+    let host = remote.registry.replace(':', "-");
+    let version = match (&remote.digest, &remote.tag) {
+        (Some(digest), _) => digest.replace(':', "-"),
+        (None, Some(tag)) => tag.clone(),
+        (None, None) => "latest".into(),
+    };
+    let platform = platform.to_string().replace('/', "-");
+    format!("{platform}.platform.bolt/{host}/{}:{version}", remote.path)
+}
+
+fn is_for(image: &image::Resolved, platform: &Platform) -> Result<bool> {
+    Ok(match image.config_bytes()? {
+        Some(bytes) => platform.matches(&serde_json::from_slice(&bytes)?),
+        // An imported directory tree does not say what it is for.
+        None => *platform == Platform::native(),
+    })
+}
+
+/// An image for one platform. `fetch` gets the name to store it under.
+pub(crate) fn obtain_with(
+    base: &Path,
+    tag: &str,
+    platform: &Platform,
+    policy: Policy,
+    fetch: &dyn Fn(&str) -> Result<()>,
+) -> Result<image::Resolved> {
+    let native = *platform == Platform::native();
+    let resolved = image::resolve(base, tag).ok();
+    let known = resolved.is_some();
+    if let Some(image) = resolved {
+        if policy != Policy::Always && is_for(&image, platform)? {
+            return Ok(image);
+        }
+    }
+    let Ok(remote) = Remote::parse(tag) else {
+        return image::resolve(base, tag);
+    };
+    let name = match native && (!known || policy == Policy::Always) {
+        true => remote.local(),
+        false => foreign_name(&remote, platform),
+    };
+    if policy != Policy::Always {
+        if let Ok(image) = image::resolve(base, &name) {
+            return Ok(image);
+        }
+        // A broken local image is an error, not a reason to replace it.
+        if claimed(base, &name)? {
+            return image::resolve(base, &name);
+        }
+        eprintln!("bolt: no local image {tag:?} for {platform}, pulling it");
+    }
+    fetch(&name)?;
+    image::resolve(base, &name)
+}
+
+/// The same, with the downloads in a child process.
+pub(crate) fn obtain_for(
+    base: &Path,
+    tag: &str,
+    platform: &Platform,
+    policy: Policy,
+) -> Result<image::Resolved> {
+    obtain_with(base, tag, platform, policy, &|name| {
+        // A pull that was put off until now has its own source.
+        if pending(base, tag)?.is_some() && *platform == Platform::native() {
+            return resolve(base, tag).map(drop);
+        }
+        let platform = platform.to_string();
+        let args = ["pull", "--platform", &platform, tag, name];
+        download(base, &args.map(OsStr::new))
+    })
 }
 
 /// Keep the warm path identical to local images. No registry calls or locks.

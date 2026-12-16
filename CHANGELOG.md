@@ -14,6 +14,9 @@
 - Images share [equal layers](docs/registry.md#check-image-compatibility-offline) on disk, and their layers extract in parallel. Images from earlier versions keep working unchanged.
 - Push images with `bolt push`, save credentials with `bolt login` and find images with `bolt search`. Docker clients can [do the same](docs/registry.md#push-an-image) through the API.
 - Remove images with [`bolt rmi` and `bolt image prune`](docs/registry.md#remove-images-and-free-disk-space), move them as archives with `bolt save` and `bolt load`, and see their steps and disk space with `bolt history` and `bolt system df`. Docker clients can do the same, list image dates and sizes, and move existing tags.
+- Build Dockerfiles [without BuildKit or any daemon](docs/build.md). `bolt build` and `bolt compose build` run each step in a rootless container, keep unchanged steps in a cache and build independent stages at the same time. Dockerfiles that need more, such as `ADD` from a URL, still use BuildKit, and Bolt says why.
+- Lend cache directories, secrets, SSH agents and files to single build steps with [`RUN --mount`](docs/build.md#mounts-for-one-step). Secrets never reach the image, the cache or the history.
+- `bolt build` also accepts several tags, `--platform`, `--label`, `--network none`, `--quiet`, `--iidfile`, a Dockerfile on standard input and [a cache directory](docs/build.md#move-the-cache-between-machines) that other machines can use.
 
 ## 0.3.0-dev.20 · Prerelease
 

@@ -83,7 +83,7 @@ A [background service](docs/services.md) survives closing the terminal. A host r
 
 ## Run a local web stack
 
-The [sample project](examples/stack/) builds a Python image with BuildKit, initializes SQLite, and runs a worker and a web server. Follow the [stack walkthrough](examples/stack/) to see how health checks, startup order and persistent data work together.
+The [sample project](examples/stack/) builds a Python image from a [Dockerfile](docs/build.md), initializes SQLite, and runs a worker and a web server. Follow the [stack walkthrough](examples/stack/) to see how health checks, startup order and persistent data work together.
 
 ## Docker compatibility
 

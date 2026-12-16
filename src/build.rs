@@ -1,136 +1,89 @@
 //! Build a single native image with an existing BuildKit daemon. Only a
 //! completed, validated Docker archive can replace the selected local tag.
+mod beneath;
+mod cache;
+mod caches;
+mod dockerfile;
+mod engine;
+mod expand;
+mod hashes;
+mod ignore;
+mod mount;
+mod options;
+mod plan;
+mod prepared;
+mod ssh;
+mod state;
+mod transfer;
+mod tree;
+mod worker;
+mod write;
+pub(crate) use prepared::Prepared;
+
 use crate::{image, registry};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
+use options::{Builder, Options};
 use std::{
     ffi::OsString,
     fs::{self, DirBuilder, File},
-    os::unix::fs::DirBuilderExt,
+    io::{self, Read, Seek},
+    os::{
+        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+        unix::fs::DirBuilderExt,
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
-const USAGE: &str = "usage: bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--pull] [--no-cache] CONTEXT";
-const PLATFORM: &str = if cfg!(target_arch = "aarch64") {
-    "platform=linux/arm64"
-} else {
-    "platform=linux/amd64"
-};
-
 struct Build {
-    tag: String,
-    context: PathBuf,
+    options: Options,
     dockerfile: PathBuf,
-    opts: Vec<String>,
-    no_cache: bool,
-}
-
-// Match the Docker CLI's Go boolean flags. A bare flag must leave the
-// following positional argument (the build context) untouched.
-fn switch(flag: &str, inline: Option<&str>) -> Result<bool> {
-    match inline {
-        None | Some("1" | "t" | "T" | "true" | "TRUE" | "True") => Ok(true),
-        Some("0" | "f" | "F" | "false" | "FALSE" | "False") => Ok(false),
-        _ => bail!("expected true or false for {flag}"),
-    }
 }
 
 impl Build {
-    fn parse(args: Vec<OsString>) -> Result<Self> {
-        let mut tag = None;
-        let mut file = None;
-        let mut target = None;
-        let mut context = None;
-        let mut pull = false;
-        let mut no_cache = false;
-        let mut opts = Vec::new();
-        let mut args = args.iter();
-        while let Some(arg) = args.next() {
-            let raw = arg.to_str().context("expected UTF-8 build arguments")?;
-            let (flag, inline) = raw
-                .split_once('=')
-                .map_or((raw, None), |(f, v)| (f, Some(v)));
-            let mut value = || -> Result<&str> {
-                let v = match inline {
-                    Some(v) => v,
-                    None => args
-                        .next()
-                        .context(USAGE)?
-                        .to_str()
-                        .context("expected UTF-8 build arguments")?,
-                };
-                ensure!(!v.is_empty(), "empty value for {flag}");
-                Ok(v)
-            };
-            match flag {
-                "-t" | "--tag" => {
-                    let name = value()?;
-                    image::name::validate_new(name)?;
-                    ensure!(
-                        tag.replace(name.to_owned()).is_none(),
-                        "specify one local tag"
-                    );
-                }
-                "-f" | "--file" => {
-                    ensure!(
-                        file.replace(PathBuf::from(value()?)).is_none(),
-                        "specify one Dockerfile"
-                    );
-                }
-                "--build-arg" => {
-                    let pair = value()?;
-                    let (key, _) = pair
-                        .split_once('=')
-                        .context("expected --build-arg NAME=VALUE")?;
-                    ensure!(
-                        key.as_bytes()
-                            .first()
-                            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-                            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
-                        "invalid build argument name"
-                    );
-                    opts.push(format!("build-arg:{pair}"));
-                }
-                "--target" => {
-                    ensure!(
-                        target.replace(value()?).is_none(),
-                        "specify one target stage"
-                    );
-                }
-                "--pull" => pull = switch(flag, inline)?,
-                "--no-cache" => no_cache = switch(flag, inline)?,
-                _ if raw.starts_with('-') => bail!("unsupported build option {flag}"),
-                _ => ensure!(!raw.is_empty() && context.replace(raw).is_none(), "{USAGE}"),
+    fn native(&self, store: &Path, log: Option<&File>) -> Result<String> {
+        // The engine changes this process for good. BuildKit may still need it.
+        let worker = worker::Worker::start(0, || {
+            if let Some(log) = log {
+                replace(log.as_fd(), 2)?;
             }
-        }
-        if let Some(stage) = target {
-            opts.push(format!("target={stage}"));
-        }
-        if pull {
-            opts.push("image-resolve-mode=pull".into());
-        }
-        let tag = tag.context(USAGE)?;
-        let context =
-            fs::canonicalize(context.context(USAGE)?).context("locating build context")?;
-        ensure!(context.is_dir(), "build context must be a local directory");
-        let dockerfile = file.unwrap_or_else(|| context.join("Dockerfile"));
-        ensure!(
-            dockerfile
-                .symlink_metadata()
-                .with_context(|| format!("locating {}", dockerfile.display()))?
-                .is_file(),
-            "expected a regular Dockerfile"
-        );
-        Ok(Self {
-            tag,
-            context,
-            dockerfile,
-            opts,
-            no_cache,
-        })
+            let built = self.run_engine(store)?;
+            if built.changed {
+                engine::sync_later(store);
+            }
+            Ok(built.id)
+        })?;
+        Ok(worker::wait_any(&mut vec![worker])?.1)
     }
 
-    fn export(&self, scratch: &Path, archive: &Path) -> Result<()> {
+    fn run_engine(&self, store: &Path) -> Result<engine::Built> {
+        // Commands must not read the terminal or mix into Bolt's own output.
+        let _streams = Streams::redirect()?;
+        let options = &self.options;
+        engine::build(
+            store,
+            &engine::Request {
+                context: &options.context,
+                dockerfile: &self.dockerfile,
+                args: options.args.clone(),
+                target: options.target.as_deref(),
+                platform: options.platform.clone(),
+                no_cache: options.no_cache,
+                pull: options.pull,
+                offline: options.offline,
+                tags: options.tags.iter().map(String::as_str).collect(),
+                labels: &options.labels,
+                secrets: &options.secrets,
+                ssh: &options.ssh,
+                cache_from: &options.cache_from,
+                cache_to: options.cache_to.as_ref(),
+                obtain: &registry::obtain_for,
+                lasting: true,
+            },
+        )
+    }
+
+    fn export(&self, scratch: &Path, archive: &Path, log: Option<&File>) -> Result<()> {
         // Expose only the selected Dockerfile and its optional ignore file,
         // even when -f points to a directory outside the build context.
         let files = scratch.join("frontend");
@@ -147,10 +100,9 @@ impl Build {
             Err(e) => return Err(e.into()),
         }
 
-        let context = self
-            .context
-            .to_str()
-            .context("expected UTF-8 context path")?;
+        let options = &self.options;
+        let context = options.context.to_str();
+        let context = context.context("expected UTF-8 context path")?;
         let files = files.to_str().context("expected UTF-8 store path")?;
         let mut build = Command::new("buildctl");
         build
@@ -158,11 +110,25 @@ impl Build {
             .arg(format!("context={context}"))
             .arg("--local")
             .arg(format!("dockerfile={files}"))
-            .args(["--opt", PLATFORM]);
-        for opt in &self.opts {
-            build.arg("--opt").arg(opt);
+            .arg("--opt")
+            .arg(format!("platform={}", options.platform));
+        for (name, value) in &options.args.0 {
+            build.arg("--opt").arg(format!("build-arg:{name}={value}"));
         }
-        if self.no_cache {
+        for (name, value) in &options.labels {
+            build.arg("--opt").arg(format!("label:{name}={value}"));
+        }
+        if options.offline {
+            build.args(["--opt", "force-network-mode=none"]);
+        }
+        build.args(&options.passed);
+        if let Some(stage) = &options.target {
+            build.arg("--opt").arg(format!("target={stage}"));
+        }
+        if options.pull {
+            build.args(["--opt", "image-resolve-mode=pull"]);
+        }
+        if options.no_cache {
             build.arg("--no-cache");
         }
         // A constant exporter keeps local tags and paths out of BuildKit's CSV
@@ -171,6 +137,10 @@ impl Build {
             .args(["--output", "type=docker,name=bolt-build:local"])
             .stdin(Stdio::null())
             .stdout(File::create_new(archive)?)
+            .stderr(match log {
+                Some(log) => Stdio::from(log.try_clone()?),
+                None => Stdio::inherit(),
+            })
             .status()
             .context("running buildctl (install BuildKit and configure BUILDKIT_HOST)")?;
         ensure!(status.success(), "BuildKit build failed ({status})");
@@ -178,22 +148,127 @@ impl Build {
     }
 }
 
+/// While this lives, stdin is empty and stdout goes to stderr.
+struct Streams([OwnedFd; 2]);
+
+impl Streams {
+    fn redirect() -> Result<Self> {
+        let keep = |fd: BorrowedFd| fd.try_clone_to_owned();
+        let saved = [keep(io::stdin().as_fd())?, keep(io::stdout().as_fd())?];
+        let null = File::open("/dev/null")?;
+        replace(null.as_fd(), 0)?;
+        replace(io::stderr().as_fd(), 1)?;
+        Ok(Self(saved))
+    }
+}
+
+impl Drop for Streams {
+    fn drop(&mut self) {
+        for (fd, saved) in self.0.iter().enumerate() {
+            let _ = replace(saved.as_fd(), fd as i32);
+        }
+    }
+}
+
+fn replace(from: BorrowedFd, to: i32) -> io::Result<()> {
+    // SAFETY: a live source and one of the three standard descriptors.
+    if unsafe { libc::dup2(from.as_raw_fd(), to) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
-    let build = Build::parse(args)?;
+    let options = Options::parse(args)?;
     DirBuilder::new().recursive(true).mode(0o700).create(base)?;
     let store = fs::canonicalize(base)?;
     ensure!(
-        !store.starts_with(&build.context) && !build.context.starts_with(&store),
+        !store.starts_with(&options.context) && !options.context.starts_with(&store),
         "keep the build context and BOLT_HOME in separate directories"
     );
     let scratch = registry::Temp::new(&store)?;
-    let archive = scratch.0.join("image.tar");
-    let source = format!(
-        "docker-archive:{}",
-        archive.to_str().context("expected UTF-8 store path")?
-    );
-    build.export(&scratch.0, &archive)?;
-    let code = registry::execute(&store, vec![source.into(), build.tag.into()])?;
-    image::stream::settle()?;
-    Ok(code)
+    let dockerfile = match &options.dockerfile {
+        Some(path) => path.clone(),
+        None => {
+            let path = scratch.0.join("stdin");
+            let mut input = io::stdin().lock().take(dockerfile::MAX_FILE + 1);
+            io::copy(&mut input, &mut File::create_new(&path)?)?;
+            path
+        }
+    };
+    let build = Build {
+        options,
+        dockerfile,
+    };
+    // A quiet build shows its output only if it fails.
+    let mut log = match build.options.quiet {
+        true => Some(hidden_file(&scratch.0)?),
+        false => None,
+    };
+    let result = build.run(&store, &scratch.0, log.as_ref());
+    if let (Err(_), Some(log)) = (&result, &mut log) {
+        log.rewind()?;
+        io::copy(log, &mut io::stderr())?;
+    }
+    let id = result?;
+    let options = &build.options;
+    if let Some(path) = &options.id_file {
+        fs::write(path, format!("sha256:{id}")).with_context(|| format!("writing {path:?}"))?;
+    }
+    if options.quiet {
+        println!("sha256:{id}");
+    } else {
+        for tag in &options.tags {
+            println!("{tag} sha256:{id}");
+        }
+    }
+    Ok(0)
+}
+
+fn hidden_file(directory: &Path) -> Result<File> {
+    let path = directory.join("log");
+    let file = File::options()
+        .read(true)
+        .append(true)
+        .create_new(true)
+        .open(&path)?;
+    fs::remove_file(path)?;
+    Ok(file)
+}
+
+impl Build {
+    fn run(&self, store: &Path, scratch: &Path, log: Option<&File>) -> Result<String> {
+        let options = &self.options;
+        let reason = match (&options.unsupported, options.builder) {
+            (Some(reason), Builder::Auto) => reason.clone(),
+            (Some(reason), Builder::Native) => {
+                anyhow::bail!("the native builder does not support {reason}")
+            }
+            (_, Builder::BuildKit) => String::new(),
+            (None, _) => match self.native(store, log) {
+                Err(error)
+                    if options.builder == Builder::Auto && error.is::<plan::Unsupported>() =>
+                {
+                    error.to_string()
+                }
+                result => return result,
+            },
+        };
+        if !reason.is_empty() {
+            eprintln!("bolt: building with BuildKit, because the native builder does not support this yet: {reason}");
+        }
+        ensure!(
+            options.platform == image::store::Platform::native(),
+            "only the native builder can build for {}",
+            options.platform
+        );
+        let archive = scratch.join("image.tar");
+        self.export(scratch, &archive, log)?;
+        let mut id = String::new();
+        for tag in &options.tags {
+            id = registry::load_archive(store, &archive, tag)?;
+        }
+        image::stream::settle()?;
+        Ok(id)
+    }
 }

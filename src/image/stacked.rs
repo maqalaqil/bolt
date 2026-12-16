@@ -203,6 +203,30 @@ fn extract(
     Ok(true)
 }
 
+/// Store one layer of a build cache. `mode` is that of the root below it. None
+/// means that OverlayFS would show something else than in the first build.
+pub(crate) fn restore(
+    base: &Path,
+    stage: &Path,
+    content: &str,
+    input: impl Read + Send,
+    mode: u32,
+) -> Result<Option<String>> {
+    let key = layer_key(content);
+    if stored(base, &key)? {
+        return Ok(Some(key));
+    }
+    // The archive does not describe its root, and then it is always 0755.
+    if mode & 0o7777 != 0o755 {
+        return Ok(None);
+    }
+    store::prepare(base)?;
+    let umask = Umask::clear();
+    let complete = extract(base, stage, 1, &key, content, input)?;
+    drop(umask);
+    Ok(complete.then_some(key))
+}
+
 fn write(stage: &Path, path: &Path, data: &[u8]) -> io::Result<()> {
     let temporary = stage.join("record");
     fs::write(&temporary, data)?;
