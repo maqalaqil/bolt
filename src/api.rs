@@ -11,6 +11,7 @@ mod info;
 pub(crate) mod labels;
 pub(crate) mod logs;
 mod monitor;
+pub(crate) use monitor::timestamp;
 mod mounts;
 mod networks;
 mod ports;
