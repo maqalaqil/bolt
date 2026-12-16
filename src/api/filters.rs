@@ -118,6 +118,8 @@ struct Query {
     #[serde(deserialize_with = "values")]
     status: Vec<String>,
     #[serde(deserialize_with = "values")]
+    health: Vec<String>,
+    #[serde(deserialize_with = "values")]
     volume: Vec<String>,
     #[serde(deserialize_with = "values")]
     ancestor: Vec<String>,
@@ -195,6 +197,7 @@ pub(super) struct Filters {
     names: Vec<Pattern>,
     ids: Vec<Pattern>,
     states: Vec<String>,
+    health: Vec<String>,
     volumes: Vec<String>,
     ancestors: Vec<String>,
     networks: Vec<String>,
@@ -238,6 +241,12 @@ impl Filters {
                 "unknown container status"
             );
         }
+        for value in &query.health {
+            ensure!(
+                matches!(value.as_str(), "none" | "starting" | "healthy" | "unhealthy"),
+                "invalid value for health ({value}): must be one of none, starting, healthy, unhealthy"
+            );
+        }
         Ok(Self {
             before: query.before,
             since: query.since,
@@ -258,6 +267,7 @@ impl Filters {
                 .map(Pattern::parse)
                 .collect::<Result<_>>()?,
             states: query.status,
+            health: query.health,
             volumes: query.volume,
             ancestors: query.ancestor,
             networks: query.network,
@@ -339,6 +349,11 @@ impl Filters {
     pub(super) fn matches_exit(&self, code: Option<i32>) -> bool {
         self.exit_codes.is_empty()
             || code.is_some_and(|code| self.exit_codes.contains(&i64::from(code)))
+    }
+
+    pub(super) fn matches_health(&self, status: Option<&str>) -> bool {
+        let status = status.unwrap_or("none");
+        self.health.is_empty() || self.health.iter().any(|value| value == status)
     }
 
     pub(super) fn matches_labels(&self, labels: &super::labels::Labels) -> bool {

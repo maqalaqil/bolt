@@ -6,6 +6,7 @@ mod docker;
 mod events;
 mod exec;
 mod filters;
+pub(crate) mod health;
 mod images;
 mod info;
 pub(crate) mod labels;
@@ -55,6 +56,7 @@ struct CreateOptions {
     stop: signals::Config,
     auto_remove: bool,
     mounts: Option<Box<mounts::Info>>,
+    health: Option<Box<health::Config>>,
     ports: Option<Box<ports::Config>>,
 }
 
@@ -72,6 +74,8 @@ struct Container {
     image_id: String,
     image: PathBuf,
     job: runtime::Job,
+    // Drop order matters. A probe has to be reaped before PID 1 can be.
+    health: Option<Box<health::Health>>,
     child: Option<runtime::Child>,
     pidfd: Option<OwnedFd>,
     mount_pin: Option<cleanup::Pin>,
@@ -135,7 +139,12 @@ impl Container {
         if let Some(startup) = &mut self.startup {
             match startup.executed() {
                 Ok(false) => return Ok(()),
-                Ok(true) => self.ready = true,
+                Ok(true) => {
+                    self.ready = true;
+                    if let Some(health) = &mut self.health {
+                        health.begin();
+                    }
+                }
                 Err(_) => {} // Startup failure goes through the usual wait path.
             }
             self.startup = None;
@@ -171,6 +180,9 @@ impl Container {
     }
 
     fn reap(&mut self, stop: bool) -> Result<Option<i32>> {
+        if let Some(health) = self.health.as_mut().filter(|_| stop) {
+            health.cancel();
+        }
         let child = self.child.as_mut().context("not started")?;
         let code = if stop {
             Some(child.stop()?)
@@ -185,6 +197,9 @@ impl Container {
             let finished = SystemTime::now();
             self.finished = Some(finished);
             self.events.exit(status, finished);
+            if let Some(health) = &mut self.health {
+                health.end();
+            }
             self.pidfd = None;
             self.mount_pin = None;
             self.exit.set(code);
@@ -332,6 +347,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
         labels,
         stdio: stdio::Config::parse(&v)?,
         stop: signals::Config::parse(&v)?,
+        health: health::Config::parse(&v["Healthcheck"])?.map(Box::new),
         ..CreateOptions::default()
     };
     for (i, field) in ["AttachStdout", "AttachStderr"].iter().enumerate() {
@@ -364,6 +380,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "StdinOnce"
                 | "Tty"
                 | "Volumes"
+                | "Healthcheck"
         )
     }) {
         anyhow::bail!("unsupported create option {field:?}");
@@ -847,6 +864,7 @@ impl State {
                 if !job.read_only && !options.auto_remove {
                     job.restart_layer = Some(Default::default());
                 }
+                let health = health::Health::new(options.health.as_deref())?;
                 let c = Container {
                     events: self.events.container(
                         &id,
@@ -876,6 +894,7 @@ impl State {
                     ready: false,
                     watch: ChildWatch::default(),
                     stopping: None,
+                    health,
                 };
                 if c.options.auto_remove {
                     self.auto_remove.push((id.clone(), c.exit.clone()));
@@ -1642,6 +1661,7 @@ fn run_loop(
                     1,
                 );
                 c.logs.watch(&mut fds);
+                c.watch_health(&mut fds, &mut timeout);
             }
         }
         let first_bridge = fds.len();
@@ -1690,6 +1710,7 @@ fn run_loop(
                     }
                 }
                 c.logs.drain(Some(&fds));
+                c.check_health()?;
             }
         }
         state.check_bridges(&fds[first_bridge..])?;
