@@ -70,6 +70,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt diag report [-o FILE] Write a report without secrets to attach to a bug
   bolt serve --socket PATH   Concurrent local lifecycle API
     [--allow-bind DIR | --allow-bind-ro DIR]...  Share selected host directories
+    [--allow-api-socket]                   Let containers control this engine
     [--no-standby]          Disable advance preparation of offline jobs
   bolt --version
 

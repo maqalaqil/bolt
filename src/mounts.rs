@@ -83,6 +83,12 @@ impl Mount {
         self.bind.pinned = true;
     }
 
+    /// Give the container the engine's own socket.
+    pub(crate) fn pin_engine(&mut self, socket: String) {
+        self.pin(socket);
+        self.bind.engine = true;
+    }
+
     pub(crate) fn creates_source(&self) -> bool {
         self.bind.create
     }
