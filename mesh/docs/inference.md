@@ -1,4 +1,4 @@
-# Offline CPU inference
+# Offline inference
 
 Bolt Mesh includes a [TinyStories 260K sample and tokenizer](../internal/builtin/README.md). The model continues a story one token at a time. Use it to check installation, routing and split execution. It has no instruction tuning or factual reliability.
 
@@ -8,7 +8,7 @@ With the sample loaded, the prompt `Once upon a time` and a 32-token limit produ
 
 ## Model compatibility
 
-The portable Go engine runs on the CPU and needs no Python, Node.js, GPU driver or external inference service. It uses the [legacy llama2.c export format](https://github.com/karpathy/llama2.c/blob/master/export.py). Supply a matching pair from a publisher you trust.
+The engine runs on the CPU by default and needs no Python, Node.js, GPU driver or external inference service. [Optional GPU projections](gpu.md) use the host graphics driver. It uses the [legacy llama2.c export format](https://github.com/karpathy/llama2.c/blob/master/export.py). Supply a matching pair from a publisher you trust.
 
 - A little-endian FP32 checkpoint with seven signed 32-bit dimensions, positive vocabulary size, shared input and output embeddings, grouped-query attention and standard rotary positions. The two legacy rotary tables must be present. The engine computes the rotation directly.
 - A corresponding binary BPE tokenizer with a maximum piece length followed by one score, length and UTF-8 piece per vocabulary entry. The beginning and end token IDs are 1 and 2. Byte fallback uses `<0xXX>` pieces. Vocabulary length alone cannot prove that a tokenizer belongs to a checkpoint.

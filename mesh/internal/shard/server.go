@@ -1,4 +1,4 @@
-// Package shard runs two contiguous ranges of a transformer on separate hosts.
+// Package shard runs contiguous ranges of a transformer on separate hosts.
 // The caller supplies the authenticated principal and a grant-checked model lookup.
 package shard
 
@@ -22,6 +22,10 @@ type Reserve func(cpus, memoryMiB int) (release func(), ok bool)
 
 // All wire fields use fixed widths. One frame never exceeds 513 KiB.
 // open = 32 bytes of model digest, split uint16, context uint16
+// open-range = open followed by exclusive end layer uint16
+// Either open can require a local GPU by appending "-gpu" to the path.
+// An intermediate step returns next position, rows and row-major FP32.
+// A final step returns next position and greedy token ID.
 // step = 32 bytes of ticket, position uint16, rows uint16, row-major FP32
 // close = 32 bytes of ticket
 const (
@@ -41,14 +45,15 @@ var order = binary.LittleEndian
 type ticket [keyLen]byte
 
 type lease struct {
-	principal   string
-	ctx         context.Context
-	cancel      context.CancelFunc
-	idle        *time.Timer
-	busy        bool
-	stage       *model.Stage
-	release     func()
-	next, limit int
+	principal    string
+	ctx          context.Context
+	cancel       context.CancelFunc
+	idle         *time.Timer
+	busy         bool
+	stage        *model.Stage
+	release      func()
+	next, limit  int
+	intermediate bool
 }
 
 type Server struct {
@@ -165,9 +170,12 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, principal string)
 		return
 	}
 	var maxSize int
+	var opening, intermediate bool
 	switch r.URL.Path {
-	case prefix + "open":
-		maxSize = header
+	case prefix + "open", prefix + "open-gpu":
+		opening, maxSize = true, header
+	case prefix + "open-range", prefix + "open-range-gpu":
+		opening, intermediate, maxSize = true, true, header+2
 	case prefix + "step":
 		maxSize = maxFrame
 	case prefix + "close":
@@ -202,14 +210,30 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, principal string)
 		return
 	}
 	a, b := int(order.Uint16(body[keyLen:])), int(order.Uint16(body[keyLen+2:]))
-	if r.URL.Path == prefix+"open" {
-		s.open(w, r.Context(), principal, hex.EncodeToString(id[:]), a, b)
+	if opening {
+		if len(body) != maxSize {
+			http.Error(w, "invalid open frame", 400)
+			return
+		}
+		if (r.URL.Path == prefix+"open-gpu" || r.URL.Path == prefix+"open-range-gpu") && model.GPUName() == "" {
+			http.Error(w, "GPU sharing unavailable", 409)
+			return
+		}
+		end := 0
+		if intermediate {
+			end = int(order.Uint16(body[header:]))
+			if end <= a {
+				http.Error(w, "invalid intermediate range", 400)
+				return
+			}
+		}
+		s.open(w, r.Context(), principal, hex.EncodeToString(id[:]), a, end, b)
 		return
 	}
 	s.step(w, r.Context(), principal, id, a, b, body[header:])
 }
 
-func (s *Server) open(w http.ResponseWriter, ctx context.Context, owner, modelID string, split, limit int) {
+func (s *Server) open(w http.ResponseWriter, ctx context.Context, owner, modelID string, split, end, limit int) {
 	if split < 1 || limit < 2 || limit > model.MaxContext {
 		http.Error(w, "invalid stage", 400)
 		return
@@ -233,7 +257,12 @@ func (s *Server) open(w http.ResponseWriter, ctx context.Context, owner, modelID
 		http.Error(w, "model unavailable", 403)
 		return
 	}
-	need, err := c.MemoryBytes(split, c.Layers, limit)
+	l.intermediate = end != 0
+	if l.intermediate && end >= c.Layers {
+		http.Error(w, "intermediate stage must leave at least one final layer", 400)
+		return
+	}
+	need, err := c.MemoryBytes(split, end, limit)
 	if err != nil {
 		http.Error(w, "invalid stage", 400)
 		return
@@ -244,7 +273,7 @@ func (s *Server) open(w http.ResponseWriter, ctx context.Context, owner, modelID
 		return
 	}
 	l.release = release
-	l.stage, err = model.Load(l.ctx, files.Weights, split, c.Layers, limit, need)
+	l.stage, err = model.Load(l.ctx, files.Weights, split, end, limit, need)
 	if err != nil || ctx.Err() != nil || l.ctx.Err() != nil || l.stage.Config() != c {
 		http.Error(w, "stage unavailable", 409)
 		return
@@ -275,6 +304,12 @@ func (s *Server) step(w http.ResponseWriter, ctx context.Context, owner string, 
 		return
 	}
 	vector := make([]float32, dim)
+	var activations []byte
+	if l.intermediate {
+		activations = make([]byte, 4, 4+len(raw))
+		order.PutUint16(activations, uint16(pos+count))
+		order.PutUint16(activations[2:], uint16(count))
+	}
 	next := -1
 	for row := 0; row < count; row++ {
 		for j := range vector {
@@ -282,12 +317,22 @@ func (s *Server) step(w http.ResponseWriter, ctx context.Context, owner string, 
 			raw = raw[4:]
 		}
 		var err error
-		_, next, err = l.stage.Step(l.ctx, l.next, 0, vector)
+		var out []float32
+		out, next, err = l.stage.Step(l.ctx, l.next, 0, vector)
 		if err != nil || ctx.Err() != nil {
 			http.Error(w, "invalid activation", 400)
 			return
 		}
+		if l.intermediate {
+			for _, v := range out {
+				activations = order.AppendUint32(activations, math.Float32bits(v))
+			}
+		}
 		l.next++
+	}
+	if l.intermediate {
+		keep = response(w, activations) && l.next < l.limit
+		return
 	}
 	var result [6]byte
 	order.PutUint16(result[:], uint16(l.next))

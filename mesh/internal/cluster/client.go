@@ -16,6 +16,7 @@ import (
 
 	"boltrun.dev/mesh/internal/cache"
 	"boltrun.dev/mesh/internal/jobs"
+	"boltrun.dev/mesh/internal/model"
 	"boltrun.dev/mesh/internal/shard"
 )
 
@@ -129,36 +130,52 @@ func (n *Node) Pull(ctx context.Context, name, id string) (cache.Manifest, error
 	return n.Cache.Pull(ctx, c, b, id)
 }
 func (n *Node) Split(ctx context.Context, name string, split int, r Request) (Reply, error) {
+	return n.split(ctx, name, split, r, false)
+}
+
+func (n *Node) split(ctx context.Context, name string, split int, r Request, gpu bool) (Reply, error) {
 	if e := r.validate(); e != nil {
 		return Reply{}, e
+	}
+	names, e := Names(name)
+	if e != nil || len(names) < 1 || len(names) > 7 || len(names) > 1 && split != 0 {
+		return Reply{}, errors.New("choose one to seven distinct split workers, with --at only for one worker")
+	}
+	if gpu && model.GPUName() == "" {
+		return Reply{}, errors.New("local GPU unavailable")
+	}
+	peers := make([]shard.Peer, 0, len(names))
+	for _, who := range names {
+		c, b, e := n.peer(who)
+		if e != nil {
+			return Reply{}, e
+		}
+		defer c.CloseIdleConnections()
+		peers = append(peers, shard.Peer{Client: c, BaseURL: b, RequireGPU: gpu})
 	}
 	w, t, e := n.Cache.Resolve(r.Model)
 	if e != nil {
 		return Reply{}, e
 	}
-	c, b, e := n.peer(name)
-	if e != nil {
-		return Reply{}, e
-	}
-	defer c.CloseIdleConnections()
 	release, ok := n.pool.reserve(1, n.pool.ram)
 	if !ok {
 		return Reply{}, errors.New("controller busy")
 	}
 	defer release()
-	out, err := shard.Generate(ctx, c, b, shard.Files{Weights: w, Tokenizer: t}, r.Model, split, r.Prompt, r.MaxTokens, n.pool.ram)
-	return Reply{Text: out, Worker: "local+" + name}, err
+	out, err := shard.GenerateMulti(ctx, peers, shard.Files{Weights: w, Tokenizer: t}, r.Model, split, r.Prompt, r.MaxTokens, n.pool.ram)
+	return Reply{Text: out, Worker: "local+" + strings.Join(names, "+")}, err
 }
 
 // A routing group is an explicit data-sharing decision. A failed completion
 // can restart only before any text has been delivered and only inside the group.
 type Router struct {
-	Node      *Node
-	Names     []string
-	SplitPeer string
-	SplitAt   int
-	mu        sync.Mutex
-	inflight  map[string]int
+	Node       *Node
+	Names      []string
+	SplitPeer  string
+	SplitAt    int
+	RequireGPU bool
+	mu         sync.Mutex
+	inflight   map[string]int
 }
 
 func (r *Router) Generate(ctx context.Context, q Request) (Reply, error) {
@@ -166,9 +183,12 @@ func (r *Router) Generate(ctx context.Context, q Request) (Reply, error) {
 		return Reply{}, e
 	}
 	if r.SplitPeer != "" {
-		return r.Node.Split(ctx, r.SplitPeer, r.SplitAt, q)
+		return r.Node.split(ctx, r.SplitPeer, r.SplitAt, q, r.RequireGPU)
 	}
 	if len(r.Names) == 0 {
+		if r.RequireGPU && model.GPUName() == "" {
+			return Reply{}, errors.New("local GPU unavailable")
+		}
 		return r.Node.Local(ctx, q)
 	}
 	names := slices.Clone(r.Names)
@@ -177,7 +197,7 @@ func (r *Router) Generate(ctx context.Context, q Request) (Reply, error) {
 		hosts = []Report{{Name: names[0], Online: true, Status: Status{FreeCPU: 1}}}
 	} else {
 		for _, s := range r.Node.Probe(ctx, names) {
-			if s.Online && s.FreeCPU > 0 && s.FreeMemory > 0 && slices.Contains(s.Models, q.Model) {
+			if s.Online && (!r.RequireGPU || s.GPU != "") && s.FreeCPU > 0 && s.FreeMemory > 0 && slices.Contains(s.Models, q.Model) {
 				hosts = append(hosts, s)
 			}
 		}
@@ -205,7 +225,11 @@ func (r *Router) Generate(ctx context.Context, q Request) (Reply, error) {
 		r.mu.Unlock()
 		var reply Reply
 		child, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		last = r.Node.rpc(child, host, "/v1/infer", q, &reply)
+		path := "/v1/infer"
+		if r.RequireGPU {
+			path = "/v1/infer-gpu"
+		}
+		last = r.Node.rpc(child, host, path, q, &reply)
 		cancel()
 		r.mu.Lock()
 		r.inflight[host]--

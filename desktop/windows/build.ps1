@@ -46,10 +46,23 @@ $work = Join-Path $out ([guid]::NewGuid().ToString('N'))
 try {
     Expand-Archive -LiteralPath $zip -DestinationPath $work
     $package = Join-Path $work 'Bolt'
-    foreach ($file in 'Bolt.exe','bolt.ico','engine/bolt','engine/alpine.tar.gz','engine/SHA256SUMS') {
+    $required = @(
+        'Bolt.exe', 'bolt.ico', 'engine/bolt', 'engine/alpine.tar.gz', 'engine/SHA256SUMS',
+        'bolt-mesh.exe', 'mesh/GO-LICENSE', 'mesh/README.md', 'mesh/internal/builtin/LICENSE',
+        'mesh/docs/pairing.md', 'mesh/docs/sharding.md', 'mesh/docs/gpu.md'
+    )
+    foreach ($file in $required) {
         if (-not (Test-Path -LiteralPath (Join-Path $package $file) -PathType Leaf)) {
             throw "Missing $file from Windows package."
         }
+    }
+    if (Test-Path -LiteralPath (Join-Path $package 'Open Bolt Mesh.cmd')) {
+        throw 'The Desktop bundle must not include a standalone Mesh launcher.'
+    }
+    if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+        # Exercise the extracted native helper from Qt before touching WSL.
+        & python "$root/desktop/tests/test_mesh_windows.py" --package $package
+        if ($LASTEXITCODE) { throw 'The Windows Mesh helper failed its Qt integration check.' }
     }
     & $iscc '/Qp' "/DBoltVersion=$version" "/DPackage=$package" "/DBuildOutput=$work" "$PSScriptRoot/Bolt.iss"
     if ($LASTEXITCODE) { throw "Inno Setup exited with $LASTEXITCODE." }

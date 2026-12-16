@@ -1,9 +1,9 @@
 name: Bolt Mesh
 on:
   push:
-    paths: ['mesh/**', '.github/workflows/mesh.yml']
+    paths: ['mesh/**', 'desktop/*mesh*.py', 'macos/Sources/**/Mesh*.swift', '.github/workflows/mesh.yml']
   pull_request:
-    paths: ['mesh/**', '.github/workflows/mesh.yml']
+    paths: ['mesh/**', 'desktop/*mesh*.py', 'macos/Sources/**/Mesh*.swift', '.github/workflows/mesh.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -38,12 +38,5 @@ jobs:
       - run: go test -count=1 ./...
       - if: runner.os != 'Windows'
         run: go test -race ./...
-      - if: runner.os == 'Linux'
-        run: rustup toolchain install 1.97.1 --profile minimal --component rust-docs --target ${{ matrix.arch }}-unknown-linux-musl
-      - run: python -B scripts/package.py ../target/mesh-packages ${{ matrix.target }} --test
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: Bolt-Mesh-${{ matrix.target }}
-          path: target/mesh-packages/*
-          if-no-files-found: error
-          retention-days: 7
+      - name: Exercise the native Mesh helper and resource bundle
+        run: python -B scripts/package.py ../target/mesh-check/bolt-mesh${{ runner.os == 'Windows' && '.exe' || '' }} ../target/mesh-check/resources

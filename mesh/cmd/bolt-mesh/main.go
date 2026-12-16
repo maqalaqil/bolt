@@ -25,24 +25,29 @@ import (
 	"boltrun.dev/mesh/internal/ui"
 )
 
-const usage = `Bolt Mesh preview · distributed CPU inference and rootless Linux workers
+const usage = `Bolt Desktop · Mesh inference and rootless Linux workers
 
   bolt-mesh init                            Print this device's fingerprint
+  bolt-mesh gpu                             Probe the local GPU and run a projection check
+  bolt-mesh pair NAME HOST:PORT PIN         Add an outgoing destination with no incoming rights
   bolt-mesh grant NAME HOST:PORT PIN [status,infer,shard,cache,jobs]
-  bolt-mesh revoke NAME                     Remove a paired device
+  bolt-mesh revoke [--pin PIN] NAME         Remove a paired device
   bolt-mesh peers                           List local trust records
   bolt-mesh status [--on NAME,...]           Query registered workers
-  bolt-mesh serve [--listen 127.0.0.1:9443] [--share stories,ID] [--jobs]
+  bolt-mesh serve [--listen 127.0.0.1:9443] [--share stories,ID] [--jobs] [--gpu]
   bolt-mesh run --on NAME,... --replicas 4 TEMPLATE
   bolt-mesh models                          List local model IDs
   bolt-mesh import CHECKPOINT TOKENIZER     Import trusted llama2.c v0 files
   bolt-mesh pull NAME MODEL_ID              Copy a model from a permitted worker
-  bolt-mesh generate [--model stories] [--on NAME,... | --split NAME] [--tokens 32]
-  bolt-mesh api [--port 9401] [--on NAME,... | --split NAME]
-  bolt-mesh desktop [--port 0] [--on NAME,... | --split NAME]
+  bolt-mesh generate [--model stories] [--on NAME,... | --split NAME,...] [--gpu] [--tokens 32]
+  bolt-mesh api [--port 9401] [--on NAME,... | --split NAME,...] [--gpu]
 
 Generation reads the prompt from standard input. No implicit remote routing.
---cpus N and --memory N (MiB) set process budgets for serve, generate, api and desktop.
+--cpus N and --memory N (MiB) set process budgets for serve, generate and api.
+--gpu requires an enabled GPU on the chosen worker or on every stage of a split.
+--split accepts one to seven distinct workers. --at sets the cut for one worker.
+--pins checks ordered comma-separated fingerprints for named destinations.
+--parent-stdin stops a Desktop worker when its parent closes the input pipe.
 Set BOLT_MESH_HOME to an absolute private directory for an independent identity.`
 
 func main() {
@@ -76,23 +81,25 @@ func execute(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	var on, addr, share, split string
 	var cpus, memory, replicas, port, splitAt, tokens int
-	var enableJobs, noOpen bool
+	var enableJobs, gpu, parentStdin bool
+	var pins, revokePin string
 	name := "stories"
 	cpus = 1
 	memory = 512
 	switch cmd {
-	case "generate", "desktop", "api", "run", "status":
+	case "generate", "api", "run", "status":
 		f.StringVar(&on, "on", "", "explicit comma-separated peer list")
-	case "serve", "grant", "peers", "revoke", "init", "models", "import", "pull":
+	case "gpu", "pair", "serve", "grant", "peers", "revoke", "init", "models", "import", "pull":
 	default:
 		return fmt.Errorf("unknown command %q, see bolt-mesh help", cmd)
 	}
-	if cmd == "generate" || cmd == "desktop" || cmd == "api" || cmd == "serve" {
+	if cmd == "generate" || cmd == "api" || cmd == "serve" {
+		f.BoolVar(&gpu, "gpu", false, "require GPU projections")
 		f.IntVar(&cpus, "cpus", 1, "concurrent CPU slots")
 		f.IntVar(&memory, "memory", 512, "memory budget in MiB")
 	}
-	if cmd == "generate" || cmd == "desktop" || cmd == "api" {
-		f.StringVar(&split, "split", "", "upper-layer peer")
+	if cmd == "generate" || cmd == "api" {
+		f.StringVar(&split, "split", "", "ordered upper-layer workers")
 		f.IntVar(&splitAt, "at", 0, "first remote layer, 0 for balanced")
 	}
 	switch cmd {
@@ -101,21 +108,25 @@ func execute(ctx context.Context, args []string) error {
 		f.IntVar(&tokens, "tokens", 32, "maximum generated tokens")
 	case "run":
 		f.IntVar(&replicas, "replicas", 1, "number of independent jobs")
-	case "desktop":
-		f.IntVar(&port, "port", 0, "loopback port")
-		f.BoolVar(&noOpen, "no-open", false, "print private URL without opening the system browser")
+	case "revoke":
+		f.StringVar(&revokePin, "pin", "", "expected certificate fingerprint")
 	case "api":
 		f.IntVar(&port, "port", 9401, "loopback port")
 	case "serve":
+		f.BoolVar(&parentStdin, "parent-stdin", false, "stop on parent pipe closure")
 		f.StringVar(&addr, "listen", "127.0.0.1:9443", "specific private or loopback IP:port")
 		f.StringVar(&share, "share", "", "comma-separated model IDs or stories")
 		f.BoolVar(&enableJobs, "jobs", false, "enable Linux job templates")
+	}
+	switch cmd {
+	case "status", "pull", "generate", "api", "run":
+		f.StringVar(&pins, "pins", "", "full selected fingerprints in order")
 	}
 	if err := f.Parse(args[1:]); err != nil {
 		return err
 	}
 	a := f.Args()
-	want := map[string]int{"grant": 3, "revoke": 1, "run": 1, "import": 2, "pull": 2}[cmd]
+	want := map[string]int{"pair": 3, "grant": 3, "revoke": 1, "run": 1, "import": 2, "pull": 2}[cmd]
 	if len(a) != want && !(cmd == "grant" && len(a) == 4) {
 		return errors.New("wrong argument count, see bolt-mesh help")
 	}
@@ -128,6 +139,29 @@ func execute(ctx context.Context, args []string) error {
 	}
 	if cmd == "run" && len(names) == 0 {
 		return errors.New("select job workers with --on")
+	}
+	splitNames, err := cluster.Names(split)
+	if err != nil || len(splitNames) > 7 || len(splitNames) > 1 && splitAt != 0 {
+		return errors.New("select one to seven distinct split workers, with --at only for one worker")
+	}
+	if cmd == "gpu" {
+		device, e := model.GPUAvailable()
+		msg := ""
+		if e != nil {
+			msg = e.Error()
+		}
+		return printJSON(map[string]any{"name": device, "available": e == nil, "error": msg})
+	}
+	if gpu && len(names) == 0 {
+		if err := model.EnableGPU(); err != nil {
+			return fmt.Errorf("GPU requested: %w", err)
+		}
+	}
+	if parentStdin {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		go func() { var b [1]byte; _, _ = os.Stdin.Read(b[:]); cancel() }()
 	}
 	dir, err := home()
 	if err != nil {
@@ -142,15 +176,40 @@ func execute(ctx context.Context, args []string) error {
 		return err
 	}
 	defer n.Close()
-	if len(names) > 0 || split != "" || cmd == "pull" || cmd == "status" {
+	if len(names) > 0 || split != "" || cmd == "pull" || cmd == "status" || pins != "" {
 		peers, err := n.Trust.List()
 		if err != nil {
 			return err
 		}
+		targets := names
+		if split != "" {
+			targets = splitNames
+		}
+		if cmd == "pull" {
+			targets = []string{a[0]}
+		}
+		if pins != "" {
+			expected := strings.Split(pins, ",")
+			if len(expected) != len(targets) {
+				return errors.New("expected a fingerprint for each target")
+			}
+			for i, target := range targets {
+				found := false
+				for _, peer := range peers {
+					if peer.Name == target && peer.Fingerprint == expected[i] {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return errors.New("selected device changed, refresh before continuing")
+				}
+			}
+		}
 		ctx = trust.Scope(ctx, peers)
 	}
 	runtime.GOMAXPROCS(cpus)
-	router := &cluster.Router{Node: n, Names: names, SplitPeer: split, SplitAt: splitAt}
+	router := &cluster.Router{Node: n, Names: names, SplitPeer: split, SplitAt: splitAt, RequireGPU: gpu}
 	switch cmd {
 	case "init":
 		fmt.Println(n.Trust.Fingerprint())
@@ -160,6 +219,8 @@ func execute(ctx context.Context, args []string) error {
 			return e
 		}
 		return printJSON(list)
+	case "pair":
+		return n.Trust.Pair(a[0], a[1], a[2])
 	case "grant":
 		if a[0] == "local" {
 			return errors.New("local is reserved")
@@ -170,7 +231,7 @@ func execute(ctx context.Context, args []string) error {
 		}
 		return n.Trust.Grant(a[0], a[1], a[2], grants)
 	case "revoke":
-		return n.Trust.Revoke(a[0])
+		return n.Trust.RevokePinned(a[0], revokePin)
 	case "status":
 		if len(names) == 0 {
 			p, e := n.Trust.List()
@@ -267,8 +328,8 @@ func execute(ctx context.Context, args []string) error {
 		server := n.Server(addr)
 		fmt.Fprintln(os.Stderr, "Mesh worker", l.Addr(), "pin", n.Trust.Fingerprint())
 		return serve(ctx, server, func() error { return server.ServeTLS(l, "", "") })
-	case "desktop", "api":
-		return ui.Start(ctx, router, port, cmd == "desktop", noOpen)
+	case "api":
+		return ui.Start(ctx, router, port)
 	}
 	return nil
 }

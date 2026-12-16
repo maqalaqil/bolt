@@ -43,9 +43,10 @@ struct BoltCompanion: App {
 }
 
 enum Page: String, CaseIterable {
-    case services = "Containers", images = "Images", editor = "Scripts", history = "History"
+    case services = "Containers", images = "Images", editor = "Scripts", history = "History", mesh = "Mesh"
     var detail: String {
         switch self {
+        case .mesh: return "Run models here or share work across trusted devices."
         case .editor: return "Run a one-off shell script in a fresh container."
         case .history: return "Review your recent scripts, results and exit codes."
         case .images: return "Inspect local images or run one as a container."
@@ -55,6 +56,7 @@ enum Page: String, CaseIterable {
 
     var icon: String {
         switch self {
+        case .mesh: return "point.3.connected.trianglepath.dotted"
         case .editor: return "terminal"
         case .history: return "clock.arrow.circlepath"
         case .images: return "shippingbox"
@@ -119,6 +121,7 @@ struct Dashboard: View {
             VStack(spacing: 0) {
                 header
                 switch page {
+                case .mesh: MeshPage(session: application.mesh)
                 case .editor: workspace
                 case .history:
                     History(session: session, showing: $showingHistory)
@@ -217,7 +220,9 @@ struct Dashboard: View {
                     .font(.system(size: 13)).foregroundColor(.muted).lineLimit(2)
             }
             Spacer(minLength: 0)
-            if session.connecting {
+            if page == .mesh {
+                MeshActivity(session: application.mesh)
+            } else if session.connecting {
                 ProgressView().controlSize(.small)
                 Text(session.starting ? "Starting Linux…" : "Connecting…").foregroundColor(.muted)
             } else if session.busy {
@@ -370,6 +375,8 @@ struct Dashboard: View {
     private var statusBar: some View {
         HStack(spacing: 18) {
             switch page {
+            case .mesh:
+                Label("Only devices you pair can connect. Quitting Bolt stops sharing.", systemImage: "lock.shield")
             case .editor:
                 Label("Network off", systemImage: "network.slash")
                 Label("60 s limit", systemImage: "timer")
@@ -387,7 +394,9 @@ struct Dashboard: View {
                       "Background containers can outlive this window.", systemImage: "info.circle")
             }
             Spacer(minLength: 0)
-            if showingSidebar, session.backend != .lima {
+            if page == .mesh {
+                Text("macOS").font(.system(size: 11, design: .monospaced))
+            } else if showingSidebar, session.backend != .lima {
                 Text("Linux / arm64").font(.system(size: 11, design: .monospaced))
             } else {
                 Button { showingRuntime = true } label: {

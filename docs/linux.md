@@ -30,6 +30,12 @@ Close the app and stop any background containers before upgrading. Install the n
 sudo apt remove bolt-desktop
 ```
 
+## Mesh in preview builds
+
+In builds that include Mesh, select **Mesh** or press Ctrl+6 to run the included Stories model offline. The dev.20 prerelease linked above predates this feature. Choose **Settings → Start on → Mesh** to open it directly and skip container setup. Use **Runtime → Connect** when you need the container engine.
+
+The [Mesh guide](../mesh/README.md) covers device pairing, model splitting and GPU requirements. Linux uses the vendor’s OpenCL driver for GPU acceleration. CPU inference works without a GPU. The private helper and notices ship with the desktop app. There is no separate launcher or automatically started worker. Start a worker under **Share this device** only after reviewing the paired devices and incoming permissions. Quitting the app stops that worker. Upgrading or removing the app preserves the identity, permissions and model cache under `$XDG_CONFIG_HOME/BoltMesh` (normally `~/.config/BoltMesh`) or the absolute private directory set in `BOLT_MESH_HOME`. Review the [job policy and cgroup requirements](../mesh/docs/jobs.md) before enabling container jobs.
+
 ## What the installer changes
 
 The launcher is `/usr/bin/bolt-desktop`. The frozen Qt app, private engine and starter image live under `/usr/lib/bolt-desktop`. The package also installs a desktop entry, scalable icon, notices and this guide. APT resolves the [Qt display libraries](https://doc.qt.io/qt-6/linux-requirements.html) for X11 and Wayland.
@@ -40,14 +46,14 @@ The profile lives alongside the app at `/usr/lib/bolt-desktop/bolt-desktop-engin
 
 ## Build and verify
 
-On each target architecture, build the [portable desktop package](https://github.com/maqalaqil/bolt/blob/master/docs/desktop.md) with its native static musl engine, included image and license files. Use Python 3.12, binutils and dpkg. From the checkout root, run the following without sudo.
+On each target architecture, build the [portable desktop package](https://github.com/maqalaqil/bolt/blob/master/docs/desktop.md) with its native static musl engine, included image and license files. Use Python 3.12, binutils and dpkg. Builds with Mesh also require Go 1.27.5 and a C compiler for the native Linux helper. From the checkout root, run the following without sudo.
 
 ```sh
 python desktop/linux/package.py
 dpkg-deb --info "target/desktop/Bolt-linux-$(uname -m).deb"
 ```
 
-The [hosted installation check](https://github.com/maqalaqil/bolt/blob/master/desktop/tests/check_linux_install.sh) requires a disposable GitHub-hosted Ubuntu runner. It installs the actual package, launches the Qt X11 plugin under Xvfb in a fresh home, checks the imported image and an isolated job, then reinstalls and purges the package. It verifies that the original system namespace setting survives. A virtual X server does not test physical displays or native Wayland sessions.
+The [hosted installation check](https://github.com/maqalaqil/bolt/blob/master/desktop/tests/check_linux_install.sh) requires a disposable GitHub-hosted Ubuntu runner. It installs the actual package, launches the Qt X11 plugin under Xvfb in a fresh home, opens the Mesh page, verifies offline inference, checks the imported image and an isolated job, then reinstalls and purges the package. It verifies that the original system namespace setting survives. A virtual X server does not test physical displays or native Wayland sessions.
 
 ## MCP Code Mode
 

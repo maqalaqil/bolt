@@ -147,6 +147,7 @@ func Open(c Config) (*Node, error) {
 func (n *Node) Close() { n.shards.Close() }
 
 type Status struct {
+	GPU        string       `json:"gpu"`
 	OS         string       `json:"os"`
 	Arch       string       `json:"arch"`
 	CPUs       int          `json:"cpus"`
@@ -161,7 +162,7 @@ type Status struct {
 func (n *Node) Status() Status {
 	b := &n.pool
 	b.Lock()
-	s := Status{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: b.cpu, Memory: b.ram, FreeCPU: b.cpu - b.usedCPU, FreeMemory: b.ram - b.usedRAM, Completed: b.completed, Models: []string{}}
+	s := Status{GPU: model.GPUName(), OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: b.cpu, Memory: b.ram, FreeCPU: b.cpu - b.usedCPU, FreeMemory: b.ram - b.usedRAM, Completed: b.completed, Models: []string{}}
 	b.Unlock()
 	for id := range n.shared {
 		s.Models = append(s.Models, id)
@@ -252,7 +253,7 @@ func (n *Node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		grant = "status"
 	case r.Method == "POST" && r.URL.Path == "/v1/jobs":
 		grant = "jobs"
-	case r.Method == "POST" && r.URL.Path == "/v1/infer":
+	case r.Method == "POST" && (r.URL.Path == "/v1/infer" || r.URL.Path == "/v1/infer-gpu"):
 		grant = "infer"
 	case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/v1/shard/"):
 		grant = "shard"
@@ -334,6 +335,10 @@ func (n *Node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		JSON(w, out)
 	case "infer":
+		if r.URL.Path == "/v1/infer-gpu" && model.GPUName() == "" {
+			http.Error(w, "GPU not enabled", 409)
+			return
+		}
 		var q Request
 		if Decode(req.Body, &q) != nil || q.validate() != nil {
 			http.Error(w, "bad request", 400)

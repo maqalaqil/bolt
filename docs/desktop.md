@@ -22,6 +22,10 @@ Run `Bolt-windows-x86_64-Setup.exe` and open **Bolt** from Start. Bolt creates a
 
 To use an existing WSL 2 guest, enter its name in **Runtime** and choose **Connect**. The guest must have a regular Linux user and GNU coreutils. Select the bundled engine checkbox if the guest has no installed CLI and the Windows drive allows execution. Clear the distribution name to return to the managed guest.
 
+## Mesh
+
+Open **Mesh** with Ctrl+6 or Command+6 on macOS. The native panel runs the included story model without a container, WSL or a second app. In **Devices**, compare full fingerprints and choose which operations to allow. The sharing tab starts an optional worker and lets you test the local GPU. Quitting Bolt stops the worker. On macOS, closing a window may leave it running. See the [Mesh guide](../mesh/README.md) for routing, GPU requirements and multi-device inference.
+
 ## First container
 
 1. Open **Containers**. On a fresh installation, Bolt verifies and imports the bundled `alpine:demo` image offline. It preserves existing tags and pending lazy pulls.
@@ -87,6 +91,7 @@ Open **Scripts → Examples → Environment**. Review the source, choose **Run s
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+, | Desktop settings |
+| Ctrl+6 | Open Mesh |
 | Ctrl+1 through Ctrl+5 | Containers, Images, Scripts, History and Runtime, in order |
 | Ctrl+N, Ctrl+O, Ctrl+S | Create, open or save a copy of a script |
 | Ctrl+Enter | Run the visible script |

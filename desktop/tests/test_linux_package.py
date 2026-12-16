@@ -57,9 +57,11 @@ class LinuxPackage(unittest.TestCase):
             engine = app / "engine"
             engine.mkdir(parents=True)
             (app / "licenses/engine").mkdir(parents=True)
-            for item in ["licenses/engine/Cargo.txt", "LICENSE", "NOTICES.md", "engine/alpine.tar.gz", "engine/MCP-NOTICES.txt"]:
+            (app / "mesh/internal/builtin").mkdir(parents=True)
+            for item in ["mesh/GO-LICENSE", "mesh/internal/builtin/LICENSE", "mesh/README.md",
+                         "licenses/engine/Cargo.txt", "LICENSE", "NOTICES.md", "engine/alpine.tar.gz", "engine/MCP-NOTICES.txt"]:
                 (app / item).write_text("fixture")
-            for target in [app / "Bolt", engine / "bolt", engine / "bolt-mcp"]:
+            for target in [app / "Bolt", engine / "bolt", engine / "bolt-mcp", engine / "bolt-mesh"]:
                 target.write_bytes(b"\x7fELF\x02\x01\x01" + bytes(11) + b"\x3e\0")
                 target.chmod(0o755)
             (engine / "SHA256SUMS").write_text("".join(
@@ -72,12 +74,30 @@ class LinuxPackage(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "aarch64"):
                     deb.validate(app, "aarch64")
                 deb.validate(app, "x86_64")
+                helper = engine / "bolt-mesh"
+                helper.chmod(0o644)
+                with self.assertRaisesRegex(ValueError, "bolt-mesh"):
+                    deb.validate(app, "x86_64")
+                helper.chmod(0o755)
+                for file in [helper, app / "mesh/GO-LICENSE", app / "mesh/internal/builtin/LICENSE"]:
+                    hidden = file.with_suffix(".old")
+                    file.rename(hidden)
+                    with self.assertRaisesRegex(ValueError, "Expected bundled file"):
+                        deb.validate(app, "x86_64")
+                    file.symlink_to(hidden.name)
+                    with self.assertRaisesRegex(ValueError, "Expected bundled file"):
+                        deb.validate(app, "x86_64")
+                    file.unlink()
+                    hidden.rename(file)
                 (engine / "alpine.tar.gz").write_bytes(b"changed")
                 with self.assertRaisesRegex(ValueError, "checksum"):
                     deb.validate(app, "x86_64")
                 (engine / "alpine.tar.gz").write_text("fixture")
             deb.stage(app, tree, "x86_64")
             self.assertEqual((tree / "usr/bin/bolt-desktop").resolve(), tree / "usr/lib/bolt-desktop/Bolt")
+            self.assertTrue((tree / "usr/lib/bolt-desktop/engine/bolt-mesh").is_file())
+            self.assertFalse((tree / "usr/bin/bolt-mesh").exists())
+            self.assertEqual(len(list((tree / "usr/share/applications").glob("*.desktop"))), 1)
             for script in ["postinst", "prerm"]:
                 self.assertEqual((tree / "DEBIAN" / script).stat().st_mode & 0o7777, 0o755)
             profile = tree / "usr/lib/bolt-desktop/bolt-desktop-engine"

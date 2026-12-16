@@ -34,6 +34,7 @@ struct WorkspaceCommands: Commands {
             Button("Images") { actions?.show(.images) }.keyboardShortcut("2").disabled(actions == nil)
             Button("Scripts") { actions?.show(.editor) }.keyboardShortcut("3").disabled(actions == nil)
             Button("History") { actions?.show(.history) }.keyboardShortcut("4").disabled(actions == nil)
+            Button("Mesh") { actions?.show(.mesh) }.keyboardShortcut("6").disabled(actions == nil)
             Divider()
             Button("Choose Runtime…") { actions?.runtime() }.keyboardShortcut("5").disabled(actions?.busy != false)
         }
@@ -46,12 +47,15 @@ struct WorkspaceCommands: Commands {
 final class ApplicationState: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var draft = Draft(.environment)
     let changes = ServiceChanges()
+    let mesh = MeshSession()
     let session: Session
 
     override init() {
         session = Session()
         super.init()
     }
+
+    func applicationWillTerminate(_ notification: Notification) { mesh.shutdown() }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !session.terminating else { return .terminateLater }

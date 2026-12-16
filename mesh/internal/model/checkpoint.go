@@ -1,4 +1,4 @@
-// Package model runs a bounded, CPU-only Llama transformer. Its input format is
+// Package model runs a bounded Llama transformer with optional GPU projections. Its input format is
 // the little-endian, tied-classifier, legacy FP32 llama2.c checkpoint.
 package model
 

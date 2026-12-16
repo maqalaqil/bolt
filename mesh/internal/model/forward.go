@@ -15,6 +15,9 @@ func dot(a, b []float32) float32 {
 	return sum
 }
 func project(ctx context.Context, dst, matrix, x []float32) error {
+	if d := activeGPU.Load(); d != nil {
+		return d.project(ctx, dst, matrix, x)
+	}
 	for i := range dst {
 		if i%32 == 0 {
 			if err := ctx.Err(); err != nil {

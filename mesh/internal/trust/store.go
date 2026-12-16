@@ -316,7 +316,10 @@ func (s *Store) save(name, address, fingerprint string, grants []string, createO
 	return s.write("peers.json", peers)
 }
 
-func (s *Store) Revoke(name string) error {
+func (s *Store) Revoke(name string) error { return s.RevokePinned(name, "") }
+
+// RevokePinned compares the selected certificate while holding the store lock.
+func (s *Store) RevokePinned(name, pin string) error {
 	release, err := lock(s.dir)
 	if err != nil {
 		return err
@@ -328,6 +331,9 @@ func (s *Store) Revoke(name string) error {
 	}
 	for i, p := range peers {
 		if p.Name == name {
+			if pin != "" && p.Fingerprint != pin {
+				return errors.New("device changed, refresh before revoking")
+			}
 			return s.write("peers.json", append(peers[:i], peers[i+1:]...))
 		}
 	}

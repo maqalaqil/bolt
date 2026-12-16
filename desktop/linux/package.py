@@ -53,11 +53,13 @@ def unpack(archive: Path, directory: Path) -> Path:
 
 def validate(app: Path, arch: str) -> None:
     engine = app / "engine"
-    for file in [app / "Bolt", engine / "bolt", engine / "alpine.tar.gz", engine / "SHA256SUMS", engine / "MCP-NOTICES.txt", engine / "bolt-mcp",
+    programs = (app / "Bolt", engine / "bolt", engine / "bolt-mcp", engine / "bolt-mesh")
+    for file in [*programs, engine / "alpine.tar.gz", engine / "SHA256SUMS", engine / "MCP-NOTICES.txt",
+                 app / "mesh/README.md", app / "mesh/GO-LICENSE", app / "mesh/internal/builtin/LICENSE",
                  app / "LICENSE", app / "NOTICES.md", app / "licenses/engine/Cargo.txt"]:
-        if not file.is_file() or file.is_symlink() or engine.is_symlink():
+        if not file.is_file() or not file.stat().st_size or file.resolve() != app.resolve() / file.relative_to(app):
             raise ValueError(f"Expected bundled file: {file}")
-    for executable in (app / "Bolt", engine / "bolt", engine / "bolt-mcp"):
+    for executable in programs:
         with executable.open("rb") as src:
             header = src.read(20)
         if (not header.startswith(b"\x7fELF\x02\x01\x01") or int.from_bytes(header[18:20], "little") != TARGETS[arch][2]
@@ -87,7 +89,7 @@ Installed-Size: {size}
 Depends: {', '.join(deps)}
 Description: Rootless Linux containers for services and one-off jobs
  Run scripts, inspect logs and manage containers locally with Bolt.
- Includes MCP Code Mode, the native engine and a verified offline Alpine image.
+ Includes Mesh, MCP Code Mode, the native engine and a verified offline Alpine image.
 """
 
 

@@ -99,6 +99,10 @@ Bolt supports a [subset of Docker and Compose](docs/compatibility.md). Manage ea
 
 For the Docker row, [start the Bolt API and point the client at its private socket](docs/api.md#use-the-docker-cli) first. Otherwise Docker commands act on your current Docker context. Stopping `bolt serve` stops its API containers.
 
+## Mesh in Bolt Desktop
+
+**Preview in this branch.** Open [Mesh](mesh/README.md) to run the included story model offline, send approved jobs to Linux workers or [split inference across up to eight devices](mesh/docs/sharding.md). Pair devices by fingerprint and opt into [GPU sharing](mesh/docs/gpu.md) with Metal or OpenCL. No worker starts automatically. The dev.20 downloads above predate Mesh.
+
 ## MCP Code Mode
 
 Open **Runtime → MCP Code Mode**, connect a supported client and restart that client. The bundled server starts with read-only access. Use `search` to discover operations and `execute` to combine them. For example, list unhealthy services by name.

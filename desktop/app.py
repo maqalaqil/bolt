@@ -17,19 +17,21 @@ from PySide6.QtWidgets import (
 import engine
 import windows_runtime
 from remote_view import RemoteDialog
+from mesh_view import MeshPage
 from containers import ContainerPage
 from run_dialog import RunDialog
 from style import ART, STYLE, Selector, ShellColors, box, button, code_font, editor, icon, label, line, row
 from tasks import Task
 from preferences import preferences, Preferences, ContainerSettings, DEFAULTS
 
-CONTAINERS, IMAGES, SCRIPTS, HISTORY, RUNTIME = range(5)
+CONTAINERS, IMAGES, SCRIPTS, HISTORY, RUNTIME, MESH = range(6)
 NAVIGATION = [
     ("Containers", "box", ""),
     ("Images", "layers", ""),
     ("Scripts", "terminal", "Run shell commands in a temporary container."),
     ("History", "clock", "The last 20 script runs stay in memory until you clear them or quit."),
     ("Runtime", "settings", ""),
+    ("Mesh", "chip", ""),
 ]
 
 EXAMPLES = [
@@ -89,8 +91,10 @@ class Window(QMainWindow):
         brand.addWidget(label("Bolt", "brand"))
         brand.addStretch()
         sidebar.addSpacing(23)
+        # Keep Runtime on Ctrl+5 while showing Mesh beside the workload pages.
         for n, (title, glyph, _) in enumerate(NAVIGATION):
             if n == RUNTIME:
+                mesh_position = sidebar.count()
                 sidebar.addStretch()
                 sidebar.addWidget(button("  Environments", self.open_remote, "server", "railButton"))
                 sidebar.addWidget(button("  Settings", self.open_preferences, "settings", "railButton"))
@@ -99,7 +103,10 @@ class Window(QMainWindow):
             item.setCheckable(True)
             item.setIconSize(QSize(18, 18))
             self.navigation.append(item)
-            sidebar.addWidget(item)
+            if n == MESH:
+                sidebar.insertWidget(mesh_position, item)
+            else:
+                sidebar.addWidget(item)
             QShortcut(QKeySequence(f"Ctrl+{n+1}"), self, activated=lambda i=n: self.go(i))
         self.runtime_button = self.navigation[RUNTIME]
         sidebar.addSpacing(7)
@@ -140,6 +147,8 @@ class Window(QMainWindow):
         self.workspace()
         self.history_page()
         self.runtime_page()
+        self.mesh = MeshPage(smoke=smoke)
+        self.pages.addWidget(self.mesh)
         self.example(0)
         self.apply_preferences()
         self.go(self.prefs["home"])
@@ -151,7 +160,7 @@ class Window(QMainWindow):
                            ("Ctrl+.", self.cancel), ("Ctrl+O", self.open_file),
                            ("Ctrl+N", self.new_file), ("Ctrl+S", self.save_file), ("F1", self.help)]:
             QShortcut(QKeySequence(keys), self, activated=slot)
-        if not smoke:
+        if not smoke and self.prefs["home"] != MESH:
             if engine.WINDOWS and not getattr(sys, "frozen", False):
                 self.go(RUNTIME)
             else:
@@ -482,6 +491,8 @@ class Window(QMainWindow):
         if self.task:
             return
         self.pages.setCurrentIndex(index)
+        if index == MESH:
+            self.mesh.activate()
         for i, item in enumerate(self.navigation):
             item.setChecked(i == index)
         title, _, subtitle = NAVIGATION[index]
@@ -566,7 +577,8 @@ class Window(QMainWindow):
             if isinstance(task.exception, windows_runtime.SetupRequired) and not task.runner.cancelled:
                 self.connection_error(task.error)
                 if dialog(self, "Enable Linux support in Windows?", task.error + "\n\n"
-                          "Windows will not restart automatically.", "Enable WSL 2"):
+                          "Windows will not restart automatically. You can cancel setup and open Mesh without WSL.",
+                          "Enable WSL 2"):
                     self.begin(lambda _: windows_runtime.install_wsl(engine.APP_DIR),
                                self.setup_done, "Setting up Windows")
             elif self.progress in ("Connecting", "Starting Bolt Linux", "Setting up Windows"):
@@ -962,10 +974,12 @@ class Window(QMainWindow):
         dialog(self, "Run your first container", "Choose Run container… in Containers, or Run… beside a local image. "
                "Review the image, name and command, then select Run. For Alpine, Keep running prints a new line every five seconds.\n\n"
                "Select a container to read its logs, inspect it or stop it. Use Scripts for short tasks and History to review their output.\n\n"
+               "Open Mesh (Ctrl+6) to run the built-in text model locally or pair a trusted worker. Sharing starts only when you choose it.\n\n"
                "Only run trusted images and commands. Keep secrets out of scripts and logs.")
 
     def closeEvent(self, event):
         if self.closing and not self.task:
+            self.mesh.shutdown()
             self.containers.shutdown()
             event.accept()
         elif not self.discard():
@@ -979,6 +993,7 @@ class Window(QMainWindow):
                 self.cancel()
             event.ignore()
         else:
+            self.mesh.shutdown()
             self.containers.shutdown()
             event.accept()
 
@@ -1014,6 +1029,39 @@ def check_install(path: Path) -> int:
             return 1
 
 
+def check_mesh_page(gui, page):
+    """Exercise the bundled helper through the real native page in a fresh profile."""
+    from tempfile import TemporaryDirectory
+
+    def wait():
+        deadline = time.monotonic() + 12
+        while page.client.request and time.monotonic() < deadline:
+            gui.processEvents()
+            time.sleep(.01)
+        if page.client.request or page.notice.text():
+            raise RuntimeError(page.notice.text() or "The native Mesh helper timed out.")
+
+    previous = os.environ.get("BOLT_MESH_HOME")
+    with TemporaryDirectory() as directory:
+        os.environ["BOLT_MESH_HOME"] = str(Path(directory).resolve() / "mesh")
+        try:
+            page.refresh()
+            wait()
+            if not page.initialized or page.peers or page.client.worker or page.mode.currentIndex() != 0:
+                raise RuntimeError("Unexpected Mesh defaults in a fresh profile.")
+            page.submit.click()
+            wait()
+            output = page.output.toPlainText()
+            if "Lily" not in output or "local" not in page.result_info.text():
+                raise RuntimeError("The desktop could not run the offline Mesh sample.")
+        finally:
+            page.shutdown()
+            if previous is None:
+                os.environ.pop("BOLT_MESH_HOME", None)
+            else:
+                os.environ["BOLT_MESH_HOME"] = previous
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--check-install":
         return check_install(Path(sys.argv[2]))
@@ -1031,6 +1079,8 @@ def main():
         for i in range(window.pages.count()):
             window.go(i)
             app.processEvents()
+        if getattr(sys, "frozen", False):
+            check_mesh_page(app, window.mesh)
         window.example(1)
         if window.access.currentIndex() != 1 or window.grab().isNull():
             return 1

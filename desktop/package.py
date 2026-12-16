@@ -121,6 +121,10 @@ def main():
         subprocess.run([sys.executable, ROOT / "mcp/smoke.py", server], check=True)
         shutil.copy2(ROOT / "docs/mcp.md", package / "mcp.md")
         shutil.copy2(ROOT / "docs/remote.md", package / "remote.md")
+        mesh = package / ("bolt-mesh.exe" if WINDOWS else "engine/bolt-mesh")
+        subprocess.run([sys.executable, ROOT / "mesh/scripts/package.py", mesh, package / "mesh"], check=True)
+        for guide in [package / "desktop.md", package / ("windows.md" if WINDOWS else "linux.md")]:
+            guide.write_text(guide.read_text(encoding="utf-8").replace("(../mesh/", "(mesh/"), encoding="utf-8")
         binary = package / ("Bolt.exe" if WINDOWS else "Bolt")
         subprocess.run([str(binary), "--smoke-test"], cwd=work, timeout=45, check=True)
         name = "Bolt-windows-x86_64.zip" if WINDOWS else f"Bolt-linux-{arch}.tar.gz"

@@ -2,7 +2,7 @@
 
 A controller on macOS, Windows or Linux can assign independent replicas to paired Linux workers. Each worker chooses which jobs to offer. A worker receives a template name and a random task ID. It never accepts a command, image, path, environment variable or resource override from the caller.
 
-Linux ZIPs include the static `bolt` engine next to `bolt-mesh`. Place them in a private directory and use the full path to that engine in the policy below. Local container execution requires a native Linux Bolt engine and a delegated cgroup v2 subtree with CPU, memory and process controllers. A Mac or Windows controller can schedule containers on a Linux worker. Its managed guest does not automatically become a worker.
+Linux Desktop includes the static `bolt` engine next to `bolt-mesh` in the engine directory. Use its trusted absolute path in the policy below. Local container execution requires a native Linux Bolt engine and a delegated cgroup v2 subtree with CPU, memory and process controllers. A Mac or Windows controller can schedule containers on a Linux worker. Its managed guest does not automatically become a worker.
 
 ## Prepare a worker
 

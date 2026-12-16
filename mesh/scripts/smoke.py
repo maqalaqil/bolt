@@ -1,7 +1,5 @@
 """Run two real processes with fresh identities and the embedded offline model."""
-import http.client
 import json
-from urllib.parse import urlsplit
 import os
 from pathlib import Path
 import subprocess
@@ -17,61 +15,6 @@ def run(home, *args, prompt='', expect=0):
     if done.returncode != expect:
         raise RuntimeError((args, done.returncode, done.stderr[:512]))
     return done.stdout.strip()
-
-def dashboard(root, home, address, pin, prompt, expected):
-    log = root / 'dashboard.log'
-    with log.open('wb') as stream:
-        ui = subprocess.Popen([binary, 'desktop', '--no-open'], stderr=stream,
-                              env=dict(os.environ, BOLT_MESH_HOME=str(home)))
-        try:
-            for _ in range(300):
-                lines = log.read_text().splitlines()
-                if lines and 'http://' in lines[0]:
-                    break
-                if ui.poll() is not None:
-                    raise RuntimeError('dashboard failed to start')
-                time.sleep(.05)
-            else:
-                raise TimeoutError('dashboard unavailable')
-            url = urlsplit(lines[0].split()[-1])
-            assert url.hostname == '127.0.0.1' and len(url.fragment) == 64
-            headers = {'X-Bolt-Ticket': url.fragment, 'Origin': 'http://' + url.netloc}
-
-            def call(path, body=None, code=200):
-                conn = http.client.HTTPConnection(url.hostname, url.port, timeout=25)
-                try:
-                    conn.request('GET' if body is None else 'POST', path,
-                                 None if body is None else json.dumps(body), headers)
-                    response = conn.getresponse()
-                    raw = response.read()
-                    assert response.status == code, (path, response.status)
-                    if code == 200:
-                        return json.loads(raw)
-                finally:
-                    conn.close()
-
-            key = call('/session', {})['key']
-            call('/session', {}, 403)
-            headers = {'Authorization': 'Bearer ' + key, 'Origin': 'http://' + url.netloc}
-            peer = dict(name='worker', address=address, fingerprint=pin)
-            call('/pair', dict(peer, grants=['jobs']), 400)
-            assert call('/pair', peer)
-            call('/pair', peer, 400)
-            assert call('/state')['peers'] == [dict(peer, grants=[])]
-            target = dict(mode='worker', name='worker', pin=pin)
-            assert call('/probe', target)['online']
-            job = dict(prompt=prompt, model='stories', max_tokens=32)
-            call('/generate', dict(job, target=dict(target, pin='0'*64)), 409)
-            for mode, label in [('local','local'), ('worker','worker'), ('split','local+worker')]:
-                dest = dict(mode=mode) if mode == 'local' else dict(target, mode=mode)
-                result = call('/generate', dict(job, target=dest))
-                assert result['text'] == expected and result['worker'] == label
-            assert call('/revoke', {'name': 'worker'})
-            call('/generate', dict(job, target=target), 409)
-        finally:
-            ui.terminate()
-            ui.wait(timeout=12)
-
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp).resolve()
@@ -103,7 +46,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 time.sleep(.05)
             else: raise TimeoutError('no worker address')
             address=lines[0].split()[2]
-            run(a,'grant','worker',address,server)
+            run(a,'pair','worker',address,server)
             assert json.loads(run(a,'status'))[0]['online']
             run(a,'generate','--on','worker',prompt=prompt,expect=1)
             run(a, 'pull', 'worker', transfer, expect=1)
@@ -115,9 +58,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert result['text']==expected and 'worker' in result['worker']
             model = run(a,'pull','worker','stories')
             assert model==json.loads(run(b,'models'))['stories']
-            run(a,'revoke','worker')
-            dashboard(root, a, address, server, prompt, expected)
-            run(a,'grant','worker',address,server)
+            run(a,'revoke','--pin','0'*64,'worker',expect=1)
+            run(a,'generate','--on','worker','--gpu',prompt=prompt,expect=1)
+            run(a,'generate','--on','worker','--pins','0'*64,prompt=prompt,expect=1)
+            run(a,'revoke','--pin',server,'worker')
+            run(a,'pair','local',address,server,expect=1)
+            run(a,'pair','worker',address,server)
             run(b,'revoke','client')
             run(a,'generate','--on','worker',prompt=prompt,expect=1)
             assert not json.loads(run(a,'status'))[0]['online']
@@ -126,4 +72,73 @@ with tempfile.TemporaryDirectory() as tmp:
             proc.terminate()
             proc.wait(timeout=12)
     assert prompt not in log.read_text() and expected not in log.read_text()
-print('Packaged CLI passed offline, mutual TLS, denial, routing, split, cache, dashboard pairing and revocation checks.')
+
+def pipeline(root, gpu=False):
+    controller = root / 'controller'
+    pin = run(controller, 'init')
+    required = ['--gpu'] if gpu else []
+    active = []
+    pins = []
+    names = []
+    prompt = 'Once upon a time'
+    try:
+        for name in ['studio', 'lab']:
+            home = root / name
+            worker_pin = run(home, 'init')
+            run(home, 'grant', 'client', '127.0.0.1:9443', pin, 'status,infer,shard')
+            log = root / (name + '.log')
+            with log.open('wb') as stream:
+                proc = subprocess.Popen([binary, 'serve', '--parent-stdin', '--listen', '127.0.0.1:0',
+                                         '--share', 'stories', *required], stdin=subprocess.PIPE,
+                                        stderr=stream, env=dict(os.environ, BOLT_MESH_HOME=str(home)))
+                active.append(proc)
+                for _ in range(400):
+                    lines = log.read_text(encoding='utf-8').splitlines()
+                    if lines and 'pin' in lines[0]:
+                        break
+                    if proc.poll() is not None:
+                        raise RuntimeError('worker did not start')
+                    time.sleep(.05)
+                else:
+                    raise TimeoutError('worker failed to bind')
+                run(controller, 'pair', name, lines[0].split()[2], worker_pin)
+                names.append(name)
+                pins.append(worker_pin)
+        group = ','.join(names)
+        selected = ','.join(pins)
+        status = json.loads(run(controller, 'status', '--on', group, '--pins', selected))
+        assert len(status) == 2 and all(x['online'] and bool(x['gpu']) == gpu for x in status)
+        args = ['--tokens', '8', *required]
+        local = json.loads(run(controller, 'generate', *args, prompt=prompt))
+        for flag in ['--on','--split']:
+            result = json.loads(run(controller,'generate', *args, flag, group, '--pins', selected, prompt=prompt))
+            assert result['text'] == local['text'] and result['text']
+            if flag == '--split':
+                assert result['worker'] == 'local+studio+lab'
+        run(controller, 'generate', '--split', group, '--pins', ','.join(reversed(pins)), prompt=prompt, expect=1)
+        run(controller, 'generate', '--split', 'lab,lab', prompt=prompt, expect=1)
+        run(root / 'lab', 'revoke', 'client')
+        run(controller, 'generate', '--split', group, prompt=prompt, expect=1)
+        assert json.loads(run(controller,'status','--on','studio'))[0]['free_cpus'] == 1
+    finally:
+        for proc in active:
+            proc.stdin.close()
+            try:
+                assert proc.wait(timeout=12) == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp).resolve()
+    pipeline(root / 'cpu')
+    probe = json.loads(run(root / 'controller', 'gpu'))
+    if probe['available']:
+        pipeline(root / 'accelerated', True)
+        print('Three-stage GPU pipeline passed on', probe['name'])
+    else:
+        run(root / 'controller', 'generate', '--gpu', prompt='Once upon a time', expect=1)
+        print('No compatible GPU. Verified refusal of GPU-required local inference.')
+print('Desktop Mesh helper passed offline inference, pinned routes, split, cache, revocation and worker shutdown.')
