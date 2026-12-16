@@ -2,6 +2,7 @@
 use super::{Kind, Mode};
 use std::{
     fmt::Write as _,
+    fs,
     net::{IpAddr, Ipv4Addr},
 };
 
@@ -20,12 +21,21 @@ impl Mode {
     /// Nothing for an offline container without entries of its own. It sees
     /// the file of its image.
     pub(crate) fn hosts_file(&self, hostname: &str) -> Option<String> {
+        if self.kind() == Kind::Shared {
+            return self.shared_hosts();
+        }
         let own = self.host_address();
         if own.is_none() && self.dns.hosts.is_empty() {
             return None;
         }
         let mut text = COMMON.to_owned();
-        if let Some(own) = own {
+        if self.on_host() {
+            // Called before the container leaves the host's root.
+            text = fs::read_to_string("/etc/hosts").unwrap_or(text);
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+        } else if let Some(own) = own {
             let full = match self.dns.domain.as_str() {
                 "" => String::new(),
                 domain => format!("{hostname}.{domain} "),
@@ -54,8 +64,9 @@ impl Mode {
     /// The address under which a connected container knows itself.
     fn host_address(&self) -> Option<Ipv4Addr> {
         match self.kind() {
-            Kind::None => None,
-            Kind::Loopback | Kind::ApiLoopback => Some(Ipv4Addr::LOCALHOST),
+            // Both use a file of somebody else.
+            Kind::None | Kind::Shared => None,
+            Kind::Loopback | Kind::ApiLoopback | Kind::Host => Some(Ipv4Addr::LOCALHOST),
             Kind::Bridge | Kind::Outbound => self.main_address().or(self.address),
         }
     }
