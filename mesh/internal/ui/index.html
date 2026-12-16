@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bolt Mesh</title>
+<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="wrap row"><div class="brand"><svg aria-hidden="true" viewBox="0 0 32 32"><path d="M5 3h23l-9 10h8L7 30l6-13H4l8-10H5z"/></svg>Bolt <span>Mesh</span></div><span class="tag">Local controller</span></div></header>
+<main class="wrap">
+<div class="row"><h1>Compute</h1><button id="refresh" class="soft">Refresh</button></div>
+<p role="alert" id="error" hidden></p>
+<section id="state" hidden>
+<div id="devices"></div>
+<details><summary>Device identity and permissions</summary>
+<p>Verify this full fingerprint on the other device before pairing. Incoming permissions apply only when you run a worker.</p>
+<code id="pin"></code>
+<div id="peers"></div></details>
+<div class="row heading"><h2>Run a workload</h2><span id="target" class="tag"></span></div>
+<p id="privacy"></p>
+<div class="surface">
+<form id="generate">
+<div class="fields"><label>Model<select id="model"></select></label><label>Token limit<input id="tokens" type="number" min="1" max="512" value="32" required></label></div>
+<label>Prompt<textarea id="prompt" rows="3" maxlength="8192" required>Once upon a time</textarea></label>
+<div class="row"><p>Stories is a small CPU model for text completion.</p><button>Generate</button></div>
+</form>
+<form id="jobs" hidden>
+<h3>Container jobs</h3>
+<div class="fields"><label>Approved template<input id="template" placeholder="check" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,62}" required></label><label>Replicas<input id="replicas" type="number" min="1" max="256" value="1" required></label></div>
+<div class="row"><p>Runs the worker’s predefined command.</p><button>Run jobs</button></div>
+</form>
+<section id="response" hidden><h3 id="where"></h3><pre id="output" aria-live="polite"></pre><button class="soft" id="cancel" hidden>Cancel request</button></section>
+</div>
+</section>
+<footer>Mesh preview · CPU inference · Mutual TLS between devices</footer>
+</main></body></html>

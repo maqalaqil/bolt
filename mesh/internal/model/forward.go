@@ -1,0 +1,197 @@
+package model
+
+import (
+	"context"
+	"errors"
+	"math"
+)
+
+// Dot products accumulate in FP32 as in standard small Llama checkpoints.
+func dot(a, b []float32) float32 {
+	var sum float32
+	for i, v := range a {
+		sum += v * b[i]
+	}
+	return sum
+}
+func project(ctx context.Context, dst, matrix, x []float32) error {
+	for i := range dst {
+		if i%32 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		dst[i] = dot(x, matrix[i*len(x):])
+		if !finite(dst[i]) {
+			return errors.New("nonfinite projection")
+		}
+	}
+	return nil
+}
+func rms(dst, x, weights []float32) error {
+	mean := dot(x, x) / float32(len(x))
+	if !finite(mean) {
+		return errors.New("invalid activation magnitude")
+	}
+	scale := float32(1 / math.Sqrt(float64(mean)+1e-5))
+	for i, v := range x {
+		dst[i] = v * scale * weights[i]
+	}
+	return nil
+}
+
+// The same position-dependent rotation applies to all heads in all layers.
+func rotate(x, rotation []float32) {
+	for i := 0; i < len(x); i += 2 {
+		j := i % len(rotation)
+		c, s := rotation[j], rotation[j+1]
+		x[i], x[i+1] = x[i]*c-x[i+1]*s, x[i]*s+x[i+1]*c
+	}
+}
+
+func (s *Stage) attend(ctx context.Context, l *layer, pos int) error {
+	c := s.config
+	headWidth, stride := c.Dim/c.Heads, c.kvWidth()
+	base := pos * stride
+	key, value := l.keys[base:base+stride], l.values[base:base+stride]
+	if err := rms(s.norm, s.x, l.attNorm); err != nil {
+		return err
+	}
+	if err := project(ctx, s.query, l.q, s.norm); err != nil {
+		return err
+	}
+	if err := project(ctx, key, l.k, s.norm); err != nil {
+		return err
+	}
+	if err := project(ctx, value, l.v, s.norm); err != nil {
+		return err
+	}
+	rotate(s.query, s.rotation)
+	rotate(key, s.rotation)
+	scale := float32(1 / math.Sqrt(float64(headWidth)))
+	for head := 0; head < c.Heads; head++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		begin := head * headWidth
+		query := s.query[begin : begin+headWidth]
+		kvCol := head / (c.Heads / c.KVHeads) * headWidth
+		scores := s.scores[:pos+1]
+		peak := float32(-math.MaxFloat32)
+		for i := range scores {
+			v := dot(query, l.keys[i*stride+kvCol:]) * scale
+			if !finite(v) {
+				return errors.New("nonfinite attention score")
+			}
+			scores[i] = v
+			peak = max(peak, v)
+		}
+		var sum float32
+		for i, v := range scores {
+			scores[i] = float32(math.Exp(float64(v - peak)))
+			sum += scores[i]
+		}
+		out := s.mixed[begin : begin+headWidth]
+		clear(out)
+		for i, weight := range scores {
+			vals := l.values[i*stride+kvCol:]
+			w := weight / sum
+			for j := range out {
+				out[j] += w * vals[j]
+			}
+		}
+	}
+	if err := project(ctx, s.delta, l.o, s.mixed); err != nil {
+		return err
+	}
+	for i := range s.x {
+		s.x[i] += s.delta[i]
+	}
+	return nil
+}
+
+func (s *Stage) feedForward(ctx context.Context, l *layer) error {
+	if err := rms(s.norm, s.x, l.ffnNorm); err != nil {
+		return err
+	}
+	if err := project(ctx, s.left, l.gate, s.norm); err != nil {
+		return err
+	}
+	if err := project(ctx, s.right, l.up, s.norm); err != nil {
+		return err
+	}
+	for i, v := range s.left {
+		s.left[i] = float32(float64(v)/(1+math.Exp(-float64(v)))) * s.right[i]
+	}
+	if err := project(ctx, s.delta, l.down, s.left); err != nil {
+		return err
+	}
+	for i := range s.x {
+		s.x[i] += s.delta[i]
+		if !finite(s.x[i]) {
+			return errors.New("nonfinite residual")
+		}
+	}
+	return nil
+}
+
+// Step consumes exactly one position. The first stage takes a vocabulary ID
+// and no activation. Later stages take token=0 and a full-width activation.
+// A nonfinal stage returns its boundary activation and -1. The last returns
+// nil and a greedy token. Failed steps do not advance the position.
+func (s *Stage) Step(ctx context.Context, pos, token int, input []float32) (output []float32, next int, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, -1, err
+	}
+	if pos != s.position || pos >= s.limit {
+		return nil, -1, errors.New("unexpected or exhausted sequence position")
+	}
+	c := s.config
+	if s.start == 0 {
+		if token < 0 || token >= c.Vocab || len(input) != 0 {
+			return nil, -1, errors.New("invalid first-stage input")
+		}
+		copy(s.x, s.embedding[token*c.Dim:(token+1)*c.Dim])
+	} else {
+		if token != 0 || len(input) != c.Dim {
+			return nil, -1, errors.New("invalid intermediate activation shape")
+		}
+		for _, v := range input {
+			if !finite(v) {
+				return nil, -1, errors.New("nonfinite intermediate activation")
+			}
+		}
+		copy(s.x, input)
+	}
+	for j := 0; j < len(s.rotation); j += 2 {
+		angle := float64(pos) * math.Pow(10000, -float64(j)/float64(len(s.rotation)))
+		sn, cs := math.Sincos(angle)
+		s.rotation[j], s.rotation[j+1] = float32(cs), float32(sn)
+	}
+	for i := range s.layers {
+		if err := s.attend(ctx, &s.layers[i], pos); err != nil {
+			return nil, -1, err
+		}
+		if err := s.feedForward(ctx, &s.layers[i]); err != nil {
+			return nil, -1, err
+		}
+	}
+	if s.end != c.Layers {
+		s.position++
+		return append([]float32(nil), s.x...), -1, nil
+	}
+	if err := rms(s.norm, s.x, s.finalNorm); err != nil {
+		return nil, -1, err
+	}
+	if err := project(ctx, s.logits, s.embedding, s.norm); err != nil {
+		return nil, -1, err
+	}
+	best := 0
+	for i, logit := range s.logits {
+		if logit > s.logits[best] {
+			best = i
+		}
+	}
+	s.position++
+	return nil, best, nil
+}
