@@ -8,7 +8,7 @@ pub(crate) mod load;
 mod lookup;
 pub(crate) mod name;
 mod owners;
-mod stacked;
+pub(crate) mod stacked;
 pub(crate) mod store;
 pub(crate) mod stream;
 mod unpack;
@@ -266,6 +266,21 @@ impl Resolved {
             "Os": original["os"],
             "BoltRootFSDigest": format!("sha256:{}", layers::root_digest(&self.reference.rootfs)),
         });
+        // Settings that Bolt keeps for others but does not apply itself.
+        for key in [
+            "ExposedPorts",
+            "Healthcheck",
+            "Labels",
+            "OnBuild",
+            "Shell",
+            "StopSignal",
+            "Volumes",
+        ] {
+            let value = &original["config"][key];
+            if !value.is_null() {
+                details["Config"][key] = value.clone();
+            }
+        }
         for (key, value) in [("Created", "created"), ("Variant", "variant")] {
             if original[value].is_string() {
                 details[key] = original[value].clone();

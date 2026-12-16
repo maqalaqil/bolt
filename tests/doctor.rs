@@ -74,7 +74,7 @@ fn a_working_host_passes_and_gains_no_store() {
 
 #[test]
 #[ignore = "needs a Linux host with unprivileged user namespaces"]
-fn a_missing_helper_is_a_warning_with_a_fix() {
+fn no_program_on_the_path_is_needed() {
     let scratch = Scratch::new("doctor-path");
     let out = scratch
         .bolt(&["doctor", "--json"])
@@ -83,10 +83,12 @@ fn a_missing_helper_is_a_warning_with_a_fix() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let report = doctor(&out);
-    let build = check(&report, "build");
-    assert_eq!(build["status"], "warn");
-    assert!(build["fix"].as_str().unwrap().contains("buildctl"));
-    // Networks need no program from the host.
+    // Builds have their own engine, and networks need no program either.
+    let checks = report["checks"].as_array().unwrap();
+    assert!(
+        checks.iter().all(|check| check["id"] != "build"),
+        "{report}"
+    );
     for id in ["bridge", "outbound"] {
         assert_eq!(check(&report, id)["status"], "ok", "{report}");
     }

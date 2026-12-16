@@ -68,6 +68,8 @@ pub struct Job {
     pub limits: crate::limits::Limits,
     pub snapshot: Option<String>,
     pub mounts: Vec<crate::mounts::Mount>,
+    /// Mounts that a build made for one step.
+    pub prepared: Vec<crate::build::Prepared>,
     pub network: crate::network::Mode,
 }
 
@@ -349,6 +351,9 @@ fn setup_root(
         ("dev/stderr", "/proc/self/fd/2"),
     ] {
         symlink(target, link)?;
+    }
+    for mount in &job.prepared {
+        mount.attach()?;
     }
     // SAFETY: Linux pivot_root(".", ".") places the old mount over the
     // new root. Detach it immediately, then reset cwd. No host chroot fallback.

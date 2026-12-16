@@ -1,0 +1,114 @@
+//! Lend the user's SSH agent to one RUN step. The step can list keys and ask
+//! for signatures. Every other request, such as adding or removing keys, is
+//! refused here and never reaches the agent.
+use super::worker::Worker;
+use anyhow::{ensure, Result};
+use std::{
+    io::{self, Read, Write},
+    os::unix::net::{UnixListener, UnixStream},
+    path::Path,
+};
+
+const FAILURE: [u8; 5] = [0, 0, 0, 1, 5];
+const LIST_KEYS: u8 = 11;
+const SIGN: u8 = 13;
+/// The limit of OpenSSH's own agent.
+const MAX_MESSAGE: usize = 256 * 1024;
+const MAX_CLIENTS: usize = 64;
+
+/// One length-prefixed message, or None at the end of the connection.
+fn message(stream: &mut UnixStream) -> io::Result<Option<Vec<u8>>> {
+    let mut size = [0; 4];
+    match stream.read_exact(&mut size) {
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        result => result?,
+    }
+    let length = u32::from_be_bytes(size) as usize;
+    if length == 0 || length > MAX_MESSAGE {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = size.to_vec();
+    bytes.resize(4 + length, 0);
+    stream.read_exact(&mut bytes[4..])?;
+    Ok(Some(bytes))
+}
+
+fn serve(mut client: UnixStream, agent: &Path) -> io::Result<()> {
+    let mut upstream = UnixStream::connect(agent)?;
+    while let Some(request) = message(&mut client)? {
+        if !matches!(request[4], LIST_KEYS | SIGN) {
+            client.write_all(&FAILURE)?;
+            continue;
+        }
+        upstream.write_all(&request)?;
+        let Some(reply) = message(&mut upstream)? else {
+            return Ok(());
+        };
+        client.write_all(&reply)?;
+    }
+    Ok(())
+}
+
+/// Answer until the returned process is dropped.
+pub fn lend(listener: UnixListener, agent: &Path) -> Result<Worker> {
+    ensure!(
+        UnixStream::connect(agent).is_ok(),
+        "cannot connect to the SSH agent at {agent:?}"
+    );
+    Worker::start::<()>(0, || {
+        let clients = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| loop {
+            use std::sync::atomic::Ordering::Relaxed;
+            let (client, _) = listener.accept()?;
+            if clients.fetch_add(1, Relaxed) >= MAX_CLIENTS {
+                clients.fetch_sub(1, Relaxed);
+                continue;
+            }
+            let clients = &clients;
+            scope.spawn(move || {
+                // A broken connection only concerns the program that made it.
+                let _ = serve(client, agent);
+                clients.fetch_sub(1, Relaxed);
+            });
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_listing_and_signing_reach_the_agent() -> Result<()> {
+        let base = std::env::temp_dir().join(format!("bolt-ssh-{}", std::process::id()));
+        std::fs::create_dir(&base)?;
+        let agent = UnixListener::bind(base.join("agent"))?;
+        std::thread::spawn(move || {
+            for stream in agent.incoming() {
+                let mut stream = stream.unwrap();
+                std::thread::spawn(move || {
+                    while let Ok(Some(request)) = message(&mut stream) {
+                        // Answer with the request's own type.
+                        stream.write_all(&[0, 0, 0, 1, request[4]]).unwrap();
+                    }
+                });
+            }
+        });
+        let lent = lend(UnixListener::bind(base.join("lent"))?, &base.join("agent"))?;
+        let mut client = UnixStream::connect(base.join("lent"))?;
+        let mut ask = |kind: u8| -> Result<u8> {
+            client.write_all(&[0, 0, 0, 2, kind, 0])?;
+            Ok(message(&mut client)?.unwrap()[4])
+        };
+        assert_eq!(ask(LIST_KEYS)?, LIST_KEYS);
+        assert_eq!(ask(SIGN)?, SIGN);
+        // Add, remove all, lock, and an extension.
+        for kind in [17, 19, 22, 27] {
+            assert_eq!(ask(kind)?, 5);
+        }
+        client.write_all(&[255; 8])?;
+        assert!(message(&mut client).map_or(true, |reply| reply.is_none()));
+        drop(lent);
+        Ok(std::fs::remove_dir_all(base)?)
+    }
+}

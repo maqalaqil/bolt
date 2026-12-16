@@ -296,6 +296,7 @@ fn serve(
         clear_cmd: false,
         trace: false,
         mounts: Vec::new(),
+        prepared: Vec::new(),
         snapshot: None,
         limits: Default::default(),
         network: Default::default(),

@@ -25,7 +25,7 @@ pub(crate) struct Loaded {
     pub names: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Platform {
     pub architecture: String,
     pub variant: Option<String>,

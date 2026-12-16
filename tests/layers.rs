@@ -380,3 +380,26 @@ fn a_scan_receives_every_layer_with_its_removals() {
     let expected = "etc/.wh.issue\netc/motd\netc/motd\netc/motd\nfull/.wh..wh..opq\n4\n";
     assert_eq!(text, expected);
 }
+
+/// A build reads images whose layers repeat, as a base and as a source.
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn builds_use_images_that_repeat_layers() {
+    let store = Store::new("build");
+    let empty = layer(&[]);
+    let one = layer(&[("data/", 0o755, 0, ""), ("data/a", 0o644, 0, "one")]);
+    let layers = [alpine(), one.clone(), empty.clone(), empty, one];
+    store.load("repeated", json!({}), &layers);
+    let context = store.0.join("ctx");
+    fs::create_dir(&context).unwrap();
+    fs::write(
+        context.join("Dockerfile"),
+        "FROM repeated AS base\nRUN cat /data/a > /seen\n\
+         FROM repeated\nCOPY --from=repeated /data /copied\nCOPY --from=base /seen /seen\n",
+    )
+    .unwrap();
+    let context = context.to_str().unwrap();
+    store.ok(&["build", "--builder", "native", "-t", "built", context]);
+    let shown = store.ok(&["run", "--rm", "built", "/bin/cat", "/copied/a", "/seen"]);
+    assert_eq!(shown, "oneone");
+}
