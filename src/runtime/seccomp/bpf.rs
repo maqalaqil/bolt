@@ -1,6 +1,7 @@
 //! Compile rules to a classic BPF program. System calls are grouped into
-//! ranges with one outcome and found by binary search, so the program stays
-//! short enough to load for every container and to run for every call.
+//! ranges with one outcome and found by binary search. The kernel compiles the
+//! program again for every container, so branches share their return
+//! instructions to keep it short.
 use super::{table::CALLS, Compare, Rule, Test, KILL_PROCESS, MISSING, TRACE};
 use anyhow::{ensure, Result};
 
@@ -60,6 +61,14 @@ const MAX_PROGRAM: usize = 4096;
 
 type Code = Vec<u64>;
 
+/// What happens to a system call or an argument.
+#[derive(Clone, PartialEq, Eq)]
+enum Outcome {
+    Action(u32),
+    /// Instructions that end with a return on every path.
+    Tests(Code),
+}
+
 const fn jump(code: u16, yes: u8, no: u8, value: u32) -> u64 {
     code as u64 | (yes as u64) << 16 | (no as u64) << 24 | (value as u64) << 32
 }
@@ -84,7 +93,7 @@ pub(super) fn compile(rules: &[Rule], default: u32, arches: &[Arch]) -> Result<C
     calls.sort_by_key(|(index, _)| *index);
     let mut code = vec![plain(LOAD, ARCH)];
     for arch in arches {
-        let body = search(&ranges(&calls, default, *arch))?;
+        let body = search(&ranges(&calls, default, *arch));
         code.push(jump(IF_EQUAL, 1, 0, arch.audit));
         code.push(plain(JUMP, 1 + body.len() as u32));
         code.push(plain(LOAD, NUMBER));
@@ -98,8 +107,8 @@ pub(super) fn compile(rules: &[Rule], default: u32, arches: &[Arch]) -> Result<C
     Ok(code)
 }
 
-/// Consecutive system calls with one outcome: the first number and its code.
-fn ranges(calls: &[(usize, &Rule)], default: u32, arch: Arch) -> Vec<(u32, Code)> {
+/// Consecutive system calls with one outcome, by their first number.
+fn ranges(calls: &[(usize, &Rule)], default: u32, arch: Arch) -> Vec<(u32, Outcome)> {
     let mut calls: Vec<(u32, &Rule)> = calls
         .iter()
         .filter_map(|(index, rule)| {
@@ -114,28 +123,29 @@ fn ranges(calls: &[(usize, &Rule)], default: u32, arch: Arch) -> Vec<(u32, Code)
         .filter(|number| *number < ARM_PRIVATE)
         .max();
 
-    let mut ranges: Vec<(u32, Code)> = Vec::new();
-    let mut add = |start: u32, code: Code| match ranges.last_mut() {
-        Some((first, previous)) if *first == start => *previous = code,
-        Some((_, previous)) if *previous == code => {}
-        _ => ranges.push((start, code)),
+    let mut ranges: Vec<(u32, Outcome)> = Vec::new();
+    let mut add = |start: u32, outcome: Outcome| match ranges.last_mut() {
+        Some((first, previous)) if *first == start => *previous = outcome,
+        Some((_, previous)) if *previous == outcome => {}
+        _ => ranges.push((start, outcome)),
     };
-    let other = vec![plain(RETURN, default)];
     let denied = strictness(default) < strictness(TRACE);
-    let unknown = match last {
-        Some(_) if denied => vec![plain(RETURN, MISSING)],
-        _ => other.clone(),
+    let unknown = if denied && last.is_some() {
+        MISSING
+    } else {
+        default
     };
-    add(0, other.clone());
+    add(0, Outcome::Action(default));
     for group in calls.chunk_by(|a, b| a.0 == b.0) {
         let number = group[0].0;
         let matching: Vec<_> = group.iter().map(|(_, rule)| *rule).collect();
         add(number, outcome(&matching, default));
         let known = last.is_some_and(|last| number < last);
-        add(number + 1, if known { &other } else { &unknown }.clone());
+        let next = if known { default } else { unknown };
+        add(number + 1, Outcome::Action(next));
     }
     if arch == X86_64 {
-        add(X32, vec![plain(RETURN, MISSING)]);
+        add(X32, Outcome::Action(MISSING));
     }
     // Replacing an entry can leave two equal neighbors.
     ranges.dedup_by(|next, previous| next.1 == previous.1);
@@ -143,27 +153,71 @@ fn ranges(calls: &[(usize, &Rule)], default: u32, arch: Arch) -> Vec<(u32, Code)
 }
 
 /// Find the range that contains the loaded value, by halves.
-fn search(ranges: &[(u32, Code)]) -> Result<Code> {
-    if let [(_, code)] = ranges {
-        return Ok(code.clone());
+fn search(ranges: &[(u32, Outcome)]) -> Code {
+    let mut tree = Tree::default();
+    tree.halve(ranges);
+    tree.reversed.reverse();
+    tree.reversed
+}
+
+/// A program written from its end to its start, because jumps only go forward.
+/// A place is the number of instructions from there to the end.
+#[derive(Default)]
+struct Tree {
+    reversed: Code,
+    returns: Vec<(u32, usize)>,
+}
+
+impl Tree {
+    const REACH: usize = u8::MAX as usize;
+
+    /// Put this instruction before all others.
+    fn put(&mut self, instruction: u64) -> usize {
+        self.reversed.push(instruction);
+        self.reversed.len()
     }
-    let (left, right) = ranges.split_at(ranges.len() / 2);
-    let start = right[0].0;
-    let (left, right) = (search(left)?, search(right)?);
-    let mut code = match u8::try_from(left.len()) {
-        Ok(skip) => vec![jump(IF_GREATER_OR_EQUAL, skip, 0, start)],
-        Err(_) => vec![
-            jump(IF_GREATER_OR_EQUAL, 0, 1, start),
-            plain(JUMP, left.len() as u32),
-        ],
-    };
-    code.extend(left);
-    code.extend(right);
-    ensure!(
-        code.len() <= MAX_PROGRAM,
-        "the system call filter is too large for the kernel"
-    );
-    Ok(code)
+
+    /// The place where the search of these ranges starts.
+    fn halve(&mut self, ranges: &[(u32, Outcome)]) -> usize {
+        if let [(_, outcome)] = ranges {
+            return self.outcome(outcome);
+        }
+        let (left, right) = ranges.split_at(ranges.len() / 2);
+        let start = right[0].0;
+        let (mut right, mut left) = (self.halve(right), self.halve(left));
+        // A branch skips at most 255 instructions, and one of these jumps
+        // could move the other target out of reach.
+        for place in [&mut right, &mut left] {
+            if self.reversed.len() + 1 - *place > Self::REACH {
+                let skip = self.reversed.len() - *place;
+                *place = self.put(plain(JUMP, skip as u32));
+            }
+        }
+        let skip = |place| (self.reversed.len() - place) as u8;
+        let branch = jump(IF_GREATER_OR_EQUAL, skip(right), skip(left), start);
+        self.put(branch)
+    }
+
+    fn outcome(&mut self, outcome: &Outcome) -> usize {
+        match outcome {
+            Outcome::Action(action) => {
+                let near = self.returns.iter().rev().find(|(a, _)| a == action);
+                match near {
+                    // Leave room for the instructions before the branch.
+                    Some((_, place)) if self.reversed.len() - place < Self::REACH / 2 => *place,
+                    _ => {
+                        let place = self.put(plain(RETURN, *action));
+                        self.returns.push((*action, place));
+                        place
+                    }
+                }
+            }
+            Outcome::Tests(code) => {
+                self.reversed.extend(code.iter().rev());
+                self.reversed.len()
+            }
+        }
+    }
 }
 
 /// The kernel orders actions by their value as a signed number.
@@ -171,8 +225,8 @@ fn strictness(action: u32) -> i32 {
     action as i32
 }
 
-/// Code for all rules of one system call, the strictest first.
-fn outcome(rules: &[&Rule], default: u32) -> Code {
+/// All rules of one system call, the strictest first.
+fn outcome(rules: &[&Rule], default: u32) -> Outcome {
     let last = rules
         .iter()
         .filter(|rule| rule.tests.is_empty())
@@ -185,12 +239,15 @@ fn outcome(rules: &[&Rule], default: u32) -> Code {
         .collect();
     conditional.sort_by_key(|rule| strictness(rule.action));
     let last = last.unwrap_or(default);
+    if conditional.is_empty() {
+        return Outcome::Action(last);
+    }
 
     let mut code = Vec::new();
     while let Some((rule, rest)) = conditional.split_first() {
         if let Some(values) = value_ranges(&conditional, last) {
             code.extend(values);
-            return code;
+            return Outcome::Tests(code);
         }
         let mut tests: Code = rule.tests.iter().flat_map(test).collect();
         // Leave a failed test for the instruction after the return.
@@ -208,7 +265,7 @@ fn outcome(rules: &[&Rule], default: u32) -> Code {
         conditional = rest.to_vec();
     }
     code.push(plain(RETURN, last));
-    code
+    Outcome::Tests(code)
 }
 
 /// Many rules that each allow one value of the same argument become a search
@@ -239,14 +296,17 @@ fn value_ranges(rules: &[&&Rule], last: u32) -> Option<Code> {
         .collect();
     edges.sort_unstable();
     edges.dedup();
-    let mut ranges: Vec<(u32, Code)> = Vec::new();
+    let mut ranges: Vec<(u32, Outcome)> = Vec::new();
     for edge in edges {
         let inside = allowed
             .iter()
             .any(|(start, end)| edge >= *start && end.is_none_or(|end| edge < end));
-        let code = vec![plain(RETURN, if inside { action } else { last })];
-        if ranges.last().is_none_or(|(_, previous)| *previous != code) {
-            ranges.push((edge, code));
+        let outcome = Outcome::Action(if inside { action } else { last });
+        if ranges
+            .last()
+            .is_none_or(|(_, previous)| *previous != outcome)
+        {
+            ranges.push((edge, outcome));
         }
     }
     let mut code = vec![
@@ -255,7 +315,7 @@ fn value_ranges(rules: &[&&Rule], last: u32) -> Option<Code> {
         plain(RETURN, last),
         plain(LOAD, low(argument)),
     ];
-    code.extend(search(&ranges).ok()?);
+    code.extend(search(&ranges));
     Some(code)
 }
 

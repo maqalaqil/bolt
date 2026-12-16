@@ -51,16 +51,27 @@ fn filter(options: &[&str], caps: &[&str]) -> Filter {
 }
 
 #[test]
-fn the_prepared_default_program_is_current() {
-    for (name, arches, current) in [
-        ("X86_64", [X86_64, I386], builtin::X86_64),
-        ("ARM64", [ARM64, ARM], builtin::ARM64),
+fn the_prepared_programs_are_current() {
+    const DEFAULT: u64 = crate::runtime::capabilities::DEFAULT;
+    let mut outdated = Vec::new();
+    for (name, arches, caps, current) in [
+        (
+            "X86_64_DEFAULT",
+            [X86_64, I386],
+            DEFAULT,
+            builtin::X86_64_DEFAULT,
+        ),
+        ("X86_64_NONE", [X86_64, I386], 0, builtin::X86_64_NONE),
+        (
+            "ARM64_DEFAULT",
+            [ARM64, ARM],
+            DEFAULT,
+            builtin::ARM64_DEFAULT,
+        ),
+        ("ARM64_NONE", [ARM64, ARM], 0, builtin::ARM64_NONE),
     ] {
         let mut rules = permanent(false);
-        rules.extend(defaults::rules(
-            crate::runtime::capabilities::DEFAULT,
-            arches[0],
-        ));
+        rules.extend(defaults::rules(caps, arches[0]));
         let program = bpf::compile(&rules, DENY, &arches).unwrap();
         if program != current {
             // Paste this into the module.
@@ -70,9 +81,13 @@ fn the_prepared_default_program_is_current() {
                 eprintln!("    {},", line.join(", "));
             }
             eprintln!("END");
+            outdated.push(name);
         }
-        assert!(program == current, "builtin.rs is out of date for {name}");
     }
+    assert!(
+        outdated.is_empty(),
+        "builtin.rs is out of date: {outdated:?}"
+    );
 }
 
 #[test]

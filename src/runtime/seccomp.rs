@@ -211,9 +211,10 @@ impl Filter {
         let (program, flags) = match &privileges.seccomp {
             Choice::Custom(json) => profile::compile(json, caps, &rules)?,
             Choice::Default if !privileges.privileged => {
-                if caps == super::capabilities::DEFAULT && !terminal {
+                let prepared = builtin::program(caps).filter(|_| !terminal);
+                if let Some(program) = prepared {
                     return Ok(Self {
-                        program: Cow::Borrowed(builtin::PROGRAM),
+                        program: Cow::Borrowed(program),
                         flags: 0,
                         default: true,
                     });
