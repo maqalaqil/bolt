@@ -568,8 +568,12 @@ fn load_accepts_docker_and_oci_archives_on_standard_input() {
 
     // A damaged layer or an unrelated tar changes nothing.
     let mut damaged = docker.clone();
-    let at = damaged.windows(2).position(|w| w == b"1\0").unwrap();
-    damaged[at] = b'3';
+    // The block that holds the content of a file, not a tar header.
+    let block = damaged
+        .chunks(512)
+        .position(|b| b.starts_with(b"1\0\0\0"))
+        .unwrap();
+    damaged[block * 512] = b'3';
     fs::remove_dir_all(store.root("app:1")).unwrap();
     for (data, message) in [
         (&damaged[..], "does not match"),
