@@ -1,5 +1,5 @@
 //! Stages from the kernel handing over control to the engine accepting work.
-use crate::{account, agent, names, shares, sys};
+use crate::{account, agent, names, rosetta, shares, sys};
 use std::{
     fs, io,
     os::unix::{fs::PermissionsExt, process::CommandExt},
@@ -64,6 +64,9 @@ pub fn run() -> io::Result<()> {
     }
     filesystems()?;
     shares::mount_all(&arguments)?;
+    if let Err(error) = rosetta::register(&arguments) {
+        eprintln!("Bolt Linux: x86-64 images are unavailable: {error}");
+    }
     import_starter()?;
     serve()
 }

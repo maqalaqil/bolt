@@ -205,7 +205,7 @@ static void forward(int client, uint32_t destination) {
 static NSDictionary *status(void) {
     return @{@"state": stopping ? @"stopping" : ready ? @"running" : @"starting",
              @"pid": @(getpid()), @"bootMilliseconds": @((long)((bootTime - launched) * 1000)),
-             @"cpus": @(vm ? vmConfiguration.CPUCount : 0),
+             @"rosetta": @(rosettaReady()), @"cpus": @(vm ? vmConfiguration.CPUCount : 0),
              @"memoryBytes": @(vm ? vmConfiguration.memorySize : 0)};
 }
 
