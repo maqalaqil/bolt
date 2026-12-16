@@ -473,9 +473,12 @@ impl Service {
 
     fn job(&self, name: &str, context: &Inputs) -> Result<Job> {
         let notes = context.notes;
+        let mut rest = self.rest.clone();
+        // Loading the project has already selected the services.
+        rest.remove("profiles");
         notes.check(
             "",
-            &self.rest,
+            &rest,
             &[
                 "annotations",
                 "attach",
@@ -601,6 +604,29 @@ impl Project {
             service.depends_on.retain(|name, _| names.contains(name));
         }
         Ok(project)
+    }
+
+    /// Keep the named services and, unless they go alone, what they need.
+    pub fn select(&mut self, names: &[String], alone: bool) {
+        if names.is_empty() {
+            return;
+        }
+        let mut wanted = BTreeSet::new();
+        let mut open: Vec<String> = names.to_vec();
+        while let Some(name) = open.pop() {
+            if let Some(service) = self.services.get(&name).filter(|_| !alone) {
+                let new = service
+                    .depends_on
+                    .keys()
+                    .filter(|peer| !wanted.contains(*peer));
+                open.extend(new.cloned());
+            }
+            wanted.insert(name);
+        }
+        self.services.retain(|name, _| wanted.contains(name));
+        for service in self.services.values_mut() {
+            service.depends_on.retain(|name, _| wanted.contains(name));
+        }
     }
 
     /// Read every environment file. A problem in one invalidates the project.

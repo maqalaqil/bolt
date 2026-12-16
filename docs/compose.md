@@ -64,9 +64,10 @@ Use the same options and `BOLT_HOME` for subsequent control commands.
 | `config --volumes` or `config --networks` | Print the declared keys in alphabetical order, including unused declarations. An explicit `name` or a generated project prefix does not change the output. |
 | `config --profiles` | Print every profile named in the file. |
 | `config --quiet` or `config -q` | Validate without printing the project. A valid project returns 0, even if `up` cannot run it yet. Errors go to stderr and return 125. |
-| `build` | Build each declared local context and import its image under the specified tag. |
-| `pull` | Resolve each unique tag, fetching full images for [deferred aliases](registry.md). Existing local tags stay unchanged. |
+| `build [SERVICE...]` | Build each declared local context and import its image under the specified tag. Name services to build only those. |
+| `pull [SERVICE...]` | Resolve each unique tag, fetching full images for [deferred aliases](registry.md). Existing local tags stay unchanged. |
 | `up` | Build missing declared images, resolve all tags and check the resulting commands before launching any service in the foreground. Add `--build` to rebuild declared images first. |
+| `up SERVICE...` | Start only the named services and everything in their `depends_on`. A named service needs no active profile, but its dependencies do. Add `--no-deps` to leave the dependencies out. A running project must be stopped before `up` can start other services. |
 | `up -d` | Start a supervised project in the background. `--detach` is equivalent. The command prints the project key after startup. |
 | `up --wait` | Detach after checks pass. `--wait-timeout SECONDS` implies `--wait` and accepts 1–3600 whole seconds. The default is 120. Both conflict with `--exit-code-from`. |
 | `up --exit-code-from SERVICE` | Run in the foreground and stop the stack when that service exits. A failing sibling can also end the run. Use this for integration tests. |

@@ -769,6 +769,75 @@ fn detached_web_worker_volume_and_cleanup() {
 }
 
 #[test]
+fn named_services_must_exist_and_bring_their_dependencies() {
+    let store = Store::new();
+    let yaml = "services:\n  a: {image: demo, depends_on: [b]}\n  b: {image: demo, profiles: [x]}\n  c: {image: demo, tty: true}\n";
+    for (args, reason) in [
+        (&["up", "missing"][..], "no such service: missing"),
+        (&["pull", "c", "missing"], "no such service: missing"),
+        (&["up", "a"], "a depends on b"),
+        (&["up", "--no-deps", "a"], "a depends on b"),
+        (
+            &["up", "b", "--exit-code-from", "c"],
+            "unknown exit service c",
+        ),
+        // Only a selected service can stop the command.
+        (&["--profile", "x", "up", "c"], "tty"),
+        (
+            &["--profile", "x", "up", "a"],
+            "resolving demo for service b",
+        ),
+        (
+            &["--profile", "x", "up", "--no-deps", "a"],
+            "resolving demo for service a",
+        ),
+        (&["build", "--x"], "usage"),
+    ] {
+        let out = store.compose(yaml, args, 125);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            reason == "usage" || error.contains(reason),
+            "{args:?}: {error}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
+fn up_starts_the_named_services_and_their_dependencies() {
+    let store = setup();
+    let service = |rest: &str| format!("{{image: demo, command: [sleep, '300']{rest}}}");
+    let yaml = format!(
+        "services:\n  web: {}\n  db: {}\n  other: {}\n  tool: {}\n",
+        service(", restart: always, depends_on: [db]"),
+        service(", restart: always"),
+        service(", restart: always"),
+        service(", restart: always, profiles: [tools]"),
+    );
+    for (args, expected) in [
+        (&["up", "-d", "web"][..], &["db", "web"][..]),
+        (&["up", "-d", "--no-deps", "web"], &["web"]),
+        (&["up", "-d", "tool", "other"], &["other", "tool"]),
+        (&["up", "-d"], &["db", "other", "web"]),
+    ] {
+        store.compose(&yaml, args, 0);
+        let state = store.compose(&yaml, &["ps"], 0);
+        store.compose(&yaml, &["down"], 0);
+        let state = String::from_utf8(state.stdout).unwrap();
+        let all = ["db", "other", "tool", "web"];
+        let found: Vec<&str> = all
+            .into_iter()
+            .filter(|name| {
+                state
+                    .lines()
+                    .any(|line| line.starts_with(&format!("{name}\t")))
+            })
+            .collect();
+        assert_eq!(found, expected, "{args:?}: {state}");
+    }
+}
+
+#[test]
 #[ignore = "requires rootless Linux namespaces"]
 fn failed_services_stop_siblings_and_release_ports() {
     let store = setup();

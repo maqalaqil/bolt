@@ -12,6 +12,7 @@
 - Use Docker clients on the Mac through a [private socket](docs/macos.md#use-docker-tools-on-the-mac). `bolt engine start`, `stop`, `restart` and `status --json` control Linux without the app. `bolt context create` adds an optional Docker context and never selects it. Containers in the Mac VM now have their own users and resource limits.
 - Use Docker clients on Windows through a [named pipe](docs/windows.md#use-docker-tools-on-windows). `bolt-engine start`, `stop` and `status --json` control the engine in WSL 2. `bolt-engine context create` adds an optional Docker context. Other WSL 2 distributions reach the engine through a shared socket.
 - After a Compose file moved or was renamed, `bolt compose up` refuses to share volumes or bind sources with the copy of the project that dev.19 or earlier started. It also refuses if it cannot tell.
+- Start part of a project with [`bolt compose up SERVICE...`](docs/compose.md#choose-a-command). Dependencies start too, unless you add `--no-deps`. `build` and `pull` also accept service names.
 
 ## 0.3.0-dev.20 · Prerelease
 
