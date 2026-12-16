@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0-dev.22 · Prerelease
+
+- Reduce long [offline API starts](docs/api.md#standby-workers-for-sustained-offline-jobs) on kernels where a fresh offline network has only loopback. After sustained demand and repeated costly starts, Bolt can prepare up to four single-use workers without pacing admission. It checks available resources before preparing workers. Use `bolt serve --no-standby` to opt out.
+- See earlier results of an image with [`bolt scan --history`](docs/registry.md#scan-an-image-for-vulnerabilities), without scanning again.
+- [Repeat container benchmarks](docs/benchmarking.md) on fresh Linux ARM64 VMs with CPU idle checks. Measure each API phase separately to investigate slow requests.
+
 ## 0.3.0-dev.21 · Prerelease
 
 - The API and Compose keep serving other requests while the systemd user manager sets up [resource limits](docs/limits.md).
@@ -44,7 +50,6 @@
 - A container that started on a [project network](docs/networking.md) right after another one had ended, or that restarted, could lose its connections. Other containers got “Connection refused”, or connections timed out, mostly on busy machines. All releases since dev.17 are affected.
 - Run OCI bundles with [`bolt oci`](docs/oci.md), which has the commands `create`, `start`, `state`, `kill`, `delete` and `run` for tools that call runc.
 - Connect to a running container with [`bolt attach`](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli), with terminal size, signals, detach keys and the container's exit status.
-- See earlier results of an image with [`bolt scan --history`](docs/registry.md#scan-an-image-for-vulnerabilities), without scanning again.
 
 ## 0.3.0-dev.20 · Prerelease
 

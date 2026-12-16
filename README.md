@@ -17,13 +17,13 @@ Bolt is an open-source container engine written in Rust. Run a database for a pr
 
 ## Desktop apps
 
-The [dev.21 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.21) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/SHA256SUMS) before installing.
+The [dev.22 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.22) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.22/SHA256SUMS) before installing.
 
 | Platform | Download | Runtime |
 | --- | --- | --- |
-| [macOS](docs/macos.md) | [Apple Silicon DMG](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/Bolt-macOS-arm64.dmg) | Built-in Linux VM |
-| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
-| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/Bolt-linux-aarch64.deb) | Native Linux |
+| [macOS](docs/macos.md) | [Apple Silicon DMG](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.22/Bolt-macOS-arm64.dmg) | Built-in Linux VM |
+| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.22/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
+| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.22/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.22/Bolt-linux-aarch64.deb) | Native Linux |
 
 The Mac preview is ad-hoc signed and **unnotarized**. macOS may block it. The Windows and Linux builds are unsigned.
 
@@ -33,7 +33,12 @@ The Mac preview is ad-hoc signed and **unnotarized**. macOS may block it. The Wi
 
 Closing the window leaves background services running while their Linux host stays up. Quitting the managed Mac app shuts down its VM and containers.
 
-## Highlights in dev.21
+## New in dev.22
+
+- **[Offline container starts](docs/api.md#standby-workers-for-sustained-offline-jobs)** can use up to four single-use workers when repeated setup gets expensive on loopback-only kernels. Every job keeps private namespaces. Use `bolt serve --no-standby` to disable preparation.
+- **[Scan history](docs/registry.md#scan-an-image-for-vulnerabilities)** shows earlier local results with `bolt scan --history IMAGE`. Add `--json` for machine-readable records.
+
+## What’s included
 
 If you’re upgrading from dev.18 or earlier, stop containers, Compose projects and `bolt serve` before installing. Start them again to apply the [security fixes](https://github.com/maqalaqil/bolt/security/advisories/GHSA-mvxc-5g7q-vxxv).
 

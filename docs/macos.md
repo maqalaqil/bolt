@@ -2,13 +2,13 @@
 
 Open [Mesh](../mesh/README.md) with Command+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing.
 
-Choose **Environments** in a dev.21 build to [manage a remote Linux host](remote.md) through the Mac’s system SSH client. This connection runs outside the private VM. Closing the app leaves remote workloads running.
+Choose **Environments** in a dev.22 build to [manage a remote Linux host](remote.md) through the Mac’s system SSH client. This connection runs outside the private VM. Closing the app leaves remote workloads running.
 
 The complete Apple silicon app includes the Linux engine, an Alpine image, a kernel and a private virtual machine. On macOS 13 or later, **Bolt Linux** starts automatically on a fresh install. The first launch needs no account, downloads or configuration. The app keeps your previous runtime choice when upgrading. For Linux and Windows, see the [desktop guide](desktop.md).
 
 ## Start here
 
-The [Apple Silicon preview](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.21) is **ad-hoc signed and unnotarized**. macOS may block it. Only use the preview for trusted development work. If your Mac blocks the app, use the [local build instructions](#build-the-local-app) or wait for a notarized release. Leave macOS security checks enabled.
+The [Apple Silicon preview](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.22) is **ad-hoc signed and unnotarized**. macOS may block it. Only use the preview for trusted development work. If your Mac blocks the app, use the [local build instructions](#build-the-local-app) or wait for a notarized release. Leave macOS security checks enabled.
 
 Download `Bolt-macOS-arm64.dmg` and its matching `.sha256` file. In the download directory run `shasum -a 256 -c Bolt-macOS-arm64.dmg.sha256`. After verifying the checksum, open the disk image, drag **Bolt** to **Applications**, then eject the disk image.
 

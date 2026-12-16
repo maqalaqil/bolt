@@ -5,8 +5,12 @@ on:
       build:
         description: Bolt executable
         type: choice
-        options: [dev.21, source]
+        options: [dev.21, dev.22, source]
         default: dev.21
+      archive_sha256:
+        description: Required for dev.22, SHA-256 of the released Linux ARM64 archive
+        type: string
+        required: false
       image:
         description: Optional exact runner ImageVersion to require before benchmarking
         type: string
@@ -53,6 +57,7 @@ jobs:
       - name: Compare on a fresh runner
         env:
           BUILD: ${{ inputs.build }}
+          ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
           SERIES: ${{ matrix.series }}
           TRIAL: ${{ matrix.trial }}
         run: bash bench/idle/run.sh

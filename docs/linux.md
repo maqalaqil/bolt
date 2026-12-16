@@ -1,8 +1,8 @@
 # Install Bolt Desktop on Ubuntu
 
-For [remote management](remote.md) in dev.21, open **Environments**. The client uses `/usr/bin/ssh`. The installer grants no inbound access. Provision a separate Linux runtime account to host a shared environment.
+For [remote management](remote.md) in dev.22, open **Environments**. The client uses `/usr/bin/ssh`. The installer grants no inbound access. Provision a separate Linux runtime account to host a shared environment.
 
-In dev.21, open [Settings](desktop.md#desktop-settings) with Ctrl+, to set desktop defaults. Select a container for [configuration and live restart policy changes](desktop.md#container-settings).
+In dev.22, open [Settings](desktop.md#desktop-settings) with Ctrl+, to set desktop defaults. Select a container for [configuration and live restart policy changes](desktop.md#container-settings).
 
 Use the Debian package for a desktop installation with an offline Alpine image and a launcher in the applications menu. The package uses the same Qt app and Linux engine as the [portable archive](https://github.com/maqalaqil/bolt/blob/master/docs/desktop.md). Bolt runs as your regular user. It does not install a daemon, start a web server or replace an existing `bolt` command.
 
@@ -15,7 +15,7 @@ These are the target releases. ARM64 requires glibc 2.39. Your kernel must suppo
 
 ## Install or update
 
-Download the package and its checksum from the [Bolt dev.21 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.21). In their directory, run the following commands. A checksum detects corruption. Verify the release source before granting package installation privileges.
+Download the package and its checksum from the [Bolt dev.22 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.22). In their directory, run the following commands. A checksum detects corruption. Verify the release source before granting package installation privileges.
 
 ```sh
 file="Bolt-linux-$(uname -m).deb"

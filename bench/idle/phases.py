@@ -1,5 +1,6 @@
 """Diagnose one-client latency separately from the scored comparisons."""
 import json
+import os
 import statistics
 import subprocess
 import sys
@@ -56,7 +57,7 @@ def main(output, layer, release, *candidate):
     subprocess.run([release, "import", IMAGE, layer], check=True)
     variants = {"dev.21": release}
     if candidate:
-        variants["source"] = candidate[0]
+        variants[os.environ.get("BUILD", "source")] = candidate[0]
     # Reverse the order in every other pair. Each block starts a fresh daemon.
     blocks = []
     for pair in range(6):
