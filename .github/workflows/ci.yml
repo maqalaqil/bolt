@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      linux_only:
+        description: Run only the checks and the Linux tests
+        type: boolean
+        default: false
   schedule:
     - cron: "37 13 * * 3" # Weekly read-only RustSec audit, Wednesday UTC.
 
@@ -121,7 +126,7 @@ jobs:
         run: bash scripts/check-linux.sh
 
   macos:
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && !inputs.linux_only
     name: macOS · Swift tests and app bundle
     runs-on: macos-15
     timeout-minutes: 25
@@ -163,7 +168,7 @@ jobs:
           bash macos/dmg.sh "$RUNNER_TEMP/Bolt.app" "$RUNNER_TEMP/Bolt-macOS-arm64.dmg"
 
   archives:
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && !inputs.linux_only
     name: Linux distribution archives
     runs-on: ubuntu-22.04
     timeout-minutes: 20
