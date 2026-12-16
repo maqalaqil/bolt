@@ -1,5 +1,5 @@
-//! Prepare individual offline roots only after a sustained run on a kernel
-//! with fallback tunnels. Workers are never recycled. A warm start still
+//! Prepare individual offline roots during sustained, costly launches.
+//! Workers are never recycled. A warm start still
 //! creates a new PID 1 with its own namespaces, stdio, arguments and overlay.
 use super::{cleanup, retirement::Retirement, Container};
 use crate::{
@@ -38,6 +38,7 @@ struct Batch {
     last: Instant,
     refresh: Instant,
     capacity: usize,
+    paced: bool,
     pending: usize,
     ready: VecDeque<Worker>,
     preparing: VecDeque<Worker>,
@@ -64,6 +65,7 @@ impl Batch {
             last: now,
             refresh: now + REFRESH,
             capacity,
+            paced: true,
             pending: 0,
             ready: VecDeque::new(),
             preparing: VecDeque::new(),
@@ -247,7 +249,8 @@ impl Reserve {
 
     pub(super) fn delay(&mut self, c: &Container, id: &str, now: Instant) -> Option<Ticket> {
         let b = self.batch.as_ref()?;
-        if c.child.is_some()
+        if !b.paced
+            || c.child.is_some()
             || c.options.stdio.open
             || c.options.stdio.terminal.is_some()
             || !b.template.matches(&c.image, &c.job)
@@ -303,7 +306,11 @@ impl Reserve {
                 self.pause();
                 return None;
             }
-            self.batch = Some(Batch::new(image, job, capacity, now));
+            let mut batch = Batch::new(image, job, capacity, now);
+            // Only kernels with expensive fallback tunnel deletion need
+            // admission pacing. A loopback reserve must never queue a start.
+            batch.paced = !retirement.loopback_only();
+            self.batch = Some(batch);
         }
         let batch = self.batch.as_mut()?;
         if !batch.template.matches(image, job) {
@@ -513,6 +520,10 @@ mod tests {
         let now = Instant::now();
         state.standby.batch = Some(Batch::new(&c.image, &c.job, 8, now));
         state.standby.clock.due = Some(now + Duration::from_secs(30));
+        state.standby.batch.as_mut().unwrap().paced = false;
+        assert!(state.standby.delay(c, id, now).is_none());
+        assert!(state.standby.clock.front.is_none());
+        state.standby.batch.as_mut().unwrap().paced = true;
         let queue = |state: &mut State| -> anyhow::Result<_> {
             let (local, mut peer) = UnixStream::pair()?;
             let mut client = Client::new(local)?;

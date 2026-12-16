@@ -20,6 +20,10 @@ const DROP_COUNT: usize = 8;
 const MIN_STARTS: u8 = 64;
 const MIN_STANDBY: usize = 8;
 const MAX_STANDBY: usize = 32;
+// Without tunnel teardown, only overlap foreground namespace creation.
+// Still require the full minimum safety budget before doing any work.
+const LOOKAHEAD: usize = 4;
+const SETUP_COST: Duration = Duration::from_micros(250);
 
 #[derive(Default)]
 pub(super) struct Retirement {
@@ -36,6 +40,7 @@ pub(super) struct Retirement {
 
 #[derive(Clone, Copy, Default)]
 struct Budget {
+    loopback_only: bool,
     count: usize,
     high_fd: usize,
 }
@@ -187,6 +192,13 @@ impl StandbyLimits {
 }
 
 impl Budget {
+    fn loopback_only(links: &str) -> bool {
+        let mut names = links
+            .lines()
+            .filter_map(|line| line.split_once(':').map(|(name, _)| name.trim()));
+        names.next() == Some("lo") && names.next().is_none()
+    }
+
     fn detect(pid: libc::pid_t) -> Option<Self> {
         // A fresh offline job normally has only lo. Probe the child's actual
         // interfaces once, since kernel settings and loaded drivers vary.
@@ -206,7 +218,10 @@ impl Budget {
                 )
             })
         {
-            return Some(Self::default());
+            return Some(Self {
+                loopback_only: Self::loopback_only(&links),
+                ..Self::default()
+            });
         }
         // A netns also keeps its owning user namespace alive. Do not
         // consume a large fraction of either per-user namespace quota.
@@ -227,6 +242,7 @@ impl Budget {
     fn from_limits(soft: usize, net: usize, user: usize) -> Self {
         let slots = (soft / 8).min(net / 16).min(user / 16);
         Self {
+            loopback_only: false,
             count: if slots < DROP_COUNT || soft <= 64 {
                 0
             } else {
@@ -238,6 +254,10 @@ impl Budget {
 }
 
 impl Retirement {
+    pub(super) fn loopback_only(&self) -> bool {
+        self.budget.is_some_and(|b| b.loopback_only)
+    }
+
     // Called for every admission. Only the refill path probes the OS.
     pub(super) fn standby_capacity(&self, now: Instant) -> usize {
         if !self.draining
@@ -248,6 +268,9 @@ impl Retirement {
                 .is_none_or(|last| now.duration_since(last) >= QUIET)
         {
             return 0;
+        }
+        if self.loopback_only() {
+            return LOOKAHEAD;
         }
         self.budget.map_or(0, |b| standby_cap(b.count / 4))
     }
@@ -281,6 +304,16 @@ impl Retirement {
     // Move to the existing gradual drain, without waiting out the full
     // retention window. No background work for short bursts or quiet hosts.
     pub(super) fn observe_launch(&mut self, elapsed: Duration) {
+        // Even with only lo, allocating a private network in clone can
+        // block the sole API thread. Let single-use workers do it during
+        // a sustained, costly burst. No networks are pinned in this mode.
+        if self.loopback_only() {
+            if !self.draining && !self.discarded {
+                self.slow_launches = (self.slow_launches << 1) | u8::from(elapsed >= SETUP_COST);
+                self.draining = self.starts >= MIN_STARTS && self.slow_launches.count_ones() >= 2;
+            }
+            return;
+        }
         if self.draining
             || self.held.is_empty()
             || self.budget.is_none_or(|b| standby_cap(b.count / 4) == 0)
@@ -300,6 +333,9 @@ impl Retirement {
         }
         let Some(budget) = self.budget else { return };
         if budget.count == 0 {
+            if budget.loopback_only {
+                self.record_start(Instant::now());
+            }
             return;
         }
         let now = Instant::now();
@@ -416,6 +452,40 @@ mod tests {
     }
 
     #[test]
+    fn loopback_preparation_requires_positive_probe_and_repeated_cost() {
+        let links = "Inter-| Receive | Transmit\n face |bytes\n    lo: 0 0 0\n";
+        assert!(Budget::loopback_only(links));
+        assert!(!Budget::loopback_only(""));
+        assert!(!Budget::loopback_only(&format!("{links} sit0: 0 0 0")));
+        assert!(!Budget::loopback_only(&format!("{links} eth0: 0 0 0")));
+        let now = Instant::now();
+        let mut q = Retirement {
+            budget: Some(Budget {
+                loopback_only: true,
+                ..Budget::default()
+            }),
+            ..Retirement::default()
+        };
+        for _ in 1..MIN_STARTS {
+            q.record_start(now);
+            q.observe_launch(Duration::ZERO);
+        }
+        q.record_start(now);
+        q.observe_launch(SETUP_COST);
+        assert_eq!(q.standby_capacity(now), 0);
+        q.record_start(now);
+        q.observe_launch(SETUP_COST);
+        assert_eq!(q.standby_capacity(now), LOOKAHEAD);
+        assert!(q.held.is_empty() && q.next.is_none());
+        assert_eq!(q.standby_capacity(now + QUIET), 0);
+        q.discard();
+        assert_eq!(q.standby_capacity(now), 0);
+        q.record_start(now + REARM);
+        assert_eq!(q.standby_capacity(now + REARM), 0);
+        assert!(!q.discarded && !q.draining);
+    }
+
+    #[test]
     fn launch_pressure_advances_drain_only_for_a_sustained_burst() {
         let now = Instant::now();
         let (mut queue, mut peers) = pending(now, 3);
@@ -518,6 +588,7 @@ mod tests {
 
         // Pin the test process's own network using a one-slot test budget.
         queue.budget = Some(Budget {
+            loopback_only: false,
             count: 1,
             high_fd: usize::MAX,
         });
@@ -536,6 +607,7 @@ mod tests {
         let pid = std::process::id() as libc::pid_t;
         let mut q = Retirement {
             budget: Some(Budget {
+                loopback_only: false,
                 count: 8,
                 high_fd: usize::MAX,
             }),
@@ -598,6 +670,7 @@ mod tests {
         assert_eq!(queue.standby_capacity(now), MAX_STANDBY);
         for (count, expected) in [(64, 16), (32, 8), (31, 0), (0, 0)] {
             queue.budget = Some(Budget {
+                loopback_only: false,
                 count,
                 high_fd: 1024,
             });
@@ -718,6 +791,7 @@ mod tests {
     fn descriptor_pressure_immediately_reclaims_all_pins() {
         let (mut queue, mut peers) = pending(Instant::now(), 2);
         queue.budget = Some(Budget {
+            loopback_only: false,
             count: MAX_PINS,
             high_fd: 0,
         });

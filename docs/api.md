@@ -417,6 +417,8 @@ Starting with `0.3.0-dev.12`, `bolt serve` can prepare a reserve of single-use w
 
 Starting in `0.3.0-dev.16`, Bolt measures foreground launch time for eligible jobs. If two of the last eight launches take at least 760 microseconds each, Bolt can begin draining early. This requires 64 offline starts and a large enough retention budget for at least eight workers. Isolated slow launches keep the ordinary deadline. The daemon checks resource limits again before preparing workers.
 
+The current source also supports kernels where the only interface in the fresh offline namespace is loopback. After 64 offline starts, two eligible foreground launches of at least 250 microseconds among the last eight can trigger a smaller reserve of up to four workers. This path keeps no network handles for deferred cleanup and adds no admission pacing. It requires the same resource headroom and stops preparing after a gap of 32 ms. A failed interface probe cannot enable it. The dev.21 download still uses only the fallback tunnel policy.
+
 The daemon prepares workers for one resolved image, read-only setting and scratch size at a time. A job must use namespace root and `NetworkMode: "none"` with no mounts, per-job resource limits, init process, open stdin or terminal. Restoring a writable layer uses the ordinary launch path. Other jobs follow the ordinary launch path with their requested settings.
 
 Each worker creates its own namespaces and root filesystem before accepting a command. It runs at most one job as PID 1. Bolt supplies that job’s arguments, environment, working directory, hostname and output pipes at dispatch. If no worker is ready or the encoded command exceeds the internal 32 KiB limit, Bolt can launch the job directly. The API body limit remains 64 KiB. Once Bolt hands off the pipes, it never retries the command. Check the exit status and logs for setup failures.
@@ -425,7 +427,7 @@ In `0.3.0-dev.17`, Bolt processes ready clients before preparing at most one rep
 
 When the reserve expires, Bolt signals unused workers and the cleanup helper, closes their control sockets and checks for their exit on later iterations. The daemon serves ordinary launches while it waits to start a new reserve. Workers already assigned to jobs keep running.
 
-While a reserve is active, matching start requests can queue in arrival order. The daemon targets one admission every 760 microseconds and allows up to two close together after a gap. A queued start stays tied to the original container ID through a rename. If another client removes the container before dispatch, the queued start returns HTTP 404. Pacing can add queue time and reduce peak throughput. Use [`--no-standby`](operations.md#budget-for-standby-workers) to disable preparation and pacing. The separate [offline network cleanup](#offline-network-cleanup) policy still applies.
+While a fallback tunnel reserve is active, matching start requests can queue in arrival order. The daemon targets one admission every 760 microseconds and allows up to two close together after a gap. A queued start stays tied to the original container ID through a rename. If another client removes the container before dispatch, the queued start returns HTTP 404. Pacing can add queue time and reduce peak throughput. Use [`--no-standby`](operations.md#budget-for-standby-workers) to disable preparation and pacing. The separate [offline network cleanup](#offline-network-cleanup) policy still applies.
 
 ## Create options
 
