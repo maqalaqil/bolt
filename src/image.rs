@@ -5,7 +5,7 @@ pub(crate) mod load;
 pub(crate) mod name;
 mod owners;
 pub(crate) mod store;
-mod stream;
+pub(crate) mod stream;
 mod unpack;
 use crate::config::Defaults;
 use anyhow::{ensure, Context, Result};

@@ -183,6 +183,19 @@ pub(crate) fn digested<T>(
     })
 }
 
+/// Wait until the kernel has let go of threads that were already joined.
+/// A process with more than one cannot enter a user namespace, and Compose
+/// starts services right after it extracted a build.
+pub(crate) fn settle() -> Result<()> {
+    for _ in 0..1000 {
+        if std::fs::read_dir("/proc/self/task")?.count() == 1 {
+            return Ok(());
+        }
+        thread::sleep(std::time::Duration::from_millis(1));
+    }
+    Err(anyhow!("threads of the image extraction did not end"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::digest;
