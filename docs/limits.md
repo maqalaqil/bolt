@@ -40,6 +40,8 @@ On Linux 6.6 and later the writable layer is kept in memory, where it can grow t
 
 Bolt creates one [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) directory per limited job, writes the limits and starts the job inside it. The job sees that directory read-only as `/sys/fs/cgroup`, so runtimes such as Java, Go and Node.js can size themselves to the limit. Bolt removes the directory when the job ends.
 
+A `--privileged` container gets a cgroup without limits too, if the host delegates one, and can write to `/sys/fs/cgroup`. Programs such as systemd can then manage cgroups inside the container. On other hosts the container starts without that directory. A command that `exec` starts while the container moves its processes waits for up to 200 ms. Other requests and containers do not wait.
+
 If a limit cannot be enforced, the job does not start. Bolt reads each value back from the kernel and never retries without it.
 
 A command started by [exec](services.md#run-a-command-inside-a-service) shares the service's budget and `--ulimit` values. If the service already fills its `--pids-limit`, exec fails. Leave room for diagnostic commands.

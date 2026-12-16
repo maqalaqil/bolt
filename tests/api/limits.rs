@@ -417,3 +417,153 @@ fn a_hung_systemd_holds_up_only_limited_containers() {
     server.shutdown();
     fs::remove_dir_all(&runtime).unwrap();
 }
+
+/// Nobody asked for a limit, so a privileged container starts without a cgroup
+/// if systemd does not answer. The others do not wait with it.
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn a_hung_systemd_only_delays_privileged_containers() {
+    let runtime = env::temp_dir().join(format!("bolt-hung-privileged-{}", std::process::id()));
+    fs::create_dir_all(runtime.join("systemd")).unwrap();
+    let _silent = std::os::unix::net::UnixListener::bind(runtime.join("systemd/private")).unwrap();
+    let environment = [("XDG_RUNTIME_DIR", runtime.to_str().unwrap())];
+    // The server asks for a cgroup when it starts, and the first request joins.
+    let mut began = Instant::now();
+    let mut server = Server::start_with("hung-privileged", &[], &environment).import_demo();
+    let host = json!({"NetworkMode":"none", "Privileged":true});
+    let job = server.create(&["/bin/sleep", "300"], host);
+    for action in ["start", "restart?t=0"] {
+        let mut waiting = server.request("POST", &format!("{job}/{action}"), "");
+        waiting.set_read_timeout(Some(2 * TIMEOUT)).unwrap();
+        for _ in 0..10 {
+            let one = Instant::now();
+            server.call("GET", "/containers/json", 200);
+            assert!(one.elapsed() < Duration::from_secs(1), "{action}");
+        }
+        assert!(began.elapsed() < Duration::from_secs(4), "{action}");
+        let mut reply = String::new();
+        BufReader::new(&mut waiting).read_line(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 204"), "{action}: {reply}");
+        let took = began.elapsed();
+        assert!(
+            took >= Duration::from_secs(5) && took < Duration::from_secs(10),
+            "{action}: {took:?}"
+        );
+        let state = server.call("GET", &format!("{job}/json"), 200);
+        assert_eq!(state["State"]["Running"], true, "{action}");
+        // Requests shortly after a failure share its answer.
+        thread::sleep(Duration::from_millis(200));
+        began = Instant::now();
+    }
+    server.shutdown();
+    fs::remove_dir_all(&runtime).unwrap();
+}
+
+#[cfg(debug_assertions)]
+fn median(mut times: Vec<Duration>) -> Duration {
+    times.sort();
+    times[times.len() / 2]
+}
+
+/// While a privileged container divides its cgroup, the kernel refuses new
+/// processes there. Only the command for that container may wait. Release
+/// builds cannot keep a command in that state.
+#[cfg(debug_assertions)]
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn a_delayed_exec_holds_up_no_other_request() {
+    const SAMPLES: usize = 30;
+    let held = env::temp_dir().join(format!("bolt-api-held-{}", std::process::id()));
+    let _ = fs::remove_file(&held);
+    let path = held.to_str().unwrap();
+    let mut server =
+        Server::start_with("delayed", &[], &[("BOLT_TEST_EXEC_BUSY", path)]).import_demo();
+    let sleep = ["sleep", "300"];
+    let host = json!({"NetworkMode":"none", "Privileged":true});
+    let dividing = server.create(&sleep, host);
+    server.call("POST", &format!("{dividing}/start"), 204);
+    let other = server.launch(&sleep);
+
+    let command = |owner: &str, text: &str| {
+        let argv = ["echo", text];
+        server.exec_create(owner, json!({"AttachStdout":true, "Cmd":argv}))
+    };
+    let start = |id: &str| server.request("POST", &format!("{id}/start"), "{}");
+    let finish = |mut stream: UnixStream| {
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).unwrap();
+        String::from_utf8_lossy(&reply).into_owned()
+    };
+    let act = |action: usize| {
+        let began = Instant::now();
+        match action {
+            0 => drop(finish(server.request("GET", "/_ping", ""))),
+            1 => drop(server.call("GET", "/containers/json", 200)),
+            _ => assert!(finish(start(&command(&other, "other"))).contains("other")),
+        }
+        began.elapsed()
+    };
+    // The first exec may have to wait for the container to start.
+    assert!(finish(start(&command(&dividing, "ready"))).contains("ready"));
+    act(2);
+
+    let mut finished = 0;
+    for (action, name) in ["ping", "list", "exec in another container"]
+        .into_iter()
+        .enumerate()
+    {
+        let free: Vec<_> = (0..SAMPLES).map(|_| act(action)).collect();
+        let mut delayed = Vec::new();
+        let deadline = Instant::now() + 4 * TIMEOUT;
+        while delayed.len() < SAMPLES {
+            assert!(Instant::now() < deadline, "{name} waited for the exec");
+            let id = command(&dividing, "late");
+            fs::write(&held, "").unwrap();
+            let waiting = start(&id);
+            thread::sleep(Duration::from_millis(5));
+            waiting.set_nonblocking(true).unwrap();
+            while delayed.len() < SAMPLES {
+                let took = act(action);
+                // Count a request only if the exec was still waiting after it.
+                let error = (&waiting).read(&mut [0; 1]).err();
+                if error.map(|e| e.kind()) != Some(std::io::ErrorKind::WouldBlock) {
+                    break;
+                }
+                delayed.push(took);
+            }
+            fs::remove_file(&held).unwrap();
+            waiting.set_nonblocking(false).unwrap();
+            finished += usize::from(finish(waiting).contains("late"));
+        }
+        let slowest = *delayed.iter().max().unwrap();
+        let (free, delayed) = (median(free), median(delayed));
+        println!("{name}: median {free:?} alone, {delayed:?} during a retry, slowest {slowest:?}");
+        assert!(
+            delayed < free + Duration::from_millis(10),
+            "{name}: {free:?} alone, {delayed:?} during a retry"
+        );
+    }
+    assert!(finished > 0, "no delayed exec ran");
+
+    // The wait is bounded, and the exec can be started again afterwards.
+    fs::write(&held, "").unwrap();
+    let id = command(&dividing, "late");
+    read_reply(start(&id), 500);
+    // A client that leaves does not end the wait of a later one.
+    let leaving = start(&id);
+    thread::sleep(Duration::from_millis(10));
+    drop(leaving);
+    // Once this answers, the server has noticed that the client left.
+    act(0);
+    fs::remove_file(&held).unwrap();
+    let reply = finish(start(&id));
+    assert!(reply.contains("late"), "{reply}");
+    // The container is looked up again: one that stops ends the wait.
+    fs::write(&held, "").unwrap();
+    let waiting = start(&command(&dividing, "late"));
+    server.call("POST", &format!("{dividing}/stop?t=0"), 204);
+    let reply = finish(waiting);
+    assert!(!reply.starts_with("HTTP/1.1 200"), "{reply}");
+    fs::remove_file(&held).unwrap();
+    server.shutdown();
+}

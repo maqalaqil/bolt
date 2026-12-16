@@ -325,6 +325,81 @@ volumes:
     );
 }
 
+/// One supervisor serves all services of a project. A command or health check
+/// for a container that divides its cgroup must not hold up another service.
+/// Release builds cannot keep a command in that state.
+#[cfg(debug_assertions)]
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn a_delayed_exec_holds_up_no_other_service() {
+    const SAMPLES: usize = 10;
+    let s = Store::new("delayed");
+    fs::write(
+        s.0.join("compose.yaml"),
+        r#"
+services:
+  dividing:
+    image: demo
+    privileged: true
+    network_mode: none
+    command: [sleep, "300"]
+    healthcheck: {test: [CMD, "true"], interval: 20ms, retries: 1000}
+  other:
+    image: demo
+    network_mode: none
+    command: [sleep, "300"]
+"#,
+    )
+    .unwrap();
+    let held = s.0.join("held");
+    let up = s
+        .bolt()
+        .env("BOLT_TEST_EXEC_BUSY", &held)
+        .args(["compose", "up", "-d"])
+        .output()
+        .unwrap();
+    assert!(up.status.success(), "{up:?}");
+    let other = || {
+        let began = Instant::now();
+        s.call(&["compose", "exec", "-T", "other", "true"], 0);
+        began.elapsed()
+    };
+    let median = |mut times: Vec<Duration>| {
+        times.sort();
+        times[times.len() / 2]
+    };
+    let free = median((0..SAMPLES).map(|_| other()).collect());
+    let mut delayed = Vec::new();
+    let mut finished = 0;
+    let deadline = Instant::now() + 4 * TIMEOUT;
+    while delayed.len() < SAMPLES || finished == 0 {
+        assert!(Instant::now() < deadline, "the other service waited");
+        fs::write(&held, "").unwrap();
+        let mut waiting = s
+            .bolt()
+            .args(["compose", "exec", "-T", "dividing", "echo", "late"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        thread::sleep(Duration::from_millis(30));
+        let took = other();
+        // Count it only if the first command was still waiting afterwards.
+        if waiting.try_wait().unwrap().is_none() {
+            delayed.push(took);
+        }
+        fs::remove_file(&held).unwrap();
+        finished += usize::from(waiting.wait_with_output().unwrap().stdout == b"late\n");
+    }
+    let delayed = median(delayed);
+    println!("exec in another service: median {free:?} alone, {delayed:?} during a retry");
+    assert!(
+        delayed < free + Duration::from_millis(20),
+        "{free:?} alone, {delayed:?} during a retry"
+    );
+    s.call(&["compose", "down"], 0);
+}
+
 // Read a readiness line before the command exits. A buffered-until-exit
 // protocol must fail this test without blocking the test runner indefinitely.
 fn live_exec(s: &Store) -> (Child, u32) {

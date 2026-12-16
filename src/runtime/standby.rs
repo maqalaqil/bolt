@@ -257,7 +257,7 @@ fn serve(
     Capture::start_session()?;
     // Writable workers transfer a private root instead of the ready byte.
     // Send only once all setup succeeds, before accepting any client command.
-    super::setup_root(image, template, true, None, disk)?;
+    super::setup_root(image, template, true, None, disk, false)?;
     if template.read_only {
         channel.write_all(&[READY])?;
     } else {

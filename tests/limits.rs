@@ -380,6 +380,52 @@ fn commands_in_a_limited_service_share_its_budget() {
 }
 
 #[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn privileged_jobs_manage_cgroups_below_their_own() {
+    let store = Store::new("nested");
+    // Only an empty cgroup can pass controllers on, so move every member.
+    let script = r#"
+        cd /sys/fs/cgroup; test "$(cat /proc/self/cgroup)" = 0::/
+        mkdir init; echo $$ >init/cgroup.procs; test -z "$(cat cgroup.procs)"
+        echo +pids >cgroup.subtree_control
+        mkdir -p work/deep; echo 5 >work/pids.max; cat work/pids.max /proc/self/cgroup
+    "#;
+    let plain = &["--privileged"][..];
+    let limited = &["--privileged", "--pids-limit", "64"][..];
+    if session(&store) {
+        for options in [plain, limited] {
+            let mut command = store.bolt();
+            command.arg("run").args(options);
+            command.args(["limit", "/bin/sh", "-ec", script]);
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            let child = command.spawn().unwrap();
+            let name = format!("bolt-{}-0", child.id());
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(output.stdout, b"5\n0::/init\n");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let left = Command::new("find")
+                .args(["/sys/fs/cgroup", "-name", &name])
+                .output()
+                .unwrap();
+            assert!(left.stdout.is_empty(), "nested cgroups remain");
+        }
+    }
+    // A limit is a promise. Without one, a host without cgroups is enough.
+    let check = "test ! -e /sys/fs/cgroup/cgroup.procs";
+    let run = |options: &[&str]| {
+        let mut command = store.bolt();
+        command.env(PARENT, "/tmp").arg("run").args(options);
+        command.args(["limit", "/bin/sh", "-c", check]);
+        command.output().unwrap().status.success()
+    };
+    assert!(run(plain));
+    assert!(!run(limited));
+    let output = store.run(&[], check);
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
 #[ignore = "set BOLT_TEST_ROOTFS"]
 fn shared_memory_has_the_requested_size() {
     let store = Store::new("shm");
@@ -398,5 +444,43 @@ fn shared_memory_has_the_requested_size() {
         let out = store.run(&[option], "echo unexpected");
         assert_eq!(out.status.code(), Some(125), "{out:?}");
         assert!(out.stdout.is_empty(), "{option}");
+    }
+}
+
+#[test]
+#[ignore = "set BOLT_TEST_ROOTFS"]
+fn commands_enter_a_service_that_divided_its_cgroup() {
+    let store = Store::new("divided");
+    if !session(&store) {
+        return;
+    }
+    // The kernel accepts no process in a cgroup that passes on memory, unlike
+    // controllers that also work per thread, such as pids. A
+    // command may also be in the way of the division, so the container repeats it.
+    let script = "cd /sys/fs/cgroup; mkdir init; n=0; \
+                  until echo +memory >cgroup.subtree_control; do n=$((n + 1)); [ $n -lt 500 ]; \
+                  for p in $(cat cgroup.procs); do echo $p >init/cgroup.procs || true; done; \
+                  done 2>/dev/null; touch /tmp/ready; exec sleep 60";
+    // The command meets the division at a different point each time.
+    for _ in 0..20 {
+        let run = ["run", "-d", "--name", "app", "--privileged", "limit"];
+        let mut command = store.bolt();
+        let out = command.args(run).args(["sh", "-ec", script]).output();
+        assert!(out.as_ref().unwrap().status.success(), "{out:?}");
+        let mut last = None;
+        eventually(|| {
+            // Look only after the division, which also moves this command.
+            let check = "test -e /tmp/ready && cat /proc/self/cgroup";
+            let mut command = store.bolt();
+            let out = command.args(["exec", "app", "sh", "-c", check]).output();
+            let out = last.insert(out.unwrap());
+            // Commands work before, during and after the division.
+            assert!(out.stderr.is_empty(), "{out:?}");
+            out.status.success()
+        });
+        assert_eq!(last.unwrap().stdout, b"0::/init\n");
+        let mut command = store.bolt();
+        let out = command.args(["stop", "-t", "0", "app"]).output();
+        assert!(out.as_ref().unwrap().status.success(), "{out:?}");
     }
 }

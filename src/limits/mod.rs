@@ -19,7 +19,7 @@ use std::{
     cell::Cell,
     fs::{self, File, OpenOptions},
     io::{self, Write},
-    os::fd::{AsRawFd, RawFd},
+    os::fd::{AsRawFd, OwnedFd, RawFd},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -254,7 +254,7 @@ impl Group {
             let number = next_number();
             let path = leaf(parent, std::process::id(), number);
             match fs::create_dir(&path) {
-                Ok(()) => return Self::open(path, number),
+                Ok(()) => return Self::with_directory(path, number),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e).context("creating delegated cgroup v2 leaf"),
             }
@@ -262,7 +262,7 @@ impl Group {
         anyhow::bail!("cannot allocate a fresh cgroup name")
     }
 
-    fn open(path: PathBuf, number: u64) -> Result<Self> {
+    fn with_directory(path: PathBuf, number: u64) -> Result<Self> {
         let directory = File::open(&path).inspect_err(|_| {
             let _ = fs::remove_dir(&path);
         })?;
@@ -287,7 +287,7 @@ impl Group {
     /// The same, made by the helper.
     fn made(number: u64) -> Result<Self> {
         let path = leaf(parent::path()?, std::process::id(), number);
-        let mut group = Self::open(path, number)?;
+        let mut group = Self::with_directory(path, number)?;
         group.private = false;
         Ok(group)
     }
@@ -354,6 +354,21 @@ impl Group {
     /// task slot from birth, even when pids.max is already full.
     pub(crate) fn descriptor(&self) -> RawFd {
         self.directory.as_raw_fd()
+    }
+
+    /// Open this cgroup, or the one below it that holds `member`, an unreaped
+    /// process of the job.
+    pub(crate) fn open(&self, member: Option<libc::pid_t>) -> Result<OwnedFd> {
+        let Some(pid) = member else {
+            return Ok(self.directory.try_clone()?.into());
+        };
+        let path = parent::cgroup_of(&pid.to_string())?;
+        ensure!(
+            path.starts_with(&self.path),
+            "the container's first process left its cgroup"
+        );
+        let directory = File::open(&path).context("opening the cgroup of the container")?;
+        Ok(directory.into())
     }
 
     /// Only a freshly cloned child calls this. It joins the cgroup if clone3
@@ -447,12 +462,32 @@ fn accepted(file: &str, wanted: &str, actual: &str) -> bool {
     }
 }
 
+/// How many levels below its own cgroup a job may leave behind.
+const NESTING: usize = 64;
+
+/// Privileged jobs can create cgroups below their own. All of their
+/// processes have ended, so only the directories remain.
+fn remove(path: &Path, levels: usize) -> io::Result<()> {
+    match fs::remove_dir(path) {
+        Err(e) if levels > 0 && e.kind() != io::ErrorKind::NotFound => {
+            for entry in fs::read_dir(path)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    remove(&entry.path(), levels - 1)?;
+                }
+            }
+            fs::remove_dir(path)
+        }
+        result => result,
+    }
+}
+
 impl Drop for Group {
     fn drop(&mut self) {
         if self.removed.get() {
             return;
         }
-        if let Err(e) = fs::remove_dir(&self.path) {
+        if let Err(e) = remove(&self.path, NESTING) {
             eprintln!("bolt: failed to remove cgroup {}: {e}", self.path.display());
         }
     }

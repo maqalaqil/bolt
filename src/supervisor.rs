@@ -293,18 +293,70 @@ impl Startup {
 // the final exit byte travels over the control channel. Keep monitoring the
 // service and responding to stop/ps while a command or its consumer stalls.
 struct Invocation {
-    child: runtime::Child,
-    pidfd: Option<OwnedFd>,
+    process: Process,
     client: UnixStream,
     slot: usize,
 }
 
+enum Process {
+    Running(runtime::Child, Option<OwnedFd>),
+    /// The service was dividing its cgroup. Only this command waits.
+    Delayed(Box<Delayed>),
+}
+
+struct Delayed {
+    service: String,
+    options: crate::exec::Options,
+    stdio: [OwnedFd; 3],
+    retry: Option<runtime::Retry>,
+}
+
+impl Delayed {
+    /// Look the service up each time, because it may have stopped meanwhile.
+    fn start(mut self: Box<Self>, jobs: &BTreeMap<&str, Service<'_>>) -> Result<Process> {
+        let (target, job) = jobs
+            .get(self.service.as_str())
+            .and_then(|s| s.live().map(|c| (c, &s.task.job)))
+            .context("no running service with this name")?;
+        match target.spawn_exec(job, &self.options, &self.stdio) {
+            Ok(mut child) => {
+                let pidfd = child.pidfd().ok();
+                Ok(Process::Running(child, pidfd))
+            }
+            Err(e) => {
+                self.retry = runtime::Retry::after(&e, self.retry, Instant::now());
+                if self.retry.is_none() {
+                    return Err(e);
+                }
+                Ok(Process::Delayed(self))
+            }
+        }
+    }
+}
+
+/// A launcher diagnostic follows 125 only for setup failures. A program that
+/// itself returns 125 sends just the status.
+fn refuse(client: &mut UnixStream, error: &anyhow::Error) {
+    let mut reply = vec![125];
+    let _ = write!(reply, "{error:#}");
+    let _ = client.write_all(&reply);
+}
+
 impl Invocation {
-    fn watch(&mut self, fds: &mut Vec<libc::pollfd>) {
+    fn watch(&mut self, fds: &mut Vec<libc::pollfd>, wake: &mut Instant) {
         self.slot = fds.len();
-        for fd in std::iter::once(self.client.as_raw_fd())
-            .chain(self.pidfd.iter().map(AsRawFd::as_raw_fd))
-        {
+        let pidfd = match &self.process {
+            Process::Running(_, Some(pidfd)) => Some(pidfd.as_raw_fd()),
+            Process::Running(_, None) => {
+                *wake = (*wake).min(Instant::now() + Duration::from_millis(50));
+                None
+            }
+            Process::Delayed(delayed) => {
+                *wake = delayed.retry.map_or(*wake, |r| r.next.min(*wake));
+                None
+            }
+        };
+        for fd in std::iter::once(self.client.as_raw_fd()).chain(pidfd) {
             fds.push(libc::pollfd {
                 fd,
                 events: libc::POLLIN,
@@ -313,19 +365,37 @@ impl Invocation {
         }
     }
 
-    fn pending(&mut self, fds: &[libc::pollfd]) -> bool {
+    /// Returns the command while it runs or waits.
+    fn advance(mut self, fds: &[libc::pollfd], jobs: &BTreeMap<&str, Service<'_>>) -> Option<Self> {
         // The peer sends nothing after its request. A disconnect cancels
         // just this command via Child::drop. Never kill by a recorded PID.
         if fds[self.slot].revents != 0 {
-            return false;
+            return None;
         }
-        let code = match self.child.try_wait() {
-            Ok(None) => return true,
-            Ok(Some(code)) => code,
-            Err(_) => 125,
+        let code = match self.process {
+            Process::Running(ref mut child, _) => match child.try_wait() {
+                Ok(None) => return Some(self),
+                Ok(Some(code)) => code,
+                Err(_) => 125,
+            },
+            Process::Delayed(ref delayed)
+                if delayed.retry.is_some_and(|r| Instant::now() < r.next) =>
+            {
+                return Some(self)
+            }
+            Process::Delayed(delayed) => match delayed.start(jobs) {
+                Ok(process) => {
+                    self.process = process;
+                    return Some(self);
+                }
+                Err(e) => {
+                    refuse(&mut self.client, &e);
+                    return None;
+                }
+            },
         };
         let _ = self.client.write_all(&[code as u8]);
-        false
+        None
     }
 }
 
@@ -451,13 +521,10 @@ fn handle(
             client.write_all(b"\x01project is stopping")?;
             return Ok(None);
         };
-        let Some((target, job)) = jobs
-            .get(filter)
-            .and_then(|s| s.live().map(|c| (c, &s.task.job)))
-        else {
+        if jobs.get(filter).and_then(Service::live).is_none() {
             client.write_all(b"\x01no running service with this name")?;
             return Ok(None);
-        };
+        }
         if commands.len() >= 32 {
             client.write_all(b"\x01too many simultaneous exec commands")?;
             return Ok(None);
@@ -466,20 +533,19 @@ fn handle(
         client.write_all(&[0])?;
         let (options, stdio) = crate::exec::receive(&mut client, action == "exec-tty")?;
         client.set_nonblocking(true)?;
-        match target.spawn_exec(job, &options, stdio) {
-            Ok(mut child) => commands.push(Invocation {
-                pidfd: child.pidfd().ok(),
-                child,
+        let first = Box::new(Delayed {
+            service: filter.to_owned(),
+            options,
+            stdio,
+            retry: None,
+        });
+        match first.start(jobs) {
+            Ok(process) => commands.push(Invocation {
+                process,
                 client,
                 slot: 0,
             }),
-            Err(e) => {
-                // A launcher diagnostic follows 125 only for setup failures.
-                // A program that itself returns 125 sends just the status.
-                let mut reply = vec![125];
-                let _ = write!(reply, "{e:#}");
-                let _ = client.write_all(&reply);
-            }
+            Err(e) => refuse(&mut client, &e),
         }
         return Ok(None);
     }
@@ -631,15 +697,12 @@ fn run<'a>(
         // Keep independent services moving during checks and restart delays.
         for &name in &order {
             if jobs[name].due(&jobs, now)? {
-                if jobs[name].task.job.limits.controlled() {
-                    let when = cgroups
-                        .advance()
-                        .context(crate::limits::Refused)
-                        .with_context(|| format!("starting service {name}"))?;
-                    if let Some(when) = when {
-                        wake = wake.min(when);
-                        continue;
-                    }
+                let when = (jobs[name].task.job)
+                    .delegate(&mut cgroups)
+                    .with_context(|| format!("starting service {name}"))?;
+                if let Some(when) = when {
+                    wake = wake.min(when);
+                    continue;
                 }
                 jobs.get_mut(name)
                     .unwrap()
@@ -665,10 +728,7 @@ fn run<'a>(
             job.watch(&mut fds, &mut wake);
         }
         for command in &mut commands {
-            command.watch(&mut fds);
-            if command.pidfd.is_none() {
-                wake = wake.min(Instant::now() + Duration::from_millis(50));
-            }
+            command.watch(&mut fds, &mut wake);
         }
         if !poll(&mut fds, wake)? {
             continue;
@@ -676,7 +736,10 @@ fn run<'a>(
         if notify.is_some() && fds[1].revents != 0 {
             anyhow::bail!("startup client disconnected");
         }
-        commands.retain_mut(|command| command.pending(&fds));
+        commands = commands
+            .into_iter()
+            .filter_map(|command| command.advance(&fds, &jobs))
+            .collect();
         let mut exit = None;
         for (&name, job) in &mut jobs {
             let selected = Some(name) == exit_from;

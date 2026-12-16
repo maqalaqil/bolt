@@ -5,6 +5,7 @@
 pub(crate) mod accounts;
 pub(crate) mod capabilities;
 mod exec;
+pub(crate) use exec::Retry;
 mod hosts;
 pub(crate) mod identity;
 mod init;
@@ -71,6 +72,24 @@ pub struct Job {
     /// Mounts that a build made for one step.
     pub prepared: Vec<crate::build::Prepared>,
     pub network: crate::network::Mode,
+}
+
+impl Job {
+    /// Obtain the parent of this job's cgroup, if it uses one. Returns when to
+    /// call again, or nothing once the job can start.
+    pub(crate) fn delegate(
+        &self,
+        setup: &mut crate::limits::Setup,
+    ) -> Result<Option<std::time::Instant>> {
+        if self.limits.controlled() {
+            return setup.advance().context(crate::limits::Refused);
+        }
+        if self.privileges.privileged {
+            // Nobody asked for a limit, so run without a cgroup on other hosts.
+            return Ok(setup.advance().unwrap_or_default());
+        }
+        Ok(None)
+    }
 }
 
 pub(crate) fn check(rv: libc::c_int) -> io::Result<()> {
@@ -165,6 +184,7 @@ fn setup_root(
     private_session: bool,
     publish: Option<&std::os::unix::net::UnixStream>,
     disk: Option<&str>,
+    own_cgroup: bool,
 ) -> Result<()> {
     // All subsequent mount points live inside this mount namespace. Paths in
     // overlay options are relative to the store so commas in HOME are harmless.
@@ -301,8 +321,9 @@ fn setup_root(
     let unconfined = job.privileges.privileged || job.privileges.paths_unconfined;
     paths::mount_proc(unconfined)?;
     mount_sys(SAFE | libc::MS_NOEXEC | kernel_flags)?;
-    if job.limits.controlled() && Path::new("sys/fs/cgroup").exists() {
-        // Language runtimes size their heaps and pools from this.
+    if own_cgroup && Path::new("sys/fs/cgroup").exists() {
+        // Language runtimes size their heaps and pools from this. A privileged
+        // container may divide it further, as systemd and Kubernetes do.
         let flags = SAFE | libc::MS_NOEXEC | kernel_flags;
         mount(c"cgroup2", c"sys/fs/cgroup", c"cgroup2", flags, None)?;
     }
@@ -454,7 +475,14 @@ fn child(
     if job.trace {
         eprintln!("bolt: namespace and id setup {:?}", start.elapsed());
     }
-    setup_root(image, job, private_session, publish.as_ref(), disk)?;
+    setup_root(
+        image,
+        job,
+        private_session,
+        publish.as_ref(),
+        disk,
+        group.is_some_and(crate::limits::Group::private_view),
+    )?;
     drop(publish);
     run_payload(job, account, archive, start, gate, private_session)
 }
@@ -874,10 +902,12 @@ fn launch(
         );
         crate::mounts::hold_volumes(store(image)?, &job.mounts)?
     };
-    let mut group = job.limits.prepare().context(crate::limits::Refused)?;
-    if group.is_none() && monitored {
-        group = crate::limits::spare::take();
-    }
+    let mut group = match job.limits.prepare().context(crate::limits::Refused)? {
+        // Nobody asked for a limit, so run without a cgroup on other hosts.
+        None if job.privileges.privileged => crate::limits::Group::create().ok(),
+        None if monitored => crate::limits::spare::take(),
+        group => group,
+    };
     let start = std::time::Instant::now();
     let account = prepare_identity(image, job)?;
     let scratch = writable_layer(image, job)?;
@@ -932,7 +962,12 @@ fn launch(
     }
     let (pid, handle) = if let Some(owner) = owner {
         (
-            exec::bridge_child(owner, flags, group.as_ref(), &mut link)?,
+            exec::bridge_child(
+                owner,
+                flags,
+                group.as_ref().map(crate::limits::Group::descriptor),
+                &mut link,
+            )?,
             None,
         )
     } else {

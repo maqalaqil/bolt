@@ -3,7 +3,7 @@
 use super::{
     error, ports, runtime, standby, ChildWatch, Container, Exit, Http, Pending, Reply, State,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::Value;
 use std::{
     cell::Cell,
@@ -34,6 +34,8 @@ pub(super) type Completion = Rc<Cell<Option<Outcome>>>;
 pub(super) struct Request {
     id: String,
     stopped: Rc<Cell<Option<bool>>>,
+    /// Systemd is still making room for the container's cgroup.
+    later: Option<Instant>,
     done: Completion,
 }
 
@@ -76,6 +78,7 @@ impl State {
                 self.restarts.push(Request {
                     id: id.to_owned(),
                     stopped,
+                    later: None,
                     done: done.clone(),
                 });
                 Ok(Reply::Wait(Pending::Restarted(done)))
@@ -93,6 +96,14 @@ impl State {
         }
     }
 
+    /// When a restart that waits for systemd has to go on.
+    pub(super) fn wake_restarts(&self, now: Instant, timeout: &mut i32) {
+        for when in self.restarts.iter().filter_map(|r| r.later) {
+            let left = when.saturating_duration_since(now);
+            *timeout = (*timeout).min(left.as_nanos().div_ceil(1_000_000) as i32);
+        }
+    }
+
     pub(super) fn advance_restarts(&mut self) {
         let mut index = 0;
         while index < self.restarts.len() {
@@ -100,9 +111,22 @@ impl State {
                 index += 1;
                 continue;
             };
-            let request = self.restarts.swap_remove(index);
-            let success =
-                stopped && matches!(self.start_container(&request.id, true), Ok(Http(204, _)));
+            if self.restarts[index]
+                .later
+                .is_some_and(|when| Instant::now() < when)
+            {
+                index += 1;
+                continue;
+            }
+            let mut request = self.restarts.swap_remove(index);
+            let reply = stopped.then(|| self.start_container(&request.id, true));
+            if let Some(Ok(Reply::Wait(Pending::Later(when)))) = reply {
+                request.later = Some(when);
+                self.restarts.insert(index, request);
+                index += 1;
+                continue;
+            }
+            let success = matches!(reply, Some(Ok(Http(204, _))));
             request.done.set(Some(if success {
                 Outcome::Started
             } else {
@@ -126,13 +150,9 @@ impl State {
         }
         // Only a container that needs a cgroup waits until systemd has made
         // room for it. Nothing has changed yet when the request comes back.
-        let delegated = if c.job.limits.controlled() {
-            match self.cgroups.advance() {
-                Ok(Some(when)) => return Ok(Reply::Wait(Pending::Later(when))),
-                result => result.map(drop),
-            }
-        } else {
-            Ok(())
+        let delegated = match c.job.delegate(&mut self.cgroups) {
+            Ok(Some(when)) => return Ok(Reply::Wait(Pending::Later(when))),
+            result => result.map(drop),
         };
         if repeated {
             // A prepared exec must never cross into another PID namespace.
@@ -143,7 +163,7 @@ impl State {
         }
         let mut foreground = None;
         let child = match crate::pool::Gate::immediate().and_then(|(mut gate, ack)| {
-            delegated.context(crate::limits::Refused)?;
+            delegated?;
             // Reserve first so a collision can never run the user's command.
             let ports = ports::Active::reserve(c.options.ports.as_deref(), &c.job.network)?;
             // The relay's pidfd and bridge DNS activation can fail after

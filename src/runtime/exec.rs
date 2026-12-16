@@ -12,11 +12,65 @@ use std::{
     io,
     mem::size_of,
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::process::CommandExt,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
+
+/// The helper's exit status when the cgroup of the container's first process
+/// began to pass controllers on between looking it up and the clone.
+const BUSY: i32 = 124;
+/// How long a container may take to move its processes out of that cgroup.
+const MOVING: Duration = Duration::from_millis(200);
+
+/// Marks an exec that met a container dividing its cgroup. The command has not
+/// started and can be tried again.
+#[derive(Debug)]
+struct Moving;
+
+impl std::fmt::Display for Moving {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the container is still dividing its cgroup")
+    }
+}
+
+/// When to try such an exec again. The callers serve other containers from the
+/// same thread, so they come back at `next` and never sleep.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Retry {
+    since: Instant,
+    pub(crate) next: Instant,
+}
+
+impl Retry {
+    /// None if the error is final or the container has had enough time.
+    pub(crate) fn after(error: &anyhow::Error, last: Option<Self>, now: Instant) -> Option<Self> {
+        if !error.is::<Moving>() {
+            return None;
+        }
+        let since = last.filter(|r| r.active(now)).map_or(now, |r| r.since);
+        let elapsed = now - since;
+        let pause = (elapsed / 2).clamp(Duration::from_millis(1), Duration::from_millis(20));
+        (elapsed < MOVING).then(|| Self {
+            since,
+            next: (now + pause).min(since + MOVING),
+        })
+    }
+
+    /// False for a retry that its client abandoned.
+    pub(crate) fn active(&self, now: Instant) -> bool {
+        now < self.since + 2 * MOVING
+    }
+}
+
+/// Tests keep an exec in the retry while this file exists. The kernel refuses
+/// for microseconds only. Release builds do not contain this.
+fn held_busy() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("BOLT_TEST_EXEC_BUSY")
+            .is_some_and(|f| std::path::Path::new(&f).exists())
+}
 
 // CLONE_PARENT makes the launcher responsible for the new PID immediately.
 // Have the kernel publish it before the command can run. If the helper is
@@ -93,7 +147,7 @@ impl Drop for Handoff {
 pub(super) fn bridge_child(
     owner: &OwnedFd,
     flags: i32,
-    group: Option<&crate::limits::Group>,
+    group: Option<RawFd>,
     link: &mut Option<crate::network::Link>,
 ) -> Result<libc::pid_t> {
     ensure!(link.is_some(), "missing bridge mapping barrier");
@@ -167,11 +221,12 @@ pub(super) fn bridge_child(
 impl Child {
     /// The caller must have observed successful startup of this exact job.
     /// Neither a name lookup nor a PID supplied by a client can select it.
+    /// `Retry` tells from an error whether and when to call this again.
     pub(crate) fn spawn_exec(
         &self,
         job: &Job,
         options: &Options,
-        stdio: [OwnedFd; 3],
+        stdio: &[OwnedFd; 3],
     ) -> Result<Self> {
         self.spawn_command(job, options, stdio, None)
     }
@@ -180,17 +235,71 @@ impl Child {
         &self,
         job: &Job,
         options: &Options,
-        stdio: [OwnedFd; 3],
+        stdio: &[OwnedFd; 3],
         deadline: Instant,
     ) -> Result<Self> {
         self.spawn_command(job, options, stdio, Some(deadline))
+    }
+
+    /// The cgroup that a command starts in. A privileged container that passes
+    /// controllers to its children may not have processes in its own cgroup,
+    /// so the command joins the one of the first process.
+    fn exec_group(&self, job: &Job) -> Result<Option<OwnedFd>> {
+        if job.privileges.privileged && held_busy() {
+            return Err(io::Error::from_raw_os_error(libc::EBUSY).into());
+        }
+        let Some(group) = &self.group else {
+            return Ok(None);
+        };
+        let member = job.privileges.privileged.then_some(self.pid);
+        group.open(member).map(Some)
+    }
+
+    /// The short-lived process that enters the container, and the command that
+    /// it clones there. Returns the exit status of either.
+    fn help(
+        &self,
+        job: &Job,
+        options: &Options,
+        stdio: &[OwnedFd; 3],
+        probe_deadline: Option<Instant>,
+        target: &OwnedFd,
+        handoff: &Handoff,
+    ) -> i32 {
+        let result = self.exec_group(job).and_then(|group| {
+            let group = group.as_ref().map(AsRawFd::as_raw_fd);
+            join(target, job, group, handoff)
+        });
+        match result {
+            Ok(0) => self
+                .group
+                .as_ref()
+                .filter(|group| group.private_view())
+                .map_or(Ok(()), |_| enter_cgroup_view(target))
+                .and_then(|()| payload(job, options, stdio, probe_deadline))
+                .unwrap_or_else(|e| {
+                    eprintln!("bolt: exec: {e:#}");
+                    125
+                }),
+            Ok(_) => 0,
+            Err(e) => {
+                handoff.report_error(&e);
+                let cause = e.downcast_ref::<io::Error>();
+                let busy = cause.and_then(io::Error::raw_os_error) == Some(libc::EBUSY);
+                if busy {
+                    BUSY
+                } else {
+                    125
+                }
+            }
+        }
     }
 
     fn spawn_command(
         &self,
         job: &Job,
         options: &Options,
-        stdio: [OwnedFd; 3],
+        stdio: &[OwnedFd; 3],
         probe_deadline: Option<Instant>,
     ) -> Result<Self> {
         options.validate()?;
@@ -213,39 +322,16 @@ impl Child {
         let helper = unsafe { libc::fork() };
         check(helper).context("forking exec helper")?;
         if helper == 0 {
-            let result = join(&target, job, self.group.as_ref(), &handoff);
-            let code = match result {
-                Ok(0) => self
-                    .group
-                    .as_ref()
-                    .filter(|group| group.private_view())
-                    .map_or(Ok(()), |_| enter_cgroup_view(&target))
-                    .and_then(|()| payload(job, options, &stdio, probe_deadline))
-                    .unwrap_or_else(|e| {
-                        eprintln!("bolt: exec: {e:#}");
-                        125
-                    }),
-                Ok(_) => 0,
-                Err(e) => {
-                    handoff.report_error(&e);
-                    125
-                }
-            };
+            let code = self.help(job, options, stdio, probe_deadline, &target, &handoff);
             unsafe { libc::_exit(code) }
         }
         // Wait only for the namespace helper. It never opens a path in the
         // container or waits for stdin, the user program or its output.
-        loop {
-            let got = unsafe { libc::waitpid(helper, std::ptr::null_mut(), 0) };
-            if got == helper {
-                break;
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                return Err(err).context("waiting for exec helper");
-            }
-        }
-        let pid = handoff.result()?;
+        let moving = wait_for_helper(helper)? == BUSY && job.privileges.privileged;
+        let pid = match handoff.result() {
+            Err(e) if moving => return Err(e.context(Moving)),
+            result => result?,
+        };
         Ok(Child {
             pid,
             handle: None,
@@ -262,10 +348,24 @@ impl Child {
     }
 }
 
+fn wait_for_helper(helper: libc::pid_t) -> Result<i32> {
+    let mut status = 0;
+    loop {
+        // SAFETY: waits for our own child and writes one integer.
+        if unsafe { libc::waitpid(helper, &mut status, 0) } == helper {
+            return Ok(libc::WEXITSTATUS(status));
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error).context("waiting for exec helper");
+        }
+    }
+}
+
 fn join(
     target: &OwnedFd,
     job: &Job,
-    group: Option<&crate::limits::Group>,
+    group: Option<RawFd>,
     handoff: &Handoff,
 ) -> Result<libc::pid_t> {
     // The supervisor and shared-loopback services live in one private
@@ -285,11 +385,7 @@ fn join(
 }
 
 /// Clone a child of the launcher from its short-lived helper.
-fn clone_sibling(
-    flags: i32,
-    group: Option<&crate::limits::Group>,
-    handoff: &Handoff,
-) -> Result<libc::pid_t> {
+fn clone_sibling(flags: i32, group: Option<RawFd>, handoff: &Handoff) -> Result<libc::pid_t> {
     let flags = flags | libc::CLONE_PARENT | libc::CLONE_PARENT_SETTID;
     // SAFETY: fork-like clone with no shared memory, stack or TLS. The
     // parent's PID slot stays mapped until it has waited for the helper. The
@@ -300,7 +396,7 @@ fn clone_sibling(
             let mut args: libc::clone_args = std::mem::zeroed();
             args.flags = flags as u64 | crate::limits::CLONE_INTO_CGROUP;
             args.parent_tid = handoff.pid_slot() as u64;
-            args.cgroup = group.descriptor() as u64;
+            args.cgroup = group as u64;
             libc::syscall(libc::SYS_clone3, &args, std::mem::size_of_val(&args))
         } else {
             libc::syscall(
@@ -393,4 +489,34 @@ fn payload(
     } else {
         126
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_dividing_container_is_tried_again_and_not_for_long() {
+        let start = Instant::now();
+        let other = anyhow::anyhow!("no such file");
+        assert!(Retry::after(&other, None, start).is_none());
+
+        let busy = other.context(Moving);
+        let first = Retry::after(&busy, None, start).unwrap();
+        assert!(first.next > start);
+        let mut last = first;
+        let mut tries = 1;
+        while let Some(retry) = Retry::after(&busy, Some(last), last.next) {
+            assert!(retry.next > last.next);
+            last = retry;
+            tries += 1;
+        }
+        assert_eq!(last.next, start + MOVING);
+        assert!((5..50).contains(&tries), "{tries}");
+
+        // A later request does not inherit the time of an abandoned one.
+        let later = start + 2 * MOVING;
+        assert!(!first.active(later));
+        assert!(Retry::after(&busy, Some(first), later).is_some());
+    }
 }
