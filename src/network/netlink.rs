@@ -1,20 +1,25 @@
-//! Connect containers to a private bridge through rtnetlink. Every request
-//! acts on the network namespace in which the socket was opened.
+//! The few rtnetlink and nfnetlink requests that private bridges need. All of
+//! them act on the network namespace in which the socket was opened.
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     ffi::CString,
     io,
+    net::{Ipv4Addr, SocketAddrV4},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
+
+/// The project bridge is the first device after loopback in its namespace.
+pub(super) const BRIDGE_INDEX: u32 = 2;
 
 const REQUEST: u16 = 1;
 const ACK: u16 = 4;
 const CREATE: u16 = 0x400;
 const EXCLUSIVE: u16 = 0x200;
+const APPEND: u16 = 0x800;
 const NESTED: u16 = 0x8000;
 
 /// Netlink messages, padded and ready to send as one datagram.
-struct Batch {
+pub(super) struct Batch {
     bytes: Vec<u8>,
     start: usize,
     acks: u32,
@@ -22,7 +27,7 @@ struct Batch {
 }
 
 impl Batch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             bytes: Vec::with_capacity(1024),
             start: 0,
@@ -31,7 +36,7 @@ impl Batch {
         }
     }
 
-    fn message(&mut self, kind: u16, flags: u16, header: &[u8]) {
+    pub(super) fn message(&mut self, kind: u16, flags: u16, header: &[u8]) {
         self.start = self.bytes.len();
         self.sequence += 1;
         self.acks += u32::from(flags & ACK != 0);
@@ -51,7 +56,7 @@ impl Batch {
         self.bytes[self.start..self.start + 4].copy_from_slice(&len.to_ne_bytes());
     }
 
-    fn attribute(&mut self, kind: u16, value: &[u8]) {
+    pub(super) fn attribute(&mut self, kind: u16, value: &[u8]) {
         self.bytes.extend((value.len() as u16 + 4).to_ne_bytes());
         self.bytes.extend(kind.to_ne_bytes());
         self.bytes.extend(value);
@@ -73,7 +78,7 @@ impl Batch {
     }
 }
 
-struct Socket(OwnedFd);
+pub(super) struct Socket(OwnedFd);
 
 impl AsRawFd for Socket {
     fn as_raw_fd(&self) -> i32 {
@@ -82,7 +87,7 @@ impl AsRawFd for Socket {
 }
 
 impl Socket {
-    fn open(protocol: i32) -> io::Result<Self> {
+    pub(super) fn open(protocol: i32) -> io::Result<Self> {
         // SAFETY: socket returns a new descriptor on success.
         let fd = unsafe {
             libc::socket(
@@ -97,7 +102,7 @@ impl Socket {
         Ok(Self(unsafe { OwnedFd::from_raw_fd(fd) }))
     }
 
-    fn send(&self, batch: &Batch) -> io::Result<()> {
+    pub(super) fn send(&self, batch: &Batch) -> io::Result<()> {
         // SAFETY: the live buffer is passed with its exact length. An
         // unconnected netlink socket addresses the kernel.
         let sent = unsafe {
@@ -115,7 +120,7 @@ impl Socket {
     }
 
     /// Send a batch and wait for every requested acknowledgement.
-    fn run(&self, batch: &Batch) -> io::Result<()> {
+    pub(super) fn run(&self, batch: &Batch) -> io::Result<()> {
         self.send(batch)?;
         let mut left = batch.acks;
         let mut buffer = [0u8; 8192];
@@ -152,7 +157,7 @@ impl Socket {
 }
 
 /// Split a received datagram into message types and bodies.
-fn messages(mut data: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
+pub(super) fn messages(mut data: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     std::iter::from_fn(move || {
         let len = u32::from_ne_bytes(data.get(..4)?.try_into().ok()?) as usize;
         let kind = u16::from_ne_bytes(data.get(4..6)?.try_into().ok()?);
@@ -163,8 +168,7 @@ fn messages(mut data: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
 }
 
 /// Split a message body, after its fixed header, into attributes.
-#[cfg(test)]
-fn attributes(mut data: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
+pub(super) fn attributes(mut data: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     std::iter::from_fn(move || {
         let len = u16::from_ne_bytes(data.get(..2)?.try_into().ok()?) as usize;
         let kind = u16::from_ne_bytes(data.get(2..4)?.try_into().ok()?) & 0x3fff;
@@ -190,30 +194,99 @@ const IFLA_INFO_KIND: u16 = 1;
 const IFLA_INFO_DATA: u16 = 2;
 const VETH_INFO_PEER: u16 = 1;
 
+/// Routes that a namespace needs besides its connected subnet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Route {
+    /// Nothing outside the subnet is reachable.
+    Subnet,
+    /// Leave through this address.
+    Via(Ipv4Addr),
+    /// Deliver every other destination to this namespace's own sockets.
+    Local,
+}
+
+impl Batch {
+    pub(super) fn bridge(&mut self, name: &str, mac: [u8; 6]) {
+        let flags = CREATE | EXCLUSIVE | ACK;
+        self.message(libc::RTM_NEWLINK, flags, &link(BRIDGE_INDEX, Some(true)));
+        self.text(libc::IFLA_IFNAME, name);
+        self.attribute(libc::IFLA_ADDRESS, &mac);
+        self.nest(libc::IFLA_LINKINFO, |b| b.text(IFLA_INFO_KIND, "bridge"));
+    }
+
+    /// Create one end on the bridge and the other, named eth0, in the network
+    /// namespace of `pid`.
+    pub(super) fn cable(&mut self, name: &str, pid: libc::pid_t, mac: [u8; 6]) {
+        self.message(
+            libc::RTM_NEWLINK,
+            CREATE | EXCLUSIVE | ACK,
+            &link(0, Some(true)),
+        );
+        self.text(libc::IFLA_IFNAME, name);
+        self.attribute(libc::IFLA_MASTER, &BRIDGE_INDEX.to_ne_bytes());
+        self.nest(libc::IFLA_LINKINFO, |b| {
+            b.text(IFLA_INFO_KIND, "veth");
+            b.nest(IFLA_INFO_DATA, |b| {
+                b.nest(VETH_INFO_PEER, |b| {
+                    b.bytes.extend(link(0, None));
+                    b.text(libc::IFLA_IFNAME, "eth0");
+                    b.attribute(libc::IFLA_ADDRESS, &mac);
+                    b.attribute(libc::IFLA_NET_NS_PID, &pid.to_ne_bytes());
+                });
+            });
+        });
+    }
+
+    pub(super) fn enable(&mut self, index: u32) {
+        self.message(libc::RTM_NEWLINK, ACK, &link(index, Some(true)));
+    }
+
+    pub(super) fn address(&mut self, index: u32, address: Ipv4Addr, prefix: u8) {
+        // struct ifaddrmsg
+        let mut header = [libc::AF_INET as u8, prefix, 0, 0, 0, 0, 0, 0];
+        header[4..].copy_from_slice(&index.to_ne_bytes());
+        self.message(libc::RTM_NEWADDR, CREATE | EXCLUSIVE | ACK, &header);
+        self.attribute(libc::IFA_LOCAL, &address.octets());
+        self.attribute(libc::IFA_ADDRESS, &address.octets());
+        let broadcast = u32::from(address) | u32::MAX.checked_shr(prefix.into()).unwrap_or(0);
+        self.attribute(libc::IFA_BROADCAST, &broadcast.to_be_bytes());
+    }
+
+    pub(super) fn default_route(&mut self, index: u32, route: Route) {
+        // struct rtmsg: table main, static protocol.
+        let (scope, kind) = match route {
+            Route::Subnet => return,
+            Route::Via(_) => (libc::RT_SCOPE_UNIVERSE, libc::RTN_UNICAST),
+            Route::Local => (libc::RT_SCOPE_HOST, libc::RTN_LOCAL),
+        };
+        let family = libc::AF_INET as u8;
+        let header = [family, 0, 0, 0, 254, 4, scope, kind, 0, 0, 0, 0];
+        self.message(libc::RTM_NEWROUTE, CREATE | EXCLUSIVE | ACK, &header);
+        if let Route::Via(gateway) = route {
+            self.attribute(libc::RTA_GATEWAY, &gateway.octets());
+        }
+        self.attribute(libc::RTA_OIF, &index.to_ne_bytes());
+    }
+}
+
+/// Apply interface, address and route changes in the current namespace.
+pub(super) fn configure(batch: &Batch) -> Result<()> {
+    Socket::open(libc::NETLINK_ROUTE)
+        .and_then(|socket| socket.run(batch))
+        .context("configuring the private network")
+}
+
+pub(super) fn index(name: &str) -> Result<u32> {
+    let index = find(name)?;
+    ensure!(index != 0, "missing network device {name:?}");
+    Ok(index)
+}
+
 /// The index of an interface, or 0 without one of this name.
-fn index(name: &str) -> Result<u32> {
+fn find(name: &str) -> Result<u32> {
     let name = CString::new(name)?;
     // SAFETY: the name stays live and NUL terminated.
     Ok(unsafe { libc::if_nametoindex(name.as_ptr()) })
-}
-
-fn create(socket: &Socket, name: &str, bridge: u32, pid: libc::pid_t) -> io::Result<()> {
-    let mut batch = Batch::new();
-    let flags = CREATE | EXCLUSIVE | ACK;
-    batch.message(libc::RTM_NEWLINK, flags, &link(0, Some(true)));
-    batch.text(libc::IFLA_IFNAME, name);
-    batch.attribute(libc::IFLA_MASTER, &bridge.to_ne_bytes());
-    batch.nest(libc::IFLA_LINKINFO, |b| {
-        b.text(IFLA_INFO_KIND, "veth");
-        b.nest(IFLA_INFO_DATA, |b| {
-            b.nest(VETH_INFO_PEER, |b| {
-                b.bytes.extend(link(0, None));
-                b.text(libc::IFLA_IFNAME, "eth0");
-                b.attribute(libc::IFLA_NET_NS_PID, &pid.to_ne_bytes());
-            });
-        });
-    });
-    socket.run(&batch)
 }
 
 /// Switch an interface off, which silences it at once. The kernel deletes it
@@ -238,15 +311,13 @@ fn silence(socket: &Socket, index: u32, rename: bool) -> Result<()> {
 /// Names for interfaces of one address. Usually the first is free.
 const NAMES: u32 = 16;
 
-/// Connect the network namespace of `pid` to a bridge, with an interface
+/// Connect the network namespace of `pid` to the bridge, with an interface
 /// called eth0. `name` belongs to the container's address. If an interface
 /// has it already, the container that had this address has ended, but the
 /// kernel has not removed its namespace yet. That interface has the same IP
 /// and MAC, would answer for the new one and receive its traffic.
-pub(super) fn plug(name: &str, bridge: &str, pid: libc::pid_t) -> Result<()> {
+pub(super) fn plug(name: &str, pid: libc::pid_t, mac: [u8; 6]) -> Result<()> {
     let failed = "connecting the container to its bridge";
-    let bridge = index(bridge)?;
-    ensure!(bridge != 0, "{failed}: it does not exist");
     for _ in 0..8 {
         let mut free = None;
         for number in 0..NAMES {
@@ -254,7 +325,7 @@ pub(super) fn plug(name: &str, bridge: &str, pid: libc::pid_t) -> Result<()> {
                 0 => name.to_owned(),
                 _ => format!("{name}-{number}"),
             };
-            let found = index(&name)?;
+            let found = find(&name)?;
             let last = number == NAMES - 1 && free.is_none();
             if found != 0 {
                 // A failed request can leave replies, so use a new socket.
@@ -266,12 +337,260 @@ pub(super) fn plug(name: &str, bridge: &str, pid: libc::pid_t) -> Result<()> {
             }
         }
         let socket = Socket::open(libc::NETLINK_ROUTE).context(failed)?;
-        match create(&socket, &free.unwrap_or_default(), bridge, pid) {
+        let mut batch = Batch::new();
+        batch.cable(&free.unwrap_or_default(), pid, mac);
+        match socket.run(&batch) {
             Err(error) if error.raw_os_error() == Some(libc::EEXIST) => (),
             result => return result.context(failed),
         }
     }
     bail!("{failed}: the name {name} stays in use")
+}
+
+// nf_tables. Every integer is big endian.
+const NFT: u16 = 10 << 8;
+const REGISTER: u32 = 1;
+const NETWORK: u32 = 1;
+const TRANSPORT: u32 = 2;
+const PREROUTING: u32 = 0;
+const QUEUE: u16 = 3 << 8;
+
+/// struct nfgenmsg
+fn family(resource: u16) -> [u8; 4] {
+    let [high, low] = resource.to_be_bytes();
+    [libc::AF_INET as u8, 0, high, low]
+}
+
+/// One condition or action of a packet rule.
+pub(super) enum Rule {
+    FromBridge(bool),
+    To(Ipv4Addr, u8),
+    Protocol(u8),
+    /// The first packet of a TCP connection.
+    Opens,
+    /// An ICMP echo request.
+    Echo,
+    Hold,
+    /// Deliver to this local socket and keep both original addresses.
+    Divert(SocketAddrV4),
+    Accept,
+    Drop,
+}
+
+impl Batch {
+    fn integer(&mut self, kind: u16, value: u32) {
+        self.attribute(kind, &value.to_be_bytes());
+    }
+
+    fn expression(&mut self, name: &str, fill: impl FnOnce(&mut Self)) {
+        self.nest(1, |b| {
+            b.text(1, name);
+            b.nest(2, fill);
+        });
+    }
+
+    fn load(&mut self, base: u32, offset: u32, len: u32) {
+        self.expression("payload", |b| {
+            for (kind, value) in [(1, REGISTER), (2, base), (3, offset), (4, len)] {
+                b.integer(kind, value);
+            }
+        });
+    }
+
+    fn compare(&mut self, equal: bool, value: &[u8]) {
+        self.expression("cmp", |b| {
+            b.integer(1, REGISTER);
+            b.integer(2, u32::from(!equal));
+            b.nest(3, |b| b.attribute(1, value));
+        });
+    }
+
+    fn meta(&mut self, key: u32) {
+        self.expression("meta", |b| {
+            b.integer(1, REGISTER);
+            b.integer(2, key);
+        });
+    }
+
+    fn mask(&mut self, mask: &[u8]) {
+        self.expression("bitwise", |b| {
+            b.integer(1, REGISTER);
+            b.integer(2, REGISTER);
+            b.integer(3, mask.len() as u32);
+            b.nest(4, |b| b.attribute(1, mask));
+            b.nest(5, |b| b.attribute(1, &vec![0; mask.len()]));
+        });
+    }
+
+    fn load_value(&mut self, register: u32, value: &[u8]) {
+        self.expression("immediate", |b| {
+            b.integer(1, register);
+            b.nest(2, |b| b.attribute(1, value));
+        });
+    }
+
+    fn verdict(&mut self, code: u32) {
+        self.expression("immediate", |b| {
+            b.integer(1, 0);
+            b.nest(2, |b| b.nest(2, |b| b.integer(1, code)));
+        });
+    }
+
+    fn part(&mut self, rule: &Rule) {
+        match *rule {
+            Rule::FromBridge(expected) => {
+                self.meta(4);
+                self.compare(expected, &BRIDGE_INDEX.to_ne_bytes());
+            }
+            Rule::To(subnet, prefix) => {
+                let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+                self.load(NETWORK, 16, 4);
+                self.mask(&mask.to_be_bytes());
+                self.compare(true, &(u32::from(subnet) & mask).to_be_bytes());
+            }
+            Rule::Protocol(protocol) => {
+                self.meta(16);
+                self.compare(true, &[protocol]);
+            }
+            Rule::Opens => {
+                self.part(&Rule::Protocol(libc::IPPROTO_TCP as u8));
+                self.load(TRANSPORT, 13, 1);
+                self.mask(&[0x17]);
+                self.compare(true, &[2]);
+            }
+            Rule::Echo => {
+                self.part(&Rule::Protocol(libc::IPPROTO_ICMP as u8));
+                self.load(TRANSPORT, 0, 1);
+                self.compare(true, &[8]);
+            }
+            Rule::Hold => self.expression("queue", |b| {
+                b.attribute(1, &0u16.to_be_bytes());
+                b.attribute(2, &1u16.to_be_bytes());
+            }),
+            Rule::Divert(socket) => {
+                self.load_value(REGISTER, &socket.ip().octets());
+                self.load_value(REGISTER + 1, &socket.port().to_be_bytes());
+                self.expression("tproxy", |b| {
+                    b.integer(1, libc::AF_INET as u32);
+                    b.integer(2, REGISTER);
+                    b.integer(3, REGISTER + 1);
+                });
+                self.verdict(1);
+            }
+            Rule::Accept => self.verdict(1),
+            Rule::Drop => self.verdict(0),
+        }
+    }
+
+    /// A prerouting chain. Chains with a lower priority number run first.
+    fn chain(&mut self, name: &str, priority: i32, rules: &[&[Rule]]) {
+        self.message(NFT | 3, CREATE | ACK, &family(0));
+        self.text(1, "bolt");
+        self.text(3, name);
+        self.nest(4, |b| {
+            b.integer(1, PREROUTING);
+            b.integer(2, priority as u32);
+        });
+        self.text(7, "filter");
+        for rule in rules {
+            self.message(NFT | 6, CREATE | APPEND | ACK, &family(0));
+            self.text(1, "bolt");
+            self.text(2, name);
+            self.nest(4, |b| rule.iter().for_each(|part| b.part(part)));
+        }
+    }
+}
+
+/// Install packet rules for traffic that leaves the bridge's own subnet.
+pub(super) fn install_rules(chains: &[(&str, i32, &[&[Rule]])]) -> io::Result<()> {
+    let mut batch = Batch::new();
+    batch.message(16, 0, &family(NFT >> 8));
+    batch.message(NFT, CREATE | ACK, &family(0));
+    batch.text(1, "bolt");
+    for (name, priority, rules) in chains {
+        batch.chain(name, *priority, rules);
+    }
+    batch.message(17, 0, &family(NFT >> 8));
+    Socket::open(libc::NETLINK_NETFILTER)?.run(&batch)
+}
+
+/// Packets that the kernel holds until this program decides about them.
+pub(super) struct Queue(Socket);
+
+impl AsRawFd for Queue {
+    fn as_raw_fd(&self) -> i32 {
+        self.0.as_raw_fd()
+    }
+}
+
+impl Queue {
+    pub(super) fn open(length: u32) -> io::Result<Self> {
+        let socket = Socket::open(libc::NETLINK_NETFILTER)?;
+        let mut batch = Batch::new();
+        batch.message(QUEUE | 2, ACK, &family(0));
+        let [high, low] = (libc::AF_INET as u16).to_be_bytes();
+        batch.attribute(1, &[1, 0, high, low]); // bind
+        batch.message(QUEUE | 2, ACK, &family(0));
+        let [a, b, c, d] = 0xffffu32.to_be_bytes();
+        batch.attribute(2, &[a, b, c, d, 2]); // copy whole packets
+        batch.integer(3, length);
+        // The queue replies to each message of a datagram separately.
+        socket.run(&batch)?;
+        Ok(Self(socket))
+    }
+
+    /// Read one held packet, or None once no more are waiting.
+    pub(super) fn next<'a>(&self, buffer: &'a mut [u8]) -> io::Result<Option<(u32, &'a [u8])>> {
+        // SAFETY: the kernel writes at most the stated length.
+        let size = unsafe {
+            libc::recv(
+                self.as_raw_fd(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                libc::MSG_DONTWAIT,
+            )
+        };
+        if size < 0 {
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(libc::EAGAIN) => Ok(None),
+                // A burst overflowed the socket. Clients send again.
+                Some(libc::ENOBUFS | libc::EINTR) => Ok(Some((0, &[]))),
+                _ => Err(error),
+            };
+        }
+        let Some((kind, body)) = messages(&buffer[..size as usize]).next() else {
+            return Ok(Some((0, &[])));
+        };
+        if kind != QUEUE {
+            return Ok(Some((0, &[])));
+        }
+        let (mut id, mut packet) = (0, &[][..]);
+        for (kind, value) in attributes(body.get(4..).unwrap_or_default()) {
+            match kind {
+                1 if value.len() >= 4 => {
+                    id = u32::from_be_bytes(value[..4].try_into().unwrap());
+                }
+                10 => packet = value,
+                _ => (),
+            }
+        }
+        Ok(Some((id, packet)))
+    }
+
+    pub(super) fn decide(&self, id: u32, accept: bool) {
+        if id == 0 {
+            return;
+        }
+        let mut batch = Batch::new();
+        batch.message(QUEUE | 1, 0, &family(0));
+        let mut verdict = [0; 8];
+        verdict[..4].copy_from_slice(&u32::from(accept).to_be_bytes());
+        verdict[4..].copy_from_slice(&id.to_be_bytes());
+        batch.attribute(2, &verdict);
+        // A lost verdict has the same effect as a lost packet.
+        let _ = self.0.send(&batch);
+    }
 }
 
 #[cfg(test)]

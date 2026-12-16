@@ -97,7 +97,7 @@ Bolt supports a [subset of Docker and Compose](docs/compatibility.md). Manage ea
 
 ### Local API
 
-For the Docker row, [start the Bolt API and point the client at its private socket](docs/api.md#use-the-docker-cli) first. Otherwise Docker commands act on your current Docker context. Stopping `bolt serve` stops its API containers.
+For the Docker row, [start the Bolt API and point the client at its private socket](docs/api.md#use-the-docker-cli) first. Otherwise Docker commands act on your current Docker context. Stopping `bolt serve` stops its API containers. Containers on the socket can [reach other machines](docs/networking.md#use-the-default-bridge-with-docker) unless you select `--network none`.
 
 ## MCP Code Mode
 

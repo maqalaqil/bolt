@@ -6,7 +6,6 @@ use std::{
     ffi::CString,
     fs::{File, Permissions},
     io::{self, Write},
-    net::Ipv4Addr,
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::fs::PermissionsExt,
@@ -46,14 +45,14 @@ pub(super) fn destination(root: File, name: &str) -> Result<File> {
     Ok(target)
 }
 
-pub(super) fn install(address: Ipv4Addr, mounts: &[mounts::Mount]) -> Result<()> {
+pub(super) fn install(contents: &str, mounts: &[mounts::Mount]) -> Result<()> {
     mounts::validate_resolver(mounts)?;
     let target = destination(File::open("launch/root")?, "resolv.conf")?;
     if mounts::own_resolver(mounts) {
         return Ok(());
     }
     let mut source = File::create_new("launch/resolv.conf")?;
-    writeln!(source, "nameserver {address}")?;
+    source.write_all(contents.as_bytes())?;
     source.set_permissions(Permissions::from_mode(0o444))?;
     mounts::attach(source, target, true)
 }
