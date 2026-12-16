@@ -14,25 +14,23 @@ for name in cpu cpuset memory pids; do
 done
 # A cgroup with processes of its own cannot pass controllers to its children.
 # Another command can enter the container meanwhile, so repeat until it works.
+# Ask for all of them at once. If cpu and cpuset went first, the kernel would
+# only accept threads in the children.
 mkdir -p "$group/node"
+wanted=$(sed 's/[^ ]*/+&/g' "$group/cgroup.controllers")
 tries=0
-for name in $(cat "$group/cgroup.controllers"); do
-  until echo "+$name" 2>/dev/null >"$group/cgroup.subtree_control"; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 1000 ] || fail "cannot pass on the cgroup controller $name"
-    while read -r pid; do
-      echo "$pid" 2>/dev/null >"$group/node/cgroup.procs" || true
-    done <"$group/cgroup.procs"
-  done
+until echo "$wanted" 2>/dev/null >"$group/cgroup.subtree_control"; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 1000 ] || fail "cannot pass on the cgroup controllers $wanted"
+  while read -r pid; do
+    echo "$pid" 2>/dev/null >"$group/node/cgroup.procs" || true
+  done <"$group/cgroup.procs"
 done
 
 mount --make-rshared /
 echo 1 >/proc/sys/net/ipv4/ip_forward
 address=$(ip -4 route get 10.43.0.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 [ -n "$address" ] || fail "the node has no network address"
-
-# Pods get a copy of this file.
-[ -e /etc/hosts ] || printf '127.0.0.1 localhost\n::1 localhost\n%s bolt\n' "$address" >/etc/hosts
 
 # A user namespace cannot raise the limits for connection tracking.
 exec k3s server \
