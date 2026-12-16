@@ -21,7 +21,7 @@ The local Containers view controls native background services in the selected ru
 | Diagnose a problem | Configure health checks. Follow, search and copy recent logs. | Use [`bolt exec`](services.md) to run a command inside an existing service. |
 | Manage data and resources | Configure named volumes, Linux binds, scratch and [delegated quotas](limits.md) at launch. | Use the CLI for [volume management](mounts.md). Changing these fields requires a new container. |
 
-The [settings controls](desktop.md#container-settings) require dev.19 or later. The [managed Mac guest](macos.md#isolation-and-limits) is offline and accepts a limited set of commands. Use a separate Linux host or guest for the CLI workflows above. See [Linux and Windows](desktop.md) for runtime selection and shutdown behavior.
+The [settings controls](desktop.md#container-settings) require dev.19 or later. In the [managed Mac guest](macos.md#isolation-and-limits) the desktop app can use a limited set of commands and starts jobs offline. [Docker clients on the Mac](macos.md#use-docker-tools-on-the-mac) reach the whole Docker API of that guest. Use a separate Linux host or guest for the other CLI workflows above. See [Linux and Windows](desktop.md) for runtime selection and shutdown behavior.
 
 ## Run and inspect jobs
 
