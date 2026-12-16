@@ -186,11 +186,7 @@ impl<'a> Service<'a> {
         self.phase = Phase::Active(Attempt {
             pidfd: child.pidfd().ok(),
             child,
-            startup: Some(Startup {
-                ack,
-                ready: false,
-                waiter: None,
-            }),
+            startup: Some(Startup::new(ack)),
             executed: None,
         });
         Ok(())

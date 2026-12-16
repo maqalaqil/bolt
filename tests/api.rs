@@ -5,6 +5,8 @@ mod clients;
 mod common;
 #[path = "api/docker_flow.rs"]
 mod docker_flow;
+#[path = "api/durable.rs"]
+mod durable;
 #[path = "api/events.rs"]
 mod events;
 #[path = "api/filters.rs"]
@@ -60,7 +62,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     os::fd::AsRawFd,
     os::unix::{fs::DirBuilderExt, fs::PermissionsExt, net::UnixStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -81,6 +83,39 @@ fn docker_command(server: &Server, args: &[&str]) -> Option<Command> {
     Some(cli)
 }
 
+/// Tell whether the server or the client, with its plugins, does not go on.
+fn stalled(server: &Server, client: &Child) -> String {
+    let describe = |pid: &str| {
+        let read = |name| fs::read_to_string(format!("/proc/{pid}/{name}")).unwrap_or_default();
+        let command = read("cmdline").replace('\0', " ");
+        format!("{pid} {command}: {} {}\n", read("wchan"), read("syscall"))
+    };
+    let answers = UnixStream::connect(server.base.join("api.sock")).and_then(|mut stream| {
+        stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+        stream.write_all(b"GET /_ping HTTP/1.1\r\n\r\n")?;
+        stream.read(&mut [0; 64])
+    });
+    let mut report = format!(
+        "ping: {answers:?}\n{}",
+        describe(&server.process.id().to_string())
+    );
+    let client = client.id().to_string();
+    report += &describe(&client);
+    for task in fs::read_dir(format!("/proc/{client}/task"))
+        .into_iter()
+        .flatten()
+    {
+        let children = task.unwrap().path().join("children");
+        for pid in fs::read_to_string(children)
+            .unwrap_or_default()
+            .split_whitespace()
+        {
+            report += &describe(pid);
+        }
+    }
+    report
+}
+
 // These commands produce only a few lines. Bound the wait so a failed
 // foreground attach cannot leave the test runner blocked on Docker.
 fn docker(server: &Server, args: &[&str]) -> String {
@@ -95,7 +130,7 @@ fn docker(server: &Server, args: &[&str]) -> String {
     );
     let status = child
         .wait()
-        .unwrap_or_else(|| panic!("Docker stalled: {args:?}"));
+        .unwrap_or_else(|| panic!("Docker stalled: {args:?}\n{}", stalled(server, &child.0)));
     let mut err = String::new();
     child
         .0
@@ -131,22 +166,35 @@ impl Server {
     fn start_with(name: &str, options: &[&str], environment: &[(&str, &str)]) -> Self {
         let base = env::temp_dir().join(format!("bolt-api-{name}-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
-        let socket = base.join("api.sock");
-        let process = Command::new(env!("CARGO_BIN_EXE_bolt"))
-            .env("BOLT_HOME", &base)
+        let mut command = Self::command(&base, options);
+        let process = command.envs(environment.iter().copied()).spawn().unwrap();
+        let mut server = Server { base, process };
+        server.await_socket();
+        server
+    }
+
+    fn spawn(base: &Path, options: &[&str]) -> Child {
+        Self::command(base, options).spawn().unwrap()
+    }
+
+    fn command(base: &Path, options: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bolt"));
+        command
+            .env("BOLT_HOME", base)
             .env_remove("BOLT_CGROUP_PARENT")
             .args(["serve", "--socket"])
-            .arg(&socket)
+            .arg(base.join("api.sock"))
             .args(options)
-            .envs(environment.iter().copied())
-            .stdin(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut server = Server { base, process };
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn await_socket(&mut self) {
+        let socket = self.base.join("api.sock");
         let deadline = Instant::now() + TIMEOUT;
         while UnixStream::connect(&socket).is_err() {
             assert!(
-                server.process.try_wait().unwrap().is_none(),
+                self.process.try_wait().unwrap().is_none(),
                 "daemon exited early"
             );
             assert!(Instant::now() < deadline, "daemon did not start");
@@ -156,7 +204,6 @@ impl Server {
             fs::metadata(socket).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        server
     }
 
     fn connect(&self) -> UnixStream {
@@ -178,6 +225,8 @@ impl Server {
     }
 
     fn call(&self, method: &str, path: &str, code: u16) -> Value {
+        // Shown only if the test fails.
+        println!("{method} {path}");
         read_reply(self.request(method, path, ""), code)
     }
 
@@ -216,7 +265,7 @@ impl Server {
     }
 
     fn shutdown(&mut self) {
-        let deadline = Instant::now() + TIMEOUT;
+        let started = Instant::now();
         loop {
             // A repeated signal ends the time that containers have to stop.
             // SAFETY: the server child remains ours until try_wait below.
@@ -226,9 +275,10 @@ impl Server {
             );
             if let Some(status) = self.process.try_wait().unwrap() {
                 assert!(status.success(), "{status}");
+                println!("the daemon stopped after {:?}", started.elapsed());
                 break;
             }
-            assert!(Instant::now() < deadline, "daemon did not shut down");
+            assert!(started.elapsed() < TIMEOUT, "daemon did not shut down");
             thread::sleep(Duration::from_millis(5));
         }
     }
@@ -238,7 +288,15 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.process.kill();
         let _ = self.process.wait();
-        let _ = fs::remove_dir_all(&self.base);
+        // A helper of the server may still delete files here, so that both
+        // come across entries that the other one has just removed.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while fs::remove_dir_all(&self.base).is_err()
+            && self.base.exists()
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 

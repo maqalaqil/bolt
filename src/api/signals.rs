@@ -178,7 +178,11 @@ impl Container {
         let Some(deadline) = active.deadline else {
             return;
         };
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        // A program that does not run yet cannot react to its stop signal. Its
+        // launcher may wait for files much longer than the stop may take.
+        let waits = self.startup.as_ref().is_some_and(|s| s.waits);
+        let deadline = deadline.checked_duration_since(Instant::now());
+        let remaining = deadline.filter(|_| !waits).unwrap_or_default();
         if !remaining.is_zero() {
             // Round up to milliseconds to avoid spinning near the deadline.
             *timeout = (*timeout).min(remaining.as_nanos().div_ceil(1_000_000) as i32);

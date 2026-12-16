@@ -2,6 +2,7 @@
 //! pages count towards the container's memory limit.
 use super::copy::check;
 use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::{
     ffi::CString,
     fmt::Write,
@@ -11,7 +12,7 @@ use std::{
 
 const DEFAULTS: libc::c_ulong = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Tmpfs {
     flags: libc::c_ulong,
     mode: Option<u32>,

@@ -4,7 +4,7 @@
 use super::{cleanup, retirement::Retirement, Container};
 use crate::{
     pool::Gate,
-    runtime::{standby::Worker, Capture, Child, Job},
+    runtime::{layer::Discarded, standby::Worker, Capture, Child, Job},
 };
 use std::{
     collections::VecDeque,
@@ -26,10 +26,14 @@ struct Template {
     image: PathBuf,
     scratch_mb: Option<u32>,
     read_only: bool,
+    retained: bool,
 }
 impl Template {
     fn matches(&self, image: &Path, job: &Job) -> bool {
-        self.image == image && self.scratch_mb == job.scratch_mb && self.read_only == job.read_only
+        self.image == image
+            && self.scratch_mb == job.scratch_mb
+            && self.read_only == job.read_only
+            && self.retained == job.restart_layer.is_some()
     }
 }
 
@@ -60,6 +64,7 @@ impl Batch {
                 image: image.to_owned(),
                 scratch_mb: job.scratch_mb,
                 read_only: job.read_only,
+                retained: job.restart_layer.is_some(),
             },
             last: now,
             refresh: now + REFRESH,
@@ -103,7 +108,7 @@ impl Batch {
         }
         // Never retain a client command or mount lease for future refills.
         let Some(c) = records.find(|c| {
-            c.started.is_some() && eligible(&c.job) && self.template.matches(&c.image, &c.job)
+            c.started.is_some() && supported(&c.job) && self.template.matches(&c.image, &c.job)
         }) else {
             self.pending = 0;
             return Ok(());
@@ -118,7 +123,10 @@ impl Batch {
 pub(super) struct Reserve {
     pub(super) disabled: bool,
     batch: Option<Batch>,
-    retired: Vec<Child>,
+    // Until it has ended, a worker can still create its files.
+    retired: Vec<(Child, Option<Discarded>)>,
+    /// Empty layers of workers that never received a command.
+    pub(super) discarded: Vec<Discarded>,
     next_reap: Option<Instant>,
     retry: Option<Instant>,
     cleanup: cleanup::Cleanup,
@@ -188,8 +196,13 @@ impl Reserve {
                 // cancelled namespace is still running its kernel teardown.
                 // runtime::Child retries EINTR. An ECHILD result means
                 // there is no child left for this daemon to collect.
-                self.retired
-                    .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+                for (mut child, files) in std::mem::take(&mut self.retired) {
+                    if matches!(child.try_wait(), Ok(None)) {
+                        self.retired.push((child, files));
+                    } else {
+                        self.discarded.extend(files);
+                    }
+                }
                 self.next_reap = if self.cleanup.reap() && self.retired.is_empty() {
                     None
                 } else {
@@ -221,14 +234,25 @@ impl Reserve {
         }
     }
 
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         if let Some(mut batch) = self.batch.take() {
             let workers = batch.ready.drain(..).chain(batch.preparing.drain(..));
-            self.retired.extend(workers.map(Worker::retire));
+            for (child, files) in workers.map(Worker::retire) {
+                self.retired.push((child, files));
+            }
             self.cleanup.idle();
             self.next_reap = Some(Instant::now());
         }
         self.clock.due = None;
+    }
+
+    /// Wait for all workers at the end of the server.
+    pub(super) fn finish(&mut self) {
+        self.clear();
+        for (child, files) in self.retired.drain(..) {
+            drop(child);
+            self.discarded.extend(files);
+        }
     }
 
     pub(super) fn refill<'a>(&mut self, records: impl Iterator<Item = &'a Container>) {
@@ -335,9 +359,11 @@ impl Reserve {
             let pin = self.cleanup.pin(spare.pid());
             match spare.dispatch(image, job, capture, gate) {
                 Ok(child) => Some((child, pin)),
-                Err(_) => {
+                Err(spare) => {
                     // No descriptor handoff succeeded, so a retry is safe.
                     self.pause();
+                    self.retired.push(spare.retire());
+                    self.next_reap = Some(now);
                     return None;
                 }
             }
@@ -349,14 +375,15 @@ impl Reserve {
     }
 }
 
+/// A worker brings an empty layer. It cannot open a container's own files.
 pub(super) fn eligible(job: &Job) -> bool {
+    supported(job) && !job.restart_layer.as_ref().is_some_and(|l| l.used())
+}
+
+fn supported(job: &Job) -> bool {
     job.user.is_root()
         && job.groups.is_empty()
         && job.privileges.is_default()
-        && !job
-            .restart_layer
-            .as_ref()
-            .is_some_and(|layer| layer.saved())
         && !job.network.enabled()
         && job.mounts.is_empty()
         && job.snapshot.is_none()
@@ -532,7 +559,7 @@ mod tests {
         // without cloning or running a payload inside the test process.
         let (worker, _channel, _) = crate::runtime::standby::tests::fixture()?;
         let c = state.jobs.get_mut(id).unwrap();
-        c.child = Some(worker.retire());
+        c.child = Some(worker.retire().0);
         c.started = Some(std::time::SystemTime::now());
         c.exit.set(Some(0));
         state.standby.clock.due = None;

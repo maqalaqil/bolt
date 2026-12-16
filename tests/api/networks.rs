@@ -461,6 +461,11 @@ fn loss_of_bridge_helper_stops_only_its_own_members() {
             .unwrap()
             .split_whitespace()
             .map(|n| n.parse::<i32>().unwrap())
+            .filter(|n| {
+                // Another child writes the records.
+                let command = fs::read(format!("/proc/{n}/cmdline")).unwrap();
+                !command.ends_with(b"__records\0")
+            })
             .collect::<Vec<_>>()
     };
     let create = |name: &str| {

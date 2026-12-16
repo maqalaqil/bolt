@@ -71,32 +71,29 @@ impl Reference {
             bytes.len() <= LIMIT,
             "oversized image reference for {tag:?}"
         );
+        Self::parse(&bytes).with_context(|| format!("invalid image reference for {tag:?}"))
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self> {
         if bytes.len() == 64 && bytes.iter().all(u8::is_ascii_hexdigit) {
             return Ok(Self {
                 version: 1,
                 id: None,
                 manifest: None,
                 digest: None,
-                rootfs: String::from_utf8(bytes)?,
+                rootfs: std::str::from_utf8(bytes)?.to_owned(),
                 config: None,
             });
         }
-        let record: Self = serde_json::from_slice(&bytes)
-            .with_context(|| format!("invalid image reference for {tag:?}"))?;
+        let record: Self = serde_json::from_slice(bytes)?;
         ensure!(
             matches!((record.version, &record.id), (1, None) | (2, Some(_))),
             "unsupported image reference version"
         );
         for digest in [&record.id, &record.manifest, &record.digest] {
-            ensure!(
-                digest.as_deref().is_none_or(valid_digest),
-                "invalid digest in image reference for {tag:?}"
-            );
+            ensure!(digest.as_deref().is_none_or(valid_digest), "invalid digest");
         }
-        ensure!(
-            valid_digest(&record.rootfs),
-            "invalid image digest for {tag:?}"
-        );
+        ensure!(valid_digest(&record.rootfs), "invalid image digest");
         record
             .config
             .as_ref()
@@ -162,6 +159,11 @@ impl Resolved {
 
     pub fn write_reference(&self, path: &Path) -> Result<()> {
         Ok(fs::write(path, self.reference.bytes())?)
+    }
+
+    /// What a container needs to keep its image after the tag has moved.
+    pub(crate) fn reference(&self) -> String {
+        String::from_utf8(self.reference.bytes()).expect("image references are UTF-8")
     }
 
     pub fn inspect(&self, tag: &str) -> Result<serde_json::Value> {
@@ -233,6 +235,14 @@ pub fn resolve(base: &Path, tag: &str) -> Result<Resolved> {
         }
         exact => exact?,
     };
+    open(base, reference)
+}
+
+pub(crate) fn from_reference(base: &Path, reference: &str) -> Result<Resolved> {
+    open(base, Reference::parse(reference.as_bytes())?)
+}
+
+fn open(base: &Path, reference: Reference) -> Result<Resolved> {
     let root = absolute(base)?.join("images").join(&reference.rootfs);
     ensure!(root.symlink_metadata()?.is_dir(), "invalid image directory");
     Ok(Resolved { root, reference })

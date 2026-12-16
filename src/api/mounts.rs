@@ -78,6 +78,11 @@ impl Shares {
                 continue;
             };
             let (path, exists) = mounts::locate(written)?;
+            // A container must not move its own mount to another place.
+            ensure!(
+                !entry.pinned() || path == written,
+                "bind source {written:?} now leads to {path:?}"
+            );
             let (_, read_only) = self
                 .0
                 .iter()

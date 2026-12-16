@@ -2,9 +2,15 @@
 //! replaced directories in extended attributes, which tmpfs can only store
 //! since Linux 6.6. Earlier kernels need a directory on disk instead, or
 //! removing a directory of the image fails with an I/O error.
+//!
+//! API containers that stay after they exit always have a directory. Their
+//! server owns it, so that its successor can open the same files again. But
+//! it only chooses the name. A busy disk can hold up whoever creates files,
+//! so the container's own launcher does that.
 use super::check;
 use anyhow::{Context, Result};
 use std::{
+    cell::Cell,
     ffi::CStr,
     fs::{self, DirBuilder, File},
     io,
@@ -17,13 +23,28 @@ use std::{
         atomic::{AtomicU32, Ordering},
         OnceLock,
     },
+    time::{SystemTime, UNIX_EPOCH},
 };
 
+/// Parent of the writable layers of retained API containers.
+pub(crate) const RETAINED: &str = "writable";
+
 /// Held by every process handle and retained root that uses the directory.
-/// The lock tells later launches that an interrupted one left it behind.
 pub(super) struct Directory {
     path: PathBuf,
-    _lock: File,
+    // Tells later launches whether an interrupted one left it behind. The
+    // API server holds one lock for all retained directories instead.
+    _lock: Option<File>,
+    keep: Cell<bool>,
+    /// Whether the files exist for certain. Never replace them by empty ones.
+    made: Cell<bool>,
+}
+
+/// A writable layer as its launcher sees it, from inside the store.
+#[derive(Clone, Copy)]
+pub(super) struct Disk<'a> {
+    pub(super) path: &'a str,
+    pub(super) made: bool,
 }
 
 impl Directory {
@@ -38,47 +59,147 @@ impl Directory {
             .map(Some)
     }
 
-    fn create(parent: &Path) -> Result<Self> {
+    /// A directory that only its container record or the server can delete.
+    /// Nothing exists yet. The name never repeats, even if another server gets
+    /// the same process ID later.
+    pub(super) fn retained(store: &Path) -> Self {
+        static STARTED: OnceLock<u128> = OnceLock::new();
         static NEXT: AtomicU32 = AtomicU32::new(0);
+        let started = STARTED.get_or_init(|| {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            now.map_or(0, |time| time.as_nanos())
+        });
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("{started}-{}-{number}", std::process::id());
+        Self {
+            path: store.join(RETAINED).join(name),
+            _lock: None,
+            keep: Cell::new(false),
+            made: Cell::new(false),
+        }
+    }
+
+    /// Open the directory of a container that an earlier server created.
+    pub(super) fn reopen(store: &Path, name: &str) -> Result<Self> {
+        anyhow::ensure!(
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit() || b == b'-'),
+            "invalid writable layer name"
+        );
+        let path = store.join(RETAINED).join(name);
+        for part in ["upper", "work"] {
+            anyhow::ensure!(
+                fs::symlink_metadata(path.join(part))
+                    .context("the container's files are missing")?
+                    .is_dir(),
+                "invalid writable layer"
+            );
+        }
+        Ok(Self {
+            path,
+            _lock: None,
+            keep: Cell::new(true),
+            made: Cell::new(true),
+        })
+    }
+
+    /// Let the files outlive the last user of this handle.
+    pub(super) fn keep(&self) {
+        self.keep.set(true);
+    }
+
+    /// The launcher has mounted the files.
+    pub(super) fn confirm(&self) {
+        self.made.set(true);
+    }
+
+    pub(super) fn made(&self) -> bool {
+        self.made.get()
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(super) fn name(&self) -> Option<&str> {
+        self.path.file_name()?.to_str()
+    }
+
+    fn create(parent: &Path) -> Result<Self> {
         match DirBuilder::new().mode(0o700).create(parent) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
             _ => sweep(parent)?,
         }
         loop {
-            let number = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!("{}-{number}", std::process::id()));
-            match DirBuilder::new().mode(0o700).create(&path) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                result => result?,
-            }
+            let path = unused(parent)?;
             // A concurrent launch can take the new directory for an abandoned
             // one until it is locked.
-            let Some(lock) = claim(&path)? else {
-                continue;
-            };
-            let directory = Self { path, _lock: lock };
-            for name in ["upper", "work"] {
-                fs::create_dir(directory.path.join(name))?;
+            if let Some(lock) = claim(&path)? {
+                return Self::fill(path, Some(lock));
             }
-            // It becomes the container's root directory, which every user has to
-            // enter. The API server creates files without access for others.
-            let upper = directory.path.join("upper");
-            fs::set_permissions(upper, fs::Permissions::from_mode(0o755))?;
-            return Ok(directory);
         }
     }
 
+    fn fill(path: PathBuf, lock: Option<File>) -> Result<Self> {
+        let directory = Self {
+            path,
+            _lock: lock,
+            keep: Cell::new(false),
+            made: Cell::new(true),
+        };
+        for name in ["upper", "work"] {
+            fs::create_dir(directory.path.join(name))?;
+        }
+        // It becomes the container's root directory, which every user has to
+        // enter. The API server creates files without access for others.
+        let upper = directory.path.join("upper");
+        fs::set_permissions(upper, fs::Permissions::from_mode(0o755))?;
+        Ok(directory)
+    }
+
     /// Launches work inside the store, where no path needs any quoting.
-    pub(super) fn relative(&self) -> Option<&str> {
+    pub(super) fn relative(&self) -> Option<Disk<'_>> {
         let store = self.path.parent()?.parent()?;
-        self.path.strip_prefix(store).ok()?.to_str()
+        Some(Disk {
+            path: self.path.strip_prefix(store).ok()?.to_str()?,
+            made: self.made.get(),
+        })
     }
 }
 
 impl Drop for Directory {
     fn drop(&mut self) {
+        if self.keep.get() {
+            return;
+        }
         if let Err(error) = remove(&self.path) {
             eprintln!("bolt: removing {:?}: {error}", self.path);
+        }
+    }
+}
+
+/// Create the files of a container that has never run. An earlier launch can
+/// have failed on the way, before anything ran.
+pub(super) fn make(layer: &str, mode: u32) -> io::Result<()> {
+    let layer = Path::new(layer);
+    let create = |path: &Path| match DirBuilder::new().mode(0o700).create(path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        result => result,
+    };
+    create(layer)?;
+    create(&layer.join("upper"))?;
+    create(&layer.join("work"))?;
+    fs::set_permissions(layer.join("upper"), fs::Permissions::from_mode(mode))
+}
+
+/// Create a directory under a name that no other container of the store has.
+fn unused(parent: &Path) -> io::Result<PathBuf> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!("{}-{number}", std::process::id()));
+        match DirBuilder::new().mode(0o700).create(&path) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            result => return result.map(|()| path),
         }
     }
 }
@@ -116,7 +237,7 @@ fn sweep(parent: &Path) -> Result<()> {
 }
 
 /// Containers can leave directories that even their owner may not enter.
-fn remove(path: &Path) -> io::Result<()> {
+pub(crate) fn remove(path: &Path) -> io::Result<()> {
     match fs::remove_dir_all(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {

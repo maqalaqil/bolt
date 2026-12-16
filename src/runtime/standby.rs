@@ -1,15 +1,15 @@
 //! A fresh, single-use PID 1 for an offline API job. Only the image and
 //! filesystem options are fixed during preparation. The launcher supplies
 //! the complete command and its private pipes just once, at dispatch.
-use super::{check, Capture, Child, Job};
+use super::{check, layer::Discarded, Capture, Child, Job};
 use crate::{exec, pool::Gate};
 use anyhow::{ensure, Context, Result};
 use std::{
     ffi::OsString,
     io::{self, Read, Write},
+    net::Shutdown,
     os::{fd::AsRawFd, unix::net::UnixStream},
     path::{Path, PathBuf},
-    rc::Rc,
     time::Instant,
 };
 
@@ -29,6 +29,31 @@ pub(crate) struct Worker {
     ready: bool,
     layer: Option<std::fs::File>,
     expect_layer: bool,
+    retained: bool,
+}
+
+/// Only the options that a worker needs before it receives its command.
+fn template(job: &Job, (args, env, cwd, hostname): Command) -> Job {
+    Job {
+        restart_layer: job.restart_layer.as_ref().map(|_| Default::default()),
+        args,
+        user: Default::default(),
+        groups: Vec::new(),
+        privileges: Default::default(),
+        env,
+        cwd,
+        hostname,
+        read_only: job.read_only,
+        init: false,
+        scratch_mb: job.scratch_mb,
+        entrypoint: None,
+        clear_cmd: false,
+        trace: false,
+        mounts: Vec::new(),
+        snapshot: None,
+        limits: Default::default(),
+        network: Default::default(),
+    }
 }
 
 fn validate(job: &Job) -> Result<()> {
@@ -54,10 +79,11 @@ fn validate(job: &Job) -> Result<()> {
 impl Worker {
     pub(crate) fn prepare(image: &Path, job: &Job) -> Result<Self> {
         validate(job)?;
-        let account = super::prepare_identity(image, job)?;
-        // The template belongs to another container. Its own layer must never
+        // The options belong to another container. Its own layer must never
         // be replaced by, or shared with, the one prepared here.
-        let scratch = super::scratch::Directory::prepare(super::store(image)?, job)?.map(Rc::new);
+        let job = &template(job, Default::default());
+        let account = super::prepare_identity(image, job)?;
+        let scratch = super::writable_layer(image, job)?;
         let disk = scratch.as_ref().and_then(|directory| directory.relative());
         let (channel, peer) = UnixStream::pair()?;
         ensure!(
@@ -96,6 +122,7 @@ impl Worker {
             ready: false,
             layer: None,
             expect_layer: !job.read_only,
+            retained: job.restart_layer.is_some(),
         })
     }
 
@@ -107,10 +134,22 @@ impl Worker {
 
     // Drop the control socket and pidfd immediately, including on EMFILE.
     // Child still owns the unreaped PID until the API polls it or shuts down.
-    pub(crate) fn retire(mut self) -> Child {
+    pub(crate) fn retire(mut self) -> (Child, Option<Discarded>) {
         self.cancel();
+        // Closing a channel also closes a mount in it, and waits for the disk
+        // then. Let nothing more in, and take out what is there.
+        let _ = self.channel.shutdown(Shutdown::Both);
+        let _ = self.ready();
         self.child.handle = None;
-        self.child
+        let discarded = self.child.scratch.take().filter(|_| self.retained);
+        let discarded = discarded.map(|directory| {
+            directory.keep();
+            Discarded {
+                path: directory.path().to_owned(),
+                root: self.layer.take(),
+            }
+        });
+        (self.child, discarded)
     }
 
     pub(crate) fn pid(&self) -> libc::pid_t {
@@ -150,7 +189,7 @@ impl Worker {
         Ok(true)
     }
 
-    /// On any error the worker is discarded and the caller still owns
+    /// On any error the caller has to retire the worker and still owns
     /// everything needed to launch the job normally. No payload can run
     /// before the one-byte message carrying all three descriptors.
     pub(crate) fn dispatch(
@@ -159,13 +198,26 @@ impl Worker {
         job: &Job,
         capture: &Capture,
         gate: &Gate,
-    ) -> Result<Child> {
+    ) -> Result<Child, Box<Self>> {
+        if self.assign(image, job, capture, gate).is_err() {
+            return Err(Box::new(self));
+        }
+        // Committed. Never report failure or retry after the send.
+        if let (Some(layer), Some(root)) = (&job.restart_layer, self.layer.take()) {
+            layer.hold(self.child.scratch.clone());
+            layer.save(root);
+        }
+        Ok(self.child)
+    }
+
+    fn assign(&mut self, image: &Path, job: &Job, capture: &Capture, gate: &Gate) -> Result<()> {
         validate(job)?;
         ensure!(
             self.ready
                 && self.image.as_os_str() == image.as_os_str()
                 && self.read_only == job.read_only
-                && self.scratch_mb == job.scratch_mb,
+                && self.scratch_mb == job.scratch_mb
+                && self.retained == job.restart_layer.is_some(),
             "standby worker does not match this job"
         );
         ensure!(
@@ -179,13 +231,7 @@ impl Worker {
         ensure!(fds.iter().all(|fd| *fd >= 3), "invalid standby descriptors");
         send_command(&mut self.channel, job)?;
         self.child.start = Instant::now();
-        exec::send_fds_raw(&self.channel, fds)?;
-        // Committed. Never report failure or retry after the send.
-        if let (Some(layer), Some(root)) = (&job.restart_layer, self.layer.take()) {
-            layer.hold(self.child.scratch.clone());
-            layer.save(root);
-        }
-        Ok(self.child)
+        exec::send_fds_raw(&self.channel, fds)
     }
 }
 
@@ -217,7 +263,7 @@ fn receive_command(channel: &mut UnixStream) -> Result<Command> {
 fn serve(
     mut channel: UnixStream,
     image: &Path,
-    (template, disk): (&Job, Option<&str>),
+    (options, disk): (&Job, Option<super::scratch::Disk>),
     account: Option<super::Account>,
     (uid, gid): (u32, u32),
 ) -> Result<i32> {
@@ -235,16 +281,16 @@ fn serve(
     Capture::start_session()?;
     // Writable workers transfer a private root instead of the ready byte.
     // Send only once all setup succeeds, before accepting any client command.
-    super::setup_root(image, template, true, None, disk)?;
-    if template.read_only {
+    super::setup_root(image, options, true, None, disk)?;
+    if options.read_only {
         channel.write_all(&[READY])?;
     } else {
         super::layer::publish_root(&channel, c"/")?;
     }
 
-    let (args, env, cwd, hostname) = receive_command(&mut channel)?;
+    let job = template(options, receive_command(&mut channel)?);
     ensure!(
-        !args.is_empty() && !cwd.is_empty(),
+        !job.args.is_empty() && !job.cwd.is_empty(),
         "unresolved standby command"
     );
     let [stdout, stderr, ack] = exec::receive_fds::<3>(&channel)?;
@@ -257,26 +303,6 @@ fn serve(
         tty: false,
     }
     .install()?;
-    let job = Job {
-        restart_layer: None,
-        args,
-        user: Default::default(),
-        groups: Vec::new(),
-        privileges: Default::default(),
-        env,
-        cwd,
-        hostname,
-        read_only: template.read_only,
-        init: false,
-        scratch_mb: template.scratch_mb,
-        entrypoint: None,
-        clear_cmd: false,
-        trace: false,
-        mounts: Vec::new(),
-        snapshot: None,
-        limits: Default::default(),
-        network: Default::default(),
-    };
     // From this point stderr belongs to this job. Report setup failures
     // through its log just as the ordinary child does.
     super::set_hostname(&job.hostname)
@@ -316,6 +342,7 @@ pub(crate) mod tests {
             ready: false,
             layer: None,
             expect_layer: false,
+            retained: false,
         };
         Ok((worker, peer, job))
     }
@@ -355,7 +382,8 @@ pub(crate) mod tests {
             tty: false,
         };
         let (gate, mut ack) = Gate::immediate()?;
-        let _child = worker.dispatch(Path::new("image"), &job, &capture, &gate)?;
+        let dispatched = worker.dispatch(Path::new("image"), &job, &capture, &gate);
+        let _child = dispatched.ok().expect("dispatch");
         assert_eq!(
             receive_command(&mut peer)?,
             (job.args, job.env, job.cwd, job.hostname)
@@ -396,6 +424,11 @@ pub(crate) mod tests {
         reject(|_, j| j.scratch_mb = Some(1), &capture, &gate)?;
         reject(|_, j| j.read_only = !j.read_only, &capture, &gate)?;
         reject(|_, j| j.init = true, &capture, &gate)?;
+        reject(
+            |_, j| j.restart_layer = Some(Default::default()),
+            &capture,
+            &gate,
+        )?;
         reject(|_, j| j.limits.pids = Some(1), &capture, &gate)?;
         reject(|_, j| j.network.set("loopback").unwrap(), &capture, &gate)?;
         reject(|_, j| j.snapshot = Some("output".into()), &capture, &gate)?;

@@ -154,7 +154,23 @@ fn same_image_starts_release_idle_workers_and_pins_while_one_job_runs() {
         }
         if disabled {
             // Check immediately, before idle expiry could hide a spare.
-            assert!(children().trim().is_empty(), "unexpected standby child");
+            // Deleting files of removed containers has its own helper.
+            let standby: Vec<_> = children()
+                .split_whitespace()
+                .filter(|pid| {
+                    let command = || fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+                    if command().is_empty() {
+                        return false; // It has just exited.
+                    }
+                    // Any helper looks like the server until it executes. A
+                    // spare worker still does a moment later.
+                    thread::sleep(Duration::from_millis(5));
+                    let command = command();
+                    !command.is_empty() && !String::from_utf8_lossy(&command).contains("__reclaim")
+                })
+                .map(str::to_owned)
+                .collect();
+            assert!(standby.is_empty(), "unexpected standby child {standby:?}");
         } else if expect_spares {
             assert!(saw_spares, "reserve did not activate during the burst");
         }
@@ -176,12 +192,21 @@ fn same_image_starts_release_idle_workers_and_pins_while_one_job_runs() {
         let expected_child = pid.to_string();
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            let remaining = children();
+            // The helper that deletes files waits for the disk as long as
+            // the disk needs.
+            let remaining: Vec<_> = children()
+                .split_whitespace()
+                .filter(|pid| {
+                    let command = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+                    !String::from_utf8_lossy(&command).contains("__reclaim")
+                })
+                .map(str::to_owned)
+                .collect();
             let pin = daemon_handles(&server).find(|target| {
                 let name = target.as_os_str().as_encoded_bytes();
                 name.starts_with(b"mnt:[") || name.starts_with(b"net:[")
             });
-            if remaining.trim() == expected_child && pin.is_none() {
+            if remaining == [expected_child.as_str()] && pin.is_none() {
                 break;
             }
             assert!(
