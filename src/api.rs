@@ -19,6 +19,7 @@ mod ports;
 mod prune;
 pub(crate) mod reclaim;
 mod records;
+pub(crate) use records::owned;
 mod restart;
 mod retirement;
 mod shutdown;
@@ -1710,8 +1711,12 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
         ..State::default()
     };
     state.standby.disabled = !standby;
+    // Nobody else owns this store, so that its old socket is of no use.
+    crate::daemon::clear_stale(socket)?;
     let (listener, bound) = crate::supervisor::private_listener(socket)?;
+    let link = crate::daemon::Link::create(base, socket);
     let result = (|| {
+        let _link = link?;
         listener.set_nonblocking(true)?;
         state.restore(base)?;
         run_loop(base, &listener, &mut state)

@@ -2,6 +2,7 @@
 
 ## 0.3.0-dev.21 · Unreleased
 
+- Start the API server on demand with [`bolt socket`](docs/api.md#start-the-server), which prints the socket for Docker clients. Commands such as `bolt inspect` start it too. `bolt serve` no longer needs `--socket`.
 - Find API containers and internal networks again [after a server restart](docs/api.md#containers-after-a-server-restart), with their files and last exit status. Container files are on disk instead of in memory until you remove the container. Only one server can use a store at a time.
 - Give containers ten seconds to stop by default, as in Docker, instead of one. This applies to `docker stop`, `bolt stop`, `bolt compose down` and to stopping the server, which used to kill its containers. Set another time with `--stop-timeout` or `-t`.
 - `docker exec` works as soon as `docker run -d` or `docker start` returns. It could fail with "still starting".
