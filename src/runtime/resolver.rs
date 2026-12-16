@@ -3,6 +3,7 @@
 use crate::mounts;
 use anyhow::{ensure, Context, Result};
 use std::{
+    ffi::CString,
     fs::{File, Permissions},
     io::{self, Write},
     net::Ipv4Addr,
@@ -13,25 +14,20 @@ use std::{
     path::Path,
 };
 
-fn destination(root: File) -> Result<File> {
+pub(super) fn destination(root: File, name: &str) -> Result<File> {
+    let name = CString::new(name)?;
     let etc =
         mounts::walk(root, Path::new("/etc"), true).context("expected a real /etc directory")?;
     let flags = libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: etc is pinned, the name is a single fixed component, and
     // O_PATH avoids opening an image-provided device or blocking on a FIFO.
-    let mut fd = unsafe {
-        libc::openat(
-            etc.as_raw_fd(),
-            c"resolv.conf".as_ptr(),
-            flags | libc::O_PATH,
-        )
-    };
+    let mut fd = unsafe { libc::openat(etc.as_raw_fd(), name.as_ptr(), flags | libc::O_PATH) };
     if fd < 0 && io::Error::last_os_error().kind() == io::ErrorKind::NotFound {
         // SAFETY: create only a new, empty placeholder in the upper layer.
         fd = unsafe {
             libc::openat(
                 etc.as_raw_fd(),
-                c"resolv.conf".as_ptr(),
+                name.as_ptr(),
                 flags | libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
                 0o644 as libc::mode_t,
             )
@@ -44,14 +40,15 @@ fn destination(root: File) -> Result<File> {
     let target = unsafe { File::from_raw_fd(fd) };
     ensure!(
         target.metadata()?.is_file(),
-        "expected a regular /etc/resolv.conf without symlinks"
+        "expected a regular /etc/{} without symlinks",
+        name.to_string_lossy()
     );
     Ok(target)
 }
 
 pub(super) fn install(address: Ipv4Addr, mounts: &[mounts::Mount]) -> Result<()> {
     mounts::validate_resolver(mounts)?;
-    let target = destination(File::open("launch/root")?)?;
+    let target = destination(File::open("launch/root")?, "resolv.conf")?;
     let mut source = File::create_new("launch/resolv.conf")?;
     writeln!(source, "nameserver {address}")?;
     source.set_permissions(Permissions::from_mode(0o444))?;

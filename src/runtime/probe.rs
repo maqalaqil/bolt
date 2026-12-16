@@ -39,6 +39,7 @@ pub(super) fn run(mut command: Command, deadline: Instant) -> Result<i32> {
         start: Instant::now(),
         group: None,
         volumes: Vec::new(),
+        scratch: None,
     };
     let result = finish(&mut child, deadline);
     drop(child);

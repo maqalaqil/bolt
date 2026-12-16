@@ -24,7 +24,7 @@ const REAP_INTERVAL: Duration = Duration::from_millis(1);
 
 struct Template {
     image: PathBuf,
-    scratch_mb: u32,
+    scratch_mb: Option<u32>,
     read_only: bool,
 }
 impl Template {

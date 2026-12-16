@@ -9,6 +9,7 @@ use std::{
     io::{self, Read, Write},
     os::{fd::AsRawFd, unix::net::UnixStream},
     path::{Path, PathBuf},
+    rc::Rc,
     time::Instant,
 };
 
@@ -24,7 +25,7 @@ pub(crate) struct Worker {
     channel: UnixStream,
     image: PathBuf,
     read_only: bool,
-    scratch_mb: u32,
+    scratch_mb: Option<u32>,
     ready: bool,
     layer: Option<std::fs::File>,
     expect_layer: bool,
@@ -53,6 +54,10 @@ impl Worker {
     pub(crate) fn prepare(image: &Path, job: &Job) -> Result<Self> {
         validate(job)?;
         let account = super::prepare_identity(image, job)?;
+        // The template belongs to another container. Its own layer must never
+        // be replaced by, or shared with, the one prepared here.
+        let scratch = super::scratch::Directory::prepare(super::store(image)?, job)?.map(Rc::new);
+        let disk = scratch.as_ref().and_then(|directory| directory.relative());
         let (channel, peer) = UnixStream::pair()?;
         ensure!(
             channel.as_raw_fd() >= 3 && peer.as_raw_fd() >= 3,
@@ -65,7 +70,7 @@ impl Worker {
         check(pid).context("creating standby worker")?;
         if pid == 0 {
             drop(channel);
-            let code = serve(peer, image, job, account, (uid, gid)).unwrap_or(125);
+            let code = serve(peer, image, (job, disk), account, (uid, gid)).unwrap_or(125);
             // SAFETY: never unwind through, or run destructors for, the
             // launcher's copy of other jobs and their inherited descriptors.
             unsafe { libc::_exit(code) }
@@ -78,6 +83,7 @@ impl Worker {
                 code: None,
                 group: None,
                 volumes: Vec::new(),
+                scratch,
                 start: Instant::now(),
             },
             channel,
@@ -173,6 +179,7 @@ impl Worker {
         exec::send_fds_raw(&self.channel, fds)?;
         // Committed. Never report failure or retry after the send.
         if let (Some(layer), Some(root)) = (&job.restart_layer, self.layer.take()) {
+            layer.hold(self.child.scratch.clone());
             layer.save(root);
         }
         Ok(self.child)
@@ -207,7 +214,7 @@ fn receive_command(channel: &mut UnixStream) -> Result<Command> {
 fn serve(
     mut channel: UnixStream,
     image: &Path,
-    template: &Job,
+    (template, disk): (&Job, Option<&str>),
     account: Option<super::Account>,
     (uid, gid): (u32, u32),
 ) -> Result<i32> {
@@ -225,7 +232,7 @@ fn serve(
     Capture::start_session()?;
     // Writable workers transfer a private root instead of the ready byte.
     // Send only once all setup succeeds, before accepting any client command.
-    super::setup_root(image, template, true, None)?;
+    super::setup_root(image, template, true, None, disk)?;
     if template.read_only {
         channel.write_all(&[READY])?;
     } else {
@@ -294,6 +301,7 @@ pub(crate) mod tests {
                 exec_group: false,
                 group: None,
                 volumes: Vec::new(),
+                scratch: None,
                 start: Instant::now(),
             },
             channel,
@@ -380,7 +388,7 @@ pub(crate) mod tests {
                 Ok(())
             };
         reject(|w, _| w.image = "other".into(), &capture, &gate)?;
-        reject(|_, j| j.scratch_mb += 1, &capture, &gate)?;
+        reject(|_, j| j.scratch_mb = Some(1), &capture, &gate)?;
         reject(|_, j| j.read_only = !j.read_only, &capture, &gate)?;
         reject(|_, j| j.limits.pids = Some(1), &capture, &gate)?;
         reject(|_, j| j.network.set("loopback").unwrap(), &capture, &gate)?;

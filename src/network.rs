@@ -139,6 +139,18 @@ impl Mode {
         self.bridged().then_some(bridge::DNS)
     }
 
+    /// The address under which a connected container knows itself.
+    pub(crate) fn host_address(&self) -> Option<Ipv4Addr> {
+        match self.kind() {
+            Kind::None => None,
+            Kind::Loopback | Kind::ApiLoopback => Some(Ipv4Addr::LOCALHOST),
+            Kind::Bridge | Kind::Slirp => {
+                let endpoint = self.api_endpoint().map(|endpoint| endpoint.0);
+                endpoint.or(self.address)
+            }
+        }
+    }
+
     pub fn link(&self) -> Result<Option<Link>> {
         if !self.bridged() {
             return Ok(None);

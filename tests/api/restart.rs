@@ -253,3 +253,26 @@ fn each_start_gets_a_fresh_stdin_once_channel() {
     assert_eq!(server.logs(&job, "stdout=1", false)[0], b"onetwo");
     server.shutdown();
 }
+
+// Prepared workers copy their settings from an earlier container. Starting a
+// long series must leave every one of them with its own files.
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn a_series_of_containers_keeps_separate_files_for_restart() {
+    let mut server = Server::with_demo("restart-series");
+    let jobs: Vec<_> = (0..48)
+        .map(|n| {
+            let script = format!("test -f /own || {{ echo {n} >/own; exit 0; }}; exit $(cat /own)");
+            let job = server.launch(&["sh", "-c", &script]);
+            let status = server.call("POST", &format!("{job}/wait"), 200);
+            assert_eq!(status["StatusCode"], 0);
+            job
+        })
+        .collect();
+    for (n, job) in jobs.iter().enumerate() {
+        server.call("POST", &format!("{job}/start"), 204);
+        let status = server.call("POST", &format!("{job}/wait"), 200);
+        assert_eq!(status["StatusCode"], n, "container {n} lost its files");
+    }
+    server.shutdown();
+}

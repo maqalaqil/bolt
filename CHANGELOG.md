@@ -2,6 +2,10 @@
 
 ## 0.3.0-dev.20 · Prerelease
 
+- Write as much as the machine allows instead of 128 MiB per container. Set a limit with [`--scratch-mb`](docs/limits.md#limit-the-writable-layer).
+- Remove or replace directories of an image on Linux before 6.6, where it failed with an I/O error. LocalStack 3.8 was affected.
+- Resolve `localhost` and the container's hostname in every [connected container](docs/networking.md), and use `/dev/shm` as any user.
+- Run images built from scratch and distroless images without `/bin`, `/dev`, `/proc` or `/tmp`.
 - Manage [remote Linux environments](docs/remote.md) from all three desktop apps. Use restricted SSH keys, per-person roles, production approvals, remote Code Mode and a shared audit log.
 - Find known vulnerabilities in a local image with [`bolt scan`](docs/registry.md#scan-an-image-for-vulnerabilities), which runs Grype.
 - Manage API containers and networks [without the Docker CLI](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli): `bolt inspect`, `start`, `restart`, `kill`, `wait`, `rename`, `rm`, `container prune`, `network`, `events` and `info`.
