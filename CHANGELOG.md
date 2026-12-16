@@ -2,6 +2,7 @@
 
 ## 0.3.0-dev.21 · Unreleased
 
+- Keep any number of API containers. The limit was 64, including stopped ones.
 - Start API containers again after they exit or the server restarts with [`docker run --restart`](docs/api.md#restart-policies).
 - Keep [container logs on disk](docs/docker-cli.md#retention-and-delivery), also across server restarts, instead of the last 256 KiB in memory. Limit them with `--log-opt max-size` and `max-file`, and print labels and variables with `docker logs --details`.
 - [Copy files](docs/docker-cli.md#copy-files-and-compare-a-container) into and out of containers with `docker cp`, also while they are stopped. Compare a container with its image with `docker diff` and save its files with `docker export`.

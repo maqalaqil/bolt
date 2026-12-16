@@ -75,6 +75,7 @@ pub(super) fn confine(
     privileges: &Privileges,
     filter: Option<&Filter>,
 ) -> Result<()> {
+    super::descriptors::restore()?;
     // With one mapped identity no setuid program can gain anything useful.
     let sealed = privileges.no_new_privileges || !identity::mapped();
     if sealed {

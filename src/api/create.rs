@@ -31,9 +31,6 @@ impl State {
         if name.as_ref().is_some_and(|n| self.name_taken(n)) {
             return Ok(error(409, "container name is already in use"));
         }
-        if self.jobs.len() >= 64 {
-            return Ok(error(409, "remove containers before creating more"));
-        }
         let (tag, mut job, options) = parse_create(body)?;
         if options.mounts.is_some() {
             self.shares.authorize(base, &mut job.mounts)?;

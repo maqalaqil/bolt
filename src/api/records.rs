@@ -441,6 +441,9 @@ impl State {
         let mut retries = Vec::new();
         for (id, container) in &mut self.jobs {
             container.logs.save(now, timeout);
+            if container.exit.get().is_some() {
+                container.logs.shed();
+            }
             if container.retry_due(now, timeout) {
                 retries.push(id.clone());
             }

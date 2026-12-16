@@ -1876,6 +1876,7 @@ pub fn serve(
             }
         }
     }
+    runtime::descriptors::raise();
     let (mut shares, standby) = mounts::Shares::parse(base, socket, options)?;
     if native {
         shares.trust(handover::Trusted::here()?);

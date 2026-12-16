@@ -19,6 +19,8 @@ use std::{
 const MAX_BYTES: usize = 256 * 1024;
 // Alternating one-byte writes must also have a bounded metadata cost.
 const MAX_SPANS: usize = 1024;
+/// What an exited container keeps in memory if the disk has it as well.
+const MAX_RESTING: usize = 16 * 1024;
 const MAX_BATCH: usize = MAX_BYTES + 8 * MAX_SPANS;
 const PREFIX: usize = b"2000-01-01T00:00:00.000000000Z ".len();
 
@@ -486,6 +488,21 @@ impl Logs {
         }
         for helper in self.helpers.drain(..) {
             let _ = helper.shutdown(std::net::Shutdown::Write);
+        }
+    }
+
+    /// Release the memory of an attempt that is over, once the disk has all
+    /// of its output. Short output stays, so that reading it needs no helper.
+    pub(super) fn shed(&mut self) {
+        let saved = self
+            .disk
+            .as_ref()
+            .is_some_and(|d| d.due().is_none() && !d.lost());
+        if saved && self.bytes.len() > MAX_RESTING {
+            self.bytes = VecDeque::new();
+            self.spans = VecDeque::new();
+            self.observations = VecDeque::new();
+            self.older = true;
         }
     }
 

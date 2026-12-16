@@ -23,6 +23,8 @@ mod init;
 mod labels;
 #[path = "api/log_timestamps.rs"]
 mod log_timestamps;
+#[path = "api/many.rs"]
+mod many;
 #[path = "api/mounts.rs"]
 mod mounts;
 #[path = "api/networks.rs"]

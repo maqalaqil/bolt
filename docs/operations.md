@@ -54,7 +54,7 @@ The report has no environment values, container or image names, logs or command 
 | --- | --- |
 | `GET /version` fails or hangs | Check the supervisor and socket ownership. Verify a full create, start, wait and remove cycle with a cached image. |
 | HTTP 503 | Stop adding work and retry with bounded backoff. Check the active waits and number of different cold image pulls. |
-| HTTP 409 on create | Remove completed records after recording their exit status. The server keeps up to 64 jobs. |
+| Starting one of many containers fails | Each running container needs a few open files in the server. The server uses its hard limit, see `ulimit -Hn`. Raise that limit, for example with `LimitNOFILE=` in systemd. |
 | Job status 125 or HTTP 500 | Inspect the daemon log and verify namespace permission, image state, free space and controller delegation. Avoid automatic retries of non-idempotent jobs. |
 | Increasing disk usage | Check the store, retained images, snapshot archives and logs. There is no automatic image garbage collection. |
 | Unexpected latency | Separate import time, queueing and execution. Compare on the same CPU, image, storage, kernel and concurrency. |

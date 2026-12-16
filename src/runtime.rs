@@ -4,6 +4,7 @@
 //! (no CLONE_VM/CLONE_FILES). Never use this launcher from a thread pool.
 pub(crate) mod accounts;
 pub(crate) mod capabilities;
+pub(crate) mod descriptors;
 mod exec;
 mod files;
 mod hosts;
