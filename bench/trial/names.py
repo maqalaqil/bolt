@@ -37,7 +37,7 @@ def dial(port, name=None):
     return TLS.wrap_socket(s, server_hostname=name) if name else s
 
 
-def get(s, host, keep=False):
+def get(s, host, keep=False, text=False):
     s.sendall(f"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: {'keep-alive' if keep else 'close'}\r\n\r\n".encode())
     data = b""
     while b"\r\n\r\n" not in data:
@@ -53,7 +53,7 @@ def get(s, host, keep=False):
         if not part:
             raise OSError("closed")
         body += part
-    return status, len(body)
+    return status, body if text else len(body)
 
 
 def timed(port, host, tls=False):
@@ -78,7 +78,8 @@ class Engine:
         target, _, net = target.partition("+")
         self.home = tempfile.mkdtemp(prefix="names-")
         self.http, self.https, self.zone = 28000 + 2 * index, 28001 + 2 * index, "bolt.localhost"
-        self.path = self.home + "/s"
+        os.makedirs(self.home + "/store/run", 0o700)  # `bolt domains` asks the server at its default socket.
+        self.path = self.home + "/store/run/bolt.sock"
         env = {**os.environ, "BOLT_HOME": self.home + "/store"}
         subprocess.run([target, "pull", "docker-archive:" + ARCHIVE, IMAGE], env=env, check=True, stdout=subprocess.DEVNULL)
         log = open(self.home + "/log", "w")
@@ -107,7 +108,7 @@ class Engine:
         while True:
             try:
                 s = dial(self.http)
-                reply = get(s, host)
+                reply = get(s, host, text=True)
                 s.close()
             except OSError as e:
                 reply = e
