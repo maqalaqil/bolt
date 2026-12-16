@@ -163,7 +163,7 @@ client top report-job -o pid,user,rss,args
 
 Use `POST /containers/create?name=report-job` or pass `--name report-job` to `docker run`. Names are case-sensitive, with 2 to 128 ASCII characters. Start with a letter or digit, then use letters, digits, dots, underscores or hyphens. Bolt reserves 12 to 64 lowercase hexadecimal characters for IDs and `bolt-` followed by 12 lowercase hexadecimal characters for generated names. Create and rename accept a single leading slash in the query value. Use the bare name in a route. Inspect and list display a leading slash.
 
-- `POST /containers/report-job/rename?name=report-done` returns 204 on success. Members of a named network cannot be renamed because their names are reserved for DNS. The previous name immediately becomes available. The ID, process, hostname, logs, pending waits and existing exec records stay with the same container.
+- `POST /containers/report-job/rename?name=report-done` returns 204 on success. On a named network the DNS name changes with it, also while the container runs. Aliases stay. The previous name immediately becomes available. The ID, process, hostname, logs, pending waits and existing exec records stay with the same container.
 - A name stays taken after exit until removal or rename. A conflicting name returns 409. Invalid names and renaming to the same name return 400. Names live only in the current daemon. A later request by name can refer to a replacement job, so use the full ID for cleanup as in the example above.
 - The [Docker list filters](https://docs.docker.com/reference/cli/docker/container/ls/#filtering---filter) supported here are `name`, `id`, `status`, `exited`, `before`, `since`, `label`, `volume`, `ancestor`, `network`, `publish` and `expose`. Combine keys to narrow a result, except that `publish` and `expose` match either port condition. Multiple values for one key are alternatives except for `label`, where every condition must match, and `before` and `since`, which each take a single value. Filters apply before the limit. A positive limit or an explicit status includes non-running records. Without those options use `-a` to see stopped jobs.
 - To find jobs that returned 17 or 137, run `docker -H "unix://$socket" ps -a --filter exited=17 --filter exited=137`. Only completed jobs have an exit code. Running and never-started jobs do not match `exited=0`.
@@ -385,7 +385,7 @@ Docker’s forms work on the default bridge, named networks and `bolt-loopback`:
 
 **`-p 8080:80` lets other machines connect.** Start the server with `bolt serve --socket PATH --publish-ip 127.0.0.1` to keep ports without an address on this machine. This option matches `--ip` of Docker’s daemon. An explicit address in a request still applies.
 
-- On outbound networks, a service sees the IPv4 address of a client on another machine. Local and IPv6 clients appear as the bridge, `10.0.2.1`, and so do all clients of an internal network.
+- On outbound networks, a service sees the IPv4 address of a client on another machine. Local and IPv6 clients appear as the network’s gateway, and so do all clients of an internal network.
 - Host ports below 1024 need a higher port number or a lower `net.ipv4.ip_unprivileged_port_start`.
 - SCTP and bindings with `--network none` are rejected. A container can have 1024 exposed ports and 1024 bindings. `--expose 9000` records a port without opening it.
 
