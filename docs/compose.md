@@ -42,11 +42,11 @@ The second response should show a larger `ticks` value. The exec command lists t
 
 ## Choose a command
 
-Without options, Bolt looks for `compose.yaml`, `compose.yml`, `docker-compose.yaml` and `docker-compose.yml`, in that order, in the working directory and then in each parent directory. These options go before the command, as in `bolt compose -p demo up`.
+Without options, Bolt looks for `compose.yaml`, `compose.yml`, `docker-compose.yml` and `docker-compose.yaml`, in that order, in the working directory and then in each parent directory. It also reads a `compose.override.yaml` or `docker-compose.override.yaml` next to that file. These options go before the command, as in `bolt compose -p demo up`.
 
 | Option | Behavior |
 | --- | --- |
-| `-f FILE` or `--file FILE` | Use this Compose file. Bolt reads one file per project. |
+| `-f FILE` or `--file FILE` | Use this Compose file, or standard input for `-`. Repeat the option to [merge more files](#several-files). |
 | `-p NAME` or `--project-name NAME` | Set the [project name](#project-name). |
 | `--env-file FILE` | Read [variables](#variables) from this file instead of `.env`. Repeat the option for more files. Later files win. |
 | `--profile NAME` | Include services with this [profile](#profiles) in `config`. Repeat the option for more profiles. |
@@ -156,7 +156,6 @@ A project can have up to 256 services. Each YAML file can be up to 1 MiB.
 
 Bolt differs from Docker Compose in these cases.
 
-- `include`, `extends`, several files and several YAML documents in one file are unsupported.
 - `config` leaves values from `env_file` out of its output. Docker Compose prints them.
 - An unquoted value with leading zeros, such as `CODE: 0440`, stays `0440`. Docker Compose reads it as an octal number and passes `288`.
 - A one-letter volume name, as in `a:/data`, is a named volume. Docker Compose reads it as a Windows drive.
@@ -182,6 +181,25 @@ Bolt replaces variables in values, not in keys. They come from the environment o
 | `$$` | A literal dollar sign, such as `$$RESULT` for a variable of the container's shell. |
 
 `text` can contain further references.
+
+### Several files
+
+Use `bolt compose -f compose.yaml -f production.yaml up`, or list the files in `COMPOSE_FILE` with a colon between them. `COMPOSE_PATH_SEPARATOR` sets another separator. Relative paths in all of these files start at the directory of the first one. Several YAML documents in one file merge in the same way.
+
+Values in later files win. Maps such as `environment` and `labels` merge by name, and lists such as `cap_add` grow. `ports` merge by address and port, and `volumes`, `devices`, `secrets` and `configs` by their path in the container. `command`, `entrypoint` and a health check’s `test` are replaced. Mark a value with `!reset` to remove what earlier files set, or with `!override` to replace it instead of merging.
+
+```yaml
+services:
+  web:
+    ports: !override ["127.0.0.1:9000:80"]
+    depends_on: !reset []
+```
+
+`extends: base` starts a service from the settings of another one in the same file. `extends: {file: common.yaml, service: base}` takes it from another file. Paths in that file start at its own directory.
+
+`include: [database/compose.yaml]` adds the services, networks and volumes of another project. Its relative paths start at its own directory. It sees your [variables](#variables) and then those of its own `.env`. The long form accepts several files in `path`, a `project_directory` and an `env_file`. Your own files can change an included service.
+
+A project can read up to 256 files through `include` and `extends`.
 
 ### Profiles
 

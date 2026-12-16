@@ -7,6 +7,7 @@ use std::{
     cell::RefCell,
     collections::BTreeSet,
     path::{Component, PathBuf},
+    rc::Rc,
 };
 use yaml_serde::{Mapping, Number, Value};
 
@@ -611,13 +612,23 @@ pub(super) const PROJECT: Kind = Object(
 );
 
 /// Where a document lives, and the warnings found while reading it.
+#[derive(Clone)]
 pub(super) struct Scope {
     pub dir: PathBuf,
     pub home: Option<PathBuf>,
-    pub warnings: RefCell<BTreeSet<String>>,
+    pub warnings: Rc<RefCell<BTreeSet<String>>>,
+    /// Files may still be merged on top, so keep values equal to a default.
+    pub partial: bool,
 }
 
 impl Scope {
+    pub fn within(&self, dir: &std::path::Path) -> Self {
+        Self {
+            dir: dir.to_owned(),
+            ..self.clone()
+        }
+    }
+
     pub fn warn(&self, text: String) {
         self.warnings.borrow_mut().insert(text);
     }
@@ -705,11 +716,11 @@ pub(super) fn normalize(
         Nullable(inner) => return normalize(inner, value, at, scope),
         _ if value.is_null() => {
             // An empty block such as `environment:` sets nothing.
-            ensure!(
-                !matches!(kind, Object(..)) || at.matches('.').count() > 1,
-                "{}: expected a mapping, found nothing",
-                here()
-            );
+            let resource = matches!(kind, Object(..)) && at.matches('.').count() <= 1;
+            if resource && scope.partial {
+                return Ok(Some(value));
+            }
+            ensure!(!resource, "{}: expected a mapping, found nothing", here());
             return Ok(None);
         }
         Map(inner) => {
@@ -871,7 +882,7 @@ fn leaf(kind: &Kind, value: Value, scope: &Scope) -> Result<Option<Value>> {
                 }
                 _ => return Err(expect("true or false", &value)),
             };
-            if !state && matches!(kind, Flag) {
+            if !state && matches!(kind, Flag) && !scope.partial {
                 return Ok(None);
             }
             state.into()
@@ -888,7 +899,7 @@ fn leaf(kind: &Kind, value: Value, scope: &Scope) -> Result<Option<Value>> {
         Float => {
             let n = number(text.map_or_else(|| value.as_f64(), |t| t.trim().parse().ok()))
                 .ok_or_else(|| expect("a number", &value))?;
-            if n == 0. {
+            if n == 0. && !scope.partial {
                 return Ok(None);
             }
             if n.fract() == 0. && n.abs() < 1e15 {
