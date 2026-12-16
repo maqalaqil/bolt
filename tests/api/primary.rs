@@ -52,7 +52,7 @@ fn primary_tty_detach_reattach_resize_and_raw_logs() {
         json!({"Image":"demo","Cmd":["true"],"StdinOnce":true}),
         json!({"Image":"demo","Cmd":["true"],"AttachStdin":true}),
         json!({"Image":"demo","Cmd":["true"],"Tty":true,"HostConfig":{"ConsoleSize":[0,90]}}),
-        json!({"Image":"demo","Cmd":["true"],"HostConfig":{"ConsoleSize":[24,80]}}),
+        json!({"Image":"demo","Cmd":["true"],"HostConfig":{"ConsoleSize":[24]}}),
     ] {
         body["HostConfig"]["NetworkMode"] = json!("none");
         read_reply(

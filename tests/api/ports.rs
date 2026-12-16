@@ -1,6 +1,6 @@
 //! Localhost publishing must stay private to each job and release its listener
 //! when the job exits, even when the Docker record is kept for inspection.
-use super::{docker, docker_command, read_reply, tty, Server, TIMEOUT};
+use super::{docker, docker_command, read_reply, release_port, tty, Server, TIMEOUT};
 use serde_json::{json, Value};
 use std::{
     env,
@@ -93,7 +93,7 @@ fn busy_port_can_be_retried_and_natural_exit_releases_it() {
         server.call("GET", &format!("{job}/json"), 200)["State"]["Running"],
         false
     );
-    drop(held);
+    release_port(held);
     server.call("POST", &start, 204);
     assert_eq!(
         server.call("POST", &format!("{job}/wait"), 200)["StatusCode"],

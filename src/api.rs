@@ -269,6 +269,10 @@ fn requested_name(query: &str) -> Result<Box<str>> {
     let mut args = query_args(query)?;
     let encoded = args.remove("name").context("expected a container name")?;
     ensure!(args.is_empty(), "unsupported container name query");
+    container_name(encoded)
+}
+
+fn container_name(encoded: &str) -> Result<Box<str>> {
     let mut name = filters::decode_query_value(encoded)?;
     if name.starts_with('/') {
         name.remove(0);
@@ -319,7 +323,7 @@ fn command_array(value: &Value, field: &str) -> Result<Option<Vec<OsString>>> {
 fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     let mut v: Value = serde_json::from_slice(body)?;
     let labels = labels::Labels::parse(body, &v)?;
-    docker::strip_defaults(&mut v);
+    docker::strip_defaults(&mut v)?;
     let obj = v.as_object().context("expected JSON object")?;
     let mut options = CreateOptions {
         labels,
@@ -360,7 +364,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     }) {
         anyhow::bail!("unsupported create option {field:?}");
     }
-    let host = v["HostConfig"].as_object().context("HostConfig required")?;
+    let host = v["HostConfig"].as_object().context("expected HostConfig")?;
     options.ports = ports::Config::parse(&v)?;
     if let Some(field) = host.keys().find(|k| {
         !matches!(
@@ -783,17 +787,12 @@ impl State {
                 });
             }
             ("POST", "containers/create") => {
-                let custom_name = if query.is_empty() {
-                    None
-                } else {
-                    let name = requested_name(query)?;
-                    // A deferred pull replays the entire request. Check again
-                    // on replay, and reserve a name only on successful insert.
-                    if self.name_taken(&name) {
-                        return Ok(error(409, "container name is already in use"));
-                    }
-                    Some(name)
-                };
+                let custom_name = docker::create_query(query, body)?;
+                // A deferred pull replays the entire request. Check again
+                // on replay, and reserve a name only on successful insert.
+                if custom_name.as_ref().is_some_and(|n| self.name_taken(n)) {
+                    return Ok(error(409, "container name is already in use"));
+                }
                 if self.jobs.len() >= 64 {
                     return Ok(error(409, "remove containers before creating more"));
                 }
@@ -2005,15 +2004,12 @@ mod tests {
         for (key, val) in [
             ("ReadonlyRootfs", json!("true")),
             ("AutoRemove", json!(1)),
-            ("Memory", json!(0)),
             ("Memory", json!(1_048_577)),
             ("Memory", json!(1_u64 << 63)),
-            ("Memory", json!(null)),
             ("NanoCpus", json!(9_990_000)),
             ("NanoCpus", json!(10_000_001)),
             ("NanoCpus", json!(100_000_000_010_000_u64)),
-            ("PidsLimit", json!(-1)),
-            ("PidsLimit", json!(0)),
+            ("PidsLimit", json!(-2)),
             ("PidsLimit", json!(2_147_483_648_u64)),
             ("PidsLimit", json!(1.5)),
         ] {

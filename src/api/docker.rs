@@ -1,87 +1,227 @@
-//! The Docker CLI sends many explicit default values on run and create.
-//! Strip only recognized defaults in that envelope, then use the same strict
-//! parser as other callers. A non-default field never silently disappears.
-use serde_json::{json, Value};
-use std::sync::OnceLock;
+//! Docker clients send many fields that keep Docker's defaults. Remove them
+//! before the strict parser runs. A field with any other value stays and is
+//! either supported or rejected by name, so no setting is silently lost.
+use super::filters;
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Map, Value};
 
-fn defaults() -> &'static Value {
-    static ALLOWED: OnceLock<Value> = OnceLock::new();
-    ALLOWED.get_or_init(|| {
-        serde_json::from_str(include_str!("detached-defaults.json")).expect("valid Docker defaults")
-    })
+/// What an unset field of each type looks like. Go clients send the zero
+/// value, others send null or leave the field out.
+enum Unset {
+    Null,
+    Flag,
+    Count,
+    Text,
+    List,
+    Map,
+    /// An object with a fixed set of fields, all of them unset.
+    Record,
+    Any(&'static [&'static str]),
 }
 
-pub(super) fn strip_defaults(body: &mut Value) {
-    if !body["AttachStdout"].is_boolean()
-        || !body["AttachStderr"].is_boolean()
-        || !body["AttachStdin"].is_boolean()
-        || !body["Tty"].is_boolean()
-    {
-        return;
-    }
-    let allowed = defaults();
-    // Compose omits endpoint configuration for explicit modes, and
-    // represents unset values differently from docker run. Never infer a
-    // network mode or drop nonempty settings from either client.
-    // A named internal network carries a nonempty endpoint. ports::Config
-    // validates every field before the mode is resolved against this daemon.
-    let endpoint = body["NetworkingConfig"]["EndpointsConfig"]
-        .as_object()
-        .is_some_and(|e| !e.is_empty());
-    let compose = (body.get("NetworkingConfig").is_none() || endpoint)
-        && body["HostConfig"]["NetworkMode"].is_string()
-        && body["HostConfig"]["LogConfig"] == json!({"Type":"","Config":null});
-    if !compose
-        && ((!endpoint && body["NetworkingConfig"] != allowed["NetworkingConfig"])
-            || body["HostConfig"]["LogConfig"] != allowed["HostConfig"]["LogConfig"])
-    {
-        return;
-    }
-    if compose && body["Volumes"].is_null() {
-        body.as_object_mut().unwrap().remove("Volumes");
-    }
-    let Some(host) = body.get_mut("HostConfig").and_then(Value::as_object_mut) else {
-        return;
-    };
-    // Docker 28 and 29 serialize these empty lists differently.
-    for key in ["Dns", "DnsOptions", "DnsSearch", "Ulimits"] {
-        if host
-            .get(key)
-            .is_some_and(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty))
-        {
-            host.remove(key);
-        }
-    }
-    if compose {
-        host.remove("LogConfig");
-        for key in [
-            "BlkioWeightDevice",
-            "BlkioDeviceReadBps",
-            "BlkioDeviceWriteBps",
-            "BlkioDeviceReadIOps",
-            "BlkioDeviceWriteIOps",
-            "Devices",
-            "MemorySwappiness",
-            "PidsLimit",
-        ] {
-            if host.get(key).is_some_and(Value::is_null) {
-                host.remove(key);
+impl Unset {
+    fn matches(&self, value: &Value) -> bool {
+        value.is_null()
+            || match self {
+                Self::Null => false,
+                Self::Flag => value == &Value::Bool(false),
+                Self::Count => value == 0,
+                Self::Text => value == "",
+                Self::List => value.as_array().is_some_and(Vec::is_empty),
+                Self::Map => value.as_object().is_some_and(Map::is_empty),
+                Self::Record => value
+                    .as_object()
+                    .is_some_and(|fields| fields.values().all(zero)),
+                Self::Any(names) => value.as_str().is_some_and(|s| names.contains(&s)),
             }
+    }
+}
+
+fn zero(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Bool(flag) => !flag,
+        Value::Number(_) => value == 0,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+    }
+}
+
+/// Container configuration of API v1.24 to v1.5x. Cmd and Entrypoint keep an
+/// empty array, which differs from null. A stop timeout of zero is a setting.
+fn unset(key: &str, value: &Value) -> bool {
+    match key {
+        "Cmd" | "Entrypoint" | "StopTimeout" => Unset::Null,
+        "AttachStdin" | "AttachStdout" | "AttachStderr" | "OpenStdin" | "StdinOnce" | "Tty"
+        | "ArgsEscaped" | "NetworkDisabled" => Unset::Flag,
+        "Hostname" | "Domainname" | "User" | "WorkingDir" | "StopSignal" | "MacAddress" => {
+            Unset::Text
         }
-        if host
-            .get("ExtraHosts")
-            .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
-        {
-            host.remove("ExtraHosts");
+        // VolumesFrom belongs in HostConfig. Dockerode still adds it here.
+        "Env" | "OnBuild" | "Shell" | "VolumesFrom" => Unset::List,
+        "ExposedPorts" | "Volumes" | "Labels" => Unset::Map,
+        "Healthcheck" | "NetworkingConfig" => Unset::Record,
+        _ => return false,
+    }
+    .matches(value)
+}
+
+fn host_unset(key: &str, value: &Value) -> bool {
+    match key {
+        "AutoRemove" | "Privileged" | "PublishAllPorts" | "ReadonlyRootfs" | "OomKillDisable"
+        | "Init" => Unset::Flag,
+        "PidsLimit" | "MemorySwappiness" if value == -1 => return true,
+        "OomScoreAdj" | "ShmSize" | "CpuShares" | "Memory" | "NanoCpus" | "BlkioWeight"
+        | "CpuPeriod" | "CpuQuota" | "CpuRealtimePeriod" | "CpuRealtimeRuntime"
+        | "MemoryReservation" | "MemorySwap" | "KernelMemory" | "KernelMemoryTCP" | "PidsLimit"
+        | "CpuCount" | "CpuPercent" | "IOMaximumIOps" | "IOMaximumBandwidth" => Unset::Count,
+        "MemorySwappiness" => Unset::Null,
+        // The client writes this file itself.
+        "ContainerIDFile" => return value.is_null() || value.is_string(),
+        "VolumeDriver" | "CgroupnsMode" | "Cgroup" | "PidMode" | "UTSMode" | "UsernsMode"
+        | "CgroupParent" | "CpusetCpus" | "CpusetMems" | "Runtime" => Unset::Text,
+        // Every container has an IPC namespace of its own.
+        "IpcMode" => Unset::Any(&["", "private"]),
+        "Isolation" => Unset::Any(&["", "default"]),
+        "Binds"
+        | "Mounts"
+        | "VolumesFrom"
+        | "CapAdd"
+        | "CapDrop"
+        | "Dns"
+        | "DnsOptions"
+        | "DnsSearch"
+        | "ExtraHosts"
+        | "GroupAdd"
+        | "Links"
+        | "SecurityOpt"
+        | "BlkioWeightDevice"
+        | "BlkioDeviceReadBps"
+        | "BlkioDeviceWriteBps"
+        | "BlkioDeviceReadIOps"
+        | "BlkioDeviceWriteIOps"
+        | "Devices"
+        | "DeviceCgroupRules"
+        | "DeviceRequests"
+        | "Ulimits" => Unset::List,
+        // An empty list here removes Docker's protections, as null does not.
+        "MaskedPaths" | "ReadonlyPaths" => Unset::Null,
+        "PortBindings" | "Tmpfs" | "Sysctls" | "StorageOpt" | "Annotations" => Unset::Map,
+        "LogConfig" => {
+            return Unset::Record.matches(value)
+                || (value["Type"] == "json-file" && zero(&value["Config"]))
         }
-        if host.get("RestartPolicy") == Some(&json!({"Name":"","MaximumRetryCount":0})) {
-            host.remove("RestartPolicy");
+        "RestartPolicy" => {
+            return Unset::Record.matches(value)
+                || (value["Name"] == "no" && zero(&value["MaximumRetryCount"]))
+        }
+        _ => return false,
+    }
+    .matches(value)
+}
+
+/// Leave only settings that differ from Docker's defaults. The network mode
+/// is always present afterwards: "default" if the client did not choose one.
+pub(super) fn strip_defaults(body: &mut Value) -> Result<()> {
+    let fields = body.as_object_mut().context("expected JSON object")?;
+    fields.retain(|key, value| !unset(key, value));
+    // Dockerode repeats the query's name here. create_query compares them.
+    fields.remove("name");
+    let host = fields
+        .entry("HostConfig")
+        .and_modify(|v| {
+            if v.is_null() {
+                *v = json!({});
+            }
+        })
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("HostConfig must be an object")?;
+    host.retain(|key, value| !host_unset(key, value));
+    let mode = host.entry("NetworkMode").or_insert(Value::Null);
+    if mode.is_null() || mode == "" {
+        *mode = json!("default");
+    }
+    // ConsoleSize reports the client's window even without a terminal.
+    let console = host.get("ConsoleSize");
+    if console.is_some_and(|size| size.is_null() || (size == &json!([0, 0]))) {
+        host.remove("ConsoleSize");
+    }
+    if *host.get("NetworkMode").unwrap() == "default" {
+        // The CLI describes the endpoint of the default network as well.
+        let empty = fields
+            .get("NetworkingConfig")
+            .and_then(|v| v["EndpointsConfig"].as_object())
+            .is_some_and(|e| {
+                e.len() == 1 && e.get("default").is_some_and(|v| Unset::Record.matches(v))
+            });
+        if empty {
+            fields.remove("NetworkingConfig");
         }
     }
-    host.retain(|key, value| allowed["HostConfig"].get(key) != Some(value));
-    body.as_object_mut()
-        .unwrap()
-        .retain(|key, value| key == "HostConfig" || allowed.get(key) != Some(value));
+    Ok(())
+}
+
+/// Docker reads only the name and platform here. Dockerode repeats the whole
+/// body in the query, so skip a parameter that the body also contains.
+pub(super) fn create_query(query: &str, body: &[u8]) -> Result<Option<Box<str>>> {
+    let (mut name, mut platform) = (None, None);
+    let mut sent: Option<Value> = None;
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').context("expected key=value")?;
+        let slot = match key {
+            "name" => &mut name,
+            "platform" => &mut platform,
+            _ => {
+                if sent.is_none() {
+                    sent = Some(serde_json::from_slice(body)?);
+                }
+                ensure!(
+                    sent.as_ref().is_some_and(|v| v.get(key).is_some()),
+                    "unsupported create query option {key:?}"
+                );
+                continue;
+            }
+        };
+        ensure!(slot.replace(value).is_none(), "duplicate query option");
+    }
+    if let Some(value) = platform {
+        native_platform(&filters::decode_query_value(value)?)?;
+    }
+    let name = name
+        .filter(|name| !name.is_empty())
+        .map(super::container_name)
+        .transpose()?;
+    // Parse again only for a client that names its container in the body.
+    if body.windows(6).any(|w| w == b"\"name\"") {
+        let value = match sent {
+            Some(value) => value,
+            None => serde_json::from_slice(body)?,
+        };
+        if let Some(repeated) = value.get("name") {
+            ensure!(
+                repeated.as_str().map(|s| s.trim_start_matches('/')) == name.as_deref(),
+                "the container name belongs in the query"
+            );
+        }
+    }
+    Ok(name)
+}
+
+/// Images are stored for the host's architecture only.
+fn native_platform(platform: &str) -> Result<()> {
+    let native: &[&str] = if cfg!(target_arch = "aarch64") {
+        &["linux", "linux/arm64", "linux/arm64/v8", "linux/aarch64"]
+    } else {
+        &["linux", "linux/amd64", "linux/x86_64"]
+    };
+    ensure!(
+        platform.is_empty() || native.contains(&platform),
+        "unsupported platform {platform:?}, this host runs {}",
+        native[1]
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -89,105 +229,154 @@ mod tests {
     use super::*;
     use crate::api::parse_create;
 
+    /// Requests recorded from real clients, with only the image, command and
+    /// labels shortened.
+    const CLIENTS: [(&str, &str); 7] = [
+        (
+            "cli",
+            include_str!("../../tests/api/clients/docker-cli.json"),
+        ),
+        (
+            "cli in a terminal",
+            include_str!("../../tests/api/clients/docker-cli-terminal.json"),
+        ),
+        (
+            "compose",
+            include_str!("../../tests/api/clients/docker-compose.json"),
+        ),
+        (
+            "python",
+            include_str!("../../tests/api/clients/docker-py.json"),
+        ),
+        (
+            "dockerode",
+            include_str!("../../tests/api/clients/dockerode.json"),
+        ),
+        ("go", include_str!("../../tests/api/clients/docker-go.json")),
+        (
+            "testcontainers",
+            include_str!("../../tests/api/clients/testcontainers-node.json"),
+        ),
+    ];
+
+    fn client(name: &str) -> Value {
+        let (_, body) = CLIENTS.iter().find(|(n, _)| *n == name).unwrap();
+        let mut body: Value = serde_json::from_str(body).unwrap();
+        if body["HostConfig"]["NetworkMode"] != "none" {
+            body["HostConfig"]["NetworkMode"] = json!("none");
+            body.as_object_mut().unwrap().remove("NetworkingConfig");
+        }
+        body
+    }
+
+    type Created = (String, crate::runtime::Job, crate::api::CreateOptions);
+
+    fn refusal(result: Result<Created>) -> String {
+        result.err().expect("expected an error").to_string()
+    }
+
+    fn parse(body: &Value) -> Result<Created> {
+        parse_create(body.to_string().as_bytes())
+    }
+
     #[test]
-    fn compose_defaults_require_an_explicit_supported_network() {
-        let mut create = defaults().clone();
-        create.as_object_mut().unwrap().remove("NetworkingConfig");
-        create["Image"] = json!("local:demo");
-        create["Cmd"] = json!(["sleep", "60"]);
-        create["Volumes"] = Value::Null;
-        create["AttachStdout"] = json!(true);
-        create["AttachStderr"] = json!(true);
-        let host = &mut create["HostConfig"];
-        host["NetworkMode"] = json!("none");
-        host["LogConfig"] = json!({"Type":"","Config":null});
-        host["ExtraHosts"] = json!([]);
-        host["RestartPolicy"] = json!({"Name":"","MaximumRetryCount":0});
-        for key in [
-            "Devices",
-            "BlkioDeviceReadBps",
-            "MemorySwappiness",
-            "PidsLimit",
-        ] {
-            host[key] = Value::Null;
-        }
-        let parse = |v: &Value| parse_create(v.to_string().as_bytes());
-        assert_eq!(parse(&create).unwrap().2.attach, [true, true]);
-        let mut web = create.clone();
-        web["HostConfig"]["NetworkMode"] = json!("bolt-loopback");
-        web["HostConfig"]["PortBindings"] =
-            json!({"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]});
-        assert!(parse(&web).is_ok());
-        web["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostIp"] = json!("0.0.0.0");
-        assert!(parse(&web).is_err());
-        web["HostConfig"]["NetworkMode"] = json!("none");
-        web["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostIp"] = json!("127.0.0.1");
-        assert!(parse(&web).is_err());
-        for (key, value) in [
-            ("NetworkMode", json!("bridge")),
-            (
-                "RestartPolicy",
-                json!({"Name":"always","MaximumRetryCount":0}),
-            ),
-            ("LogConfig", json!({"Type":"local","Config":null})),
-            ("Devices", json!([{}])),
-            ("MemorySwappiness", json!(30)),
-            ("ExtraHosts", json!(["host:127.0.0.1"])),
-            ("Privileged", json!("true")),
-            ("Unknown", Value::Null),
-        ] {
-            let mut bad = create.clone();
-            bad["HostConfig"][key] = value;
-            assert!(parse(&bad).is_err(), "{key}");
-        }
-        for (key, value) in [
-            ("User", json!("-1")),
-            ("Volumes", json!({"/state":{}})),
-            ("NetworkingConfig", json!({"EndpointsConfig":{"net":{}}})),
-        ] {
-            let mut bad = create.clone();
-            bad[key] = value;
-            assert!(parse(&bad).is_err(), "{key}");
+    fn recorded_clients_keep_only_what_they_chose() {
+        for (name, body) in CLIENTS {
+            let mut body: Value = serde_json::from_str(body).unwrap();
+            let chosen = body["HostConfig"]["NetworkMode"].as_str() == Some("none");
+            strip_defaults(&mut body).unwrap();
+            let mode = if chosen { "none" } else { "default" };
+            assert_eq!(body["HostConfig"]["NetworkMode"], mode, "{name}");
+            assert!(body.get("NetworkingConfig").is_none(), "{name}");
+            let (tag, job, _) = parse(&client(name)).unwrap();
+            assert_eq!(
+                (tag.as_str(), &job.args[..]),
+                ("demo", &["true".into()][..])
+            );
+            assert!(job.limits.settings().unwrap().is_empty() && job.cwd.is_empty());
         }
     }
 
     #[test]
-    fn only_inert_docker_defaults_are_accepted() {
-        let mut create = defaults().clone();
-        create["Image"] = json!("demo");
-        create["Cmd"] = json!(["/bin/true"]);
-        create["HostConfig"]["NetworkMode"] = json!("none");
-        let parse = |v: &Value| parse_create(v.to_string().as_bytes());
-        assert!(parse(&create).is_ok());
-        for value in [
-            Value::Null,
-            json!({}),
-            json!({"com.docker.compose.project":"demo"}),
-        ] {
-            let mut body = create.clone();
-            body["Labels"] = value.clone();
-            let labels = parse(&body).unwrap().2.labels;
-            assert_eq!(
-                json!(labels.map()),
-                if value.is_null() { json!({}) } else { value }
-            );
+    fn every_known_field_may_be_null() {
+        let cli = client("cli");
+        for (host, fields) in [(false, &cli), (true, &cli["HostConfig"])] {
+            for key in fields.as_object().unwrap().keys() {
+                if matches!(key.as_str(), "Image" | "NetworkMode" | "HostConfig") {
+                    continue;
+                }
+                let mut body = cli.clone();
+                let target = if host {
+                    &mut body["HostConfig"]
+                } else {
+                    &mut body
+                };
+                target[key] = Value::Null;
+                assert!(parse(&body).is_ok(), "{key}");
+            }
         }
-        let mut foreground = create.clone();
-        foreground["AttachStdout"] = json!(true);
-        assert_eq!(parse(&foreground).unwrap().2.attach, [true, false]);
+    }
+
+    #[test]
+    fn settings_bolt_cannot_honor_are_named_in_the_error() {
+        for base in ["cli", "compose", "python", "go"] {
+            for (key, value) in [
+                (
+                    "RestartPolicy",
+                    json!({"Name":"always","MaximumRetryCount":0}),
+                ),
+                ("LogConfig", json!({"Type":"syslog","Config":{}})),
+                (
+                    "LogConfig",
+                    json!({"Type":"json-file","Config":{"max-size":"1m"}}),
+                ),
+                ("Devices", json!([{"PathOnHost":"/dev/fuse"}])),
+                ("MemorySwappiness", json!(30)),
+                ("MemorySwappiness", json!(0)),
+                ("ExtraHosts", json!(["host:127.0.0.1"])),
+                ("IpcMode", json!("host")),
+                ("PidMode", json!("host")),
+                ("MaskedPaths", json!([])),
+                ("OomKillDisable", json!(true)),
+                ("Memory", json!(false)),
+                ("Unknown", json!(null)),
+                ("Unknown", json!(false)),
+            ] {
+                let mut bad = client(base);
+                bad["HostConfig"][key] = value;
+                let error = refusal(parse(&bad));
+                assert!(error.contains(key), "{base}: {error}");
+            }
+            for (key, value) in [
+                ("Domainname", json!("example.test")),
+                ("Volumes", json!({"/state":{}})),
+                ("Healthcheck", json!({"Test":["CMD","true"]})),
+                ("NetworkDisabled", json!(true)),
+                ("MacAddress", json!("02:42:ac:11:00:02")),
+                ("Other", json!(null)),
+            ] {
+                let mut bad = client(base);
+                bad[key] = value;
+                let error = refusal(parse(&bad));
+                assert!(error.contains(key), "{base}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_settings_are_rejected() {
         for (key, value) in [
-            ("NetworkMode", json!("bridge")),
             ("Privileged", json!("true")),
             ("Binds", json!(["/src:/dst:shared"])),
             ("CapAdd", json!(["NET"])),
             ("Mounts", json!([{"Type":"tmpfs","Target":"/tmp"}])),
             ("Memory", json!(1)),
-            ("Memory", json!(null)),
-            ("PidsLimit", json!(-1)),
+            ("PidsLimit", json!(-2)),
             ("SecurityOpt", json!(["foo"])),
-            ("Unknown", json!(false)),
+            ("ConsoleSize", json!([1])),
+            ("ContainerIDFile", json!(1)),
         ] {
-            let mut bad = create.clone();
+            let mut bad = client("cli");
             bad["HostConfig"][key] = value;
             assert!(parse(&bad).is_err(), "{key}");
         }
@@ -197,21 +386,95 @@ mod tests {
             ("AttachStderr", json!("true")),
             ("User", json!("a:b:c")),
             ("Entrypoint", json!("test")),
-            ("NetworkingConfig", json!({})),
-            ("Other", json!(null)),
+            ("NetworkingConfig", json!({"EndpointsConfig":{"net":{}}})),
+            ("HostConfig", json!([])),
         ] {
-            let mut bad = create.clone();
+            let mut bad = client("cli");
             bad[key] = value;
             assert!(parse(&bad).is_err(), "{key}");
         }
     }
 
     #[test]
-    fn detached_defaults_preserve_command_intent() {
-        let mut create = defaults().clone();
-        create["Image"] = json!("demo");
-        create["HostConfig"]["NetworkMode"] = json!("none");
-        let parse = |v: &Value| parse_create(v.to_string().as_bytes()).unwrap().1;
+    fn default_network_has_one_spelling() {
+        let endpoint = client_default_endpoint();
+        for host in [
+            json!(null),
+            json!({}),
+            json!({"NetworkMode":null}),
+            json!({"NetworkMode":""}),
+            json!({"NetworkMode":"default"}),
+        ] {
+            let mut body = json!({"Image":"demo","HostConfig":host,"NetworkingConfig":endpoint});
+            strip_defaults(&mut body).unwrap();
+            assert_eq!(
+                body,
+                json!({"Image":"demo","HostConfig":{"NetworkMode":"default"}})
+            );
+        }
+        let mut body = json!({"Image":"demo"});
+        strip_defaults(&mut body).unwrap();
+        let error = refusal(parse(&body));
+        assert!(error.contains("--network none"), "{error}");
+        // An alias on the default network is a setting.
+        let mut body =
+            json!({"NetworkingConfig":{"EndpointsConfig":{"default":{"Aliases":["a"]}}}});
+        strip_defaults(&mut body).unwrap();
+        assert!(body.get("NetworkingConfig").is_some());
+    }
+
+    fn client_default_endpoint() -> Value {
+        let body: Value = serde_json::from_str(CLIENTS[0].1).unwrap();
+        assert!(body["NetworkingConfig"]["EndpointsConfig"]["default"].is_object());
+        body["NetworkingConfig"].clone()
+    }
+
+    #[test]
+    fn create_query_takes_a_name_and_the_native_platform() {
+        let body = br#"{"Image":"demo","Cmd":["a"]}"#;
+        let query = |q: &str| create_query(q, body);
+        for (q, name) in [
+            ("", None),
+            ("name=", None),
+            ("name=web&platform=", Some("web")),
+            ("name=%2Fweb&platform=linux", Some("web")),
+            ("Image=demo&Cmd=a&Cmd=b&name=web", Some("web")),
+        ] {
+            assert_eq!(query(q).unwrap().as_deref(), name, "{q}");
+        }
+        let repeated = br#"{"Image":"demo","name":"web"}"#;
+        let name = create_query("Image=demo&name=web", repeated).unwrap();
+        assert_eq!(name.as_deref(), Some("web"));
+        let native = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "amd64"
+        };
+        let other = if cfg!(target_arch = "aarch64") {
+            "amd64"
+        } else {
+            "arm64"
+        };
+        assert!(query(&format!("platform=linux%2F{native}")).is_ok());
+        for q in [
+            &format!("platform=linux%2F{other}"),
+            "platform=windows",
+            "name=web&name=api",
+            "Missing=1",
+            "name",
+        ] {
+            assert!(query(q).is_err(), "{q}");
+        }
+        for q in ["", "name=api"] {
+            let error = create_query(q, repeated).unwrap_err().to_string();
+            assert!(error.contains("query"), "{error}");
+        }
+    }
+
+    #[test]
+    fn defaults_preserve_command_intent() {
+        let mut create = client("cli");
+        let parse = |v: &Value| parse(v).unwrap().1;
         for cmd in [Value::Null, json!([])] {
             create["Cmd"] = cmd;
             let job = parse(&create);

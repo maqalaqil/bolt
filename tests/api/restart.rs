@@ -166,7 +166,7 @@ fn port_collision_keeps_old_status_and_log_for_retry() {
         "HostConfig":{"NetworkMode":"bolt-loopback","ReadonlyRootfs":true,
             "PortBindings":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":addr.port().to_string()}]}}
     }));
-    drop(held);
+    release_port(held);
     let start = format!("{job}/start");
     let wait = format!("{job}/wait");
     server.call("POST", &start, 204);
@@ -175,7 +175,7 @@ fn port_collision_keeps_old_status_and_log_for_retry() {
     server.call("POST", &start, 500);
     assert_eq!(server.call("POST", &wait, 200)["StatusCode"], 19);
     assert_eq!(server.logs(&job, "stdout=1", false)[0], b"done\n");
-    drop(held);
+    release_port(held);
     server.call("POST", &start, 204);
     assert_eq!(server.call("POST", &wait, 200)["StatusCode"], 19);
     assert_eq!(server.logs(&job, "stdout=1", false)[0], b"done\ndone\n");

@@ -64,7 +64,7 @@ docker -H "unix://$socket" image inspect --format '{{json .Config}}' app:demo
 docker -H "unix://$socket" run -d --pull never --network none app:demo
 ```
 
-The CLI adapter recognizes [specific default fields](../src/api/detached-defaults.json) sent by Docker, including zero for an unspecified resource limit. Explicit non-default values still have to pass the same checks as a direct API request. Use a local tag or prepare the image with [Bolt’s registry commands](registry.md) first. The Docker adapter supports [named volumes](#use-named-volumes) by default. [Bind mounts](#share-a-host-directory) require a grant from the daemon owner.
+Docker clients and SDKs send many fields that keep Docker’s defaults. Bolt accepts [unset fields](#unset-fields) from any client. A field with a value that Bolt does not support returns an error that names it. Use a local tag or prepare the image with [Bolt’s registry commands](registry.md) first. The Docker adapter supports [named volumes](#use-named-volumes) by default. [Bind mounts](#share-a-host-directory) require a grant from the daemon owner.
 
 ### Run in the foreground or follow a service
 
@@ -413,7 +413,7 @@ While a reserve is active, matching start requests can queue in arrival order. T
 
 ## Create options
 
-Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.com/reference/api/engine/version/v1.44/). Send a JSON body with Content-Length. Supply a local `Image` tag and `HostConfig`. You may also set `Hostname`. At create time Bolt resolves the tag once and stores the resulting image ID and execution settings with the job. Changing the tag before start leaves existing jobs unchanged.
+Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.com/reference/api/engine/version/v1.44/). Send a JSON body with Content-Length. Supply a local `Image` tag and a `HostConfig` with a network mode. You may also set `Hostname`. At create time Bolt resolves the tag once and stores the resulting image ID and execution settings with the job. Changing the tag before start leaves existing jobs unchanged.
 
 | Request field | How Bolt selects the value |
 | --- | --- |
@@ -436,20 +436,28 @@ Docker sends `Entrypoint: [""]` for `--entrypoint ""`. This clears both defaults
 
 Container inspect shows the effective `Config.Entrypoint` and `Config.Cmd` separately. `Path` is the executable and `Args` contains the remaining arguments.
 
+### Unset fields
+
+Every create field of the Docker API may be `null` or hold Docker’s empty value: `false`, `0`, `""`, `[]` or `{}`. Bolt treats these like a missing field. The same applies to a restart policy of `no`, a `json-file` log configuration without options, `PidsLimit` and `MemorySwappiness` of `-1`, `IpcMode` `private` and `Isolation` `default`. `Cmd` and `Entrypoint` are the exception, because an empty array there [clears a default](#create-options). An empty `MaskedPaths` or `ReadonlyPaths` array asks Docker to drop a protection, so Bolt rejects it.
+
+Any other value must be supported. For example, `--domainname example.test` fails with `unsupported create option "Domainname"`. Bolt also rejects field names that it does not know, which catches spelling mistakes that Docker ignores. `ContainerIDFile` is accepted because the Docker CLI writes that file itself.
+
+The create query takes `name` and `platform`. Images are stored for the host’s architecture, so any other platform returns an error. Parameters that repeat a field of the body are ignored, as some Node.js clients send them.
+
 | HostConfig field | Accepted value |
 | --- | --- |
 | NetworkMode | Required. Use `"none"`, `"bolt-loopback"`, or the name or ID of an existing internal bridge. |
 | PortBindings | Explicit [localhost TCP bindings](#publish-a-local-tcp-port) for `bolt-loopback` or internal bridge jobs. |
-| ConsoleSize | Initial terminal size in rows and columns, for example `[30, 100]`. A nonzero size requires `Tty`. |
+| ConsoleSize | Initial terminal size in rows and columns, for example `[30, 100]`. Without `Tty` it has no effect. |
 | ReadonlyRootfs | Boolean, false by default. |
 | Binds, Mounts | Optional arrays of [mount specifications](#mount-options). Use strings for `Binds` and objects for `Mounts`. |
 | VolumeDriver | Omit, leave empty or use `local`. |
 | AutoRemove | Boolean, false by default. Removes the record and frees the name after exit or a failed start. Existing subscriptions keep the final output and status. |
-| Memory | Positive integer bytes in whole MiB, for example 67108864 for 64 MiB. The byte count must fit in a signed 64-bit integer. |
+| Memory | Integer bytes in whole MiB, for example 67108864 for 64 MiB. The byte count must fit in a signed 64-bit integer. |
 | NanoCpus | Integer in increments of 10,000 from 10,000,000 to 100,000,000,000,000. For example 375,000,000 grants 0.375 CPU. |
 | PidsLimit | Integer from 1 to 2,147,483,647 tasks. |
 
-Omit unused limits in direct API requests. Before resolving an image, the server rejects unsupported fields and checks that each requested limit is a positive integer it can enforce without rounding. To enforce any CPU, memory or task limit, start the daemon with [a delegated cgroup v2 parent](limits.md) in `BOLT_CGROUP_PARENT`. A parent-side launch failure, including unavailable controllers, returns HTTP 500. Failures during child setup appear as exit status 125. The server never retries without the requested limits.
+A limit that is missing, `null` or `0` means no limit. `PidsLimit` also accepts `-1`. Before resolving an image, the server rejects unsupported fields and checks that it can enforce each requested limit without rounding. To enforce any CPU, memory or task limit, start the daemon with [a delegated cgroup v2 parent](limits.md) in `BOLT_CGROUP_PARENT`. A parent-side launch failure, including unavailable controllers, returns HTTP 500. Failures during child setup appear as exit status 125. The server never retries without the requested limits.
 
 ## MCP Code Mode
 

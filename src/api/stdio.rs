@@ -41,7 +41,7 @@ impl Config {
         let terminal = if flag("Tty")? {
             Some(exec::console_size(size)?)
         } else {
-            ensure!(size.is_none_or(|s| s == [0, 0]), "ConsoleSize requires Tty");
+            // The CLI always reports its own window. It matters only to a Tty.
             None
         };
         Ok(Self {
