@@ -20,6 +20,7 @@ pub(crate) mod ports;
 mod project;
 mod publish;
 mod resolv;
+mod share;
 mod stream;
 mod subnet;
 use anyhow::{bail, ensure, Context, Result};
@@ -33,6 +34,7 @@ pub(crate) use ports::Refused;
 use ports::{Protocol, Request};
 pub(crate) use project::{dns_name, Endpoint, Plan, Project, Request as NetworkRequest};
 pub(crate) use resolv::Dns;
+pub(crate) use share::{Lender, Share};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -50,6 +52,8 @@ enum Kind {
     ApiLoopback,
     Bridge,
     Outbound,
+    Host,
+    Shared,
 }
 
 #[derive(Default)]
@@ -63,6 +67,7 @@ pub struct Mode {
     /// The one that a container was created with.
     named: Option<String>,
     dns: Dns,
+    shared: share::Shared,
 }
 
 struct Port {
@@ -111,7 +116,10 @@ impl Mode {
 
     /// A connected job with a network namespace of its own.
     pub(crate) fn owns_namespace(&self) -> bool {
-        !matches!(self.kind(), Kind::None | Kind::Loopback)
+        !matches!(
+            self.kind(),
+            Kind::None | Kind::Loopback | Kind::Host | Kind::Shared
+        )
     }
 
     pub(crate) fn mode_name(&self) -> &'static str {
@@ -120,6 +128,8 @@ impl Mode {
             Kind::Loopback | Kind::ApiLoopback => "loopback",
             Kind::Bridge => "bridge",
             Kind::Outbound => "slirp",
+            Kind::Host => "host",
+            Kind::Shared => "container",
         }
     }
 
@@ -159,6 +169,7 @@ impl Mode {
         let config = match self.kind() {
             Kind::Bridge => resolv::Config::default(),
             Kind::Outbound => resolv::Config::host(),
+            Kind::Host | Kind::Shared => return self.shared_resolver(),
             _ => return None,
         };
         Some(config.adjust(&self.dns).render(server))
@@ -198,6 +209,9 @@ impl Mode {
         // after Session::start has already created and configured it.
         if self.kind() == Kind::ApiLoopback {
             return Ok(libc::CLONE_NEWNET);
+        }
+        if matches!(self.kind(), Kind::Host | Kind::Shared) {
+            return Ok(0);
         }
         ensure!(
             !self.enabled() || self.address.is_some() || !self.networks.is_empty(),

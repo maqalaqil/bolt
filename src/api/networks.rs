@@ -7,7 +7,9 @@ use super::{
     filters::{decode_query_value, values},
     is_id_prefix, labels, query_args, Container, Http, Reply, State,
 };
-use crate::network::{self, Addresses, Endpoint, NetworkRequest, Plan, Project};
+use crate::network::{
+    self, Addresses, Endpoint, Lender, NetworkRequest, Plan, Project, Refused, Share,
+};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -16,7 +18,7 @@ use std::{collections::BTreeMap, rc::Rc};
 
 /// The network of every container that does not choose one.
 pub(super) const DEFAULT: &str = "bridge";
-const MODES: [&str; 3] = [DEFAULT, "none", "bolt-loopback"];
+const MODES: [&str; 4] = [DEFAULT, "host", "none", "bolt-loopback"];
 const MAX_ENDPOINTS: usize = 32;
 
 fn network_id(mode: &str) -> String {
@@ -33,7 +35,7 @@ pub(super) fn matches_network(mode: &str, key: &str) -> bool {
 fn driver(mode: &str) -> &str {
     match mode {
         "none" => "null",
-        "bolt-loopback" => mode,
+        "host" | "bolt-loopback" => mode,
         _ => "bridge",
     }
 }
@@ -328,6 +330,9 @@ impl Container {
         let endpoints = self.job.network.networks();
         if self.job.network.api_network().is_none() {
             let mode = self.network_mode();
+            if mode.starts_with("container:") {
+                return json!({});
+            }
             let data = json!({
                 "NetworkID": network_id(mode), "EndpointID": running.unwrap_or_default(),
                 "IPAddress": "", "Gateway": "", "MacAddress": ""
@@ -595,6 +600,50 @@ impl State {
         Ok(())
     }
 
+    /// Name the other container by its ID, which never changes hands. A chain
+    /// that ends at the host leads there directly.
+    pub(super) fn resolve_share(&self, job: &mut crate::runtime::Job) -> Result<()> {
+        let Some(Share::Container(name)) = job.network.shared() else {
+            return Ok(());
+        };
+        let id = self.expand_id(name, true).into_owned();
+        let other = self.jobs.get(&id);
+        let other = other.with_context(|| format!("No such container: {name}"))?;
+        let dns = job.network.dns();
+        ensure!(
+            dns.hosts.is_empty(),
+            "conflicting options: custom host-to-IP mapping and the network mode"
+        );
+        ensure!(
+            dns.servers.is_empty() && dns.search.is_empty() && dns.options.is_empty(),
+            "conflicting options: dns and the network mode"
+        );
+        job.hostname.clone_from(&other.job.hostname);
+        let share = match other.job.network.shared() {
+            Some(Share::Host) => Share::Host,
+            _ => Share::Container(format!("container:{id}")),
+        };
+        job.network.share_again(share);
+        Ok(())
+    }
+
+    /// Find the running container whose network this one shares.
+    pub(super) fn lender(&self, id: &str) -> Result<Option<Lender>> {
+        let shared = self.jobs.get(id).and_then(|c| c.job.network.shared());
+        let Some(Share::Container(mode)) = shared else {
+            return Ok(None);
+        };
+        let other = self.jobs.get(mode.trim_start_matches("container:"));
+        let running = other.filter(|c| c.child.is_some() && c.exit.get().is_none());
+        let pidfd = running.and_then(|c| Some((c, c.pidfd.as_ref()?)));
+        let (other, pidfd) = pidfd.with_context(|| {
+            Refused(format!(
+                "cannot join network namespace of a non running container: {mode}"
+            ))
+        })?;
+        Lender::new(pidfd, &other.job.network, &other.job.hostname).map(Some)
+    }
+
     pub(super) fn configure_network(
         &mut self,
         mode: &mut crate::network::Mode,
@@ -660,7 +709,7 @@ impl State {
         }
         let mut record = json!({
             "Name": mode, "Id": network_id(mode), "Driver": driver(mode),
-            "Scope": "local", "Internal": mode != DEFAULT, "Attachable": false,
+            "Scope": "local", "Internal": !matches!(mode, DEFAULT | "host"), "Attachable": false,
             "Ingress": false, "EnableIPv6": false, "IPAM": {"Driver":"null","Config":[]},
             "Containers": endpoints, "Options": {}, "Labels": {}
         });

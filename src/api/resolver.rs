@@ -97,7 +97,15 @@ pub(super) fn configure(body: &Value, mode: &mut Mode) -> Result<()> {
         servers.len() <= MAX_SERVERS,
         "at most {MAX_SERVERS} DNS servers"
     );
-    let servers: Result<Vec<IpAddr>> = servers.iter().map(|text| server(text)).collect();
+    let on_host = mode.on_host();
+    let servers: Result<Vec<IpAddr>> = servers
+        .iter()
+        .map(|text| match text.parse() {
+            // On the host's network, its loopback is the container's own.
+            Ok(ip) if on_host => Ok(ip),
+            _ => server(text),
+        })
+        .collect();
     let dns = Dns {
         servers: servers?,
         search: words(host, "DnsSearch")?,
@@ -111,10 +119,10 @@ pub(super) fn configure(body: &Value, mode: &mut Mode) -> Result<()> {
     if dns == Dns::default() {
         return Ok(());
     }
-    let resolves = mode.api_network().is_some();
+    let resolves = mode.api_network().is_some() || mode.shared().is_some();
     ensure!(
         resolves || (dns.servers.is_empty() && dns.search.is_empty() && dns.options.is_empty()),
-        "DNS settings need a bridge network"
+        "DNS settings need a bridge network or the host's"
     );
     ensure!(
         resolves || dns.hosts.iter().all(|(_, address)| address.is_some()),

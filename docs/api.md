@@ -454,7 +454,7 @@ Container inspect shows the effective `Config.Entrypoint` and `Config.Cmd` separ
 
 | HostConfig field | Accepted value |
 | --- | --- |
-| NetworkMode | `"none"`, `"bolt-loopback"`, or the name or ID of an existing network. Omitted, `"default"` and `"bridge"` select the [default bridge](networking.md#use-the-default-bridge-with-docker), which has outbound access. |
+| NetworkMode | `"none"`, `"host"`, `"container:NAME"`, `"bolt-loopback"`, or the name or ID of an existing network. Omitted, `"default"` and `"bridge"` select the [default bridge](networking.md#use-the-default-bridge-with-docker), which has outbound access. |
 | PortBindings, PublishAllPorts | [Host ports](#publish-a-port) for `bolt-loopback`, default bridge or named network jobs. |
 | Dns, DnsSearch, DnsOptions | [DNS settings](networking.md#choose-addresses-names-and-dns-servers) for a container on a network. |
 | Links | `NAME:ALIAS` strings for the main network. |

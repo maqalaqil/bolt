@@ -99,7 +99,7 @@ impl State {
         if c.job.network.api_network().is_none() || !networks::bridged(&network) {
             return Ok(error(
                 403,
-                "containers with the network none or bolt-loopback cannot join others",
+                "containers without a bridge network of their own cannot join others",
             ));
         }
         let all = c.job.network.networks();
