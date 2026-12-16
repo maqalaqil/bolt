@@ -66,7 +66,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt network create [--internal] [--label KEY[=VALUE]]... NAME | ls [-q] | inspect NAME... | rm NAME...
   bolt events [--since TIME] [--until TIME] [--filter KEY=VALUE]... | info [-f FORMAT]
                              Manage containers of the Docker API server (bolt serve)
-  bolt scan [--json] [--only-fixed] [--fail-on SEVERITY] IMAGE
+  bolt scan [--json] [--only-fixed] [--fail-on SEVERITY] IMAGE | scan --history [--json] IMAGE
                              Find known vulnerabilities in a local image with Grype
   bolt oci create|start|state|kill|delete|run ...
                              Run OCI bundles for tools that call runc (bolt oci --help)

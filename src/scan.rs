@@ -2,6 +2,7 @@
 //! image is handed over as an image, in a temporary OCI layout. Grype finds
 //! fewer packages in a plain directory, where it ignores installed language
 //! packages such as those under node_modules.
+mod history;
 use crate::{doctor::probe::Scratch, image, runtime::identity};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::json;
@@ -14,13 +15,17 @@ use std::{
     process::Command,
 };
 
-const USAGE: &str = "usage: bolt scan [--json] [--only-fixed] [--fail-on SEVERITY] IMAGE";
+const USAGE: &str =
+    "usage: bolt scan [--json] [--only-fixed] [--fail-on SEVERITY] | --history [--json] IMAGE";
+// Grype found something at or above the severity of --fail-on.
+const FOUND: i32 = 2;
 const SEVERITIES: [&str; 5] = ["negligible", "low", "medium", "high", "critical"];
 
 #[derive(Debug, Default, PartialEq)]
 struct Options {
     json: bool,
     only_fixed: bool,
+    history: bool,
     fail_on: Option<String>,
     image: String,
 }
@@ -38,6 +43,10 @@ fn parse(args: Vec<OsString>) -> Result<Options> {
             }
             "--only-fixed" => {
                 options.only_fixed = true;
+                continue;
+            }
+            "--history" => {
+                options.history = true;
                 continue;
             }
             "--fail-on" => match args.next() {
@@ -61,11 +70,19 @@ fn parse(args: Vec<OsString>) -> Result<Options> {
         options.fail_on = Some(level);
     }
     options.image = image.context(USAGE)?;
+    ensure!(
+        !options.history || !(options.only_fixed || options.fail_on.is_some()),
+        "--history only reads earlier scans. Use it without --only-fixed and --fail-on"
+    );
     Ok(options)
 }
 
 pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
     let options = parse(args)?;
+    if options.history {
+        history::show(store, &options.image, options.json)?;
+        return Ok(0);
+    }
     let image = image::resolve(store, &options.image)?;
     // Check for the scanner before copying a large image.
     let found = Command::new("grype").arg("--version").output();
@@ -89,10 +106,15 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
     let mut source = OsString::from("oci-dir:");
     source.push(&scratch.0);
     let mut grype = Command::new("grype");
+    let report = scratch.0.join("report.json");
+    let mut copy = OsString::from("json=");
+    copy.push(&report);
     grype
         .arg(source)
         .args(["--name", &options.image])
         .args(["-o", if options.json { "json" } else { "table" }])
+        .arg("-o")
+        .arg(copy)
         .env("GRYPE_CHECK_FOR_APP_UPDATE", "false");
     if options.only_fixed {
         grype.arg("--only-fixed");
@@ -101,7 +123,17 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
         grype.args(["--fail-on", level]);
     }
     let status = grype.status().context("running grype")?;
-    status.code().context("grype was interrupted")
+    let code = status.code().context("grype was interrupted")?;
+    if code == 0 || (code == FOUND && options.fail_on.is_some()) {
+        // The scan itself is complete. Its result must not depend on this.
+        let id = format!("sha256:{}", image.id());
+        let kept = history::Record::read(&report, id, options.only_fixed)
+            .and_then(|record| history::add(store, &options.image, record));
+        if let Err(e) = kept {
+            eprintln!("bolt: the scan is missing in the history: {e:#}");
+        }
+    }
+    Ok(code)
 }
 
 /// Write an OCI layout with one uncompressed layer.
@@ -224,13 +256,23 @@ mod tests {
         let expected = Options {
             json: true,
             only_fixed: true,
+            history: false,
             fail_on: Some("high".into()),
             image: "web:1".into(),
         };
         let parsed = options("--json --only-fixed --fail-on high web:1").unwrap();
         assert_eq!(parsed, expected);
         assert_eq!(options("web:1 --fail-on=low").unwrap().image, "web:1");
-        for bad in ["", "a b", "--fail-on", "--fail-on bad a", "--quiet a"] {
+        assert!(options("--history --json web:1").unwrap().history);
+        for bad in [
+            "",
+            "a b",
+            "--fail-on",
+            "--fail-on bad a",
+            "--quiet a",
+            "--history --only-fixed a",
+            "--history --fail-on low a",
+        ] {
             assert!(options(bad).is_err(), "{bad}");
         }
     }

@@ -79,7 +79,11 @@ const GRYPE: &str = r#"#!/bin/sh
 [ "$1" = --version ] && exit 0
 dir=${1#oci-dir:}
 shift
-echo "$*"
+echo "$1 $2 $3 $4 ${6%%=*} $7 $8"
+cat > "${6#json=}" <<'END'
+{"matches": [{"vulnerability": {"severity": "High", "fix": {"state": "fixed"}}}],
+ "descriptor": {"version": "0.99.1"}}
+END
 for blob in "$dir"/blobs/sha256/*; do
     [ "$(sha256sum < "$blob" | cut -d' ' -f1)" = "${blob##*/}" ] || echo "bad digest"
     tar xOf "$blob" srv/package.json 2>/dev/null
@@ -110,10 +114,21 @@ fn passes_the_whole_image_to_grype_and_cleans_up() {
     let out = dir.bolt(&["scan", "--json", "--fail-on", "high", "web:1"]);
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     let text = String::from_utf8(out.stdout).unwrap();
-    let expected = "--name web:1 -o json --fail-on high\nprivate1\n";
+    let expected = "--name web:1 -o json json --fail-on high\nprivate1\n";
     assert_eq!(text, expected);
     for entry in fs::read_dir(dir.0.join("store")).unwrap() {
         let name = entry.unwrap().file_name();
         assert!(!name.to_string_lossy().starts_with(".scan"), "{name:?}");
     }
+    // Later looks at the results do not need the scanner.
+    fs::remove_file(&grype).unwrap();
+    let out = dir.bolt(&["scan", "--history", "--json", "web:1"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let records: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(records.as_array().unwrap().len(), 1, "{records}");
+    assert_eq!(records[0]["findings"]["high"], 1, "{records}");
+    let image = records[0]["image"].as_str().unwrap();
+    assert!(image.starts_with("sha256:"), "{records}");
+    let out = dir.bolt(&["scan", "--history", "web:2"]);
+    assert_eq!(out.status.code(), Some(125), "{out:?}");
 }
