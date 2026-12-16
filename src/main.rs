@@ -27,6 +27,7 @@ use runtime::{capabilities, Job};
 use std::{
     env,
     ffi::OsString,
+    io::{self, IsTerminal},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -95,6 +96,8 @@ Run options (before tag)
   --health-start-period D    Initial grace period for failures
   --health-start-interval D  Delay between checks during the grace period
   --rm                  Always remove scratch state on exit
+  -i, -t                Accepted as in docker run. Input is always connected, and a job
+                        started from a terminal gets a terminal of its own
   --network MODE        none (default), loopback, bridge or slirp (outbound)
   -p, --publish [H:]C   Forward localhost TCP to C. Omit H for a free host port
   -v, --volume [SRC:]DST[:ro|rw]  Host file or folder, or a volume
@@ -149,6 +152,8 @@ struct RunOptions {
     restart: Option<supervisor::Restart>,
     health: Option<health::Config>,
     pull: Option<registry::Policy>,
+    interactive: bool,
+    tty: bool,
 }
 
 impl RunOptions {
@@ -193,6 +198,14 @@ impl RunOptions {
         ensure!(
             !self.detach || job.snapshot.is_none(),
             "cannot detach a snapshot"
+        );
+        ensure!(
+            !self.detach || !(self.interactive || self.tty),
+            "-i and -t need a job in the foreground. Open a shell in a detached one with bolt exec -it"
+        );
+        ensure!(
+            !self.tty || job.snapshot.is_none(),
+            "a snapshot job has no terminal of its own"
         );
         match &self.health {
             Some(config) => config.compile(|s| Ok(s.to_owned())),
@@ -239,6 +252,11 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
         };
         match flag.as_str() {
             "--rm" => {}
+            "-i" | "--interactive" | "-t" | "--tty" | "-it" | "-ti" => {
+                let opts = run.as_mut().context("-i and -t require bolt run")?;
+                opts.interactive |= flag.contains('i');
+                opts.tty |= flag != "-i" && flag != "--interactive";
+            }
             "-d" | "--detach" => run.as_mut().context("detach requires bolt run")?.detach = true,
             key if key == "--restart"
                 || key.starts_with("--restart=")
@@ -502,6 +520,10 @@ fn execute() -> Result<i32> {
             let mut opts = RunOptions::default();
             let (tag, mut job) = parse_job(args.collect(), Some(&mut opts))?;
             let health = opts.validate(&job)?;
+            ensure!(
+                !opts.tty || (io::stdin().is_terminal() && io::stdout().is_terminal()),
+                "-t needs a terminal on standard input and output. Use -i alone for piped input"
+            );
             let base = store()?;
             let image = registry::obtain(&base, &tag, opts.pull.unwrap_or_default())?;
             image.apply(&mut job, true)?;
@@ -585,6 +607,25 @@ mod tests {
             Some(health::Test::Shell(s)) if s == "echo=$TOKEN"
         ));
         detached("-d --health-cmd true --restart always demo").unwrap();
+    }
+
+    #[test]
+    fn terminal_flags_belong_to_foreground_jobs() {
+        for (flags, tty) in [("-i", false), ("-t", true), ("-it", true), ("-ti", true)] {
+            let opts = detached(&format!("{flags} demo sh -i")).unwrap();
+            assert_eq!(opts.tty, tty, "{flags}");
+        }
+        assert!(!detached("--interactive demo").unwrap().tty);
+        assert!(detached("--tty demo").unwrap().tty);
+        for args in [
+            "-d -i demo",
+            "-dt demo",
+            "-d --tty demo",
+            "-it --snapshot new demo",
+        ] {
+            assert!(detached(args).is_err(), "{args}");
+        }
+        assert!(parse("-it demo").is_err());
     }
 
     #[test]

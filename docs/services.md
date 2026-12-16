@@ -25,7 +25,7 @@ Leave the clock running for the next example, or finish with `bolt stop clock`. 
 | `bolt exec NAME PROGRAM [args...]` | Run a second process in an active job and return its exit status. |
 | `bolt stop [-t SECONDS] [--id ID] NAME` | Request shutdown, wait for cleanup and release the name. The default grace period is ten seconds. |
 
-Use the same Linux account and `BOLT_HOME` for all commands. `--detach` is equivalent to `-d`. The `--name` option requires detached mode. Detached jobs cannot produce filesystem snapshots. For an exit code or output from a short command, use foreground `bolt run`.
+Use the same Linux account and `BOLT_HOME` for all commands. `--detach` is equivalent to `-d`. The `--name` option requires detached mode. Detached jobs cannot produce filesystem snapshots. For an exit code or output from a short command, use foreground `bolt run`. `bolt run -it IMAGE sh` opens a shell. `-t` fails without a terminal on standard input and output. A foreground job gets a terminal of its own and its input even without these options.
 
 ## Track a service across retries
 
