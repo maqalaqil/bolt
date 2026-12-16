@@ -38,6 +38,7 @@ jobs:
           (cd "$RUNNER_TEMP" && echo '4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  audit.tgz' | sha256sum -c -)
           tar -xzf "$RUNNER_TEMP/audit.tgz" -C "$RUNNER_TEMP" "$tool/cargo-audit"
           PATH="$RUNNER_TEMP/$tool:$PATH" cargo audit --deny warnings
+          PATH="$RUNNER_TEMP/$tool:$PATH" cargo audit --deny warnings --file windows/Cargo.lock
 
   checks:
     if: github.event_name != 'schedule'
@@ -262,6 +263,16 @@ jobs:
             libxcb-randr0 libxcb-render-util0 libxcb-xfixes0 libxcb-xkb1 libdbus-1-3
       - name: Install the desktop build dependencies
         run: python -m pip install -r desktop/requirements-build.txt
+      - name: Test the Docker endpoint for Windows programs
+        if: runner.os == 'Windows'
+        working-directory: windows
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target\windows
+        run: |
+          rustup component add clippy rustfmt
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
       - name: Test the desktop and its engine bridge
         env:
           QT_QPA_PLATFORM: offscreen

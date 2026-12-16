@@ -33,6 +33,44 @@ terminal commands, Docker installation, Linux password or existing Linux
 distribution are required. Microsoft documents [WSL installation options](https://learn.microsoft.com/en-us/windows/wsl/basic-commands)
 and [importing a Linux filesystem](https://learn.microsoft.com/en-us/windows/wsl/use-custom-distro).
 
+## Use Docker tools on Windows
+
+`bolt-engine.exe` in the app folder serves the [Docker API](api.md) of Bolt's guest on a named pipe. Install the Docker CLI yourself. Open Bolt once to set up the guest, then use PowerShell.
+
+```powershell
+$bolt = "$env:LOCALAPPDATA\Programs\Bolt\bolt-engine.exe"
+& $bolt start
+& $bolt status --json
+& $bolt context create
+docker --context bolt run --rm --pull never --network none alpine:demo uname -a
+```
+
+| Command | Behavior |
+| --- | --- |
+| `bolt-engine start` | Start the API server in the guest and return when it accepts requests. It keeps running after you close the window or quit Bolt. |
+| `bolt-engine stop` | End the server and its containers. Images and volumes stay. |
+| `bolt-engine restart` | Stop, then start. |
+| `bolt-engine status [--json]` | Print `running` or `stopped`. This never starts WSL. |
+| `bolt-engine context create` | Add a Docker context named `bolt`. Your current context stays selected. |
+| `bolt-engine context use`, `context rm` | Select the context, or remove it. |
+
+For one command only, set `DOCKER_HOST` to `npipe:////./pipe/bolt_engine`. Only your Windows account can open the pipe, and not over the network. One account per PC can serve it at a time. Startup errors are in `engine.log` in `%LOCALAPPDATA%\Bolt\Runtime`.
+
+### Use the engine from other WSL distributions
+
+While the engine runs, every WSL 2 distribution of your Windows account sees its socket. Set the address in the distribution where you use the Docker CLI.
+
+```sh
+export DOCKER_HOST=unix:///mnt/wsl/bolt/docker.sock
+docker ps
+```
+
+Only the root user and the first regular user, with ID 1000, can open the socket. Whoever can use it controls the engine.
+
+### Limits
+
+The same limits as for the [Docker API on Linux](compatibility.md) apply. Windows paths cannot be mounted yet. Containers that the app starts and containers that Docker clients start are listed separately.
+
 ## Data and upgrades
 
 - The WSL registration has a unique `Bolt-…` name. Every managed command

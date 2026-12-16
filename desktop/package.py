@@ -70,6 +70,20 @@ def stage_starter(package: Path, arch: str):
     (folder / "SHA256SUMS").write_bytes(engine.bundle_checksums(folder, arch))
 
 
+def stage_endpoint(package: Path):
+    """Build the Docker endpoint for Windows programs, with its notices."""
+    folder = ROOT / "windows"
+    flags = f"--remap-path-prefix={Path.home()}=/build/home"
+    target = ROOT / "target/windows"
+    subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", target], cwd=folder, check=True,
+                   env=dict(os.environ, CARGO_ENCODED_RUSTFLAGS=flags + "\x1f-Ctarget-feature=+crt-static"))
+    shutil.copy2(target / "release/bolt-engine.exe", package / "bolt-engine.exe")
+    text = subprocess.run([sys.executable, ROOT / "scripts/licenses.py", "x86_64-pc-windows-msvc"],
+                          cwd=folder, check=True, stdout=subprocess.PIPE,
+                          env=dict(os.environ, PYTHONUTF8="1")).stdout
+    (package / "ENGINE-NOTICES.txt").write_bytes(text)
+
+
 def notices(package: Path):
     for source in [ROOT / "LICENSE", ROOT / "THIRD_PARTY.md", HERE / "NOTICES.md", ROOT / "docs/desktop.md"]:
         shutil.copy2(source, package / source.name)
@@ -117,6 +131,8 @@ def main():
         stage_engine(Path(path), package)
         stage_starter(package, arch)
         server = package / ("bolt-mcp.exe" if WINDOWS else "engine/bolt-mcp")
+        if WINDOWS:
+            stage_endpoint(package)
         subprocess.run([sys.executable, ROOT / "mcp/package.py", server], check=True)
         subprocess.run([sys.executable, ROOT / "mcp/smoke.py", server], check=True)
         shutil.copy2(ROOT / "docs/mcp.md", package / "mcp.md")

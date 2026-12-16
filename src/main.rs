@@ -16,6 +16,7 @@ mod mounts;
 mod network;
 mod pool;
 mod registry;
+mod relay;
 mod runtime;
 mod scan;
 mod snapshot;
@@ -450,6 +451,7 @@ fn execute() -> Result<i32> {
             let socket = args.next().context("missing socket path")?;
             api::serve(&store()?, Path::new(&socket), args)?;
         }
+        Some("relay") => relay::execute(args.collect())?,
         Some("bench") => return bench::execute(args.collect()),
         Some("doctor") => return doctor::execute(&store()?, args.collect()),
         Some("diag") => return doctor::diag::execute(&store()?, args.collect()),
