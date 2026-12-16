@@ -124,7 +124,7 @@ mod tests {
         web["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostIp"] = json!("127.0.0.1");
         assert!(parse(&web).is_err());
         for (key, value) in [
-            ("NetworkMode", json!("bridge")),
+            ("NetworkMode", json!("host")),
             (
                 "RestartPolicy",
                 json!({"Name":"always","MaximumRetryCount":0}),
@@ -176,7 +176,7 @@ mod tests {
         foreground["AttachStdout"] = json!(true);
         assert_eq!(parse(&foreground).unwrap().2.attach, [true, false]);
         for (key, value) in [
-            ("NetworkMode", json!("bridge")),
+            ("NetworkMode", json!("host")),
             ("Privileged", json!("true")),
             ("Binds", json!(["/src:/dst:shared"])),
             ("CapAdd", json!(["NET"])),
@@ -197,7 +197,7 @@ mod tests {
             ("AttachStderr", json!("true")),
             ("User", json!("a:b:c")),
             ("Entrypoint", json!("test")),
-            ("NetworkingConfig", json!({})),
+            ("NetworkingConfig", json!([1])),
             ("Other", json!(null)),
         ] {
             let mut bad = create.clone();

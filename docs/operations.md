@@ -81,7 +81,7 @@ This disables standby workers and their start pacing. Short bursts can still use
 
 ## Local services
 
-Use [service controls](services.md) and [Compose](compose.md) to inspect live supervisors. Check a real request after startup, since a listening relay can precede application readiness. Inspect named volumes and back up important data separately. Check [bridge and outbound requirements](networking.md) before enabling service DNS. Payload limits exclude the supervisor, TCP relay, DNS service, slirp4netns, builder and sibling services. Budget the entire user account.
+Use [service controls](services.md) and [Compose](compose.md) to inspect live supervisors. Check a real request after startup, since a listening relay can precede application readiness. Inspect named volumes and back up important data separately. Check [bridge and outbound requirements](networking.md) before enabling service DNS. Payload limits exclude the supervisor, TCP relay, network helper with its DNS service, builder and sibling services. Budget the entire user account.
 
 Use `bolt stop NAME` for standalone detached jobs and `bolt compose down` from each project before upgrading. Both send SIGTERM and allow one second for shutdown by default. Use `--timeout SECONDS` for a different grace period. Finish important writes first, verify cleanup and confirm published ports have closed. The [Docker API](api.md#send-a-signal-or-stop-a-job) also supports graceful stop and a configurable timeout. The [counter stack](../examples/stack/) includes a disposable persistence and shutdown check.
 

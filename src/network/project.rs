@@ -1,6 +1,6 @@
 //! Rootless project networks. The API daemon stays in its original namespaces.
 //! A dedicated helper owns each user/network namespace pair and its DNS.
-use super::{bridge, dns, guard_parent, isolate, private_loopback, Mode, Session};
+use super::{bridge, guard_parent, isolate, Kind, Mode, Session};
 use anyhow::{ensure, Context, Result};
 use std::{
     cell::{Cell, RefCell},
@@ -16,6 +16,7 @@ use std::{
 };
 
 pub(crate) struct Project {
+    outbound: bool,
     // Drop the namespace owner only when the last reservation has gone.
     owner: OwnedFd,
     // Reap DNS before dropping its channel. A normal network removal should
@@ -44,23 +45,29 @@ impl Project {
         false
     }
 
-    pub(crate) fn start() -> Result<Rc<Self>> {
+    pub(crate) fn start(outbound: bool) -> Result<Rc<Self>> {
         let (mut control, child) = UnixStream::pair()?;
         control.set_read_timeout(Some(Duration::from_secs(5)))?;
         control.set_write_timeout(Some(Duration::from_secs(5)))?;
         let mut session = Session::default();
-        session.spawn("internal bridge", move |parent| {
+        session.spawn("bridge helper", move |parent| {
             isolate(parent, [child.as_raw_fd()])?;
-            private_loopback()?;
+            super::private_identity()?;
+            // Changing identity clears the parent-death signal.
             guard_parent(parent)?;
-            bridge::create()?;
-            dns::serve(bridge::DNS, BTreeMap::new(), None, child, true)
+            bridge::serve(
+                outbound,
+                super::private_network,
+                BTreeMap::new(),
+                child,
+                true,
+            )
         })?;
         let mut ready = [0];
         control
             .read_exact(&mut ready)
-            .context("starting internal bridge and DNS")?;
-        ensure!(ready == *b"R", "invalid internal bridge handshake");
+            .context("starting a private bridge and DNS")?;
+        ensure!(ready == *b"R", "invalid bridge handshake");
         session.check()?;
         // SAFETY: session owns this unreaped helper, so its PID cannot be
         // recycled before pidfd_open. No client selects a process or path.
@@ -69,6 +76,7 @@ impl Project {
             return Err(io::Error::last_os_error()).context("opening bridge pidfd");
         }
         Ok(Rc::new(Self {
+            outbound,
             owner: unsafe { OwnedFd::from_raw_fd(fd) },
             control: RefCell::new(control),
             session: RefCell::new(session),
@@ -197,6 +205,9 @@ impl Mode {
             active: Cell::new(false),
         });
         self.address = Some(ip);
+        if project.outbound {
+            self.requested = Some(Kind::Outbound);
+        }
         Ok(())
     }
 
@@ -219,9 +230,11 @@ impl Mode {
 
     pub(crate) fn activate(&self) -> Result<()> {
         if let Some(b) = self.binding() {
-            b.project
-                .update(b.ip, &self.project.as_ref().unwrap().aliases)?;
-            b.active.set(true);
+            let names = &self.project.as_ref().unwrap().aliases;
+            if !names.is_empty() {
+                b.project.update(b.ip, names)?;
+                b.active.set(true);
+            }
         }
         Ok(())
     }

@@ -118,27 +118,11 @@ pub(super) fn overlay() -> Result<()> {
 }
 
 pub(super) fn bridge() -> Result<()> {
-    namespaces()?;
-    let out = Command::new("ip")
-        .args(["-batch", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            let commands = "link add br0 type bridge\nlink add a0 type veth peer name b0\n";
-            let mut stdin = child.stdin.take().expect("piped input");
-            stdin.write_all(commands.as_bytes())?;
-            drop(stdin);
-            child.wait_with_output()
-        })
-        .context("starting ip")?;
-    ensure!(
-        out.status.success(),
-        "cannot create a bridge: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
-    Ok(())
+    crate::network::probe(false)
+}
+
+pub(super) fn outbound() -> Result<()> {
+    crate::network::probe(true)
 }
 
 /// A private temporary directory, removed when dropped.
