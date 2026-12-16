@@ -1,15 +1,19 @@
 //! `bolt k8s`: one k3s node in a privileged background service. The cluster
 //! lives in volumes, so it survives a stop. Everything here goes through the
 //! same commands that a user could type.
+mod kubeconfig;
+mod settings;
 use crate::{
     cli::args::{Args, Opt},
     mounts,
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
+use settings::Settings;
 use std::{
     ffi::OsString,
-    io::Write,
+    fs,
+    io::{self, IsTerminal, Write},
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Output, Stdio},
@@ -17,17 +21,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "usage: bolt k8s start [--port PORT] [--image IMAGE] [--timeout SECONDS] | \
+const USAGE: &str =
+    "usage: bolt k8s start [--use] [--port PORT] [--version VERSION | --image IMAGE] \
+                     [--tls-san NAME]... [--k3s-arg ARG]... [--defaults] [--timeout SECONDS] | \
                      status [--json] | kubectl [args...] | kubeconfig | stop | delete --force";
 const NAME: &str = "bolt-k8s";
 const IMAGE: &str = "docker.io/rancher/k3s:v1.37.3-k3s1";
-const API_PORT: &str = "6443";
+const API_PORT: u16 = 6443;
 const VOLUMES: [(&str, &str); 3] = [
     ("bolt-k8s-data", "/var/lib/rancher"),
     ("bolt-k8s-kubelet", "/var/lib/kubelet"),
     ("bolt-k8s-config", "/etc/rancher"),
 ];
 const NODE: &str = include_str!("cluster/node.sh");
+/// Why the node gave up, in the volume for /etc/rancher.
+const FAILURE: &str = "bolt-failure";
 const KUBECONFIG: &str = "/etc/rancher/k3s/k3s.yaml";
 const READY: [&str; 4] = ["kubectl", "wait", "--for=condition=Ready", "node/bolt"];
 // A node runs many small processes. This bounds a runaway pod all the same.
@@ -64,43 +72,73 @@ impl Cluster<'_> {
     }
 
     fn port(&self) -> Result<u16> {
-        let address = self.checked(&["port", NAME, API_PORT])?;
+        let address = self.checked(&["port", NAME, &API_PORT.to_string()])?;
         let port = address.trim().rsplit(':').next().unwrap_or_default();
         port.parse().context("unexpected published port")
+    }
+
+    fn volumes(&self) -> Result<Vec<&'static str>> {
+        let found = mounts::volume_names(self.store, usize::MAX)?;
+        let names = VOLUMES.iter().map(|(name, _)| *name);
+        Ok(names
+            .filter(|name| found.iter().any(|found| found == name))
+            .collect())
     }
 
     fn start(&self, args: &Args) -> Result<()> {
         ensure!(
             !self.running()?,
-            "the cluster is running already. See bolt k8s status"
+            "the cluster is running already. Stop it first to change its options"
         );
         let seconds = args.get("--timeout").unwrap_or("180");
-        let timeout: u64 = seconds.parse().context("--timeout needs whole seconds")?;
-        let port: u16 = args
-            .get("--port")
-            .unwrap_or(API_PORT)
-            .parse()
-            .context("--port needs a port number")?;
-        let publish = format!("{port}:{API_PORT}");
-        let mounts: Vec<_> = VOLUMES
-            .iter()
-            .map(|(volume, target)| format!("{volume}:{target}"))
-            .collect();
+        let timeout = seconds.parse().context("--timeout needs whole seconds")?;
+        let mut settings = Settings::load(self.store)?;
+        settings.change(args)?;
+        let found = self.volumes()?;
+        for (volume, _) in VOLUMES {
+            if !found.contains(&volume) {
+                self.checked(&["volume", "create", volume])?;
+            }
+        }
+        let failure = self.store.join("volumes").join(VOLUMES[2].0).join(FAILURE);
+        match fs::remove_file(&failure) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => (),
+        }
+        let started = self.launch(&settings, Duration::from_secs(timeout));
+        if self.running()? {
+            // It also keeps these if it only needs more time.
+            settings.save(self.store)?;
+        } else if let Ok(reason) = fs::read_to_string(&failure) {
+            bail!("{}", reason.trim());
+        }
+        started?;
+        // The cluster works without this, for example through `k8s kubectl`.
+        if let Err(error) = kubeconfig::install(&self.kubeconfig()?, args.has("--use")) {
+            eprintln!("bolt: warning: {error:#}");
+        }
+        Ok(())
+    }
+
+    fn launch(&self, settings: &Settings, timeout: Duration) -> Result<()> {
+        let publish = format!("127.0.0.1:{}:{API_PORT}", settings.port);
         let mut run = vec!["run", "-d", "--name", NAME, "--hostname", "bolt"];
         run.extend(["--privileged", "--pids-limit", TASKS, "--network", "slirp"]);
         run.extend(["-p", &publish]);
-        for (mount, (volume, _)) in mounts.iter().zip(VOLUMES) {
-            if !mounts::volume_names(self.store, usize::MAX)?.contains(&volume.to_owned()) {
-                self.checked(&["volume", "create", volume])?;
-            }
+        let mounts = VOLUMES.map(|(volume, target)| format!("{volume}:{target}"));
+        for mount in &mounts {
             run.extend(["-v", mount]);
         }
         run.extend(["--entrypoint", "/bin/sh"]);
-        run.extend([args.get("--image").unwrap_or(IMAGE), "-c", NODE]);
+        run.extend([&settings.image, "-c", NODE, "node"]);
+        for name in &settings.names {
+            run.extend(["--tls-san", name]);
+        }
+        run.extend(settings.k3s.iter().map(String::as_str));
         // The image can take a while, so its progress goes to the terminal.
         let status = self.bolt(&run)?.stdout(Stdio::null()).status()?;
         ensure!(status.success(), "the node did not start");
-        self.wait(Duration::from_secs(timeout))
+        self.wait(timeout)
     }
 
     fn wait(&self, timeout: Duration) -> Result<()> {
@@ -108,19 +146,24 @@ impl Cluster<'_> {
         let mut command = vec!["exec", NAME];
         command.extend(READY);
         command.push("--timeout=2s");
+        // The output ends with the node, so keep the last of it.
+        let mut last = String::new();
         loop {
             if self.output(&command)?.status.success() {
                 return Ok(());
             }
-            let reason = if !self.running()? {
-                "the node stopped"
-            } else if Instant::now() >= deadline {
-                "the node is not ready yet"
-            } else {
-                thread::sleep(Duration::from_millis(100));
-                continue;
-            };
-            bail!("{reason}. Read its output with: bolt logs --tail 50 {NAME}");
+            if !self.running()? {
+                bail!("the node stopped. Its last output was:\n{}", last.trim());
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "the node is not ready yet. Read its output with: bolt logs --tail 50 {NAME}"
+            );
+            let logs = self.output(&["logs", "--tail", "10", NAME])?;
+            if logs.status.success() {
+                last = String::from_utf8_lossy(&[logs.stdout, logs.stderr].concat()).into_owned();
+            }
+            thread::sleep(Duration::from_millis(100));
         }
     }
 
@@ -129,7 +172,7 @@ impl Cluster<'_> {
         let text = self
             .checked(&["exec", NAME, "cat", KUBECONFIG])
             .context("the cluster is not running")?;
-        rewrite(&text, self.port()?)
+        kubeconfig::rewrite(&text, self.port()?)
     }
 
     fn status(&self, json: bool) -> Result<i32> {
@@ -156,34 +199,12 @@ impl Cluster<'_> {
         if self.running()? {
             self.checked(&["stop", NAME])?;
         }
-        for (volume, _) in VOLUMES {
-            if mounts::volume_names(self.store, usize::MAX)?.contains(&volume.to_owned()) {
-                self.checked(&["volume", "rm", volume])?;
-            }
+        for volume in self.volumes()? {
+            self.checked(&["volume", "rm", volume])?;
         }
-        Ok(())
+        Settings::forget(self.store)?;
+        kubeconfig::uninstall()
     }
-}
-
-/// Rename k3s's generic entry and point it at the published port.
-fn rewrite(text: &str, port: u16) -> Result<String> {
-    let server = "server: https://127.0.0.1:6443";
-    ensure!(text.contains(server), "unexpected kubeconfig from k3s");
-    let mut out = String::new();
-    for line in text.lines() {
-        let trimmed = line.trim_start_matches([' ', '-']);
-        let start = &line[..line.len() - trimmed.len()];
-        let line = match trimmed.split_once(": ") {
-            _ if trimmed == server => format!("{start}server: https://127.0.0.1:{port}"),
-            Some((key @ ("name" | "cluster" | "user" | "current-context"), "default")) => {
-                format!("{start}{key}: bolt")
-            }
-            _ => line.to_owned(),
-        };
-        out.push_str(&line);
-        out.push('\n');
-    }
-    Ok(out)
 }
 
 pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
@@ -191,7 +212,9 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
     let command = args.next().and_then(|arg| arg.into_string().ok());
     let cluster = Cluster { store };
     if command.as_deref() == Some("kubectl") {
-        let mut kubectl = cluster.bolt(&["exec", "-i", NAME, "kubectl"])?;
+        let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+        let flags = if terminal { "-it" } else { "-i" };
+        let mut kubectl = cluster.bolt(&["exec", flags, NAME, "kubectl"])?;
         return Err(kubectl.args(args).exec()).context("running kubectl");
     }
     let rest = args
@@ -205,11 +228,9 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
     };
     match command.as_deref() {
         Some("start") => {
-            cluster.start(&parse(&[
-                Opt::value("--port", None),
-                Opt::value("--image", None),
-                Opt::value("--timeout", None),
-            ])?)?;
+            let mut known = vec![Opt::flag("--use", None), Opt::value("--timeout", None)];
+            known.extend(Settings::options());
+            cluster.start(&parse(&known)?)?;
             println!("The cluster is ready. Try: bolt k8s kubectl get nodes");
         }
         Some("status") => {
@@ -218,7 +239,7 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
         }
         Some("kubeconfig") => {
             parse(&[])?;
-            std::io::stdout().write_all(cluster.kubeconfig()?.as_bytes())?;
+            io::stdout().write_all(cluster.kubeconfig()?.as_bytes())?;
         }
         Some("stop") => {
             parse(&[])?;
@@ -235,25 +256,4 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
         _ => bail!(USAGE),
     }
     Ok(0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kubeconfig_names_the_cluster_and_its_published_port() {
-        let text = "apiVersion: v1\nclusters:\n- cluster:\n    \
-                    certificate-authority-data: ZGVmYXVsdA==\n    \
-                    server: https://127.0.0.1:6443\n  name: default\ncontexts:\n- context:\n    \
-                    cluster: default\n    user: default\n  name: default\n\
-                    current-context: default\nusers:\n- name: default\n  user:\n    \
-                    client-key-data: a2V5\n";
-        let out = rewrite(text, 28443).unwrap();
-        assert!(out.contains("    server: https://127.0.0.1:28443\n  name: bolt\n"));
-        assert!(out.contains("    cluster: bolt\n    user: bolt\n  name: bolt\n"));
-        assert!(out.contains("current-context: bolt\nusers:\n- name: bolt\n  user:\n"));
-        assert!(out.contains("ZGVmYXVsdA==") && !out.contains("default"));
-        assert!(rewrite("apiVersion: v1", 1).is_err());
-    }
 }
