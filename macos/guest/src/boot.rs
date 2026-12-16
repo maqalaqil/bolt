@@ -88,7 +88,13 @@ fn filesystems() -> io::Result<()> {
 /// sibling groups of the engine's own group, which cgroup v2 requires.
 fn control_groups() -> io::Result<()> {
     sys::mount("sysfs", "/sys", "sysfs", SAFE | libc::MS_NOEXEC, "")?;
-    sys::mount("cgroup2", "/sys/fs/cgroup", "cgroup2", SAFE | libc::MS_NOEXEC, "nsdelegate")?;
+    sys::mount(
+        "cgroup2",
+        "/sys/fs/cgroup",
+        "cgroup2",
+        SAFE | libc::MS_NOEXEC,
+        "nsdelegate",
+    )?;
     const CONTROLLERS: &str = "+cpu +cpuset +io +memory +pids";
     fs::write("/sys/fs/cgroup/cgroup.subtree_control", CONTROLLERS)?;
     let engine = format!("{CGROUP}/engine");
@@ -139,7 +145,9 @@ fn serve() -> io::Result<()> {
     let agent = sys::check(unsafe { libc::fork() })?;
     if agent == 0 {
         let code = match fs::write(format!("{CGROUP}/engine/cgroup.procs"), "0")
-            .and_then(|()| become_engine_user()).and_then(|()| agent::run()) {
+            .and_then(|()| become_engine_user())
+            .and_then(|()| agent::run())
+        {
             Ok(()) => 0,
             Err(error) => {
                 eprintln!("Bolt Linux agent: {error}");

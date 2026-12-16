@@ -26,7 +26,9 @@ fn ranges(values: &[String]) -> Option<Vec<Range>> {
         return None;
     }
     let parse = |text: &String| -> Option<u32> {
-        text.bytes().all(|byte| byte.is_ascii_digit()).then(|| text.parse().ok())?
+        text.bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| text.parse().ok())?
     };
     values
         .chunks_exact(3)
@@ -125,7 +127,15 @@ mod tests {
     #[test]
     fn accepts_only_complete_numeric_ranges() {
         assert_eq!(parse("0 501 1 1 100000 65536").unwrap().len(), 2);
-        for bad in ["", "0 1", "0 1 0", "-1 1 1", "0 x 1", "0 4294967295 2", "+0 1 1"] {
+        for bad in [
+            "",
+            "0 1",
+            "0 1 0",
+            "-1 1 1",
+            "0 x 1",
+            "0 4294967295 2",
+            "+0 1 1",
+        ] {
             assert!(parse(bad).is_none(), "{bad}");
         }
     }
@@ -134,7 +144,11 @@ mod tests {
     fn only_own_and_delegated_ids_can_be_mapped() {
         let delegated = "other:200000:65536\nbolt:100000:65536\nbroken:1\n";
         let ok = |inside, outside, count| {
-            let range = Range { inside, outside, count };
+            let range = Range {
+                inside,
+                outside,
+                count,
+            };
             allowed(&range, 501, ["bolt", "501"], delegated)
         };
         assert!(ok(0, 501, 1));
