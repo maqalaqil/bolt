@@ -73,8 +73,28 @@ jobs:
       - name: Check that Kiri runs here
         run: |
           docker -H "unix://$KIRI" pull -q "$MIRROR/alpine:3.22" && docker -H "unix://$KIRI" run --rm --network none "$MIRROR/alpine:3.22" /bin/true && echo "Kiri runs" || { echo "Kiri does not run here"; echo KIRI= >> "$GITHUB_ENV"; }
+      - name: Copy the images once into a local registry
+        run: |
+          case $(uname -m) in aarch64) c=arm64 p=arm64;; *) c=x86_64 p=amd64;; esac
+          curl -fsSL --proto '=https' --retry 3 "https://github.com/google/go-containerregistry/releases/download/v0.20.6/go-containerregistry_Linux_$c.tar.gz" | tar -xz -C "$HOME/bin" crane
+          mkdir "$RUNNER_TEMP/registry"
+          "$HOME/bin/crane" registry serve --address 127.0.0.1:21050 --disk "$RUNNER_TEMP/registry" > "$RUNNER_TEMP/registry.log" 2>&1 &
+          sleep 2
+          for i in alpine:3.22 redis:7-alpine python:3.12-slim; do
+            for try in 1 2 3 4 5 6; do
+              "$HOME/bin/crane" copy --platform "linux/$p" "$MIRROR/$i" "127.0.0.1:21050/images/$i" 2> copy.log && continue 2
+              tail -2 copy.log; sleep $((try * 15))
+            done
+            exit 1
+          done
       - name: Starts of images with 1, 4 and 7 layers
-        run: BIN=$HOME/bin python3 bench/trial/starts.py 80 20 "$MIRROR/alpine:3.22" "$MIRROR/python:3.12-slim" "$MIRROR/redis:7-alpine"
+        run: BIN=$HOME/bin python3 bench/trial/starts.py 80 20 127.0.0.1:21050/images/alpine:3.22 127.0.0.1:21050/images/python:3.12-slim 127.0.0.1:21050/images/redis:7-alpine
+      - name: Pull from the public mirror with both stores, errors shown
+        if: always()
+        run: |
+          for i in alpine:3.22 redis:7-alpine python:3.12-slim; do for n in BASE BRANCH; do
+            echo "mirror $n $i"; BOLT_HOME=$HOME/mirror-$n "$HOME/bin/bolt-$n" pull "$MIRROR/$i" 2>&1 | tail -3 || true
+          done; done
       - name: Start gate
         if: always()
         run: |
@@ -83,14 +103,8 @@ jobs:
       - name: Pulls
         if: always()
         run: |
-          case $(uname -m) in aarch64) c=arm64 p=arm64;; *) c=x86_64 p=amd64;; esac
-          curl -fsSL --proto '=https' --retry 3 "https://github.com/google/go-containerregistry/releases/download/v0.20.6/go-containerregistry_Linux_$c.tar.gz" | tar -xz -C "$HOME/bin" crane
-          mkdir "$RUNNER_TEMP/registry"
-          "$HOME/bin/crane" registry serve --address 127.0.0.1:21050 --disk "$RUNNER_TEMP/registry" > "$RUNNER_TEMP/registry.log" 2>&1 &
-          sleep 2
           export COLD=12 WARM=30 BOLT=$HOME/bin/bolt-BRANCH RESULT=$RUNNER_TEMP/pull.json KIRI_SOCKET=$KIRI
           for i in alpine:3.22 redis:7-alpine python:3.12-slim; do
-            "$HOME/bin/crane" copy --platform "linux/$p" "$MIRROR/$i" "127.0.0.1:21050/images/$i" 2> copy.log || { tail -3 copy.log; exit 1; }
             python3 bench/unique.py 127.0.0.1:21050 "images/$i" "cold/$i" "$COLD"
           done
           python3 bench/pull.py cold/alpine:3.22 cold/redis:7-alpine cold/python:3.12-slim

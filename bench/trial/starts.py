@@ -10,17 +10,18 @@ ROUNDS, BLOCK, IMAGES = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3:]
 BIN = os.environ["BIN"]
 work = tempfile.mkdtemp(prefix="starts-", dir=os.environ["HOME"])
 quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+loud = dict(stdout=subprocess.DEVNULL, check=True)  # A failed pull must say why.
 engines = {}
 for name in ("BASE", "COPY", "GROUPED", "BRANCH"):
     store = work + ("/layers" if name == "BRANCH" else "/tree")
     engines[name] = ([f"{BIN}/bolt-{name}", "run", "--rm", "--pull", "never"], {**os.environ, "BOLT_HOME": store}, BLOCK)
 for image in IMAGES:
     for name in ("BASE", "BRANCH"):
-        subprocess.run([f"{BIN}/bolt-{name}", "pull", image], env=engines[name][1], **quiet)
+        subprocess.run([f"{BIN}/bolt-{name}", "pull", image], env=engines[name][1], **loud)
 for name, socket in (("docker", "/var/run/docker.sock"), ("kiri", os.environ.get("KIRI", ""))):
     if socket:
         for image in IMAGES:
-            subprocess.run(["docker", "-H", "unix://" + socket, "pull", image], **quiet)
+            subprocess.run(["docker", "-H", "unix://" + socket, "pull", image], **loud)
         engines[name] = (["docker", "-H", "unix://" + socket, "run", "--rm", "--network", "none", "--pull", "never"], dict(os.environ), 3)
 
 
