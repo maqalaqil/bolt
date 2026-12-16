@@ -58,8 +58,15 @@ with tempfile.TemporaryDirectory(prefix="bolt-managed-") as folder:
         assert call("--version") == f"bolt {version}\n".encode()
         assert b"alpine:demo sha256:36091efacd083c1cf5a8c837272530bff4fc72db1fbfdef559f52de0d890bca4" in call("images")
         assert (state / "images.ext4").stat().st_size == 4 << 30
-        second = subprocess.run([helper, "managed", state], capture_output=True, timeout=5)
+        # A second engine must never open the same disk.
+        second = subprocess.run([helper, "managed", state, "--detached"], capture_output=True, timeout=20)
         assert second.returncode == 125 and b"busy" in second.stderr
+        # A second app shares the running engine and leaves it running.
+        with subprocess.Popen([helper, "managed", state], stdout=subprocess.PIPE) as guest:
+            assert select.select([guest.stdout], [], [], 20)[0] and guest.stdout.readline() == b"READY\n"
+            guest.terminate()
+            guest.wait(5)
+        assert call("--version") == f"bolt {version}\n".encode()
         starter = json.loads(call("image", "inspect", "alpine:demo"))
         assert starter["Id"].encode() in call("images") and starter["RepoTags"] == ["alpine:demo"]
         assert not starter["Config"].get("Entrypoint") and not starter["Config"].get("Cmd")
