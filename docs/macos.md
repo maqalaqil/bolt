@@ -120,7 +120,7 @@ The app and the command use the same engine. If the app started Linux, quitting 
 
 ### Share Mac folders
 
-Docker clients can mount folders below your home folder, `/private/tmp` and `/private/var/folders`. `/tmp` and `/var/folders` work too.
+Docker clients can mount folders below your home folder, `/tmp` and `/var/folders`.
 
 ```sh
 docker --context bolt run --rm --pull never --network none -v "$PWD:/work" -w /work alpine:demo ls -l

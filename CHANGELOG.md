@@ -6,6 +6,7 @@
 - Requests on an open connection to a published port no longer wait 40 ms at random. This affected about one request in 20 to a web server that sends its answer in two parts.
 - Containers started through the Docker API join a [default bridge](docs/networking.md#use-the-default-bridge-with-docker) with outbound access unless they select a network. `docker network create` and Compose networks are outbound unless marked internal. Use `--network none` to stay offline.
 - Bridges and outbound networks no longer use iproute2 or slirp4netns. Bolt configures them itself. Outbound networks need the kernel’s [nf_tables modules](docs/networking.md#enable-outbound-access) instead of TUN.
+- Mount [Mac folders](docs/macos.md#share-mac-folders) into containers. Files keep your account as owner and Linux file watchers see changes made on the Mac.
 
 ## 0.3.0-dev.22 · Prerelease
 
@@ -17,7 +18,6 @@
 - Reduce long [offline API starts](docs/api.md#standby-workers-for-sustained-offline-jobs) on kernels where a fresh offline network has only loopback. After sustained demand and repeated costly starts, Bolt can prepare up to four single-use workers without pacing admission. It checks available resources before preparing workers. Use `bolt serve --no-standby` to opt out.
 - See earlier results of an image with [`bolt scan --history`](docs/registry.md#scan-an-image-for-vulnerabilities), without scanning again.
 - [Repeat container benchmarks](docs/benchmarking.md) on fresh Linux ARM64 VMs with CPU idle checks. Measure each API phase separately to investigate slow requests.
-- Mount [Mac folders](docs/macos.md#share-mac-folders) into containers. Files keep your account as owner and Linux file watchers see changes made on the Mac.
 
 ## 0.3.0-dev.21 · Prerelease
 
