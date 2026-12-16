@@ -1,11 +1,14 @@
 """Hosted Windows acceptance. The real packaged app provisions its own WSL guest."""
 import faulthandler
+import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 from unittest.mock import patch
@@ -76,13 +79,116 @@ def workspace(package: Path, name: str):
         window.close()
 
 
+def other_distribution(folder: Path):
+    """Reach the engine from a second, unrelated WSL distribution."""
+    name = f"Bolt-test-{os.getpid()}"
+    with tempfile.TemporaryDirectory(prefix="Bolt other ") as disk:
+        subprocess.run(["wsl.exe", "--import", name, disk, folder / "alpine.tar.gz", "--version", "2"],
+                       check=True, timeout=120)
+        try:
+            # One client of the relay protocol that asks for the engine's ping.
+            request = b"GET /_ping HTTP/1.1\r\nHost: bolt\r\nConnection: close\r\n\r\n"
+            frame = lambda kind, body=b"": struct.pack(">IB", 1, kind) + len(body).to_bytes(3, "big") + body
+            script = ("cp \"$(wslpath \"$1\")\" /tmp/bolt && chmod 755 /tmp/bolt && ls -ln /mnt/wsl/bolt >&2 && "
+                      "exec /tmp/bolt relay /mnt/wsl/bolt/docker.sock")
+            client = subprocess.Popen(["wsl.exe", "--distribution", name, "--user", "root", "--exec", "/bin/sh",
+                                       "-c", script, "sh", folder / "bolt"],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            watchdog = threading.Timer(60, client.kill)
+            watchdog.start()
+            client.stdin.write(frame(1) + frame(2, request) + frame(3))
+            client.stdin.flush()
+            answer = b""
+            while b"\r\n\r\nOK" not in answer:
+                block = client.stdout.read1(4096)
+                if not block:
+                    raise RuntimeError(f"No answer in a second WSL distribution: {answer!r}")
+                answer += block
+            client.stdin.close()
+            client.wait(30)
+            watchdog.cancel()
+        finally:
+            subprocess.run(["wsl.exe", "--unregister", name], check=True, timeout=60)
+    print("A second WSL distribution reached the engine.", flush=True)
+
+
+def docker_endpoint(tool: Path):
+    """Use the engine through its named pipe with the real Docker CLI."""
+    def engine(*args):
+        return subprocess.run([tool, *args], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              text=True, timeout=150).stdout
+
+    log = Path(os.environ["LOCALAPPDATA"]) / "Bolt/Runtime/engine.log"
+    with tempfile.TemporaryDirectory(prefix="Bolt docker ") as config:
+        env = {k: v for k, v in os.environ.items() if k not in ("DOCKER_HOST", "DOCKER_CONTEXT")}
+        env["DOCKER_CONFIG"] = config
+        os.environ.update(DOCKER_CONFIG=config)
+
+        def docker(*args, context="bolt", **options):
+            return subprocess.run(["docker", "--context", context, *args], env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=60, **options)
+
+        def expect(wanted, *args, **options):
+            result = docker(*args, **options)
+            if result.returncode or result.stdout.strip() != wanted:
+                raise RuntimeError(f"docker {args}: {result.returncode} {result.stdout[:300]} {result.stderr[:600]}"
+                                   f"\nEngine log:\n{log.read_text()[-3000:]}")
+
+        if json.loads(engine("status", "--json")) != {"state": "stopped"}:
+            raise RuntimeError("The engine ran before anybody started it.")
+        start = time.monotonic()
+        engine("start")
+        print(f"Docker endpoint ready after {time.monotonic() - start:.2f} s", flush=True)
+        engine("start")
+        engine("context", "create")
+        current = subprocess.run(["docker", "context", "show"], env=env, check=True, stdout=subprocess.PIPE)
+        if current.stdout.strip() != b"default":
+            raise RuntimeError("Creating the context selected it.")
+        run = ["run", "--rm", "--pull", "never", "--network", "none"]
+        expect(b"x86_64", *run, "alpine:demo", "uname", "-m")
+        print(log.read_text(), flush=True)
+        expect(b"1234", *run, "--user", "1234", "alpine:demo", "id", "-u")
+        # 150 MB fit into the first limit and not into the second.
+        big = ["alpine:demo", "sh", "-c", "head -c 150000000 /dev/zero | tail | wc -c"]
+        expect(b"150000000", *run, "--memory", "400m", *big)
+        if docker(*run, "--memory", "64m", *big).stdout.strip() == b"150000000":
+            raise RuntimeError("The memory limit had no effect.")
+        if docker(*run, "alpine:demo", "sh", "-c", "exit 37").returncode != 37:
+            raise RuntimeError("The pipe lost the exit code.")
+        # The container answers only after the end of its input has arrived.
+        data = os.urandom(3_000_000)
+        expect(hashlib.sha256(data).hexdigest().encode() + b"  -", *run, "-i", "alpine:demo", "sha256sum", input=data)
+        docker("run", "-d", "--pull", "never", "--network", "none", "--name", "pipe", "alpine:demo",
+               "sh", "-c", "echo started; exec sleep 300", check=True)
+        expect(b"inside", "exec", "pipe", "echo", "inside")
+        # Open streams must not hold up other calls.
+        followers = [subprocess.Popen(["docker", "--context", "bolt", "logs", "-f", "pipe"], env=env,
+                                      stdout=subprocess.DEVNULL) for _ in range(12)]
+        time.sleep(2)
+        expect(b"pipe", "ps", "--format", "{{.Names}}")
+        for follower in followers:
+            follower.kill()
+            follower.wait(10)
+        expect(b"pipe", "rm", "-f", "pipe")
+        other_distribution(tool.parent / "engine")
+        state = json.loads(engine("status", "--json"))
+        if state["state"] != "running" or state["connections"] > 2:
+            raise RuntimeError(f"Connections were left behind: {state}")
+        engine("context", "rm")
+        engine("stop")
+        if json.loads(engine("status", "--json")) != {"state": "stopped"}:
+            raise RuntimeError("The engine did not stop.")
+        os.environ.pop("DOCKER_CONFIG")
+    print("Docker CLI passed through the named pipe.", flush=True)
+
+
 def main():
     if (sys.platform != "win32" or os.getenv("GITHUB_ACTIONS") != "true"
             or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or os.getenv("RUNNER_ARCH") != "X64"):
         raise SystemExit("Requires a GitHub-hosted Windows x64 runner.")
     package = Path(sys.argv[1]).resolve(strict=True)
     with zipfile.ZipFile(DESKTOP.parent / "target/desktop/Bolt-windows-x86_64.zip") as archive:
-        for item in ("Bolt.exe", "bolt-mcp.exe", "MCP-NOTICES.txt", "remote.md", "engine/bolt", "engine/alpine.tar.gz", "engine/SHA256SUMS"):
+        for item in ("Bolt.exe", "bolt-mcp.exe", "MCP-NOTICES.txt", "remote.md", "bolt-engine.exe", "bolt-idmap", "engine/bolt", "engine/alpine.tar.gz", "engine/SHA256SUMS"):
             if (package / item).read_bytes() != archive.read("Bolt/" + item):
                 raise RuntimeError(f"Installer changed the package contents at {item}.")
     runtime = Path(os.environ["LOCALAPPDATA"]) / "Bolt/Runtime"
@@ -110,6 +216,7 @@ def main():
         workspace(package, before["name"])
     finally:
         faulthandler.cancel_dump_traceback_later()
+    docker_endpoint(package / "bolt-engine.exe")
     if json.loads(record.read_text(encoding="ascii")) != before:
         raise RuntimeError("Reconnecting replaced the managed guest.")
     print("Verified first use, offline starter, reconnect and all four Windows examples.", flush=True)
