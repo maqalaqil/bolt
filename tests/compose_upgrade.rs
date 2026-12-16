@@ -106,7 +106,10 @@ impl Store {
             assert!(command.status().unwrap().success());
             return;
         }
-        self.ok("a", &["volume", "create", &format!("{old}_data")]);
+        let volume = format!("{old}_data");
+        if !self.0.join("store/volumes").join(&volume).exists() {
+            self.ok("a", &["volume", "create", &volume]);
+        }
         self.ok("a", &args);
         let services = self.0.join("store/services");
         fs::remove_file(services.join("compose-a/source")).unwrap();
@@ -156,6 +159,76 @@ fn a_project_from_an_earlier_version_stays_under_control() {
     store.ok("a", &["compose", "-p", "other", "down"]);
     store.ok("a", &["compose", "down"]);
     store.starts(&volume, 2);
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
+fn a_renamed_file_does_not_share_data_with_an_earlier_version() {
+    let store = Store::new();
+    let write = |name: &str, external: &str, bind: &str| {
+        let yaml = YAML.replace("data:/data\"]", &format!("data:/data\", \"{bind}:/bind\"]"));
+        let yaml = yaml.replace("{}", external);
+        fs::write(store.0.join("a").join(name), yaml).unwrap();
+    };
+    for dir in ["one", "two"] {
+        fs::create_dir(store.0.join(dir)).unwrap();
+    }
+    store.ok("a", &["volume", "create", "shared"]);
+    let shared = "{external: true, name: shared}";
+    let bind = |dir: &str| store.0.join(dir).to_str().unwrap().to_owned();
+    write("compose.yaml", shared, &bind("one"));
+    let old = old_key(&store.0.join("a/compose.yaml"));
+    store.start_previous(&old);
+    store.starts("shared", 1);
+
+    // The new name has another hash, so only the shared data tells.
+    fs::remove_file(store.0.join("a/compose.yaml")).unwrap();
+    let name = old.strip_prefix("compose-").unwrap();
+    let stop = format!("bolt compose -p {name} down");
+    write("compose.yml", shared, &bind("two"));
+    store.refused("a", &["up", "-d"], "volumes/shared");
+    store.refused("a", &["up"], &stop);
+    write("compose.yml", "{}", &bind("one"));
+    store.refused("a", &["up", "-d"], &bind("one"));
+    store.starts("shared", 1);
+
+    // Nothing is shared now, so a warning is enough.
+    write("compose.yml", "{}", &bind("two"));
+    let out = store.compose("a", &["up", "-d"]);
+    let warning = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success() && warning.contains(&stop), "{warning}");
+    store.starts("a_data", 1);
+    store.ok("a", &["compose", "down"]);
+    assert!(store
+        .ok("a", &["compose", "-p", name, "ps"])
+        .contains("job"));
+    store.ok("a", &["compose", "-p", name, "down"]);
+    write("compose.yml", shared, &bind("one"));
+    store.ok("a", &["compose", "up", "-d"]);
+    store.starts("shared", 2);
+    store.ok("a", &["compose", "down"]);
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
+fn a_renamed_file_does_not_share_data_with_a_restarting_service() {
+    let store = Store::new();
+    store.ok("a", &["volume", "create", "shared"]);
+    let yaml = YAML.replace("{}", "{external: true, name: shared}");
+    let file = store.0.join("a/compose.yaml");
+    fs::write(&file, yaml.replace("exec sleep 300", "exit 1")).unwrap();
+    let old = old_key(&file);
+    store.start_previous(&old);
+
+    // Between two restarts nothing is mounted that could be compared.
+    fs::rename(&file, store.0.join("a/compose.yml")).unwrap();
+    let name = old.strip_prefix("compose-").unwrap();
+    let stop = format!("bolt compose -p {name} down");
+    for _ in 0..20 {
+        store.refused("a", &["up", "-d"], &stop);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    store.ok("a", &["compose", "-p", name, "down"]);
 }
 
 #[test]

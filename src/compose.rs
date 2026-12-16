@@ -171,6 +171,11 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         None => None,
     };
 
+    if up.is_some() {
+        let mounts = steps.iter().flat_map(|step| &step.job.mounts);
+        supervisor::check_earlier(base, &mounts.map(|mount| mount.host_path(base)).collect())?;
+    }
+
     // Fail before any build or launch, even if only the final service
     // references a missing external volume. The foreground process keeps
     // these leases through batch completion or detached startup.

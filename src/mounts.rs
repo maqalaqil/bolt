@@ -26,6 +26,14 @@ impl Mount {
         (!self.source.starts_with('/')).then_some(self.source.as_str())
     }
 
+    /// Where the data is on the host.
+    pub(crate) fn host_path(&self, base: &Path) -> PathBuf {
+        match self.volume_name() {
+            Some(name) => base.join("volumes").join(name),
+            None => PathBuf::from(&self.source),
+        }
+    }
+
     pub(crate) fn require_existing(&mut self) {
         self.external = true;
     }

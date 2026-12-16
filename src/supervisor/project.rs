@@ -12,7 +12,7 @@ use std::{
 };
 
 /// The Compose file that started a project, next to its control socket.
-const OWNER: &str = "source";
+pub(super) const OWNER: &str = "source";
 
 /// The supervisor's directory name and, for Compose, the file it runs.
 #[derive(Clone, Copy)]
