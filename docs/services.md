@@ -52,9 +52,21 @@ The supervisor checks the ID on the same connection that reads logs or requests 
 | `health` | `starting`, `healthy` or `unhealthy` on a running job with a configured check, otherwise `null`. |
 | `read_only`, `network`, `ports` | Root filesystem policy as a boolean, network mode and an array of mappings such as `["8080/tcp -> 127.0.0.1:49152"]`. |
 
-Dev.19 supervisors also report `restart_policy`, `scratch_mb`, `memory_mb`, `cpus`, `pids_limit`, `mount_count` and `env_count`. Unset quotas are null. The scratch size only applies to writable roots.
+From dev.21, `init` tells whether an [init process](#run-an-init-process) runs above the command. Dev.19 supervisors also report `restart_policy`, `scratch_mb`, `memory_mb`, `cpus`, `pids_limit`, `mount_count` and `env_count`. Unset quotas are null. The scratch size only applies to writable roots.
 
 The JSON omits command arguments, environment variables, health commands, mount paths and captured output. It has no historical records after supervisor exit. Older supervisors can still answer the text commands. If any active service lacks JSON support, the list command fails without printing a partial array. Guarded actions also fail on older supervisors. Refresh the list after restarting those services with the current CLI.
+
+## Run an init process
+
+The command of a container is PID 1 in its own process list. Linux gives that process two duties that many programs do not expect. It ignores `TERM` unless it handles the signal, and it must collect processes whose parent has ended. Add `--init` when a service takes the whole grace period to stop, or when it leaves zombie processes behind.
+
+```bash
+bolt run -d --init --name worker alpine:demo sleep 600
+bolt exec worker cat /proc/1/comm
+bolt stop worker
+```
+
+The second command prints `bolt-init`. This process passes signals on to the command, collects orphaned processes and ends with the command's exit status. It counts as one task for `--pids-limit`. Use `init: true` in a Compose file and `docker run --init` with the [API](api.md).
 
 ## Run a command inside a service
 

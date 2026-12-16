@@ -462,7 +462,7 @@ Starting with `0.3.0-dev.12`, `bolt serve` can prepare a reserve of single-use w
 
 Starting in `0.3.0-dev.16`, Bolt measures foreground launch time for eligible jobs. If two of the last eight launches take at least 760 microseconds each, Bolt can begin draining early. This requires 64 offline starts and a large enough retention budget for at least eight workers. Isolated slow launches keep the ordinary deadline. The daemon checks resource limits again before preparing workers.
 
-The daemon prepares workers for one resolved image, read-only setting and scratch size at a time. A job must use namespace root and `NetworkMode: "none"` with no mounts, per-job resource limits, open stdin or terminal. Restoring a writable layer uses the ordinary launch path. Other jobs follow the ordinary launch path with their requested settings.
+The daemon prepares workers for one resolved image, read-only setting and scratch size at a time. A job must use namespace root and `NetworkMode: "none"` with no mounts, per-job resource limits, init process, open stdin or terminal. Restoring a writable layer uses the ordinary launch path. Other jobs follow the ordinary launch path with their requested settings.
 
 Each worker creates its own namespaces and root filesystem before accepting a command. It runs at most one job as PID 1. Bolt supplies that job’s arguments, environment, working directory, hostname and output pipes at dispatch. If no worker is ready or the encoded command exceeds the internal 32 KiB limit, Bolt can launch the job directly. The API body limit remains 64 KiB. Once Bolt hands off the pipes, it never retries the command. Check the exit status and logs for setup failures.
 
@@ -511,6 +511,7 @@ The create query takes `name` and `platform`. Images are stored for the host’s
 | PortBindings | Explicit [localhost TCP bindings](#publish-a-local-tcp-port) for `bolt-loopback` or internal bridge jobs. |
 | ConsoleSize | Initial terminal size in rows and columns, for example `[30, 100]`. Without `Tty` it has no effect. |
 | ReadonlyRootfs | Boolean, false by default. |
+| Init | Boolean, false by default. Runs a small [init process](services.md#run-an-init-process) above the command, like `docker run --init`. |
 | Binds, Mounts | Optional arrays of [mount specifications](#mount-options). Use strings for `Binds` and objects for `Mounts`. |
 | VolumeDriver | Omit, leave empty or use `local`. |
 | AutoRemove | Boolean, false by default. Removes the record and frees the name after exit or a failed start. Existing subscriptions keep the final output and status. |

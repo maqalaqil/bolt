@@ -452,7 +452,6 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
         "ulimits: {nofile: 1024}",
         "sysctls: {net.core.somaxconn: 1024}",
         "extra_hosts: ['db:10.0.0.1']",
-        "init: true",
         "scale: 2",
         "deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}",
     ] {

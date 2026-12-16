@@ -121,7 +121,7 @@ impl Container {
                     "Labels":self.options.labels.map()
                 },
                 "HostConfig":{
-                    "NetworkMode":self.network_mode(), "ReadonlyRootfs":job.read_only,
+                    "NetworkMode":self.network_mode(), "ReadonlyRootfs":job.read_only, "Init":job.init.then_some(true),
                     "PortBindings":self.options.ports.as_ref().map(|p|p.bindings()),
                     "Binds":self.options.mounts.as_ref().map(|info|&info.binds),
                     "Mounts":self.options.mounts.as_ref().map(|info|&info.mounts),

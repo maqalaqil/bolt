@@ -101,6 +101,7 @@ Run options (before tag)
   -v, --volume SRC:DST[:ro|rw]  Absolute host directory or named volume
   --mount SPEC          type=bind|volume,src=...,dst=...[,readonly]
   --read-only           Make the root filesystem read-only
+  --init                Run an init process that reaps processes and passes on signals
   --memory-mb N         cgroup v2 memory limit in MiB
   --pids-limit N        cgroup v2 task count limit
   --cpus N              cgroup v2 CPU quota, e.g. 0.5
@@ -207,6 +208,7 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
         hostname: "bolt".into(),
         scratch_mb: None,
         read_only: false,
+        init: false,
         trace: false,
         limits: limits::Limits::default(),
         snapshot: None,
@@ -297,6 +299,7 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
                 job.limits.pids = Some(n)
             }
             "--read-only" => job.read_only = true,
+            "--init" => job.init = true,
             "-u" | "--user" => {
                 ensure!(job.user.as_str().is_empty(), "duplicate --user");
                 let user = value()?;

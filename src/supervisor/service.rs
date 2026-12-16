@@ -351,7 +351,7 @@ impl<'a> Service<'a> {
             "status": status, "exit_code": exit_code, "restarts": self.restarts,
             "health": self.health.as_ref().filter(|_| status == "running").map(Monitor::status),
             "network": job.network.mode_name(), "ports": ports.lines().collect::<Vec<_>>(),
-            "read_only": job.read_only, "restart_policy": self.task.restart.to_string(),
+            "read_only": job.read_only, "init": job.init, "restart_policy": self.task.restart.to_string(),
             "scratch_mb": job.scratch_mb, "memory_mb": job.limits.memory_mb,
             "cpus": job.limits.cpus, "pids_limit": job.limits.pids,
             "mount_count": job.mounts.len(), "env_count": job.env.len(),

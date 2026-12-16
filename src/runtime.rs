@@ -8,6 +8,7 @@ mod exec;
 mod files;
 mod hosts;
 pub(crate) mod identity;
+mod init;
 pub(crate) mod layer;
 pub(crate) mod occupied;
 mod privileges;
@@ -57,6 +58,8 @@ pub struct Job {
     /// store's disk on kernels before 6.6.
     pub scratch_mb: Option<u32>,
     pub read_only: bool,
+    /// Run a small init process as PID 1, above the command.
+    pub init: bool,
     pub trace: bool,
     pub limits: crate::limits::Limits,
     pub snapshot: Option<String>,
@@ -440,6 +443,7 @@ fn run_payload(
     }
     let terminal = !own_streams && seccomp::shares_terminal();
     let mut filter = Some(seccomp::Filter::new(&job.privileges, terminal)?);
+    let mut init = None;
     if let Some(out) = archive {
         // Snapshot jobs use PID 1 to supervise the payload and archive the
         // merged filesystem only after *all* processes have exited. No host
@@ -488,6 +492,8 @@ fn run_payload(
         die_with_parent()?;
     } else {
         close_unrelated(gate.as_ref(), None)?;
+        // A snapshot already has a PID 1 of its own above the command.
+        init = job.init.then(init::Program::prepare).transpose()?;
     }
     privileges::confine(Some(&account), &job.privileges, filter.as_ref())?;
     std::env::set_current_dir(&job.cwd).context("set working directory")?;
@@ -496,6 +502,9 @@ fn run_payload(
     }
     let mut command = process_for(job, &account, &job.args[0]);
     command.args(&job.args[1..]);
+    if let Some(init) = init {
+        init.start()?;
+    }
     if let Some(gate) = &mut gate {
         gate.park()?;
     }
@@ -820,8 +829,10 @@ fn launch(
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let owner = job.network.bridge_owner();
     let mut link = job.network.link()?;
+    // An init process keeps running, so it cannot borrow the launcher's memory.
     if matches!(io, JobIo::Inherited)
         && !monitored
+        && !job.init
         && gate.is_none()
         && owner.is_none()
         && link.is_none()
