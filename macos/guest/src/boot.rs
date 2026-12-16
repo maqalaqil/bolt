@@ -1,0 +1,155 @@
+//! Stages from the kernel handing over control to the engine accepting work.
+use crate::{agent, sys};
+use std::{
+    fs, io,
+    os::unix::{fs::chown, process::CommandExt},
+    path::Path,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+const ENGINE_ID: u32 = 65534; // nobody, the owner of every existing store
+const DEVICE_LIMIT: Duration = Duration::from_secs(5);
+const STARTER: &str = "alpine:demo";
+const SAFE: libc::c_ulong = libc::MS_NODEV | libc::MS_NOSUID;
+
+/// The packager writes each stage in dependency order.
+fn modules(stage: &str) -> io::Result<()> {
+    for name in fs::read_to_string(format!("/modules/{stage}"))?.lines() {
+        sys::load_module(Path::new("/modules").join(name).as_path())?;
+    }
+    Ok(())
+}
+
+pub fn run() -> io::Result<()> {
+    sys::mount("devtmpfs", "/dev", "devtmpfs", libc::MS_NOSUID, "")?;
+    sys::mount("proc", "/proc", "proc", SAFE, "")?;
+    let managed = fs::read_to_string("/proc/cmdline")?
+        .split_ascii_whitespace()
+        .any(|word| word == "bolt.managed");
+    // Sockets, entropy and overlays are independent of the disks.
+    let services = std::thread::spawn(|| modules("services"));
+    modules("disks")?;
+    for disk in ["/dev/vda", "/dev/vdb"] {
+        sys::wait_for(disk, DEVICE_LIMIT)?;
+    }
+    sys::mount("/dev/vda", "/newroot", "ext4", libc::MS_RDONLY, "")?;
+    services
+        .join()
+        .map_err(|_| io::Error::other("loading kernel modules failed"))??;
+    sys::unmount("/proc")?;
+    sys::mount("/dev", "/newroot/dev", "", libc::MS_MOVE, "")?;
+    release_ramdisk();
+    sys::switch_root("/newroot")?;
+    if !managed {
+        // One disposable VM per job. Its script owns the rest of the boot.
+        return Err(Command::new("/init").exec());
+    }
+    filesystems()?;
+    import_starter()?;
+    serve()
+}
+
+/// Files in the initial RAM disk stay in memory until they are unlinked.
+fn release_ramdisk() {
+    let _ = fs::remove_dir_all("/modules");
+    let _ = fs::remove_file("/init");
+}
+
+fn filesystems() -> io::Result<()> {
+    sys::mount("proc", "/proc", "proc", SAFE | libc::MS_NOEXEC, "")?;
+    sys::mount("tmpfs", "/tmp", "tmpfs", SAFE, "mode=1777,size=240m")?;
+    sys::mount("/dev/vdb", "/store", "ext4", SAFE, "")?;
+    chown("/store", Some(ENGINE_ID), Some(ENGINE_ID))
+}
+
+pub fn engine() -> Command {
+    let mut command = Command::new("/bin/bolt");
+    command
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("HOME", "/tmp")
+        .env("BOLT_HOME", "/store")
+        .stdin(Stdio::null());
+    command
+}
+
+/// A new disk gets the bundled image once, under the engine's own tag lock.
+fn import_starter() -> io::Result<()> {
+    if fs::symlink_metadata(format!("/store/tags/{STARTER}")).is_ok() {
+        return Ok(());
+    }
+    let status = engine()
+        .args(["import", "--if-absent", STARTER, "/alpine.tgz"])
+        .uid(ENGINE_ID)
+        .gid(ENGINE_ID)
+        .stdout(Stdio::null())
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other("the bundled image could not be imported"));
+    }
+    sys::sync_filesystem("/store")
+}
+
+/// Run the agent as an ordinary user. PID 1 only collects exited processes.
+fn serve() -> io::Result<()> {
+    // SAFETY: this process is single-threaded again after the module thread
+    // was joined, so the child may continue with ordinary Rust code.
+    let agent = sys::check(unsafe { libc::fork() })?;
+    if agent == 0 {
+        let code = match become_engine_user().and_then(|()| agent::run()) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("Bolt Linux agent: {error}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
+    loop {
+        // SAFETY: a null status pointer is allowed.
+        let exited = unsafe { libc::waitpid(-1, std::ptr::null_mut(), 0) };
+        if exited == agent
+            || (exited < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted)
+        {
+            return Ok(());
+        }
+    }
+}
+
+fn become_engine_user() -> io::Result<()> {
+    // SAFETY: plain credential calls. Groups and GID must change before UID.
+    unsafe {
+        sys::check(libc::setsid())?;
+        sys::check(libc::setgroups(0, std::ptr::null()))?;
+        sys::check(libc::setresgid(ENGINE_ID, ENGINE_ID, ENGINE_ID))?;
+        sys::check(libc::setresuid(ENGINE_ID, ENGINE_ID, ENGINE_ID))?;
+    }
+    Ok(())
+}
+
+/// Stop workloads before committing filesystem metadata and powering off.
+pub fn shutdown() -> ! {
+    // SAFETY: signalling every other process is the purpose of this call.
+    unsafe { libc::kill(-1, libc::SIGTERM) };
+    let until = std::time::Instant::now() + Duration::from_millis(150);
+    // Leave as soon as the last process is gone instead of a fixed delay.
+    while std::time::Instant::now() < until {
+        // SAFETY: a null status pointer is allowed.
+        if unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } < 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // SAFETY: as above.
+    unsafe { libc::kill(-1, libc::SIGKILL) };
+    for _ in 0..100 {
+        // SAFETY: a null status pointer is allowed.
+        while unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } > 0 {}
+        if sys::unmount("/store").is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    sys::power_off()
+}

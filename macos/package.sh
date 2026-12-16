@@ -31,8 +31,7 @@ digest=$(shasum -a 256 <"$iso" | cut -d' ' -f1)
     echo 'Alpine virtual ISO failed SHA-256 verification.' >&2
     exit 1
 }
-/usr/bin/tar -xf "$iso" -C "$work" boot/vmlinuz-virt boot/initramfs-virt boot/modloop-virt
-python3 "$here/Offline/prepare-kernel.py" "$work/boot" "$res"
+/usr/bin/tar -xf "$iso" -C "$work" boot/vmlinuz-virt boot/modloop-virt
 if [[ -z ${BOLT_BIN:-} ]]; then
     export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build/home"$'\x1f'"--remap-path-prefix=$PWD=/bolt"
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --locked --release --target aarch64-unknown-linux-musl
@@ -46,11 +45,12 @@ fi
 tar -xzf "$work/alpine.tgz" -C "$work/root"
 cp "$work/alpine.tgz" "$work/root/"
 install -m 755 "$BOLT_BIN" "$work/root/bin/bolt"
-install -m 755 "$here/Offline/init" "$here/Offline/run-job" "$here/Offline/managed-init" "$work/root/"
+install -m 755 "$here/Offline/init" "$here/Offline/run-job" "$work/root/"
 mkdir "$work/root/store"
-rustc --edition 2021 --target aarch64-unknown-linux-musl -C linker=rust-lld -C opt-level=s \
-    -C strip=symbols --remap-path-prefix "$HOME=/build/home" "$here/Offline/agent.rs" -o "$work/root/agent"
-# Extract only matching socket drivers from the verified kernel ISO. This
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld RUSTFLAGS="--remap-path-prefix=$HOME=/build/home" \
+    cargo build --locked --release --target aarch64-unknown-linux-musl --manifest-path "$here/guest/Cargo.toml"
+guest="$here/guest/target/aarch64-unknown-linux-musl/release/bolt-guest"
+# Extract only matching drivers from the verified kernel ISO. This
 # build-only Python wheel is never copied into the app or the guest.
 if [[ -n ${BOLT_SQUASHFS_WHEEL:-} ]]; then
     cp "$BOLT_SQUASHFS_WHEEL" "$work/squashfs.whl"
@@ -59,6 +59,7 @@ else
         https://files.pythonhosted.org/packages/py2.py3/P/PySquashfsImage/PySquashfsImage-0.9.0-py2.py3-none-any.whl
 fi
 (cd "$work" && echo 'a8ea154bf946f985c65fab7d8c08dc73da7ad47a0aebf0d13ae50ae56e369f90  squashfs.whl' | shasum -a 256 -c -)
+python3 "$here/Offline/prepare-boot.py" "$work" "$guest" "$res"
 mke2fs -q -F -t ext4 -E lazy_itable_init=1,lazy_journal_init=1 "$work/store.img" 4G
 python3 "$here/Offline/prepare-store.py" "$work" "$res"
 mke2fs -q -t ext4 -O ^has_journal -F -d "$work/root" "$res/guest.img" 32M

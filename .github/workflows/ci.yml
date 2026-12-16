@@ -130,11 +130,15 @@ jobs:
         working-directory: macos
         run: |
           for script in *.sh; do bash -n "$script"; done
-          for script in Offline/bolt-boot Offline/init Offline/run-job Offline/managed-init; do sh -n "$script"; done
+          for script in Offline/init Offline/run-job; do sh -n "$script"; done
           plutil -lint Offline/Info.plist Offline/entitlements.plist
           swift test
-          rustc --edition 2021 --test Offline/agent.rs -o "$RUNNER_TEMP/agent-tests"
-          "$RUNNER_TEMP/agent-tests"
+          rustup target add aarch64-unknown-linux-musl
+          rustup component add clippy rustfmt
+          cd guest
+          cargo fmt --check
+          cargo test --locked
+          cargo clippy --locked --target aarch64-unknown-linux-musl -- -D warnings
       # Apple Silicon hosted runners cannot launch a nested VM. Exercise the
       # complete local packaging path and verify its signature without booting.
       - name: Build and verify the Apple Silicon app

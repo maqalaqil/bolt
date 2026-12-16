@@ -137,7 +137,7 @@ int main(int argc, char **argv) {
             loader.initialRamdiskURL = [contents URLByAppendingPathComponent:@"Resources/initramfs"];
             if (![files isReadableFileAtPath:loader.initialRamdiskURL.path])
                 fail(@"The bundled Linux boot files are incomplete. Rebuild or reinstall Bolt.");
-            loader.commandLine = @"console=hvc0 panic=1 quiet rdinit=/bolt-boot";
+            loader.commandLine = @"console=hvc0 panic=1 quiet rdinit=/init";
         } else {
             loader.commandLine = @"console=hvc0 panic=1 quiet root=/dev/vda ro rootfstype=ext4 init=/init";
         }

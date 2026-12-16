@@ -1,0 +1,177 @@
+//! Thin checked wrappers around the Linux calls PID 1 needs.
+use std::{
+    ffi::CString,
+    fs::{self, File},
+    io,
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::ffi::OsStrExt,
+    },
+    path::Path,
+    time::{Duration, Instant},
+};
+
+pub const HOST: u32 = libc::VMADDR_CID_HOST;
+
+pub fn check(result: libc::c_int) -> io::Result<libc::c_int> {
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(result)
+}
+
+fn c(value: impl AsRef<Path>) -> io::Result<CString> {
+    Ok(CString::new(value.as_ref().as_os_str().as_bytes())?)
+}
+
+pub fn mount(
+    source: &str,
+    target: &str,
+    kind: &str,
+    flags: libc::c_ulong,
+    data: &str,
+) -> io::Result<()> {
+    let [source, target, kind, data] = [c(source)?, c(target)?, c(kind)?, c(data)?];
+    // SAFETY: every argument is a live NUL-terminated string.
+    check(unsafe {
+        libc::mount(
+            source.as_ptr(),
+            target.as_ptr(),
+            kind.as_ptr(),
+            flags,
+            data.as_ptr().cast(),
+        )
+    })
+    .map_err(|error| io::Error::new(error.kind(), format!("mounting {target:?}: {error}")))?;
+    Ok(())
+}
+
+pub fn unmount(target: &str) -> io::Result<()> {
+    let target = c(target)?;
+    // SAFETY: target is a live NUL-terminated string.
+    check(unsafe { libc::umount2(target.as_ptr(), 0) }).map(drop)
+}
+
+/// Insert one uncompressed module. A module that is already present is fine.
+pub fn load_module(path: &Path) -> io::Result<()> {
+    let file = File::open(path)?;
+    // SAFETY: the descriptor is open and the parameter string is empty.
+    let result =
+        unsafe { libc::syscall(libc::SYS_finit_module, file.as_raw_fd(), c"".as_ptr(), 0) };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::EEXIST) {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        error.kind(),
+        format!("loading {path:?}: {error}"),
+    ))
+}
+
+pub fn wait_for(path: &str, limit: Duration) -> io::Result<()> {
+    let until = Instant::now() + limit;
+    while fs::symlink_metadata(path).is_err() {
+        if Instant::now() > until {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("no {path}"),
+            ));
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    Ok(())
+}
+
+/// Make the mounted directory the root of this process and its children.
+pub fn switch_root(root: &str) -> io::Result<()> {
+    std::env::set_current_dir(root)?;
+    mount(".", "/", "", libc::MS_MOVE, "")?;
+    // SAFETY: the path is a constant NUL-terminated string.
+    check(unsafe { libc::chroot(c".".as_ptr()) })?;
+    std::env::set_current_dir("/")
+}
+
+fn vsock() -> io::Result<File> {
+    // SAFETY: a successful call returns a new descriptor owned by File.
+    unsafe {
+        let fd = check(libc::socket(
+            libc::AF_VSOCK,
+            libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+            0,
+        ))?;
+        Ok(File::from_raw_fd(fd))
+    }
+}
+
+fn address(cid: u32, port: u32) -> libc::sockaddr_vm {
+    // SAFETY: zero is a valid value for every field of sockaddr_vm.
+    let mut address: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
+    address.svm_family = libc::AF_VSOCK as _;
+    address.svm_cid = cid;
+    address.svm_port = port;
+    address
+}
+
+const ADDRESS: libc::socklen_t = std::mem::size_of::<libc::sockaddr_vm>() as _;
+
+pub fn listen(port: u32) -> io::Result<File> {
+    let socket = vsock()?;
+    let address = address(libc::VMADDR_CID_ANY, port);
+    // SAFETY: the address outlives both calls and has the stated size.
+    unsafe {
+        check(libc::bind(
+            socket.as_raw_fd(),
+            (&raw const address).cast(),
+            ADDRESS,
+        ))?;
+        check(libc::listen(socket.as_raw_fd(), 128))?;
+    }
+    Ok(socket)
+}
+
+/// Accept one connection from the Mac. Containers share this address family,
+/// so every other source is dropped.
+pub fn accept(listener: &File) -> io::Result<Option<File>> {
+    let mut source = address(0, 0);
+    let mut size = ADDRESS;
+    // SAFETY: accept4 writes at most `size` bytes and returns a new descriptor.
+    let client = unsafe {
+        let fd = check(libc::accept4(
+            listener.as_raw_fd(),
+            (&raw mut source).cast(),
+            &mut size,
+            libc::SOCK_CLOEXEC,
+        ))?;
+        File::from_raw_fd(fd)
+    };
+    Ok((size == ADDRESS && source.svm_cid == HOST).then_some(client))
+}
+
+pub fn connect(port: u32) -> io::Result<File> {
+    let socket = vsock()?;
+    let address = address(HOST, port);
+    // SAFETY: the address outlives the call and has the stated size.
+    check(unsafe { libc::connect(socket.as_raw_fd(), (&raw const address).cast(), ADDRESS) })?;
+    Ok(socket)
+}
+
+/// Drain dirty files, metadata and the journal of the filesystem at `path`.
+pub fn sync_filesystem(path: &str) -> io::Result<()> {
+    let directory = File::open(path)?;
+    // SAFETY: directory owns the descriptor until syncfs returns.
+    check(unsafe { libc::syncfs(directory.as_raw_fd()) }).map(drop)
+}
+
+pub fn power_off() -> ! {
+    // SAFETY: plain system calls without pointers.
+    unsafe {
+        libc::sync();
+        libc::reboot(libc::RB_POWER_OFF);
+        loop {
+            libc::pause();
+        }
+    }
+}
