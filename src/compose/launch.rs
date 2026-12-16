@@ -8,7 +8,7 @@ use super::{
     load::{self, Loaded, Source},
     output::{self, Wanted},
     plan::{Environments, Legacy, Project},
-    state::{self, Container, HASH, PROJECT},
+    state::{self, Container, PROJECT, SETTINGS},
     template::Missing,
     units, up,
 };
@@ -252,7 +252,7 @@ impl Launch<'_> {
                     let mut body = state::resource(kind, &self.loaded.name, key, entry);
                     body["Name"] = name.clone().into();
                     let hash = format!("{:x}", Sha256::digest(body.to_string()));
-                    body["Labels"][HASH] = hash.clone().into();
+                    body["Labels"][SETTINGS] = hash.clone().into();
                     match owned.get(&name) {
                         Some(old) if *old == hash || old.is_empty() => (),
                         Some(_) if kind == "volumes" => eprintln!(

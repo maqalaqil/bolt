@@ -10,6 +10,10 @@ pub(super) const SERVICE: &str = "com.docker.compose.service";
 pub(super) const NUMBER: &str = "com.docker.compose.container-number";
 pub(super) const ONEOFF: &str = "com.docker.compose.oneoff";
 pub(super) const HASH: &str = "com.docker.compose.config-hash";
+/// Settings of a volume or network. Docker Compose calculates its own hash
+/// differently, and it offers to delete a volume whose `HASH` does not match.
+/// It accepts objects without one, so Bolt keeps its value elsewhere.
+pub(super) const SETTINGS: &str = "bolt.compose.settings-hash";
 pub(super) const IMAGE: &str = "com.docker.compose.image";
 pub(super) const NETWORK: &str = "com.docker.compose.network";
 pub(super) const VOLUME: &str = "com.docker.compose.volume";
@@ -124,7 +128,7 @@ pub(super) fn owned(
         .into_iter()
         .flatten()
         .filter_map(|item| {
-            let hash = item["Labels"][HASH].as_str().unwrap_or_default();
+            let hash = item["Labels"][SETTINGS].as_str().unwrap_or_default();
             Some((item.get("Name")?.as_str()?.to_owned(), hash.to_owned()))
         })
         .collect())
