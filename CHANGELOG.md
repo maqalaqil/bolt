@@ -34,6 +34,7 @@
 - Run a container under a loaded AppArmor profile with [`--security-opt apparmor=PROFILE`](docs/security-options.md#apparmor-and-selinux).
 - Hide and protect the same [kernel files](docs/security-options.md#kernel-files) as Docker. Programs can now write to their own entries in `/proc/self`. Turn this off with `--security-opt systempaths=unconfined`.
 - A container that started on a [project network](docs/networking.md) right after another one had ended, or that restarted, could lose its connections. Other containers got “Connection refused”, or connections timed out, mostly on busy machines. All releases since dev.17 are affected.
+- Run OCI bundles with [`bolt oci`](docs/oci.md), which has the commands `create`, `start`, `state`, `kill`, `delete` and `run` for tools that call runc.
 
 ## 0.3.0-dev.20 · Prerelease
 

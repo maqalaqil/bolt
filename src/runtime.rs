@@ -20,7 +20,9 @@ pub(crate) mod standby;
 mod terminal;
 use accounts::Account;
 use anyhow::{bail, Context, Result};
-pub(crate) use privileges::drop_capabilities;
+pub(crate) use privileges::{
+    bounding, drop_capabilities, known as known_capabilities, set_capability_sets,
+};
 use std::{
     ffi::{CStr, CString, OsString},
     fs, io,
@@ -66,7 +68,7 @@ pub struct Job {
     pub network: crate::network::Mode,
 }
 
-fn check(rv: libc::c_int) -> io::Result<()> {
+pub(crate) fn check(rv: libc::c_int) -> io::Result<()> {
     if rv == -1 {
         Err(io::Error::last_os_error())
     } else {

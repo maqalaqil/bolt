@@ -78,7 +78,7 @@ pub(crate) fn name(value: &str) -> Result<String> {
         .with_context(|| format!("unknown capability {value:?}"))
 }
 
-pub(super) fn bit(name: &str) -> Option<u64> {
+pub(crate) fn bit(name: &str) -> Option<u64> {
     let name = name.strip_prefix("CAP_").unwrap_or(name);
     NAMES.iter().position(|n| *n == name).map(|n| 1 << n)
 }

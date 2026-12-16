@@ -47,7 +47,7 @@ pub(super) struct Stop {
     pub(super) requested: bool,
 }
 
-fn signal(value: &str) -> Result<i32> {
+pub(crate) fn signal(value: &str) -> Result<i32> {
     ensure!(value.len() <= 16, "invalid signal");
     let value = value.to_ascii_uppercase();
     if value.bytes().all(|b| b.is_ascii_digit()) {

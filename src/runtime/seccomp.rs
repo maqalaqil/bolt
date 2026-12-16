@@ -202,7 +202,7 @@ fn permanent(terminal: bool) -> Vec<Rule<'static>> {
 }
 
 /// A program ready for the kernel, one instruction in each element.
-pub(super) struct Filter {
+pub(crate) struct Filter {
     program: Cow<'static, [u64]>,
     flags: u32,
     /// The containers with the default program can share one empty keyring.
@@ -240,10 +240,25 @@ impl Filter {
         })
     }
 
+    /// Exactly the rules of a profile in the format of an OCI configuration.
+    pub(crate) fn from_profile(json: &str) -> Result<Self> {
+        let (program, flags) = profile::compile(json, 0, &[])?;
+        Ok(Self {
+            program: program.into(),
+            flags,
+            default: false,
+        })
+    }
+
     /// Confine the calling thread and everything it starts. This needs either
     /// no_new_privs or CAP_SYS_ADMIN in the caller's user namespace.
     pub(super) fn install(&self) -> Result<()> {
         new_keyring(self.default)?;
+        self.load()
+    }
+
+    /// Install only the filter and keep the keyring.
+    pub(crate) fn load(&self) -> Result<()> {
         const SET_MODE_FILTER: u32 = 1;
         let program = libc::sock_fprog {
             len: self.program.len() as u16,
@@ -266,7 +281,7 @@ impl Filter {
 /// Start with an empty session keyring, as Docker does. An account can own
 /// only a few hundred keys, so ordinary containers share one by name. Others
 /// get a keyring each.
-fn new_keyring(share: bool) -> Result<()> {
+pub(crate) fn new_keyring(share: bool) -> Result<()> {
     const JOIN_SESSION_KEYRING: libc::c_int = 1;
     const SETPERM: libc::c_int = 5;
     // Everything for its holder. Others of this account may find it by name.
