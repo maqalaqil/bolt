@@ -31,7 +31,11 @@ mod stdio;
 mod top;
 pub(crate) mod transfer;
 mod volumes;
-use crate::{image::Resolved, job_from, registry, runtime};
+use crate::{
+    image::Resolved,
+    job_from, registry,
+    runtime::{self, reaper},
+};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -183,6 +187,7 @@ impl Container {
         }
         eprintln!("bolt: job lost its port relay: {error:#}");
         self.ready = false;
+        self.ports = None;
         self.reap(true)?;
         Ok(())
     }
@@ -203,13 +208,15 @@ impl Container {
             && self.reap(false)?.is_none())
     }
 
+    /// A killed process normally ends at once. Otherwise there is no result
+    /// yet and the event loop collects it later.
     fn reap(&mut self, stop: bool) -> Result<Option<i32>> {
         if let Some(health) = self.health.as_mut().filter(|_| stop) {
             health.cancel();
         }
         let child = self.child.as_mut().context("not started")?;
         let code = if stop {
-            Some(child.stop()?)
+            child.stop_within(reaper::PATIENCE)?
         } else {
             child.try_wait()?
         };
@@ -652,6 +659,9 @@ struct State {
     standby: standby::Reserve,
     shares: mounts::Shares,
     auto_remove: Vec<(String, Exit)>,
+    /// Killed containers that are removed as soon as they have ended.
+    // With the choice to delete unnamed volumes, too.
+    removals: Vec<(String, bool, PullStatus)>,
     restarts: Vec<restart::Request>,
     cgroups: crate::limits::Setup,
     /// The server has asked for cgroups, or found out that there are none.
@@ -676,6 +686,38 @@ impl State {
         freed
     }
 
+    fn advance_removals(&mut self, base: &Path) {
+        for (id, volumes, done) in std::mem::take(&mut self.removals) {
+            let running = |c: &Container| c.child.is_some() && c.exit.get().is_none();
+            if self.jobs.get(&id).is_some_and(running) {
+                self.removals.push((id, volumes, done));
+            } else {
+                self.remove(base, &id, volumes);
+                done.set(Some(true));
+            }
+        }
+    }
+
+    /// Remove a container that does not run, with everything it owns.
+    fn remove(&mut self, base: &Path, id: &str, volumes: bool) {
+        let Some(mut container) = self.jobs.remove(id) else {
+            return;
+        };
+        if container.child.is_none() && container.exit.get().is_none() {
+            container.exit.set(Some(125));
+        }
+        if let Some(removed) = &container.removed {
+            removed.set(container.exit.get());
+        }
+        self.execs.retain(|_, r| r.owner != id);
+        container.events.record("destroy", SystemTime::now());
+        self.cancel_restart(id);
+        self.standby.release_layer(&mut container.job);
+        if volumes {
+            self.forget(base, container);
+        }
+    }
+
     // Only opted-in jobs need an extra reference. Avoid scanning the job
     // table for the common explicit-removal path. Waiters and log followers
     // own their copies of the terminal status and final output.
@@ -683,6 +725,7 @@ impl State {
         // Dispatch accepted restarts before a subsequent client can prune
         // or reuse a container whose previous process has just exited.
         self.advance_restarts();
+        self.advance_removals(base);
         if self.auto_remove.is_empty() {
             return;
         }
@@ -1096,23 +1139,21 @@ impl State {
                     exec::stop_for(&mut self.execs, id)?;
                 }
                 if c.child.is_some() && c.reap(force)?.is_none() {
-                    return Ok(error(409, "still running"));
-                }
-                if c.child.is_none() {
-                    c.exit.set(Some(125));
-                }
-                if let Some(removed) = &c.removed {
-                    removed.set(c.exit.get());
-                }
-                self.execs.retain(|_, r| r.owner != id);
-                c.events.record("destroy", SystemTime::now());
-                self.cancel_restart(id);
-                if let Some(mut container) = self.jobs.remove(id) {
-                    self.standby.release_layer(&mut container.job);
-                    if volumes {
-                        self.forget(base, container);
+                    if !force {
+                        return Ok(error(409, "still running"));
                     }
+                    c.ready = false;
+                    self.cancel_restart(id);
+                    let done = PullStatus::default();
+                    // Several clients can ask for it, and one of them for the
+                    // volumes, too.
+                    for removal in self.removals.iter_mut().filter(|r| r.0 == id) {
+                        removal.1 |= volumes;
+                    }
+                    self.removals.push((id.to_owned(), volumes, done.clone()));
+                    return Ok(Reply::Wait(Pending::Stopped(done)));
                 }
+                self.remove(base, id, volumes);
             }
             _ => return Ok(error(404, "unsupported operation")),
         }
@@ -1152,6 +1193,8 @@ const MAX_WAITERS: usize = 96;
 // at least 16 sockets for short requests, including forced removal.
 const MAX_WITH_STOPS: usize = 112;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
+/// For killed containers to end before the server does.
+const LAST_WAIT: Duration = Duration::from_secs(5);
 
 struct Request<'a> {
     method: &'a str,
@@ -1780,6 +1823,7 @@ fn run_loop(
         state.retirement.tick(now, &mut timeout);
         state.claim_cgroups(&mut timeout);
         state.wake_restarts(now, &mut timeout);
+        reaper::collect(&mut timeout);
         state.standby.tick(
             now,
             clients.iter().filter_map(|c| c.ticket.as_ref()),
@@ -1987,6 +2031,7 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
         }
     }
     let options = ports::options(options)?;
+    reaper::enable();
     let (shares, standby) = mounts::Shares::parse(base, socket, options)?;
     runtime::identity::enter(base)?;
     if let Some(reason) = runtime::identity::limitation() {
@@ -1999,6 +2044,7 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
         run_loop(base, &listener, shares, standby)
     })();
     crate::limits::spare::discard();
+    reaper::finish(LAST_WAIT);
     // Do not remove a replacement socket if the original was moved or unlinked.
     if fs::symlink_metadata(socket).is_ok_and(|m| (m.dev(), m.ino()) == (bound.dev(), bound.ino()))
     {

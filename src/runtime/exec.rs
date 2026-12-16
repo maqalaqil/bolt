@@ -3,7 +3,8 @@
 //! makes the new payload a direct child of our launcher, so the normal pidfd,
 //! waitpid and cancellation paths remain its only owners.
 use super::{
-    accounts, check, close_except, identity, privileges, process_for, seccomp::Filter, Child, Job,
+    accounts, check, close_except, identity, privileges, process_for, reaper, seccomp::Filter,
+    Child, Job,
 };
 use crate::exec::Options;
 use anyhow::{ensure, Context, Result};
@@ -81,7 +82,7 @@ struct Outcome {
     error: [u8; 256],
 }
 
-struct Handoff(*mut Outcome);
+pub(super) struct Handoff(*mut Outcome);
 
 impl Handoff {
     fn new() -> io::Result<Self> {
@@ -119,7 +120,7 @@ impl Handoff {
         }
     }
 
-    fn result(&self) -> Result<libc::pid_t> {
+    pub(super) fn result(&self) -> Result<libc::pid_t> {
         // SAFETY: called after waitpid. No concurrent writer remains.
         let outcome = unsafe { self.0.read_volatile() };
         if outcome.pid > 1 {
@@ -139,6 +140,31 @@ impl Drop for Handoff {
             libc::munmap(self.0.cast(), size_of::<Outcome>());
         }
     }
+}
+
+/// A helper needs well under a millisecond, unless the kernel holds it up.
+const HELPER_LIMIT: Duration = Duration::from_secs(2);
+
+/// Wait for a helper, but never longer than the limit.
+fn finish(helper: libc::pid_t, handoff: Handoff) -> Result<(Handoff, i32)> {
+    let mut helper = Child::bare(helper);
+    if let Some(code) = helper
+        .wait_within(HELPER_LIMIT)
+        .context("waiting for the launch helper")?
+    {
+        return Ok((handoff, code));
+    }
+    let ended = match reaper::enabled() {
+        true => helper.stop_within(reaper::PATIENCE)?.is_some(),
+        false => helper.stop().is_ok(),
+    };
+    if ended {
+        // It may have started the process at the last moment.
+        drop(handoff.result().map(Child::bare));
+    } else {
+        reaper::adopt(helper, Some(handoff));
+    }
+    anyhow::bail!("the kernel did not start the process within 2 seconds")
 }
 
 /// Enter one daemon-owned project before cloning a fresh set of container
@@ -191,28 +217,13 @@ pub(super) fn bridge_child(
         }
     }
     drop(link.take());
-    let mut status = 0;
-    loop {
-        // SAFETY: only wait for the direct helper just forked above.
-        if unsafe { libc::waitpid(helper, &mut status, 0) } == helper {
-            break;
-        }
-        let e = io::Error::last_os_error();
-        if e.kind() != io::ErrorKind::Interrupted {
-            return Err(e.into());
-        }
-    }
+    let (handoff, code) = finish(helper, handoff)?;
     let pid = handoff
         .result()
         .context("launching a connected container")?;
-    if status != 0 {
-        // SAFETY: CLONE_PARENT made this our direct unreaped child.
-        unsafe {
-            libc::kill(pid, libc::SIGKILL);
-            while libc::waitpid(pid, std::ptr::null_mut(), 0) < 0
-                && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
-            {}
-        }
+    if code != 0 {
+        // CLONE_PARENT made this our own child. Dropping it kills it.
+        drop(Child::bare(pid));
         anyhow::bail!("could not attach container to its network");
     }
     Ok(pid)
@@ -327,7 +338,8 @@ impl Child {
         }
         // Wait only for the namespace helper. It never opens a path in the
         // container or waits for stdin, the user program or its output.
-        let moving = wait_for_helper(helper)? == BUSY && job.privileges.privileged;
+        let (handoff, code) = finish(helper, handoff)?;
+        let moving = code == BUSY && job.privileges.privileged;
         let pid = match handoff.result() {
             Err(e) if moving => return Err(e.context(Moving)),
             result => result?,
@@ -345,20 +357,6 @@ impl Child {
             scratch: None,
             out_of_memory: false,
         })
-    }
-}
-
-fn wait_for_helper(helper: libc::pid_t) -> Result<i32> {
-    let mut status = 0;
-    loop {
-        // SAFETY: waits for our own child and writes one integer.
-        if unsafe { libc::waitpid(helper, &mut status, 0) } == helper {
-            return Ok(libc::WEXITSTATUS(status));
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error).context("waiting for exec helper");
-        }
     }
 }
 

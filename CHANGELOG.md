@@ -35,6 +35,8 @@
 
 - Bring images and volumes from Docker Desktop, OrbStack or Kiri with [`bolt import`](docs/registry.md#copy-images-from-docker-orbstack-or-kiri). The other engine keeps its copy.
 - Images share [equal layers](docs/registry.md#check-image-compatibility-offline) on disk, and their layers extract in parallel. Images from earlier versions keep working unchanged. **If you go back to an earlier version**, it still runs its own images, but you must [load or pull again](docs/operations.md#images-after-a-rollback) what this version stored.
+- The API server keeps answering while the kernel holds a killed process, for example because of a dead network mount. It used to wait for that process.
+- `docker start` succeeds for a container that already runs, as in Docker. It failed with "already started".
 
 ## 0.3.0-dev.22 · Prerelease
 
