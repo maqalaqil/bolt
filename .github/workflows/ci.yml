@@ -67,20 +67,6 @@ jobs:
           df -hT / /mnt "$RUNNER_TEMP" /tmp /var/lib/docker || true
           grep -E ' / | /mnt ' /proc/mounts
           nproc; free -m; uname -a
-      - name: Kept containers
-        run: |
-          export LAYER=$RUNNER_TEMP/fix/layer.tar
-          kiri=
-          if docker -H unix:///run/kiri/docker.sock import "$LAYER" check:latest && docker -H unix:///run/kiri/docker.sock run --rm --network none check:latest /bin/true; then
-            kiri=kiri=@/run/kiri/docker.sock
-          else
-            echo "Kiri does not run here"
-          fi
-          python3 bench/trial/pauses.py "$RUNNER_TEMP/kept" 60 800 40 "branch=$HOME/bin/bolt-BRANCH" "base=$HOME/bin/bolt-BASE" "copy=$HOME/bin/bolt-COPY" docker=@/var/run/docker.sock $kiri
-      - name: Auto-removed containers
-        run: |
-          export LAYER=$RUNNER_TEMP/fix/layer.tar
-          AUTO=1 python3 bench/trial/pauses.py "$RUNNER_TEMP/auto" 40 800 40 "branch=$HOME/bin/bolt-BRANCH" "base=$HOME/bin/bolt-BASE" "copy=$HOME/bin/bolt-COPY"
       - name: What the longest ones wait for
         run: |
           export LAYER=$RUNNER_TEMP/fix/layer.tar

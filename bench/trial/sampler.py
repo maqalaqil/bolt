@@ -24,7 +24,11 @@ def stack(pid):
 
 
 def below(pid, depth=3):
-    for task in os.listdir(f"/proc/{pid}/task") if os.path.isdir(f"/proc/{pid}/task") else []:
+    try:
+        tasks = os.listdir(f"/proc/{pid}/task")
+    except OSError:
+        return
+    for task in tasks:
         for child in read(f"/proc/{pid}/task/{task}/children").split():
             yield child
             if depth:
