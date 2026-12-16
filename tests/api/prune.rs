@@ -8,7 +8,8 @@ const ROUTE: &str = "/v1.44/containers/prune";
 #[test]
 fn reject_invalid_prune_requests_and_return_an_empty_report() {
     let mut server = Server::start("prune-invalid");
-    read_reply(server.request("POST", ROUTE, "{}"), 400);
+    let body = r#"{"filters":"{}"}"#;
+    read_reply(server.request("POST", ROUTE, body), 400);
     for query in [
         "force=1",
         "filters=%zz",

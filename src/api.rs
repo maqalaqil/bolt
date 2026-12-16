@@ -168,7 +168,7 @@ impl Container {
     fn starting(&mut self) -> Result<Option<Pending>> {
         self.refresh_startup()?;
         let startup = self.startup.as_mut();
-        Ok(startup.map(|s| Pending::Pull(s.waiter.get_or_insert_default().clone())))
+        Ok(startup.map(|s| Pending::Replay(s.waiter.get_or_insert_default().clone())))
     }
 
     fn can_exec(&mut self) -> Result<bool> {
@@ -217,7 +217,8 @@ enum Pending {
     NextExit(Exit),
     Stopped(Rc<Cell<Option<bool>>>),
     Restarted(restart::Completion),
-    Pull(PullStatus),
+    /// Handle the retained request again once this has a value.
+    Replay(PullStatus),
     Logs(logs::Follower),
     Events(Box<events::Stream>),
 }
@@ -231,7 +232,7 @@ impl Pending {
     fn wake(&self, timeout: &mut i32) {
         let ready = match self {
             Self::Job(exit) | Self::NextExit(exit) => exit.get().is_some(),
-            Self::Pull(status) | Self::Stopped(status) => status.get().is_some(),
+            Self::Replay(status) | Self::Stopped(status) => status.get().is_some(),
             Self::Restarted(status) => status.get().is_some(),
             Self::Logs(stream) => return stream.wake(timeout),
             Self::Events(stream) => return stream.wake(timeout),
@@ -309,10 +310,40 @@ fn container_name(encoded: &str) -> Result<Box<str>> {
     Ok(name.into_boxed_str())
 }
 
+/// Minor versions of the Docker API that clients may ask for. None of the
+/// operations here changed in an incompatible way between them.
+const OLDEST: u32 = 24;
+const NEWEST: u32 = 44;
+
+/// The path without an API version, starting with a slash.
+fn unversioned(path: &str) -> Result<&str> {
+    let Some((version, _)) = path
+        .strip_prefix("/v")
+        .and_then(|tail| tail.split_once('/'))
+        .filter(|(version, _)| version.starts_with(|c: char| c.is_ascii_digit()))
+    else {
+        return Ok(path);
+    };
+    let minor = version
+        .strip_prefix("1.")
+        .and_then(|minor| minor.parse::<u32>().ok())
+        .with_context(|| format!("invalid API version {version:?}"))?;
+    ensure!(
+        minor >= OLDEST,
+        "client version {version} is too old. Minimum supported API version is 1.{OLDEST}"
+    );
+    ensure!(
+        minor <= NEWEST,
+        "client version {version} is too new. Maximum supported API version is 1.{NEWEST}"
+    );
+    Ok(&path[version.len() + 2..])
+}
+
 fn boolean(value: Option<&str>) -> Result<bool> {
     match value {
-        Some("1" | "true") => Ok(true),
-        None | Some("0" | "false") => Ok(false),
+        // Python writes its own spelling.
+        Some("1" | "true" | "True") => Ok(true),
+        None | Some("" | "0" | "false" | "False") => Ok(false),
         _ => anyhow::bail!("expected boolean query option"),
     }
 }
@@ -688,7 +719,7 @@ impl State {
         }
         if !matches!(crate::image::present(base, "pending", tag), Ok(false)) {
             if let Some(pull) = self.pulls.get(tag) {
-                return Err(Reply::Wait(Pending::Pull(pull.status.clone())));
+                return Err(Reply::Wait(Pending::Replay(pull.status.clone())));
             }
             if self.pulls.len() >= MAX_PULLS {
                 return Err(error(503, "too many concurrent image pulls"));
@@ -699,7 +730,7 @@ impl State {
             })?;
             let status = pull.status.clone();
             self.pulls.insert(tag.into(), pull);
-            return Err(Reply::Wait(Pending::Pull(status)));
+            return Err(Reply::Wait(Pending::Replay(status)));
         }
         // Retry exact lookup in case another process just published it,
         // then consider a materialized :latest or a unique image ID.
@@ -728,10 +759,8 @@ impl State {
         upgrade: bool,
     ) -> Result<Reply> {
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
-        let path = path
-            .strip_prefix("/v1.44/")
-            .or_else(|| path.strip_prefix('/'))
-            .unwrap_or(path);
+        let path = unversioned(path)?;
+        let path = path.strip_prefix('/').unwrap_or(path);
         if path == "volumes" || path.starts_with("volumes/") {
             return self.volume_request(base, method, path, query, body);
         }
@@ -750,7 +779,9 @@ impl State {
             return self.create_network(body, query);
         }
         ensure!(
-            body.is_empty() || (method == "POST" && path == "containers/create"),
+            body.is_empty()
+                || (method == "POST"
+                    && (path == "containers/create" || docker::repeats_query(body, query)?)),
             "unexpected request body for this operation"
         );
         match (method, path) {
@@ -781,7 +812,7 @@ impl State {
                 return Ok(Http(
                     200,
                     json!({"Version":ver,"BoltVersion":ver,"Platform":{"Name":"Bolt"},
-                    "ApiVersion":"1.44","MinAPIVersion":"1.44","Os":"linux"}),
+                    "ApiVersion":format!("1.{NEWEST}"),"MinAPIVersion":format!("1.{OLDEST}"),"Os":"linux"}),
                 ));
             }
             ("GET", p) if p.starts_with("images/") && p.ends_with("/json") => {
@@ -982,6 +1013,10 @@ impl State {
                     // Docker rm -v only removes anonymous volumes. All Bolt
                     // volumes are explicitly named and survive job removal.
                     boolean(args.remove("v"))?;
+                    ensure!(
+                        !boolean(args.remove("link"))?,
+                        "container links are unsupported"
+                    );
                     ensure!(args.is_empty(), "unsupported delete query");
                     force
                 };
@@ -1100,7 +1135,7 @@ fn parse(input: &[u8]) -> Result<Option<Request<'_>>> {
         }
     }
     if upgrade || conn_upgrade {
-        let route = path.strip_prefix("/v1.44/").unwrap_or(&path[1..]);
+        let route = &unversioned(path)?[1..];
         let (endpoint, _) = route.split_once('?').unwrap_or((route, ""));
         let mut pieces = endpoint.split('/');
         let valid = match (pieces.next(), pieces.next(), pieces.next(), pieces.next()) {
@@ -1210,7 +1245,7 @@ impl Client {
         let (code, value) = match reply {
             Reply::Ping { head } => {
                 let body = if head { "" } else { "OK" };
-                return write!(self.output, "HTTP/1.1 200 OK\r\nAPI-Version: 1.44\r\nOSType: linux\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: {mode}\r\n\r\n{body}");
+                return write!(self.output, "HTTP/1.1 200 OK\r\nAPI-Version: 1.{NEWEST}\r\nOSType: linux\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: {mode}\r\n\r\n{body}");
             }
             Reply::Logs(bytes, truncated, tty) => {
                 let kind = if tty { "raw" } else { "multiplexed" };
@@ -1308,7 +1343,7 @@ impl Client {
                 return Ok(true);
             }
         }
-        if let Some(Pending::Pull(status)) = &self.waiting {
+        if let Some(Pending::Replay(status)) = &self.waiting {
             let Some(ready) = status.get() else {
                 return Ok(true);
             };
@@ -1435,7 +1470,7 @@ impl Client {
                 Ok(Some(r)) => {
                     // Reject overload before starting any exec process or
                     // switching protocols. Existing controls still work.
-                    let path = r.path.strip_prefix("/v1.44").unwrap_or(r.path);
+                    let path = unversioned(r.path).unwrap_or(r.path);
                     let route = path.split('?').next().unwrap_or(path);
                     if waiters >= MAX_WITH_STOPS
                         && r.method == "POST"
@@ -1504,7 +1539,7 @@ impl Client {
                     // observe an exit. Free the name before the next request.
                     state.remove_exited();
                     self.close = r.close;
-                    if !matches!(reply, Reply::Wait(Pending::Pull(_))) {
+                    if !matches!(reply, Reply::Wait(Pending::Replay(_))) {
                         self.input.drain(..r.consumed);
                         self.buffered = !self.input.is_empty();
                     }
@@ -2021,6 +2056,28 @@ mod tests {
             assert!(e.to_string().contains(message), "{body}: {e}");
         }
         assert!(state.jobs.is_empty());
+    }
+
+    #[test]
+    fn api_versions_are_a_range() {
+        for (path, expected) in [
+            ("/_ping", "/_ping"),
+            ("/v1.44/_ping", "/_ping"),
+            ("/v1.24/containers/json?all=1", "/containers/json?all=1"),
+            ("/volumes/v1.2", "/volumes/v1.2"),
+            ("/version", "/version"),
+        ] {
+            assert_eq!(unversioned(path).unwrap(), expected);
+        }
+        for (path, problem) in [
+            ("/v1.23/info", "too old"),
+            ("/v1.45/info", "too new"),
+            ("/v2.0/info", "invalid"),
+            ("/v1/info", "invalid"),
+        ] {
+            let error = unversioned(path).unwrap_err().to_string();
+            assert!(error.contains(problem), "{error}");
+        }
     }
 
     #[test]
