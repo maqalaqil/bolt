@@ -37,7 +37,7 @@ Closing the window leaves background services running while their Linux host sta
 
 If you’re upgrading from dev.18 or earlier, stop containers, Compose projects and `bolt serve` before installing. Start them again to apply the [security fixes](https://github.com/maqalaqil/bolt/security/advisories/GHSA-mvxc-5g7q-vxxv).
 
-- **[Compose projects](docs/compose.md)** support named projects, profiles, variable expansion and more Docker Compose syntax. Check warnings from `bolt compose config` before starting a project.
+- **[Compose projects](docs/compose.md)** support project names, variable expansion and environment files. [Profiles](docs/compose.md#profiles) work in `config` only in dev.20.
 - **[Remote environments](docs/remote.md)** let you inspect and manage Linux containers over SSH from Mac, Linux or Windows. Review production changes and AI jobs with a second team member.
 - **[Desktop settings](docs/desktop.md#desktop-settings)** let you choose the opening screen, log preferences and defaults for new containers. [Change a running service’s restart policy](docs/services.md#change-a-running-services-restart-policy) without interrupting it.
 - **[`bolt doctor`](docs/operations.md#check-the-host-with-bolt-doctor)** checks the Linux host before your first run. `bolt diag report` writes a local diagnostic file that omits logs, command lines and environment values.

@@ -49,7 +49,7 @@ Without options, Bolt looks for `compose.yaml`, `compose.yml`, `docker-compose.y
 | `-f FILE` or `--file FILE` | Use this Compose file. Bolt reads one file per project. |
 | `-p NAME` or `--project-name NAME` | Set the [project name](#project-name). |
 | `--env-file FILE` | Read [variables](#variables) from this file instead of `.env`. Repeat the option for more files. Later files win. |
-| `--profile NAME` | Also enable services with this [profile](#profiles). Repeat the option for more profiles. |
+| `--profile NAME` | Include services with this [profile](#profiles) in `config`. Repeat the option for more profiles. |
 | `--project-directory DIR` | Resolve relative paths and find `.env` in this directory instead of the one that contains the Compose file. |
 
 Use the same options and `BOLT_HOME` for subsequent control commands.
@@ -185,7 +185,9 @@ Bolt replaces variables in values, not in keys. They come from the environment o
 
 ### Profiles
 
-A service with `profiles: [debug]` is inactive until you enable the profile with `--profile debug` or `COMPOSE_PROFILES=debug`. Separate several names in the variable with commas. `*` enables every profile. A service cannot depend on an inactive one unless the dependency has `required: false`.
+**In dev.20, profile selection works in `config` only.** If a selected service contains `profiles`, `config` warns and `up` refuses to launch it. To run that selection, save a separate file in the same directory containing only the services you want and their dependencies. Remove the `profiles` keys from that copy. Review it with `bolt compose -f selected.yaml config` before running `bolt compose -f selected.yaml up`. Keep the original file intact.
+
+In `config`, a service with `profiles: [debug]` is inactive until you enable the profile with `--profile debug` or `COMPOSE_PROFILES=debug`. Separate several names in the variable with commas. `*` enables every profile. A service cannot depend on an inactive one unless the dependency has `required: false`.
 
 ### Service settings
 

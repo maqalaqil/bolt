@@ -12,7 +12,7 @@ this package's support.
 ## First launch
 
 1. Download `Bolt-windows-x86_64-Setup.exe` and its `.sha256` file from the
-   [same Bolt workflow run](https://github.com/maqalaqil/bolt/actions/workflows/ci.yml?query=branch%3Amaster). Compare
+   [Bolt dev.20 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.20). Compare
    the digest using `Get-FileHash .\Bolt-windows-x86_64-Setup.exe -Algorithm SHA256`.
    An unsigned build can trigger a Windows SmartScreen warning. Verify the
    release origin and the checksum before deciding whether to run it.
