@@ -1,6 +1,7 @@
 //! Bind mounts and volumes for trusted jobs. The parent leases named volumes until
 //! reap. Only the child, inside its private mount namespace, attaches them.
-use crate::api::labels;
+use crate::{api::labels, handover::Identity};
+pub(crate) mod grants;
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     ffi::OsString,
@@ -22,9 +23,34 @@ pub struct Mount {
     target: PathBuf,
     read_only: bool,
     external: bool,
+    /// Mount the source only if it still is this file.
+    expected: Option<Identity>,
 }
 
 impl Mount {
+    pub(crate) fn expected(&self) -> Option<Identity> {
+        self.expected
+    }
+
+    pub(crate) fn expect(&mut self, identity: Identity) {
+        self.expected = Some(identity);
+    }
+
+    pub(crate) fn expect_anything(&mut self) {
+        self.expected = None;
+    }
+
+    /// Open a host path for this mount, if it is the one that was shared.
+    pub(crate) fn open_bind(&self, store: &Path) -> Result<File> {
+        let path = Path::new(&self.source);
+        let file = bind_source(path, store)?;
+        ensure!(
+            self.expected.is_none_or(|known| Identity::of(&file).is_ok_and(|found| found == known)),
+            "{path:?} was replaced since the container was created. Create the container again, or share the directory with: bolt bind allow DIR"
+        );
+        Ok(file)
+    }
+
     pub(crate) fn volume_name(&self) -> Option<&str> {
         (!self.source.starts_with('/')).then_some(self.source.as_str())
     }
@@ -98,6 +124,7 @@ pub(crate) fn new(source: &str, target: &str, read_only: bool) -> Result<Mount> 
         target,
         read_only,
         external: false,
+        expected: None,
     })
 }
 

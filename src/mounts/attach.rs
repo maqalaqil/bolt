@@ -262,7 +262,7 @@ pub fn install(store: &Path, mounts: &[Mount]) -> Result<()> {
     ordered.sort_by_key(|m| m.target.components().count());
     for m in ordered {
         let source = if m.source.starts_with('/') {
-            bind_source(Path::new(&m.source), &store)?
+            m.open_bind(&store)?
         } else {
             let volume = Path::new("/volumes").join(&m.source);
             walk(File::open(&store)?, &volume, false)?

@@ -1,16 +1,27 @@
 //! The socket can use Bolt volumes. Host directories require an explicit
 //! grant from the daemon owner, even when the client asks for read-only access.
-use crate::mounts::{self, Mount};
+use crate::{
+    handover::{Identity, Trusted},
+    mounts::{self, grants, Mount},
+};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     ffi::OsString,
     fs::{self, File},
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
 };
 
 #[derive(Default)]
-pub(super) struct Shares(Vec<(PathBuf, bool)>);
+pub(super) struct Shares {
+    directories: Vec<(PathBuf, bool)>,
+    /// Set for the default socket of the store. It also accepts what the
+    /// owner allowed and what a native command shows.
+    native: Option<Trusted>,
+    /// The files that came with the request at hand.
+    shown: Vec<Identity>,
+}
 
 impl Shares {
     pub(super) fn parse(
@@ -31,7 +42,10 @@ impl Shares {
                 Some("--allow-bind-ro") => true,
                 _ => bail!("expected --no-standby, --allow-bind DIR or --allow-bind-ro DIR"),
             };
-            ensure!(shares.0.len() < 64, "at most 64 shared directories");
+            ensure!(
+                shares.directories.len() < 64,
+                "at most 64 shared directories"
+            );
             let path = args.next().context("missing shared directory")?;
             let name = path.to_str().context("expected a UTF-8 shared directory")?;
             ensure!(
@@ -42,21 +56,21 @@ impl Shares {
             let path = PathBuf::from(mounts::new(name, "/share", read_only)?.source());
             ensure!(
                 shares
-                    .0
+                    .directories
                     .iter()
                     .all(|(p, _)| !path.starts_with(p) && !p.starts_with(&path)),
                 "shared directories must not overlap"
             );
-            shares.0.push((path, read_only));
+            shares.directories.push((path, read_only));
         }
-        if !shares.0.is_empty() {
+        if !shares.directories.is_empty() {
             fs::create_dir_all(base)?;
             let store = base.canonicalize()?;
             let parent = socket
                 .parent()
                 .context("missing socket directory")?
                 .canonicalize()?;
-            for (root, _) in &shares.0 {
+            for (root, _) in &shares.directories {
                 ensure!(
                     !parent.starts_with(root),
                     "a shared directory would expose the API socket"
@@ -71,25 +85,98 @@ impl Shares {
         Ok((shares, standby))
     }
 
-    pub(super) fn authorize(&self, store: &Path, entries: &[Mount]) -> Result<()> {
-        for entry in entries.iter().filter(|e| e.volume_name().is_none()) {
-            let path = Path::new(entry.source());
-            let (_, read_only) = self
-                .0
-                .iter()
-                .find(|(root, _)| path.starts_with(root))
-                .context(
-                    "bind source is not shared by this server, see --allow-bind or --allow-bind-ro",
-                )?;
-            ensure!(
-                !read_only || entry.read_only(),
-                "shared directory requires a read-only mount"
-            );
-            // Validate before fetching images or acquiring any volume leases.
-            // The runtime walks the path again using O_NOFOLLOW at mount time.
-            mounts::bind_source(path, &store.canonicalize()?)?;
+    pub(super) fn trust(&mut self, native: Trusted) {
+        self.native = Some(native);
+    }
+
+    pub(super) fn native(&self) -> Option<&Trusted> {
+        self.native.as_ref()
+    }
+
+    /// Note which files a native command sent with the request at hand.
+    pub(super) fn show(&mut self, client: &UnixStream, files: &[File]) -> Result<()> {
+        if let (Some(native), false) = (&self.native, files.is_empty()) {
+            self.shown = native.identities(client, files)?;
         }
         Ok(())
+    }
+
+    pub(super) fn forget(&mut self) {
+        self.shown.clear();
+    }
+
+    /// Refuse host paths that nobody shared with the clients of this server.
+    pub(super) fn authorize(&self, store: &Path, entries: &mut [Mount]) -> Result<()> {
+        if entries.iter().all(|e| e.volume_name().is_some()) {
+            return Ok(());
+        }
+        let allowed = match self.native {
+            Some(_) => grants::read(store)?,
+            None => Vec::new(),
+        };
+        let store = store.canonicalize()?;
+        for entry in entries.iter_mut().filter(|e| e.volume_name().is_none()) {
+            let refused = self.refusal(entry, &allowed);
+            // A native command showed this file now, or when it made the
+            // container. Say nothing about the file to anybody else.
+            let known =
+                self.native.is_some() && (entry.expected().is_some() || !self.shown.is_empty());
+            if let (Some(reason), false) = (&refused, known) {
+                bail!("{reason}");
+            }
+            // Validate before fetching images or acquiring any volume leases.
+            // The runtime walks the path again using O_NOFOLLOW at mount time.
+            let Some(reason) = refused else {
+                if entry.open_bind(&store).is_err() {
+                    // The owner allows whatever is at this path now.
+                    entry.expect_anything();
+                    entry.open_bind(&store)?;
+                }
+                continue;
+            };
+            let source = entry.open_bind(&store)?;
+            if entry.expected().is_none() {
+                let identity = Identity::of(&source)?;
+                ensure!(self.shown.contains(&identity), "{reason}");
+                entry.expect(identity);
+            }
+        }
+        Ok(())
+    }
+
+    /// Why a path may not be mounted by its name alone.
+    fn refusal(&self, entry: &Mount, allowed: &[grants::Grant]) -> Option<String> {
+        let path = Path::new(entry.source());
+        let shared = self
+            .directories
+            .iter()
+            .find(|(root, _)| path.starts_with(root));
+        if shared.is_some_and(|(_, read_only)| !read_only || entry.read_only())
+            || allowed.iter().any(|grant| grant.permits(entry))
+        {
+            return None;
+        }
+        Some(if self.native.is_some() {
+            let option = if entry.read_only() { " --ro" } else { "" };
+            let path = quoted(entry.source());
+            format!("host path is not shared with Docker clients. Its owner can allow it once with: bolt bind allow{option} {path}")
+        } else if shared.is_some() {
+            "shared directory requires a read-only mount".into()
+        } else {
+            "bind source is not shared by this server, see --allow-bind or --allow-bind-ro".into()
+        })
+    }
+}
+
+/// A path as one word of a shell command.
+fn quoted(path: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+=@%".contains(c);
+    if path.chars().any(char::is_control) {
+        "DIR".into()
+    } else if path.chars().all(plain) {
+        path.into()
+    } else {
+        format!("'{}'", path.replace('\'', r"'\''"))
     }
 }
 
@@ -277,6 +364,14 @@ mod tests {
         ] {
             assert!(short(spec).is_err(), "{spec}");
         }
+    }
+
+    #[test]
+    fn commands_in_messages_can_be_pasted() {
+        assert_eq!(quoted("/srv/data-1"), "/srv/data-1");
+        assert_eq!(quoted("/srv/my data"), "'/srv/my data'");
+        assert_eq!(quoted("/a'; b"), r"'/a'\''; b'");
+        assert_eq!(quoted("/a\n/b"), "DIR");
     }
 
     #[test]

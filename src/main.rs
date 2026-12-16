@@ -10,6 +10,7 @@ mod config;
 mod daemon;
 mod doctor;
 mod exec;
+mod handover;
 mod health;
 mod image;
 mod limits;
@@ -42,6 +43,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--pull] [--no-cache] CONTEXT
   bolt volume create [--label KEY[=VALUE]]... NAME | ls [--filter label=KEY[=VALUE]]...
   bolt volume inspect NAME | rm NAME
+  bolt bind allow [--ro] DIR | ls | rm DIR  Choose what Docker clients may mount
   bolt pull [--lazy] SOURCE TAG
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
   bolt clone SOURCE NEW_TAG [--count N]
@@ -387,6 +389,7 @@ fn execute() -> Result<i32> {
         }
         Some("build") => return build::execute(&store()?, args.collect()),
         Some("volume") => return mounts::execute(&store()?, args.collect()),
+        Some("bind") => mounts::grants::execute(&store()?, args.collect())?,
         Some("pull") => return registry::execute(&store()?, args.collect()),
         Some("compose") => return compose::execute(&store()?, args.collect()),
         Some("pool") => return pool::execute(&store()?, args.collect()),
@@ -448,11 +451,11 @@ fn execute() -> Result<i32> {
         }
         Some("serve") => {
             let (base, mut args) = (store()?, args.peekable());
-            let socket = match args.next_if(|arg| arg == "--socket") {
-                Some(_) => args.next().context("missing socket path")?.into(),
-                None => daemon::default_socket(&base)?,
+            let (socket, native) = match args.next_if(|arg| arg == "--socket") {
+                Some(_) => (args.next().context("missing socket path")?.into(), false),
+                None => (daemon::default_socket(&base)?, true),
             };
-            api::serve(&base, &socket, args)?;
+            api::serve(&base, &socket, native, args)?;
         }
         Some("socket") => {
             ensure!(args.next().is_none(), "usage: bolt socket");
