@@ -1,7 +1,10 @@
 //! Extract image layers below a pinned directory. Every path is resolved
 //! inside that directory by the kernel, so a hostile archive cannot leave it.
 //! Owners, special mode bits and capabilities are recorded, not applied.
-use super::owners::{self, Owner};
+use super::{
+    lookup::open_at,
+    owners::{self, Owner},
+};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -108,23 +111,10 @@ impl Tree {
 
     fn open(&self, path: &Path) -> io::Result<OwnedFd> {
         let path = text(path).map_err(io::Error::other)?;
-        // SAFETY: initialized open_how, a live directory, a terminated path.
-        unsafe {
-            let mut how: libc::open_how = std::mem::zeroed();
-            how.flags = (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64;
-            // Links in the archive may name absolute paths of the image.
-            how.resolve =
-                libc::RESOLVE_IN_ROOT | libc::RESOLVE_NO_XDEV | libc::RESOLVE_NO_MAGICLINKS;
-            let fd = libc::syscall(
-                libc::SYS_openat2,
-                self.root.as_raw_fd(),
-                path.as_ptr(),
-                &how,
-                std::mem::size_of_val(&how),
-            ) as i32;
-            check(fd)?;
-            Ok(OwnedFd::from_raw_fd(fd))
-        }
+        // Links in the archive may name absolute paths of the image.
+        let resolve = libc::RESOLVE_IN_ROOT | libc::RESOLVE_NO_XDEV | libc::RESOLVE_NO_MAGICLINKS;
+        let flags = libc::O_PATH | libc::O_DIRECTORY;
+        open_at(&self.root, &path, flags, resolve).map(OwnedFd::from)
     }
 
     /// Open a directory, creating missing ones as Docker does.
@@ -410,8 +400,12 @@ impl Tree {
     pub fn complete(&mut self) -> Result<()> {
         for name in ["proc", "dev", "sys", "tmp"] {
             let path = Path::new(name);
-            if matches!(self.open(path), Err(e) if is(&e, libc::ENOENT)) {
-                self.ensure_directory(path)?;
+            match self.open(path) {
+                Err(e) if is(&e, libc::ENOENT) => drop(self.ensure_directory(path)?),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    return Err(e).with_context(|| format!("opening /{name}"));
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -714,5 +708,49 @@ mod tests {
         assert!(dir.root("link").symlink_metadata().is_err());
         assert!(dir.0.join("victim/file").exists());
         Ok(())
+    }
+
+    /// The kernel refuses `..` at such a moment, see `openat2` and EAGAIN.
+    #[test]
+    fn renames_elsewhere_on_the_host_disturb_no_lookup() -> Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        struct Stop<'a>(&'a AtomicBool);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Relaxed);
+            }
+        }
+        let dir = Scratch::new("busy");
+        fs::create_dir_all(dir.root("usr/share"))?;
+        fs::create_dir(dir.root("etc"))?;
+        fs::write(dir.root("usr/share/passwd"), "root:x:0:0")?;
+        symlink("../usr/share/passwd", dir.root("etc/passwd"))?;
+        symlink("../usr/share", dir.root("etc/data"))?;
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let _stop = Stop(&stop);
+            for number in 0..3 {
+                let (a, b) = (
+                    dir.0.join(format!("a{number}")),
+                    dir.0.join(format!("b{number}")),
+                );
+                fs::write(&a, "")?;
+                let stop = &stop;
+                scope.spawn(move || {
+                    while !stop.load(Relaxed) {
+                        fs::rename(&a, &b).unwrap();
+                        fs::rename(&b, &a).unwrap();
+                    }
+                });
+            }
+            let tree = Tree::new(&dir.root(""))?;
+            for round in 0..20_000 {
+                tree.open(Path::new("etc/data"))
+                    .with_context(|| format!("directory in round {round}"))?;
+                let text = owners::read_account_file(&tree.root, c"etc/passwd")?;
+                assert_eq!(text, b"root:x:0:0");
+            }
+            Ok(())
+        })
     }
 }

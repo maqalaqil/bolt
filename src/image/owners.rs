@@ -2,6 +2,7 @@
 //! own identity. Record sparse archive ownership and special mode bits
 //! separately. The first launch with mapped IDs applies them to the image
 //! tree in place, so later launches need no per-container work.
+use super::lookup::open_at;
 use crate::runtime::accounts::{self, Account};
 use anyhow::{ensure, Context, Result};
 use std::{
@@ -10,7 +11,7 @@ use std::{
     fs::{self, File},
     io::{BufRead, BufReader, BufWriter, Read, Write},
     os::{
-        fd::{AsRawFd, FromRawFd},
+        fd::AsRawFd,
         unix::{
             ffi::OsStrExt,
             fs::{symlink, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -358,24 +359,4 @@ pub(super) fn read_account_file(root: &File, path: &CStr) -> Result<Vec<u8>> {
         Err(e) => return Err(e).with_context(|| format!("reading image file {path:?}")),
     }
     Ok(data)
-}
-
-fn open_at(root: &File, path: &CStr, flags: i32, resolve: u64) -> std::io::Result<File> {
-    // SAFETY: initialized open_how, a live directory and a terminated path.
-    unsafe {
-        let mut how: libc::open_how = std::mem::zeroed();
-        how.flags = (flags | libc::O_CLOEXEC) as u64;
-        how.resolve = resolve;
-        let fd = libc::syscall(
-            libc::SYS_openat2,
-            root.as_raw_fd(),
-            path.as_ptr(),
-            &how,
-            std::mem::size_of_val(&how),
-        ) as i32;
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(File::from_raw_fd(fd))
-    }
 }
