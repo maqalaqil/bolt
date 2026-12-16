@@ -1,10 +1,14 @@
 //! Per-user store for trusted, flattened root filesystems. Imports publish a
 //! complete tree first and atomically change the tag last. Readers never lock.
+pub(crate) mod diff;
 pub(crate) mod digest;
+#[allow(dead_code)] // For the build engine.
+pub(crate) mod layers;
 pub(crate) mod load;
 mod lookup;
 pub(crate) mod name;
 mod owners;
+mod stacked;
 pub(crate) mod store;
 pub(crate) mod stream;
 mod unpack;
@@ -13,6 +17,7 @@ use anyhow::{ensure, Context, Result};
 use flate2::read::MultiGzDecoder;
 pub(crate) use owners::{archived_capability, claim as claim_owners};
 use sha2::{Digest, Sha256};
+use std::ffi::CStr;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::os::fd::AsRawFd;
@@ -93,8 +98,9 @@ impl Reference {
                 "invalid digest in image reference for {tag:?}"
             );
         }
+        let stacked = record.id.is_some() && layers::valid_root(&record.rootfs);
         ensure!(
-            valid_digest(&record.rootfs),
+            stacked || valid_digest(&record.rootfs),
             "invalid image digest for {tag:?}"
         );
         record
@@ -149,8 +155,19 @@ impl Resolved {
         let Some(config) = self.defaults() else {
             return Ok(());
         };
-        let root = File::open(&self.root)?;
-        let read = |path| owners::read_account_file(&root, path);
+        // The topmost layer that has the file provides it.
+        let lowers = layers::lowers(&self.root)?
+            .iter()
+            .map(File::open)
+            .collect::<io::Result<Vec<_>>>()?;
+        let read = |path: &CStr| {
+            for root in &lowers {
+                if let Some(content) = owners::account_file_in_layer(root, path)? {
+                    return Ok(content);
+                }
+            }
+            anyhow::Ok(Vec::new())
+        };
         crate::runtime::accounts::resolve(
             &config.check_user()?,
             &[],
@@ -158,6 +175,20 @@ impl Resolved {
             &read(c"etc/group")?,
         )
         .map(drop)
+    }
+
+    /// The exact image config, if this image was published with one.
+    #[allow(dead_code)] // For the build engine.
+    pub fn config_bytes(&self) -> Result<Option<Vec<u8>>> {
+        const LIMIT: u64 = 4 << 20;
+        let (Some(id), Some(images)) = (&self.reference.id, self.root.parent()) else {
+            return Ok(None);
+        };
+        let path = store::blob(images.parent().context("invalid image path")?, id);
+        let mut bytes = Vec::new();
+        File::open(path)?.take(LIMIT).read_to_end(&mut bytes)?;
+        ensure!(digest::of(&bytes) == *id, "damaged image config");
+        Ok(Some(bytes))
     }
 
     pub fn write_reference(&self, path: &Path) -> Result<()> {
@@ -174,20 +205,17 @@ impl Resolved {
             return self.inspect_original(base, id, tag);
         }
         let digest = &self.reference.rootfs;
-        let mut diff = String::with_capacity(65);
-        File::open(base.join("layers").join(digest))?
-            .take(65)
-            .read_to_string(&mut diff)?;
-        ensure!(
-            valid_digest(&diff),
-            "invalid rootfs digest, reimport this image"
-        );
+        let diffs = layers::of_root(&self.root)?
+            .iter()
+            .map(|layer| Ok(format!("sha256:{}", layer.diff_id(base)?)))
+            .collect::<Result<Vec<_>>>()
+            .context("invalid rootfs digest, reimport this image")?;
         Ok(serde_json::json!({
             "Id":format!("sha256:{}", self.id()),
             "RepoTags":[tag],
             "Config":self.defaults().unwrap_or(&Defaults::default()),
-            "RootFS":{"Type":"layers","Layers":[format!("sha256:{diff}")]},
-            "BoltRootFSDigest":format!("sha256:{digest}")
+            "RootFS":{"Type":"layers","Layers":diffs},
+            "BoltRootFSDigest":format!("sha256:{}", layers::root_digest(digest))
         }))
     }
 
@@ -209,7 +237,7 @@ impl Resolved {
             "RootFS": {"Type": "layers", "Layers": original["rootfs"]["diff_ids"]},
             "Architecture": original["architecture"],
             "Os": original["os"],
-            "BoltRootFSDigest": format!("sha256:{}", self.reference.rootfs),
+            "BoltRootFSDigest": format!("sha256:{}", layers::root_digest(&self.reference.rootfs)),
         });
         for (key, value) in [("Created", "created"), ("Variant", "variant")] {
             if original[value].is_string() {
@@ -234,7 +262,11 @@ pub fn resolve(base: &Path, tag: &str) -> Result<Resolved> {
         exact => exact?,
     };
     let root = absolute(base)?.join("images").join(&reference.rootfs);
-    ensure!(root.symlink_metadata()?.is_dir(), "invalid image directory");
+    let kind = root.symlink_metadata()?;
+    ensure!(
+        kind.is_dir() || (kind.is_file() && layers::is_stack(&root)),
+        "invalid image directory"
+    );
     Ok(Resolved { root, reference })
 }
 

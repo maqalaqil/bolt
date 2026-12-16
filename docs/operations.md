@@ -97,6 +97,21 @@ Starting with `0.3.0-dev.2`, newly built and pulled tags include the image’s s
 
 Older executables cannot read the new tag format. Use a separate `BOLT_HOME` for a trial and keep a matching store backup for rollback. Preserve any newer application data separately before restoring a backup.
 
+### Images after a rollback
+
+Since `0.3.0-dev.21`, images that you pull or load are stored by layer. Upgrading needs no migration. `0.3.0-dev.20` and earlier cannot read such images, so after going back to one of them on the same store:
+
+| Image | In the earlier version |
+| --- | --- |
+| Stored by the earlier version, also under names that the new version added | Works as before |
+| Pulled or loaded by the new version, also under a name that existed before | Fails with `invalid image reference`. Pull or load it again with the earlier version. |
+
+Until you have done that for every such image, `bolt images` of the earlier version fails with the same error. The message names the next image.
+
+Volumes are not affected. Images that the earlier version loads again also work in the new one.
+
+### Steps
+
 1. Keep the previous executable, source commit, checksums and original image archives. Stop new submissions, wait for active jobs, record results and delete completed records.
 2. Send SIGTERM to the supervised daemon and confirm its children and socket have gone away. SIGTERM gives all running containers their stop timeout at the same time, ten seconds by default, and refuses new connections. A second SIGTERM kills them at once. Set the stop limit of your service manager a few seconds above the longest timeout, for example `TimeoutStopSec=30` in systemd. SIGTERM also stops remaining jobs and pulls. Jobs and API history do not survive a restart.
 3. Back up the stopped store, including `owners/`, with permissions and hard links preserved. Reimport older images without ownership records before using non-root users. Install the new binary under a versioned path, test in a separate store, then switch the supervisor to the tested version.

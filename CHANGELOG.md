@@ -32,6 +32,7 @@
 - Docker clients always see why Bolt refuses an upload such as `docker import`, `docker load` or `docker build`. `docker import` could end with "broken pipe" instead.
 - Run a container under a loaded AppArmor profile with [`--security-opt apparmor=PROFILE`](docs/security-options.md#apparmor-and-selinux).
 - Hide and protect the same [kernel files](docs/security-options.md#kernel-files) as Docker. Programs can now write to their own entries in `/proc/self`. Turn this off with `--security-opt systempaths=unconfined`.
+- Images share [equal layers](docs/registry.md#check-image-compatibility-offline) on disk, and their layers extract in parallel. Images from earlier versions keep working unchanged. **If you go back to an earlier version**, it still runs its own images, but you must [load or pull again](docs/operations.md#images-after-a-rollback) what this version stored.
 
 ## 0.3.0-dev.20 · Prerelease
 

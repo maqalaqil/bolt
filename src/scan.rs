@@ -2,7 +2,11 @@
 //! image is handed over as an image, in a temporary OCI layout. Grype finds
 //! fewer packages in a plain directory, where it ignores installed language
 //! packages such as those under node_modules.
-use crate::{doctor::probe::Scratch, image, runtime::identity};
+use crate::{
+    doctor::probe::Scratch,
+    image::{self, diff, layers},
+    runtime::identity,
+};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -10,7 +14,7 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     io::{self, BufWriter, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -104,14 +108,21 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
     status.code().context("grype was interrupted")
 }
 
-/// Write an OCI layout with one uncompressed layer.
+/// Write an OCI layout with uncompressed layers.
 fn layout(store: &Path, root: &Path, out: &Path) -> Result<()> {
     let blobs = out.join("blobs/sha256");
     fs::create_dir_all(&blobs)?;
-    let layer = out.join("layer");
-    archive(store, root, &layer)?;
-    let (digest, size) = hash(File::open(&layer)?)?;
-    fs::rename(&layer, blobs.join(&digest))?;
+    let trees = layers::lowers(root)?.into_iter().rev();
+    let files: Vec<_> = trees
+        .zip((0..).map(|n| out.join(format!("layer-{n}"))))
+        .collect();
+    archive(store, &files)?;
+    let mut digests = Vec::new();
+    for (_, file) in &files {
+        let (digest, size) = hash(File::open(file)?)?;
+        fs::rename(file, blobs.join(&digest))?;
+        digests.push((format!("sha256:{digest}"), size));
+    }
     let arch = match std::env::consts::ARCH {
         "aarch64" => "arm64",
         "x86_64" => "amd64",
@@ -124,7 +135,7 @@ fn layout(store: &Path, root: &Path, out: &Path) -> Result<()> {
     };
     let config = json!({
         "architecture": arch, "os": "linux", "config": {},
-        "rootfs": {"type": "layers", "diff_ids": [format!("sha256:{digest}")]},
+        "rootfs": {"type": "layers", "diff_ids": digests.iter().map(|(digest, _)| digest).collect::<Vec<_>>()},
     });
     let (config, config_size) = blob(config.to_string())?;
     let manifest = json!({
@@ -134,10 +145,10 @@ fn layout(store: &Path, root: &Path, out: &Path) -> Result<()> {
             "mediaType": "application/vnd.oci.image.config.v1+json",
             "digest": format!("sha256:{config}"), "size": config_size,
         },
-        "layers": [{
+        "layers": digests.iter().map(|(digest, size)| json!({
             "mediaType": "application/vnd.oci.image.layer.v1.tar",
-            "digest": format!("sha256:{digest}"), "size": size,
-        }],
+            "digest": digest, "size": size,
+        })).collect::<Vec<_>>(),
     });
     let (manifest, manifest_size) = blob(manifest.to_string())?;
     let index = json!({
@@ -161,7 +172,7 @@ fn hash(mut input: impl Read) -> Result<(String, u64)> {
 /// Files of other container users can be unreadable for this account. Copy
 /// them in a child that joins the mapped namespace, so Grype itself runs
 /// with no more rights than the user has.
-fn archive(store: &Path, root: &Path, layer: &Path) -> Result<()> {
+fn archive(store: &Path, files: &[(PathBuf, PathBuf)]) -> Result<()> {
     // SAFETY: the client is single threaded and the child never returns.
     let pid = unsafe { libc::fork() };
     ensure!(pid >= 0, io::Error::last_os_error());
@@ -170,10 +181,11 @@ fn archive(store: &Path, root: &Path, layer: &Path) -> Result<()> {
         unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
         let copy = || -> Result<()> {
             identity::enter(store)?;
-            let mut tar = tar::Builder::new(BufWriter::new(File::create_new(layer)?));
-            tar.follow_symlinks(false);
-            append(&mut tar, root, root)?;
-            tar.into_inner()?.flush()?;
+            for (tree, file) in files {
+                let mut output = BufWriter::new(File::create_new(file)?);
+                diff::write(tree, &mut output)?;
+                output.flush()?;
+            }
             Ok(())
         };
         let result = copy();
@@ -190,24 +202,6 @@ fn archive(store: &Path, root: &Path, layer: &Path) -> Result<()> {
         ensure!(error.kind() == io::ErrorKind::Interrupted, error);
     }
     ensure!(status == 0, "could not copy the image for the scan");
-    Ok(())
-}
-
-fn append(tar: &mut tar::Builder<impl Write>, root: &Path, dir: &Path) -> Result<()> {
-    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-        let entry = entry?;
-        let path = entry.path();
-        let name = path.strip_prefix(root)?;
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            tar.append_dir(name, &path)?;
-            append(tar, root, &path)?;
-        } else if kind.is_file() || kind.is_symlink() {
-            tar.append_path_with_name(&path, name)
-                .with_context(|| format!("reading {}", path.display()))?;
-        }
-        // Sockets, pipes and devices hold no packages.
-    }
     Ok(())
 }
 

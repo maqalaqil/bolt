@@ -520,9 +520,7 @@ fn fetch(
                 digest: Some(digest.trim_start_matches("sha256:").to_owned()),
             };
             store::add(base, stage, &config, origin, |index| {
-                if let Some(before) = index.checked_sub(1) {
-                    progress.layer(layers[before].short(), "Pull complete");
-                }
+                progress.layer(layers[index].short(), "Extracting");
                 Ok(Follow {
                     download: &downloads[index],
                     file: None,
@@ -539,9 +537,10 @@ fn fetch(
     }
     if result.is_err() {
         discard_damaged(base, &layers);
+        return result;
     }
-    if let Some(last) = layers.last() {
-        progress.layer(last.short(), "Pull complete");
+    for layer in &layers {
+        progress.layer(layer.short(), "Pull complete");
     }
     result
 }
