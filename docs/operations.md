@@ -23,6 +23,31 @@ Both directories should belong to the runtime user and have mode 700. If a prefl
 3. Apply a host-level service budget and configure [per-job limits](limits.md). Verify each controller with a real job before admitting traffic. Scratch writes default to 128 MiB per writable job. Stopped API containers keep their writable layers in memory for restart. Remove completed jobs you no longer need. Budget for retained layers as well as running jobs.
 4. If using the [Unix API](api.md), place the socket in the private run directory. Use a supervisor that captures stdout and stderr, sets a deadline, and manages the whole process group. Run one daemon per socket.
 
+## Check the host with bolt doctor
+
+`bolt doctor` tries each part that Bolt needs and prints the command that fixes a missing one. It works before the first image is imported.
+
+```bash
+bolt doctor
+bolt doctor --json | jq '.checks[] | select(.status != "ok")'
+```
+
+It opens namespaces, mounts an overlay and runs a small built-in container twice from a temporary store. The store is deleted afterwards. The reported time is the second run and includes starting the `bolt` program. The checks need no network and do not change your images, volumes or services. The first container on a host with delegated IDs starts [one idle process](registry.md#how-identities-map-to-the-host) per account, as any `bolt run` does.
+
+| Mark | Meaning |
+| --- | --- |
+| `ok` | The part works. |
+| `warn` | An optional feature such as limits, bridges or image pulls is unavailable. Other containers run. |
+| `FAIL` | Bolt cannot run containers here. The command exits with status 1. |
+
+`--json` prints one line with `ok`, `version` and `checks`. Each check has an `id`, a `status` of `ok`, `warn` or `fail`, a `detail` and a `fix` when something is missing.
+
+### Write a report for a bug
+
+`bolt diag report` saves the doctor result with the kernel version, distribution, CPU count, memory, seven kernel settings and the number of images, volumes and services. The file is `bolt-report-N.json` in the current directory, readable only by your account. Use `-o FILE` for another name or `-o -` for standard output. An existing file is never replaced.
+
+The report has no environment values, container or image names, logs or command lines. Your store path, home directory, cgroup parent and host name are replaced with labels such as `<store>`. Read it before you share it.
+
 ## Signals to monitor
 
 | Observation | Action |

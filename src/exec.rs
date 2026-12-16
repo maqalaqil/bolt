@@ -122,7 +122,7 @@ fn parse(args: Vec<OsString>, compose: bool) -> Result<(String, Options)> {
     Ok((name, options))
 }
 
-fn pipe() -> io::Result<(File, File)> {
+pub(crate) fn pipe() -> io::Result<(File, File)> {
     let mut fds = [-1; 2];
     // SAFETY: pipe2 initializes both distinct descriptors on success.
     unsafe {

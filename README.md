@@ -55,7 +55,7 @@ bolt pull alpine:3.22.8 alpine:demo
 bolt run alpine:demo /bin/cat /etc/alpine-release
 ```
 
-If you have a trusted Alpine minirootfs archive, use `bolt import alpine:demo /path/to/rootfs.tar.gz` instead of the pull. For a temporary smoke test with a verified download, run `bash demo.sh` from the repository root.
+If something does not start, run [`bolt doctor`](docs/operations.md#check-the-host-with-bolt-doctor). It checks the host and prints what to fix. If you have a trusted Alpine minirootfs archive, use `bolt import alpine:demo /path/to/rootfs.tar.gz` instead of the pull. For a temporary smoke test with a verified download, run `bash demo.sh` from the repository root.
 
 ## Run a background service
 
