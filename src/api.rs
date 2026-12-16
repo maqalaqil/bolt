@@ -953,8 +953,12 @@ impl State {
                 return c.logs.attach(query, &c.exit);
             }
             ("POST", "rename") => {
-                if c.job.network.api_network().is_some() {
-                    return Ok(error(409, "cannot rename a bridged container"));
+                if c.job
+                    .network
+                    .api_network()
+                    .is_some_and(|n| n != networks::DEFAULT)
+                {
+                    return Ok(error(409, "cannot rename a container on a named network"));
                 }
                 let name = requested_name(query)?;
                 ensure!(

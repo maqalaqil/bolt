@@ -1,5 +1,11 @@
 //! Private IPv4 service discovery. Local UDP lookups stay on the listener
-//! thread. Slow upstreams and TCP clients share a bounded set of slots.
+//! thread. TCP clients share a bounded set of worker threads.
+use super::{
+    forward::{Forwarder, Reply},
+    outbound,
+    resolv::Upstream,
+    stream::{self, watch},
+};
 use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
@@ -13,19 +19,25 @@ use std::{
 
 const MAX_QUERY: usize = 4096;
 const MAX_WORKERS: usize = 16;
-const TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(2);
 
-struct Query {
-    wire: Vec<u8>,
+const DATAGRAM: u64 = 0;
+const STREAM: u64 = 1;
+const CONTROL: u64 = 2;
+const FIRST: u64 = 3;
+
+pub(super) struct Query {
+    pub(super) wire: Vec<u8>,
     name: String,
-    end: usize,
+    /// Where the question ends.
+    pub(super) end: usize,
 }
 
 impl Query {
     // One ordinary Internet question, optionally followed by one EDNS0 OPT.
     // The first name has no earlier suffix to point at, so no compression
     // pointers need to be followed. Keep the original spelling in the reply.
-    fn parse(packet: &[u8]) -> Option<Self> {
+    pub(super) fn parse(packet: &[u8]) -> Option<Self> {
         if !(12..=MAX_QUERY).contains(&packet.len())
             || packet[2] & !1 != 0
             || packet[3] & !0x30 != 0
@@ -83,7 +95,7 @@ impl Query {
         })
     }
 
-    fn reply(&self, address: Option<Ipv4Addr>, code: u8, recursive: bool) -> Vec<u8> {
+    pub(super) fn reply(&self, address: Option<Ipv4Addr>, code: u8, recursive: bool) -> Vec<u8> {
         let mut out = self.wire[..self.end].to_vec();
         // Authoritative for the local service set. Echo RD and advertise
         // recursion only when a project explicitly requested an upstream.
@@ -114,23 +126,26 @@ impl Query {
         Some(self.reply(Some(ip), 0, recursive))
     }
 
-    fn forward(&self, upstream: SocketAddr, tcp: bool) -> Vec<u8> {
-        // A connected socket pins both endpoints. Also match the ID, opcode,
-        // question count, name, type and class before passing a response on.
-        let response = exchange(&self.wire, upstream, tcp);
-        match response {
-            Ok(p)
-                if p.len() >= self.end
-                    && p[..2] == self.wire[..2]
-                    && p[2] & 0xf8 == 0x80
-                    && p[4..6] == [0, 1]
-                    && p[12..self.end - 4].eq_ignore_ascii_case(&self.wire[12..self.end - 4])
-                    && p[self.end - 4..self.end] == self.wire[self.end - 4..self.end] =>
-            {
-                p
+    /// Ask over TCP on a worker thread.
+    fn forward(&self, upstream: &Upstream) -> Vec<u8> {
+        for server in upstream.servers() {
+            match exchange(&self.wire, upstream, server) {
+                Ok(answer) if self.answered_by(&answer) => return answer,
+                _ => (),
             }
-            _ => self.reply(None, 2, true), // SERVFAIL
         }
+        self.reply(None, 2, true) // SERVFAIL
+    }
+
+    // A connected socket pins both endpoints. Also match the ID, opcode,
+    // question count, name, type and class before passing a response on.
+    pub(super) fn answered_by(&self, p: &[u8]) -> bool {
+        p.len() >= self.end
+            && p[..2] == self.wire[..2]
+            && p[2] & 0xf8 == 0x80
+            && p[4..6] == [0, 1]
+            && p[12..self.end - 4].eq_ignore_ascii_case(&self.wire[12..self.end - 4])
+            && p[self.end - 4..self.end] == self.wire[self.end - 4..self.end]
     }
 }
 
@@ -151,35 +166,52 @@ fn send(stream: &mut TcpStream, packet: &[u8]) -> io::Result<()> {
     stream.write_all(packet)
 }
 
-fn exchange(packet: &[u8], upstream: SocketAddr, tcp: bool) -> io::Result<Vec<u8>> {
-    if tcp {
-        let mut socket = TcpStream::connect_timeout(&upstream, TIMEOUT)?;
-        socket.set_read_timeout(Some(TIMEOUT))?;
-        socket.set_write_timeout(Some(TIMEOUT))?;
-        send(&mut socket, packet)?;
-        frame(&mut socket, u16::MAX as usize)
-    } else {
-        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-        socket.connect(upstream)?;
-        socket.set_read_timeout(Some(TIMEOUT))?;
-        socket.set_write_timeout(Some(TIMEOUT))?;
-        socket.send(packet)?;
-        let mut response = vec![0; u16::MAX as usize];
-        let size = socket.recv(&mut response)?;
-        response.truncate(size);
-        Ok(response)
-    }
+fn exchange(packet: &[u8], upstream: &Upstream, server: SocketAddr) -> io::Result<Vec<u8>> {
+    let mut socket = TcpStream::from(upstream.socket(server, true)?);
+    // A blocking connect honors the write timeout.
+    socket.set_nonblocking(false)?;
+    socket.set_read_timeout(Some(TIMEOUT))?;
+    socket.set_write_timeout(Some(TIMEOUT))?;
+    outbound::connect(&socket, server)?;
+    send(&mut socket, packet)?;
+    frame(&mut socket, u16::MAX as usize)
 }
 
 struct Server {
     names: RwLock<BTreeMap<String, Ipv4Addr>>,
-    upstream: Option<SocketAddr>,
+    upstream: Option<Upstream>,
     udp: UdpSocket,
 }
 
 impl Server {
     fn lookup(&self, query: &Query) -> Option<Vec<u8>> {
         query.local(&self.names.read().unwrap(), self.upstream.is_some())
+    }
+
+    fn send(&self, reply: Option<Reply>) {
+        if let Some((answer, client)) = reply {
+            let _ = self.udp.send_to(&answer, client);
+        }
+    }
+
+    fn datagrams(&self, forwarder: &mut Option<Forwarder>, packet: &mut [u8]) -> Result<()> {
+        for _ in 0..64 {
+            let (size, client) = match self.udp.recv_from(packet) {
+                Ok(pair) => pair,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if transient(&e) => continue,
+                Err(e) => return Err(e).context("receiving project DNS datagram"),
+            };
+            let Some(query) = Query::parse(&packet[..size]) else {
+                continue;
+            };
+            self.send(match (self.lookup(&query), &mut *forwarder) {
+                (Some(reply), _) => Some((reply, client)),
+                (None, Some(forwarder)) => forwarder.ask(query, client),
+                (None, None) => None,
+            });
+        }
+        Ok(())
     }
 
     // Only the API daemon retains the other end of this stream. Replace
@@ -219,8 +251,8 @@ impl Server {
             };
             if let Some(reply) = self.lookup(&query) {
                 send(&mut stream, &reply)?;
-            } else if let Some(upstream) = self.upstream {
-                send(&mut stream, &query.forward(upstream, true))?;
+            } else if let Some(upstream) = &self.upstream {
+                send(&mut stream, &query.forward(upstream))?;
             }
         }
         Ok(())
@@ -241,7 +273,7 @@ fn transient(error: &io::Error) -> bool {
 pub(super) fn serve(
     address: Ipv4Addr,
     names: BTreeMap<String, Ipv4Addr>,
-    upstream: Option<Ipv4Addr>,
+    upstream: Option<Upstream>,
     mut ready: UnixStream,
     dynamic: bool,
 ) -> Result<()> {
@@ -249,62 +281,52 @@ pub(super) fn serve(
     let tcp = TcpListener::bind((address, 53)).context("binding project DNS (TCP)")?;
     udp.set_nonblocking(true)?;
     tcp.set_nonblocking(true)?;
-    let control = if dynamic { ready.as_raw_fd() } else { -1 };
-    let mut fds = [udp.as_raw_fd(), tcp.as_raw_fd(), control].map(|fd| libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    });
+    let poll = stream::poller()?;
+    for (fd, token) in [(udp.as_raw_fd(), DATAGRAM), (tcp.as_raw_fd(), STREAM)] {
+        watch(&poll, fd, token, libc::EPOLLIN)?;
+    }
+    if dynamic {
+        watch(&poll, ready.as_raw_fd(), CONTROL, libc::EPOLLIN)?;
+    }
+    let names = names
+        .into_iter()
+        .map(|(name, address)| (name.to_ascii_lowercase(), address));
     let server = Arc::new(Server {
-        names: RwLock::new(
-            names
-                .into_iter()
-                .map(|(k, v)| (k.to_ascii_lowercase(), v))
-                .collect(),
-        ),
-        upstream: upstream.map(|ip| (ip, 53).into()),
+        names: RwLock::new(names.collect()),
+        upstream,
         udp,
     });
+    let upstream = server.upstream.as_ref();
+    let mut forwarder = upstream.map(|upstream| Forwarder::new(upstream, &poll, FIRST));
     ready.write_all(b"R")?;
-    let mut control = dynamic.then_some(ready);
-    let mut packet = [0; MAX_QUERY + 1];
+    let mut packet = vec![0; u16::MAX as usize];
+    let mut events = [libc::epoll_event { events: 0, u64: 0 }; 64];
     loop {
-        // SAFETY: all descriptors and the array live across poll.
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::Interrupted {
-                continue;
+        let waiting = forwarder.as_ref().is_some_and(Forwarder::waiting);
+        let timeout = if waiting { 250 } else { -1 };
+        let count = stream::wait(&poll, &mut events, timeout)?;
+        for event in &events[..count] {
+            match event.u64 {
+                CONTROL => server.update(&mut ready)?,
+                STREAM => match tcp.accept() {
+                    Ok((stream, _)) => server.dispatch(move |s| {
+                        let _ = s.tcp(stream);
+                    }),
+                    Err(e) if transient(&e) => (),
+                    Err(e) => return Err(e).context("accepting project DNS connection"),
+                },
+                DATAGRAM => server.datagrams(&mut forwarder, &mut packet)?,
+                token => {
+                    let answer = forwarder.as_mut();
+                    server.send(answer.and_then(|f| f.receive(token, &mut packet)));
+                }
             }
-            return Err(e.into());
         }
-        if fds[2].revents != 0 {
-            server.update(control.as_mut().unwrap())?;
-        }
-        if fds[1].revents != 0 {
-            match tcp.accept() {
-                Ok((stream, _)) => server.dispatch(move |s| {
-                    let _ = s.tcp(stream);
-                }),
-                Err(e) if transient(&e) => (),
-                Err(e) => return Err(e).context("accepting project DNS connection"),
-            }
-        }
-        if fds[0].revents != 0 {
-            let (size, client) = match server.udp.recv_from(&mut packet) {
-                Ok(pair) => pair,
-                Err(e) if transient(&e) => continue,
-                Err(e) => return Err(e).context("receiving project DNS datagram"),
-            };
-            let Some(query) = Query::parse(&packet[..size]) else {
-                continue;
-            };
-            if let Some(reply) = server.lookup(&query) {
-                let _ = server.udp.send_to(&reply, client);
-            } else if let Some(upstream) = server.upstream {
-                server.dispatch(move |s| {
-                    let _ = s.udp.send_to(&query.forward(upstream, false), client);
-                });
-            }
+        if waiting {
+            let late = forwarder.as_mut().map(Forwarder::expire);
+            late.into_iter()
+                .flatten()
+                .for_each(|r| server.send(Some(r)));
         }
     }
 }
@@ -369,26 +391,24 @@ mod tests {
     }
 
     #[test]
-    fn udp_forwarding_checks_the_id_and_question() {
-        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        udp.set_read_timeout(Some(TIMEOUT)).unwrap();
-        let peer = udp.local_addr().unwrap();
+    fn tcp_forwarding_checks_the_id_and_question() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let peer = Upstream::fixed(vec![listener.local_addr().unwrap()]);
         let worker = thread::spawn(move || {
             for index in [None, Some(0), Some(13), Some(WEB.len() - 3)] {
-                let mut packet = [0; 512];
-                let (size, client) = udp.recv_from(&mut packet).unwrap();
-                assert_eq!(&packet[..size], WEB);
+                let (mut stream, _) = listener.accept().unwrap();
+                assert_eq!(frame(&mut stream, MAX_QUERY).unwrap(), WEB);
                 let mut reply = Query::parse(WEB).unwrap().reply(Some(IP), 0, true);
                 if let Some(i) = index {
                     reply[i] ^= 1;
                 }
-                udp.send_to(&reply, client).unwrap();
+                send(&mut stream, &reply).unwrap();
             }
         });
         let query = Query::parse(WEB).unwrap();
-        assert!(query.forward(peer, false).ends_with(&IP.octets()));
+        assert!(query.forward(&peer).ends_with(&IP.octets()));
         for _ in 0..3 {
-            assert_eq!(query.forward(peer, false)[3] & 15, 2);
+            assert_eq!(query.forward(&peer)[3] & 15, 2);
         }
         worker.join().unwrap();
     }

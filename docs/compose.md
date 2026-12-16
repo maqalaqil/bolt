@@ -284,7 +284,7 @@ Paths are relative to the project directory and can lead outside it. They must n
 
 ### Networking
 
-Services are offline by default. For separate addresses and service-name DNS, use the [bridge example](../examples/bridge.yaml) and [networking guide](networking.md). Set `internal: true` for a private project or `internal: false` to grant all bridge members outbound IPv4 through slirp4netns. Bolt accepts one bridge per project. Use `network_mode: none` to isolate individual services.
+Services are offline by default. For separate addresses and service-name DNS, use the [bridge example](../examples/bridge.yaml) and [networking guide](networking.md). Set `internal: true` for a private project or `internal: false` to grant all bridge members [outbound IPv4](networking.md#enable-outbound-access). Bolt accepts one bridge per project. Use `network_mode: none` to isolate individual services.
 
 To give a service another DNS name, use the map form of `networks` on that service. For example, `networks: {backend: {aliases: [api, web.test]}}` joins the declared `backend` bridge and registers both aliases alongside the service name. Each name must be unique on the bridge, ignoring case. Other members can use `networks: [backend]` as usual. See the [lookup example](networking.md#try-the-private-bridge).
 

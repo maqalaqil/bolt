@@ -235,8 +235,8 @@ fn setup_root(
         }
         // The job's own overlay can supply a missing resolver mount point
         // even for a read-only image. Never create it in the shared lower.
-        if let Some(address) = nameserver {
-            resolver::install(address, &job.mounts)
+        if let Some(contents) = &nameserver {
+            resolver::install(contents, &job.mounts)
                 .context("installing private /etc/resolv.conf")?;
         }
         if address.is_some() && job.read_only {

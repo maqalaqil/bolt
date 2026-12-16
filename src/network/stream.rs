@@ -1,0 +1,605 @@
+//! Join pairs of connected TCP sockets. Small messages are copied, bulk data
+//! moves through a pipe without entering this process's memory.
+use anyhow::{Context, Result};
+use std::{
+    io,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const BUFFER: usize = 64 << 10;
+const PIPE: usize = 1 << 20;
+// Bytes one direction may move before other connections get a turn.
+const TURN: usize = 8 << 20;
+const THREADS: usize = 8;
+/// Waking a sleeping thread takes longer than many replies. While replies
+/// arrive within this time, a worker looks for the next one before it sleeps.
+const PATIENCE: Duration = Duration::from_micros(50);
+
+pub(super) fn set(fd: &OwnedFd, level: i32, name: i32, value: i32) -> io::Result<()> {
+    set_raw(fd, level, name, &value)
+}
+
+fn set_raw<T>(fd: &OwnedFd, level: i32, name: i32, value: &T) -> io::Result<()> {
+    // SAFETY: the kernel reads exactly the size of this plain value.
+    let result = unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            level,
+            name,
+            std::ptr::from_ref(value).cast(),
+            size_of::<T>() as _,
+        )
+    };
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Close with a reset, as the failed peer of a direct connection would.
+pub(super) fn reset(fd: &OwnedFd) {
+    let linger = libc::linger {
+        l_onoff: 1,
+        l_linger: 0,
+    };
+    let _ = set_raw(fd, libc::SOL_SOCKET, libc::SO_LINGER, &linger);
+}
+
+pub(super) fn watch(poll: &OwnedFd, fd: i32, token: u64, events: i32) -> io::Result<()> {
+    let mut event = libc::epoll_event {
+        events: events as u32,
+        u64: token,
+    };
+    // SAFETY: both descriptors and the event stay live during the call.
+    if unsafe { libc::epoll_ctl(poll.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut event) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(super) fn poller() -> io::Result<OwnedFd> {
+    // SAFETY: epoll_create1 returns a new descriptor on success.
+    let fd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Wait for events and return how many slots the kernel filled.
+pub(super) fn wait(
+    poll: &OwnedFd,
+    events: &mut [libc::epoll_event],
+    timeout: i32,
+) -> io::Result<usize> {
+    // SAFETY: the kernel fills at most the stated number of events.
+    let count = unsafe {
+        libc::epoll_wait(
+            poll.as_raw_fd(),
+            events.as_mut_ptr(),
+            events.len() as _,
+            timeout,
+        )
+    };
+    if count < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            return Ok(0);
+        }
+        return Err(error);
+    }
+    Ok(count as usize)
+}
+
+struct Worker {
+    poll: OwnedFd,
+    wake: OwnedFd,
+    inbox: Mutex<Vec<[OwnedFd; 2]>>,
+    load: AtomicUsize,
+}
+
+impl Worker {
+    fn start() -> Result<Arc<Self>> {
+        // SAFETY: eventfd returns a new descriptor on success.
+        let wake = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if wake < 0 {
+            return Err(io::Error::last_os_error()).context("creating a relay signal");
+        }
+        let worker = Arc::new(Self {
+            wake: unsafe { OwnedFd::from_raw_fd(wake) },
+            poll: poller()?,
+            inbox: Mutex::default(),
+            load: AtomicUsize::new(0),
+        });
+        watch(&worker.poll, wake, u64::MAX, libc::EPOLLIN | libc::EPOLLET)?;
+        let own = Arc::clone(&worker);
+        thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(move || {
+                let error = super::unprivileged()
+                    .and_then(|()| Ok(own.run()?))
+                    .expect_err("a relay worker never finishes");
+                eprintln!("bolt: network relay: {error:#}");
+                std::process::exit(125);
+            })
+            .context("starting a relay thread")?;
+        Ok(worker)
+    }
+}
+
+/// The threads that carry every connection of one helper process. They start
+/// as connections need them.
+#[derive(Clone, Default)]
+pub(super) struct Relay(Arc<Mutex<Vec<Arc<Worker>>>>);
+
+impl Relay {
+    fn worker(&self) -> Result<Arc<Worker>> {
+        let limit = thread::available_parallelism().map_or(1, |n| n.get().min(THREADS));
+        let mut workers = self.0.lock().unwrap();
+        let idlest = workers
+            .iter()
+            .min_by_key(|w| w.load.load(Ordering::Relaxed))
+            .cloned();
+        match idlest {
+            Some(worker) if workers.len() >= limit || worker.load.load(Ordering::Relaxed) == 0 => {
+                Ok(worker)
+            }
+            idlest => match (Worker::start(), idlest) {
+                (Ok(worker), _) => {
+                    workers.push(Arc::clone(&worker));
+                    Ok(worker)
+                }
+                // One more connection on a busy thread is better than none.
+                (Err(_), Some(worker)) => Ok(worker),
+                (Err(error), None) => Err(error),
+            },
+        }
+    }
+
+    /// Carry data between two connected, nonblocking sockets until both
+    /// directions have ended.
+    pub(super) fn join(&self, pair: [OwnedFd; 2]) {
+        let worker = match self.worker() {
+            Ok(worker) => worker,
+            Err(error) => {
+                eprintln!("bolt: network relay: {error:#}");
+                return pair.iter().for_each(reset);
+            }
+        };
+        worker.load.fetch_add(1, Ordering::Relaxed);
+        worker.inbox.lock().unwrap().push(pair);
+        let one = 1u64;
+        // SAFETY: an eventfd accepts exactly one live 64-bit counter.
+        unsafe { libc::write(worker.wake.as_raw_fd(), (&raw const one).cast(), 8) };
+    }
+}
+
+type Pipe = [OwnedFd; 2];
+
+fn pipe() -> io::Result<Pipe> {
+    let mut fds = [-1; 2];
+    // SAFETY: pipe2 initializes both descriptors on success.
+    unsafe {
+        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // A smaller pipe also works when the account's limit is reached.
+        libc::fcntl(fds[1], libc::F_SETPIPE_SZ, PIPE as i32);
+        Ok(fds.map(|fd| OwnedFd::from_raw_fd(fd)))
+    }
+}
+
+/// One direction of a connection. Edge-triggered readiness is remembered
+/// until a call reports that it would block.
+#[derive(Default)]
+struct Lane {
+    readable: bool,
+    writable: bool,
+    ended: bool,
+    closed: bool,
+    bulk: bool,
+    streak: usize,
+    copied: Vec<u8>,
+    piped: Option<(Pipe, usize)>,
+}
+
+enum Step {
+    Moved(usize),
+    Blocked,
+}
+
+fn outcome(size: isize) -> io::Result<Option<usize>> {
+    if size >= 0 {
+        return Ok(Some(size as usize));
+    }
+    let error = io::Error::last_os_error();
+    match error.kind() {
+        io::ErrorKind::WouldBlock => Ok(None),
+        // Nothing here blocks, so an interrupted call made no progress.
+        io::ErrorKind::Interrupted => Ok(None),
+        _ => Err(error),
+    }
+}
+
+fn splice(from: &OwnedFd, to: &OwnedFd, len: usize, more: bool) -> io::Result<Option<usize>> {
+    let more = if more { libc::SPLICE_F_MORE } else { 0 };
+    // SAFETY: live descriptors and no offsets.
+    outcome(unsafe {
+        libc::splice(
+            from.as_raw_fd(),
+            std::ptr::null_mut(),
+            to.as_raw_fd(),
+            std::ptr::null_mut(),
+            len,
+            libc::SPLICE_F_MOVE | libc::SPLICE_F_NONBLOCK | more,
+        )
+    })
+}
+
+/// Buffers that a worker shares between connections while none is stalled.
+struct Scratch {
+    buffer: Vec<u8>,
+    pipes: Vec<Pipe>,
+}
+
+impl Lane {
+    fn send(&mut self, to: &OwnedFd, data: &[u8]) -> io::Result<usize> {
+        // SAFETY: the live buffer is passed with its exact length.
+        let size = unsafe {
+            libc::send(
+                to.as_raw_fd(),
+                data.as_ptr().cast(),
+                data.len(),
+                libc::MSG_NOSIGNAL,
+            )
+        };
+        let sent = outcome(size)?;
+        self.writable = sent.is_some();
+        Ok(sent.unwrap_or(0))
+    }
+
+    /// Deliver what an earlier step could not.
+    fn flush(&mut self, to: &OwnedFd, scratch: &mut Scratch) -> io::Result<bool> {
+        if !self.copied.is_empty() {
+            let pending = std::mem::take(&mut self.copied);
+            let sent = self.send(to, &pending)?;
+            if sent < pending.len() {
+                self.copied = pending[sent..].to_vec();
+                return Ok(false);
+            }
+        }
+        if let Some((pipe, mut left)) = self.piped.take() {
+            while left > 0 {
+                let Some(size) = splice(&pipe[0], to, left, false)? else {
+                    self.writable = false;
+                    self.piped = Some((pipe, left));
+                    return Ok(false);
+                };
+                left -= size;
+            }
+            scratch.pipes.push(pipe);
+        }
+        Ok(true)
+    }
+
+    fn step(&mut self, from: &OwnedFd, to: &OwnedFd, scratch: &mut Scratch) -> io::Result<Step> {
+        if self.closed || (!self.writable && !self.ended) {
+            return Ok(Step::Blocked);
+        }
+        if !self.flush(to, scratch)? {
+            return Ok(Step::Blocked);
+        }
+        if self.ended {
+            self.closed = true;
+            // SAFETY: a live socket. Failure means that the peer is gone.
+            unsafe { libc::shutdown(to.as_raw_fd(), libc::SHUT_WR) };
+            return Ok(Step::Blocked);
+        }
+        if !self.readable {
+            return Ok(Step::Blocked);
+        }
+        if self.bulk {
+            return self.move_pages(from, to, scratch);
+        }
+        // SAFETY: the kernel writes at most the stated length.
+        let size = unsafe {
+            libc::recv(
+                from.as_raw_fd(),
+                scratch.buffer.as_mut_ptr().cast(),
+                BUFFER,
+                0,
+            )
+        };
+        let Some(size) = outcome(size)? else {
+            self.readable = false;
+            return Ok(Step::Blocked);
+        };
+        if size == 0 {
+            self.ended = true;
+            return Ok(Step::Moved(0));
+        }
+        if size == BUFFER {
+            self.bulk = true;
+        }
+        let sent = self.send(to, &scratch.buffer[..size])?;
+        if sent < size {
+            self.copied = scratch.buffer[sent..size].to_vec();
+        }
+        Ok(Step::Moved(size))
+    }
+
+    fn move_pages(
+        &mut self,
+        from: &OwnedFd,
+        to: &OwnedFd,
+        scratch: &mut Scratch,
+    ) -> io::Result<Step> {
+        let pipe = match scratch.pipes.pop() {
+            Some(pipe) => pipe,
+            None => pipe()?,
+        };
+        let Some(size) = splice(from, &pipe[1], PIPE, false)? else {
+            scratch.pipes.push(pipe);
+            self.readable = false;
+            // Go back to copying once messages are small again.
+            self.bulk = std::mem::take(&mut self.streak) >= BUFFER;
+            return Ok(Step::Blocked);
+        };
+        if size == 0 {
+            scratch.pipes.push(pipe);
+            self.ended = true;
+            return Ok(Step::Moved(0));
+        }
+        self.streak += size;
+        self.piped = Some((pipe, size));
+        self.flush(to, scratch)?;
+        Ok(Step::Moved(size))
+    }
+}
+
+struct Pair {
+    sockets: [OwnedFd; 2],
+    lanes: [Lane; 2],
+}
+
+impl Pair {
+    fn ready(&mut self, side: usize, events: i32) {
+        let failed = libc::EPOLLHUP | libc::EPOLLERR;
+        if events & (libc::EPOLLIN | libc::EPOLLRDHUP | failed) != 0 {
+            self.lanes[side].readable = true;
+        }
+        if events & (libc::EPOLLOUT | failed) != 0 {
+            self.lanes[1 - side].writable = true;
+        }
+    }
+
+    /// Move data until both directions block. True asks for another turn.
+    fn advance(&mut self, scratch: &mut Scratch) -> io::Result<bool> {
+        let mut again = false;
+        for (index, lane) in self.lanes.iter_mut().enumerate() {
+            let (from, to) = (&self.sockets[index], &self.sockets[1 - index]);
+            let mut moved = 0;
+            while let Step::Moved(size) = lane.step(from, to, scratch)? {
+                moved += size;
+                if moved >= TURN {
+                    again = true;
+                    break;
+                }
+            }
+        }
+        Ok(again)
+    }
+
+    fn finished(&self) -> bool {
+        self.lanes.iter().all(|lane| lane.closed)
+    }
+}
+
+/// Wait for events, without sleeping at first if that paid off last time.
+fn attend(poll: &OwnedFd, events: &mut [libc::epoll_event], eager: &mut bool) -> io::Result<usize> {
+    let start = Instant::now();
+    while *eager {
+        let count = wait(poll, events, 0)?;
+        if count > 0 {
+            return Ok(count);
+        }
+        *eager = start.elapsed() < PATIENCE;
+        thread::yield_now();
+    }
+    let start = Instant::now();
+    let count = wait(poll, events, -1)?;
+    *eager = start.elapsed() < PATIENCE;
+    Ok(count)
+}
+
+impl Worker {
+    fn run(&self) -> io::Result<()> {
+        let mut pairs: Vec<Option<Pair>> = Vec::new();
+        let mut free = Vec::new();
+        let mut busy: Vec<usize> = Vec::new();
+        let mut scratch = Scratch {
+            buffer: vec![0; BUFFER],
+            pipes: Vec::new(),
+        };
+        let mut events = [libc::epoll_event { events: 0, u64: 0 }; 64];
+        let mut eager = false;
+        loop {
+            let count = if busy.is_empty() {
+                attend(&self.poll, &mut events, &mut eager)?
+            } else {
+                wait(&self.poll, &mut events, 0)?
+            };
+            let mut turn = std::mem::take(&mut busy);
+            let mut arrivals = false;
+            for event in &events[..count] {
+                let token = event.u64;
+                if token == u64::MAX {
+                    arrivals = true;
+                    continue;
+                }
+                let (index, side) = ((token >> 1) as usize, (token & 1) as usize);
+                if let Some(pair) = &mut pairs[index] {
+                    pair.ready(side, event.events as i32);
+                    if !turn.contains(&index) {
+                        turn.push(index);
+                    }
+                }
+            }
+            let mut ended = Vec::new();
+            for index in turn {
+                let Some(pair) = &mut pairs[index] else {
+                    continue;
+                };
+                match pair.advance(&mut scratch) {
+                    Ok(again) if !pair.finished() => {
+                        if again {
+                            busy.push(index);
+                        }
+                        continue;
+                    }
+                    Ok(_) => (),
+                    Err(_) => pair.sockets.iter().for_each(reset),
+                }
+                pairs[index] = None;
+                ended.push(index);
+                self.load.fetch_sub(1, Ordering::Relaxed);
+            }
+            scratch.pipes.truncate(4);
+            // Slots are reused only after this turn's events are handled.
+            free.append(&mut ended);
+            if arrivals {
+                let mut counter = 0u64;
+                // SAFETY: an eventfd returns exactly one 64-bit counter.
+                unsafe { libc::read(self.wake.as_raw_fd(), (&raw mut counter).cast(), 8) };
+                for sockets in std::mem::take(&mut *self.inbox.lock().unwrap()) {
+                    let index = free.pop().unwrap_or_else(|| {
+                        pairs.push(None);
+                        pairs.len() - 1
+                    });
+                    let events = libc::EPOLLIN | libc::EPOLLOUT | libc::EPOLLRDHUP | libc::EPOLLET;
+                    let added = (0..2).try_for_each(|side| {
+                        let token = (index as u64) << 1 | side as u64;
+                        watch(&self.poll, sockets[side].as_raw_fd(), token, events)
+                    });
+                    if added.is_err() {
+                        sockets.iter().for_each(reset);
+                        free.push(index);
+                        self.load.fetch_sub(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    pairs[index] = Some(Pair {
+                        sockets,
+                        lanes: Default::default(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::{Shutdown, TcpListener, TcpStream},
+        time::Duration,
+    };
+
+    fn connection() -> (TcpStream, OwnedFd) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let (server, _) = listener.accept().unwrap();
+        server.set_nonblocking(true).unwrap();
+        (client, server.into())
+    }
+
+    fn joined(relay: &Relay) -> (TcpStream, TcpStream) {
+        let ((left, a), (right, b)) = (connection(), connection());
+        relay.join([a, b]);
+        (left, right)
+    }
+
+    #[test]
+    fn messages_and_half_closed_streams_cross_in_both_directions() {
+        let relay = Relay::default();
+        let (mut left, mut right) = joined(&relay);
+        let mut buffer = [0; 5];
+        for _ in 0..3 {
+            left.write_all(b"hello").unwrap();
+            right.read_exact(&mut buffer).unwrap();
+            assert_eq!(&buffer, b"hello");
+            right.write_all(b"reply").unwrap();
+            left.read_exact(&mut buffer).unwrap();
+            assert_eq!(&buffer, b"reply");
+        }
+        left.write_all(b"last").unwrap();
+        left.shutdown(Shutdown::Write).unwrap();
+        let mut rest = String::new();
+        right.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "last");
+        right.write_all(b"after").unwrap();
+        drop(right);
+        rest.clear();
+        left.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "after");
+    }
+
+    #[test]
+    fn bulk_data_survives_slow_readers_and_concurrent_streams() {
+        let relay = Relay::default();
+        let streams: Vec<_> = (0..4u8)
+            .map(|seed| {
+                let (mut left, mut right) = joined(&relay);
+                let byte = move |i: usize| (i.wrapping_mul(31) >> 3) as u8 ^ seed;
+                const TOTAL: usize = 24 << 20;
+                let writer = thread::spawn(move || {
+                    let data: Vec<u8> = (0..TOTAL).map(byte).collect();
+                    for part in data.chunks(700_001) {
+                        left.write_all(part).unwrap();
+                    }
+                });
+                thread::spawn(move || {
+                    let mut data = Vec::new();
+                    let mut part = vec![0; 300_007];
+                    loop {
+                        let size = right.read(&mut part).unwrap();
+                        if size == 0 {
+                            break;
+                        }
+                        data.extend_from_slice(&part[..size]);
+                        if data.len() % 5 == 0 {
+                            thread::sleep(Duration::from_micros(200));
+                        }
+                    }
+                    writer.join().unwrap();
+                    assert_eq!(data.len(), TOTAL);
+                    assert!(data.iter().enumerate().all(|(i, b)| *b == byte(i)));
+                })
+            })
+            .collect();
+        for stream in streams {
+            stream.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_reset_reaches_the_other_peer() {
+        let relay = Relay::default();
+        let (left, mut right) = joined(&relay);
+        let left = OwnedFd::from(left);
+        reset(&left);
+        drop(left);
+        let error = right.read(&mut [0]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+    }
+}

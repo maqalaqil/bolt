@@ -1,4 +1,5 @@
-//! Docker built-in discovery and private, daemon-scoped Linux bridges.
+//! Docker built-in discovery and daemon-scoped Linux bridges. The default
+//! bridge starts with the first container that uses it.
 use super::{
     boolean, error,
     filters::{decode_query_value, values, UniqueMap},
@@ -10,7 +11,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, rc::Rc};
 
-const MODES: [&str; 2] = ["none", "bolt-loopback"];
+/// The network of every container that does not choose one.
+pub(super) const DEFAULT: &str = "bridge";
+const MODES: [&str; 3] = [DEFAULT, "none", "bolt-loopback"];
 
 fn network_id(mode: &str) -> String {
     format!("{:x}", Sha256::digest(format!("bolt:network:{mode}")))
@@ -36,6 +39,7 @@ pub(super) struct Internal {
     id: String,
     labels: labels::Labels,
     project: Rc<crate::network::Project>,
+    outbound: bool,
     unavailable: bool,
 }
 
@@ -47,7 +51,7 @@ pub(super) fn validate_project(name: &str) -> Result<()> {
                 name,
                 "none" | "host" | "bridge" | "default" | "ingress" | "bolt-loopback"
             ),
-        "expected a named internal bridge"
+        "expected a named bridge"
     );
     Ok(())
 }
@@ -61,18 +65,22 @@ fn empty(value: &Value) -> bool {
 // An endpoint must agree with HostConfig and must never override our IPAM,
 // host interfaces, DNS, routing or network selection.
 pub(super) fn endpoint_aliases(body: &Value, name: &str) -> Result<Vec<String>> {
-    let Some(config) = body.get("NetworkingConfig") else {
+    let Some(config) = body.get("NetworkingConfig").filter(|c| !empty(c)) else {
         return Ok(Vec::new());
     };
+    if config.as_object().is_some_and(|o| o.len() == 1) && empty(&config["EndpointsConfig"]) {
+        return Ok(Vec::new());
+    }
     let endpoints = config["EndpointsConfig"]
         .as_object()
         .context("expected EndpointsConfig")?;
     ensure!(
         config.as_object().is_some_and(|o| o.len() == 1) && endpoints.len() == 1,
-        "exactly one internal network is supported"
+        "exactly one network is supported"
     );
     let endpoint = endpoints
         .get(name)
+        .or_else(|| endpoints.get("default").filter(|_| name == DEFAULT))
         .and_then(Value::as_object)
         .context("endpoint must match NetworkMode")?;
     let mut aliases = Vec::new();
@@ -93,6 +101,10 @@ pub(super) fn endpoint_aliases(body: &Value, name: &str) -> Result<Vec<String>> 
             _ => anyhow::bail!("unsupported network endpoint field {key}"),
         }
     }
+    ensure!(
+        aliases.is_empty() || name != DEFAULT,
+        "the default bridge has no DNS aliases, create a network for them"
+    );
     Ok(aliases)
 }
 
@@ -126,10 +138,6 @@ impl Create {
             "expected network options object"
         );
         let request: Self = serde_json::from_slice(body)?;
-        ensure!(
-            request.internal,
-            "choose an internal bridge (--internal or internal: true), or use network_mode: none"
-        );
         validate_project(&request.name)?;
         ensure!(
             matches!(request.driver.as_str(), "" | "bridge")
@@ -141,7 +149,7 @@ impl Create {
                 && request.ipv4 != Some(false)
                 && empty(&request.options)
                 && empty(&request.config_from),
-            "only local internal IPv4 bridges with default options are supported"
+            "only local IPv4 bridges with default options are supported"
         );
         if !request.ipam.is_null() {
             for (key, value) in request.ipam.as_object().context("expected IPAM object")? {
@@ -227,17 +235,12 @@ impl Filters {
             .unwrap_or_else(|| network_id(mode));
         let accepts =
             |values: &[String], name: &str| values.is_empty() || values.iter().any(|s| s == name);
+        let builtin = MODES.contains(&mode);
         bridge.map_or_else(
             || self.label.is_empty(),
             |b| self.label.matches(b.labels.map()),
-        ) && accepts(
-            &self.kind,
-            if bridge.is_some() {
-                "custom"
-            } else {
-                "builtin"
-            },
-        ) && accepts(&self.scope, "local")
+        ) && accepts(&self.kind, if builtin { "builtin" } else { "custom" })
+            && accepts(&self.scope, "local")
             && accepts(&self.driver, driver(mode))
             && (self.id.is_empty()
                 || self
@@ -274,6 +277,9 @@ impl Container {
         if let Some((ip, aliases)) = self.job.network.api_endpoint() {
             data["Aliases"] = json!(aliases);
             if endpoint.is_some() {
+                if self.job.network.outbound() {
+                    data["Gateway"] = json!(crate::network::GATEWAY);
+                }
                 data["IPAddress"] = json!(ip);
                 data["IPPrefixLen"] = json!(24);
                 data["MacAddress"] = json!(mac(ip));
@@ -308,7 +314,7 @@ impl State {
                 continue;
             }
             bridge.unavailable = true;
-            eprintln!("bolt: internal bridge {name} failed, stopping its containers");
+            eprintln!("bolt: bridge {name} failed, stopping its containers");
             for c in self.jobs.values_mut() {
                 if c.job.network.api_network() == Some(name.as_str())
                     && c.child.is_some()
@@ -328,16 +334,20 @@ impl State {
         let request = Create::parse(body)?;
         let labels = labels::Labels::from_map(request.labels)?;
         if self.bridges.contains_key(&request.name) {
-            return Ok(error(409, "internal bridge already exists"));
+            return Ok(error(409, "a network with this name already exists"));
         }
-        if self.bridges.len() >= 16 {
-            return Ok(error(409, "at most 16 internal bridges per daemon"));
+        if self.bridges.keys().filter(|name| *name != DEFAULT).count() >= 16 {
+            return Ok(error(409, "at most 16 networks per daemon"));
         }
-        let project = match crate::network::Project::start() {
+        let outbound = !request.internal;
+        let project = match crate::network::Project::start(outbound) {
             Ok(project) => project,
             Err(e) => {
-                eprintln!("bolt: creating internal bridge: {e:#}");
-                return Ok(error(500, "could not create internal bridge, check user namespaces, iproute2 and bridge support"));
+                eprintln!("bolt: creating network: {e:#}");
+                return Ok(error(
+                    500,
+                    "could not create the network, check the daemon log, user namespaces and kernel bridge support",
+                ));
             }
         };
         let id = self.new_id(std::time::SystemTime::now());
@@ -347,6 +357,7 @@ impl State {
                 id: id.clone(),
                 labels,
                 project,
+                outbound,
                 unavailable: false,
             },
         );
@@ -362,15 +373,39 @@ impl State {
         Ok(first.map(|(name, network)| (name.as_str(), network)))
     }
 
+    /// Start the default bridge, or replace it after its helper was lost.
+    fn default_bridge(&mut self) -> Result<()> {
+        if self.bridges.get(DEFAULT).is_some_and(|b| !b.unavailable) {
+            return Ok(());
+        }
+        let project = crate::network::Project::start(true)
+            .inspect_err(|e| eprintln!("bolt: starting the default bridge: {e:#}"))
+            .context("could not start the default bridge (choose --network none to run offline)")?;
+        self.bridges.insert(
+            DEFAULT.to_owned(),
+            Internal {
+                id: network_id(DEFAULT),
+                labels: labels::Labels::default(),
+                project,
+                outbound: true,
+                unavailable: false,
+            },
+        );
+        Ok(())
+    }
+
     pub(super) fn configure_network(
-        &self,
+        &mut self,
         mode: &mut crate::network::Mode,
         container: Option<&str>,
     ) -> Result<()> {
+        if mode.api_network() == Some(DEFAULT) {
+            self.default_bridge()?;
+        }
         if let Some(key) = mode.api_network() {
-            let (name, bridge) = self
-                .bridge_lookup(key)?
-                .context("unknown internal bridge")?;
+            let (name, bridge) = self.bridge_lookup(key)?.context("unknown network")?;
+            // As in Docker, only named networks resolve container names.
+            let container = container.filter(|_| name != DEFAULT);
             mode.assign_project(name, &bridge.id, &bridge.project, container)?;
         }
         Ok(())
@@ -418,14 +453,20 @@ impl State {
         }
         let mut record = json!({
             "Name": mode, "Id": network_id(mode), "Driver": driver(mode),
-            "Scope": "local", "Internal": true, "Attachable": false,
+            "Scope": "local", "Internal": mode != DEFAULT, "Attachable": false,
             "Ingress": false, "EnableIPv6": false, "IPAM": {"Driver":"null","Config":[]},
             "Containers": endpoints, "Options": {}, "Labels": {}
         });
+        if driver(mode) == DEFAULT {
+            record["IPAM"] = json!({"Driver":"default","Config":[{"Subnet":"10.0.2.0/24"}]});
+        }
         if let Some(bridge) = self.bridges.get(mode) {
             record["Id"] = json!(bridge.id);
             record["Labels"] = json!(bridge.labels.map());
-            record["IPAM"] = json!({"Driver":"default","Config":[{"Subnet":"10.0.2.0/24"}]});
+            record["Internal"] = json!(!bridge.outbound);
+        }
+        if record["Internal"] == false {
+            record["IPAM"]["Config"][0]["Gateway"] = json!(crate::network::GATEWAY);
         }
         record
     }
@@ -434,7 +475,12 @@ impl State {
         let filters = Filters::parse(query)?;
         let rows = MODES
             .into_iter()
-            .chain(self.bridges.keys().map(String::as_str))
+            .chain(
+                self.bridges
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|name| *name != DEFAULT),
+            )
             .filter(|mode| filters.matches(mode, self.bridges.get(*mode)))
             .map(|mode| self.network_record(mode))
             .collect();
