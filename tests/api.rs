@@ -29,6 +29,8 @@ mod import;
 mod info;
 #[path = "api/init.rs"]
 mod init;
+#[path = "api/ipv6.rs"]
+mod ipv6;
 #[path = "api/isolation.rs"]
 mod isolation;
 #[path = "api/labels.rs"]

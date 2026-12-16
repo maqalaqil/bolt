@@ -41,6 +41,9 @@ impl Mode {
                 domain => format!("{hostname}.{domain} "),
             };
             writeln!(text, "{own}\t{full}{hostname}").unwrap();
+            if let Some(own) = self.main_wide() {
+                writeln!(text, "{own}\t{full}{hostname}").unwrap();
+            }
         }
         let host = self.main_gateway().unwrap_or(Ipv4Addr::LOCALHOST);
         for (name, address) in &self.dns.hosts {

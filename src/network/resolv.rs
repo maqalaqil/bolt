@@ -206,7 +206,7 @@ impl Upstream {
         let host = self.host.as_ref();
         let host = host.ok_or_else(|| std::io::Error::from_raw_os_error(libc::ENETUNREACH))?;
         let kind = if tcp { host::TCP } else { host::UDP };
-        host.socket(if server.is_ipv6() { kind.v6() } else { kind })
+        host.socket(kind.reach(server.ip()))
     }
 }
 

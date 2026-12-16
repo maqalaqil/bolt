@@ -96,7 +96,17 @@ With the Docker CLI alone, use `docker network create --internal NAME`, or omit 
 - A network holds up to 1023 containers, the limit of a Linux bridge.
 - For [non-root services](registry.md#run-as-a-non-root-user), configure subordinate UID and GID mappings before starting the server. Restart it to pick up a new range.
 - `POST /networks/create` accepts the local bridge driver. Docker Compose’s implicit network has outbound access. Declare an internal network, choose [offline services](compatibility.md#run-a-docker-compose-project-offline) or use [private loopback](compatibility.md#publish-a-web-service-with-docker-compose) for services that do not need it.
-- [Choose a subnet, fixed addresses, DNS servers and bridge options](#choose-addresses-names-and-dns-servers) as with Docker. Bolt rejects IPv6 and the options that need root on the host. Network pruning is unavailable. If setup fails, check the server logs and the prerequisites above. Bolt never retries on the host network.
+- [Choose a subnet, fixed addresses, DNS servers and bridge options](#choose-addresses-names-and-dns-servers) as with Docker. Bolt rejects the options that need root on the host. Network pruning is unavailable. If setup fails, check the server logs and the prerequisites above. Bolt never retries on the host network.
+
+### Use IPv6
+
+```sh
+docker network create --ipv6 six
+docker network create --ipv6 --subnet 172.29.0.0/16 --subnet fd00:29::/64 lab
+docker run --rm --network lab --ip6 fd00:29::10 local:demo ip -6 addr
+```
+
+Containers get an IPv6 address besides their IPv4 one, and the network's DNS server answers `AAAA` lookups of their names. Without an IPv6 `--subnet`, Bolt picks a random private `/64`. `--ip6` needs a chosen subnet. Outbound connections leave from the host's IPv6 address, so they need a host with IPv6. Ports published on `[::]` accept IPv6 clients and reach the container over IPv4. The default bridge has no IPv6.
 
 ### Choose addresses, names and DNS servers
 

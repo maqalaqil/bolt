@@ -295,7 +295,7 @@ impl Doors {
     fn toward(&self, kind: i32, client: IpAddr) -> io::Result<OwnedFd> {
         match client {
             IpAddr::V4(ip) if self.real.is_some_and(|subnet| outside(subnet, ip)) => {
-                transparent(kind, SocketAddrV4::new(ip, 0))
+                transparent(kind, SocketAddrV4::new(ip, 0).into())
             }
             _ => address::socket(libc::AF_INET, kind, 0),
         }

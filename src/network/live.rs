@@ -11,7 +11,7 @@ use super::{
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     io::{self, Read, Write},
-    net::Ipv4Addr,
+    net::{Ipv4Addr, Ipv6Addr},
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::net::UnixStream,
@@ -75,11 +75,12 @@ fn enter(network: &OwnedFd, container: &OwnedFd, plug: impl FnOnce() -> Result<(
     bridge::join(container, libc::CLONE_NEWNET).context("joining the container's network")
 }
 
-/// Remove what `bridge::route` added. Usually only one of them exists.
+/// Remove what `bridge::route` added. Not all of them exist.
 fn forget_routes() {
     for remove in [
-        |batch: &mut Batch| batch.forget_route(RESOLVER, 32),
-        |batch: &mut Batch| batch.forget_route(Ipv4Addr::UNSPECIFIED, 0),
+        |batch: &mut Batch| batch.forget_route(RESOLVER.into(), 32),
+        |batch: &mut Batch| batch.forget_route(Ipv4Addr::UNSPECIFIED.into(), 0),
+        |batch: &mut Batch| batch.forget_route(Ipv6Addr::UNSPECIFIED.into(), 0),
     ] {
         let mut batch = Batch::new();
         remove(&mut batch);

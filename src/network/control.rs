@@ -5,7 +5,7 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::net::UnixStream,
@@ -17,9 +17,9 @@ const BATCH: usize = 200;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) enum Order {
-    /// Replace the DNS names of one address. With a viewer, only this member
-    /// can resolve them.
-    Name(Ipv4Addr, Vec<String>, Option<Ipv4Addr>),
+    /// Replace the DNS names of one member, who may have a second address.
+    /// With a viewer, only this member can resolve them.
+    Name(Ipv4Addr, Option<Ipv6Addr>, Vec<String>, Option<Ipv4Addr>),
     /// Extra names of one address for one viewer, ahead of all others.
     Link(Ipv4Addr, Vec<String>, Ipv4Addr),
     /// Ask these servers for one member's outside names.
