@@ -40,6 +40,7 @@ for round in 1 2 3; do
 done
 [[ $(d volume ls -q) == kept ]] || fail 'the volume is gone after waking'
 # Many clients that arrive during sleep are all served.
+# They come at once, while macOS may still be releasing the former VM.
 wait_asleep 'the engine did not sleep before the burst'
 pids=()
 for _ in $(seq 20); do d version --format '{{.Server.Version}}' >/dev/null & pids+=($!); done

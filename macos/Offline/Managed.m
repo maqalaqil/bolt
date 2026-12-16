@@ -42,6 +42,7 @@ static int busy; // Relays and port claims, changed only on the main queue.
 static CFAbsoluteTime lastUse;
 static long lastWake;
 static double idleSeconds = 60;
+static const double wakeLimit = 5;
 static NSMutableArray<void (^)(void)> *whenAwake;
 static void wake(void);
 static id delegate;
@@ -305,22 +306,29 @@ static void sleepNow(void) {
                 device = nil;
                 vm = nil;
                 rest = asleep;
-                if (whenAwake.count || stopping) wake();
+                // Later, when the framework has let go of the VM as well.
+                if (whenAwake.count || stopping) dispatch_async(dispatch_get_main_queue(), ^{ wake(); });
             }];
         }];
     }
 }
 
-static void wake(void) {
-    if (rest != asleep) return;
+static void restore(CFAbsoluteTime start) {
     if (@available(macOS 14.0, *)) {
-        CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
-        rest = waking;
         vm = [[VZVirtualMachine alloc] initWithConfiguration:vmConfiguration];
         vm.delegate = (id<VZVirtualMachineDelegate>)delegate;
         device = (VZVirtioSocketDevice *)vm.socketDevices.firstObject;
         awaitBoot();
         [vm restoreMachineStateFromURL:[NSURL fileURLWithPath:@(memoryName)] completionHandler:^(NSError *error) {
+            // The process of the former VM may still hold the disk for a moment.
+            if (error && CFAbsoluteTimeGetCurrent() - start < wakeLimit) {
+                vm.delegate = nil;
+                device = nil;
+                vm = nil;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(),
+                               ^{ restore(start); });
+                return;
+            }
             unlink(memoryName);
             if (error) fatal([@"Linux could not wake up: " stringByAppendingString:error.localizedDescription]);
             [vm resumeWithCompletionHandler:^(NSError *resumeError) {
@@ -332,6 +340,12 @@ static void wake(void) {
             }];
         }];
     }
+}
+
+static void wake(void) {
+    if (rest != asleep) return;
+    rest = waking;
+    restore(CFAbsoluteTimeGetCurrent());
 }
 
 // The guest writes its files to disk and answers 0 if nothing runs in it.
