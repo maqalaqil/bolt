@@ -46,6 +46,16 @@ pub fn mount(
     Ok(())
 }
 
+pub fn remount_read_only(target: &str, flags: libc::c_ulong) -> io::Result<()> {
+    mount(
+        "",
+        target,
+        "",
+        flags | libc::MS_REMOUNT | libc::MS_RDONLY,
+        "",
+    )
+}
+
 pub fn unmount(target: &str) -> io::Result<()> {
     let target = c(target)?;
     // SAFETY: target is a live NUL-terminated string.
@@ -172,6 +182,16 @@ pub fn sync_filesystem(path: &str) -> io::Result<()> {
     let directory = File::open(path)?;
     // SAFETY: directory owns the descriptor until syncfs returns.
     check(unsafe { libc::syncfs(directory.as_raw_fd()) }).map(drop)
+}
+
+/// For this process, the engine and every container.
+pub fn allow_open_files(usual: u64, most: u64) -> io::Result<()> {
+    let limit = libc::rlimit {
+        rlim_cur: usual,
+        rlim_max: most,
+    };
+    // SAFETY: the structure is complete and lives for the call.
+    check(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE as _, &limit) }).map(drop)
 }
 
 pub fn power_off() -> ! {

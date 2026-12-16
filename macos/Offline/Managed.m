@@ -1,28 +1,36 @@
-// A single private Linux VM per live Bolt application. Requests go through a
-// user-only Unix socket and a separate VZ socket for each command. The VM
-// has no network device, shared folders, clipboard, or host API listener.
+// A single private Linux VM per data folder. Requests and Docker clients go
+// through user-only Unix sockets and a separate VZ socket per connection. The
+// VM has no shared folders or clipboard.
 #import <Foundation/Foundation.h>
 #import <Virtualization/Virtualization.h>
+#import "Engine.h"
+#import "Relay.h"
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
-enum { port = 4221, readyPort = 4220, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
+enum { readyPort = 4220, port = 4221, dockerPort = 4222, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
 static const off_t diskBytes = 4LL << 30;
+static const double diskSeconds = 10;
+static const rlim_t openFiles = 65536;
 static const char *socketName = "control.sock";
+static const char *sockets[] = {"control.sock", "docker.sock", "engine.sock"};
 static const char *storeName = "images.ext4";
 static VZVirtualMachine *vm;
+static VZVirtualMachineConfiguration *vmConfiguration;
 static VZVirtioSocketDevice *device;
 static VZVirtioSocketConnection *shutdownConnection;
-static dispatch_source_t termination, parentWatch, listener;
+static dispatch_source_t termination, parentWatch, listeners[3];
 static BOOL stopping, ready;
 static pid_t owner;
-static int stateLock, server = -1;
+static int stateLock;
+static CFAbsoluteTime launched, bootTime;
 
 static void fatal(NSString *message) __attribute__((noreturn));
 static void fatal(NSString *message) {
@@ -93,18 +101,6 @@ static BOOL header(int fd, NSData *payload, uint32_t count) {
     return transfer(fd, lengths, sizeof lengths, YES) && transfer(fd, (void *)payload.bytes, payload.length, YES);
 }
 
-static struct sockaddr_un endpoint(void) {
-    struct sockaddr_un addr = {.sun_family = AF_UNIX, .sun_len = sizeof addr};
-    strlcpy(addr.sun_path, socketName, sizeof addr.sun_path);
-    return addr;
-}
-
-static BOOL sameUser(int fd) {
-    uid_t user;
-    gid_t group;
-    return !getpeereid(fd, &user, &group) && user == geteuid();
-}
-
 static int request(int argc, char **argv) {
     NSArray *args = nil;
     uint32_t archive = 0;
@@ -136,7 +132,7 @@ static int request(int argc, char **argv) {
         [payload appendBytes:"" length:1];
     }
     if ([args.firstObject hasPrefix:@"@"]) fatal(@"Invalid command.");
-    struct sockaddr_un addr = endpoint();
+    struct sockaddr_un addr = privateAddress(socketName);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0 || connect(fd, (struct sockaddr *)&addr, sizeof addr) || !sameUser(fd))
         fatal(@"The managed engine is unavailable. Start Bolt Linux and try again.");
@@ -161,52 +157,61 @@ static int request(int argc, char **argv) {
     }
 }
 
-// Relay in both directions. Closing the user-side pipe (including on Cancel)
-// closes its individual VZ connection. No command is replayed on failure.
-static void relay(int client, VZVirtioSocketConnection *connection) {
-    struct pollfd fds[] = {{client, POLLIN, 0}, {connection.fileDescriptor, POLLIN, 0}};
-    uint8_t buf[65536];
-    while (poll(fds, 2, 190000) > 0) {
-        for (int i = 0; i < 2; ++i) {
-            if (!fds[i].revents) continue;
-            ssize_t n = read(fds[i].fd, buf, sizeof buf);
-            if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-            if (n <= 0 || !transfer(fds[1 - i].fd, buf, n, YES)) return;
-        }
+static void cleanSockets(void) {
+    for (size_t i = 0; i < sizeof sockets / sizeof *sockets; ++i) {
+        if (!listeners[i]) continue;
+        dispatch_source_cancel(listeners[i]);
+        listeners[i] = nil;
+        unlink(sockets[i]);
     }
 }
 
-static void cleanSocket(void) {
-    if (server >= 0) { unlink(socketName); close(server); server = -1; }
+static void accepting(size_t index, void (^handler)(int client)) {
+    int fd = listenPrivately(sockets[index]);
+    if (fd < 0) fatal([NSString stringWithFormat:@"Could not open %s in the Linux data folder.", sockets[index]]);
+    listeners[index] = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, fd, 0, dispatch_get_main_queue());
+    dispatch_source_set_cancel_handler(listeners[index], ^{ close(fd); });
+    dispatch_source_set_event_handler(listeners[index], ^{
+        for (int client; (client = accept(fd, NULL, NULL)) >= 0;) {
+            fcntl(client, F_SETFD, FD_CLOEXEC);
+            if (stopping || !sameUser(client)) close(client);
+            else handler(client);
+        }
+    });
+    dispatch_resume(listeners[index]);
+}
+
+// Closing the user-side pipe (including on Cancel) closes its individual VZ
+// connection. No command is replayed on failure.
+static void forward(int client, uint32_t destination) {
+    [device connectToPort:destination completionHandler:^(VZVirtioSocketConnection *conn, NSError *error) {
+        if (error || !conn || stopping) { close(client); return; }
+        // A relay blocks its thread for the life of the connection. Dispatch
+        // caps its pool at 64, which open event streams would use up.
+        NSThread *thread = [[NSThread alloc] initWithBlock:^{
+            joinStreams(client, conn.fileDescriptor);
+            [conn close];
+            close(client);
+        }];
+        thread.stackSize = 64 * 1024;
+        thread.qualityOfService = NSQualityOfServiceUserInitiated;
+        [thread start];
+    }];
+}
+
+static NSDictionary *status(void) {
+    return @{@"state": stopping ? @"stopping" : ready ? @"running" : @"starting",
+             @"pid": @(getpid()), @"bootMilliseconds": @((long)((bootTime - launched) * 1000)),
+             @"cpus": @(vm ? vmConfiguration.CPUCount : 0),
+             @"memoryBytes": @(vm ? vmConfiguration.memorySize : 0)};
 }
 
 static void listenForClients(void) {
     if (stopping) return;
-    struct sockaddr_un addr = endpoint();
-    struct stat s;
-    if (!lstat(socketName, &s) && (!S_ISSOCK(s.st_mode) || s.st_uid != geteuid() || unlink(socketName)))
-        fatal(@"An existing file occupies the Bolt socket path.");
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0 || bind(fd, (struct sockaddr *)&addr, sizeof addr) || listen(fd, 16)
-        || fcntl(fd, F_SETFL, O_NONBLOCK)) fatal(@"Could not start the private Bolt connection.");
-    server = fd;
-    atexit(cleanSocket);
-    listener = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, fd, 0, dispatch_get_main_queue());
-    dispatch_source_set_event_handler(listener, ^{
-        int client = accept(fd, NULL, NULL);
-        if (client < 0) return;
-        if (stopping || !sameUser(client) || fcntl(client, F_SETFL, O_NONBLOCK)) { close(client); return; }
-        [device connectToPort:port completionHandler:^(VZVirtioSocketConnection *conn, NSError *error) {
-            if (error || !conn || stopping) { close(client); return; }
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                relay(client, conn);
-                [conn close];
-                close(client);
-            });
-        }];
-    });
-    dispatch_resume(listener);
+    bootTime = CFAbsoluteTimeGetCurrent();
     ready = YES;
+    accepting(0, ^(int client) { forward(client, port); });
+    accepting(1, ^(int client) { forward(client, dockerPort); });
     puts("READY");
     fflush(stdout);
 }
@@ -236,8 +241,7 @@ static void awaitBoot(void) {
 static void stop(void) {
     if (stopping) return;
     stopping = YES;
-    if (listener) dispatch_source_cancel(listener);
-    if (server >= 0) unlink(socketName);
+    cleanSockets();
     if (device) {
         [device connectToPort:port completionHandler:^(VZVirtioSocketConnection *conn, NSError *error) {
             if (conn && !error) {
@@ -273,15 +277,55 @@ static VZVirtioBlockDeviceConfiguration *drive(NSURL *url, BOOL readOnly) {
     return [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:attachment];
 }
 
+static void startLinux(void) {
+    vm = [[VZVirtualMachine alloc] initWithConfiguration:vmConfiguration];
+    vm.delegate = (id<VZVirtualMachineDelegate>)delegate;
+    device = (VZVirtioSocketDevice *)vm.socketDevices.firstObject;
+    awaitBoot();
+    [vm startWithCompletionHandler:^(NSError *error) {
+        if (!error) return;
+        // The configuration was valid before. A macOS process of the former
+        // VM can hold the disk for a moment after that engine has ended.
+        BOOL busy = [error.domain isEqual:VZErrorDomain] && error.code == VZErrorInvalidVirtualMachineConfiguration;
+        if (!busy || stopping || CFAbsoluteTimeGetCurrent() - launched > diskSeconds) fatal(error.localizedDescription);
+        vm.delegate = nil;
+        device = nil;
+        vm = nil;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ startLinux(); });
+    }];
+}
+
+// "bolt engine start" may already run the VM of this folder. The desktop app
+// then uses it and leaves it running. No data is touched here.
+static void attach(void) {
+    if (![askEngine("status")[@"state"] isEqual:@"running"]) return;
+    puts("READY");
+    fflush(stdout);
+    while (getppid() == owner && askEngine("status")) sleep(1);
+    exit(getppid() == owner ? 125 : 0);
+}
+
 int managedMain(int argc, char **argv) {
+    if (argc >= 2 && !strcmp(argv[1], "engine")) return engineCommand(argc, argv);
     if (argc < 3) fatal(@"Expected a private Linux data folder.");
     signal(SIGPIPE, SIG_IGN);
+    // Every client needs two files. Programs from the Finder may open only 256.
+    struct rlimit files;
+    if (!getrlimit(RLIMIT_NOFILE, &files) && files.rlim_cur < openFiles) {
+        files.rlim_cur = MIN(files.rlim_max, openFiles);
+        (void)setrlimit(RLIMIT_NOFILE, &files);
+    }
     NSURL *resources = [[[[NSURL fileURLWithPath:@(argv[0])] URLByDeletingLastPathComponent]
                          URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"Resources"];
     privateDirectory(argv[2]);
     if (strcmp(argv[1], "managed")) return request(argc, argv);
+    // A detached engine keeps running without the desktop app.
+    BOOL detached = !strcmp(argv[argc - 1], "--detached");
+    argc -= detached;
     if ((argc != 3 && argc != 5) || !VZVirtualMachine.isSupported) fatal(@"Virtualization is unavailable on this Mac.");
-    owner = getppid();
+    launched = CFAbsoluteTimeGetCurrent();
+    owner = detached ? 0 : getppid();
+    if (!detached) attach();
     provision(resources);
     VZLinuxBootLoader *loader = [[VZLinuxBootLoader alloc]
         initWithKernelURL:[resources URLByAppendingPathComponent:@"vmlinuz"]];
@@ -290,7 +334,7 @@ int managedMain(int argc, char **argv) {
     // Without a console the kernel skips printing thousands of boot messages.
     loader.commandLine = debug ? @"console=hvc0 panic=1 rdinit=/init fb_tunnels=initns bolt.managed"
                                : @"panic=1 quiet loglevel=0 rdinit=/init fb_tunnels=initns bolt.managed";
-    VZVirtualMachineConfiguration *config = [VZVirtualMachineConfiguration new];
+    VZVirtualMachineConfiguration *config = vmConfiguration = [VZVirtualMachineConfiguration new];
     config.bootLoader = loader;
     NSInteger cpus = argc == 5 ? [@(argv[3]) integerValue] : 2;
     NSInteger gib = argc == 5 ? [@(argv[4]) integerValue] : 1;
@@ -312,22 +356,25 @@ int managedMain(int argc, char **argv) {
     }
     NSError *error = nil;
     if (![config validateWithError:&error]) fatal(error.localizedDescription);
-    vm = [[VZVirtualMachine alloc] initWithConfiguration:config];
     delegate = [ManagedVM new];
-    vm.delegate = delegate;
     signal(SIGTERM, SIG_IGN);
     termination = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
     dispatch_source_set_event_handler(termination, ^{ stop(); });
     dispatch_resume(termination);
-    parentWatch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-    dispatch_source_set_timer(parentWatch, DISPATCH_TIME_NOW, NSEC_PER_SEC, 100 * NSEC_PER_MSEC);
-    dispatch_source_set_event_handler(parentWatch, ^{ if (owner <= 1 || getppid() != owner) stop(); });
-    dispatch_resume(parentWatch);
-    device = (VZVirtioSocketDevice *)vm.socketDevices.firstObject;
-    awaitBoot();
-    [vm startWithCompletionHandler:^(NSError *startError) {
-        if (startError) fatal(startError.localizedDescription);
-    }];
+    atexit(cleanSockets);
+    // Engine commands are answered here, without involving the guest.
+    accepting(2, ^(int client) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (answerEngineCommand(client, status())) stop();
+        });
+    });
+    if (!detached) {
+        parentWatch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(parentWatch, DISPATCH_TIME_NOW, NSEC_PER_SEC, 100 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(parentWatch, ^{ if (owner <= 1 || getppid() != owner) stop(); });
+        dispatch_resume(parentWatch);
+    }
+    startLinux();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30LL * NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{ if (!ready && !stopping) fatal(@"Linux did not start within 30 seconds."); });
     dispatch_main();

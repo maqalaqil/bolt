@@ -2,13 +2,17 @@
 use crate::{agent, sys};
 use std::{
     fs, io,
-    os::unix::{fs::chown, process::CommandExt},
+    os::unix::{
+        fs::{chown, PermissionsExt},
+        process::CommandExt,
+    },
     path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
 
 const ENGINE_ID: u32 = 65534; // nobody, the owner of every existing store
+const CGROUP: &str = "/sys/fs/cgroup/bolt";
 const DEVICE_LIMIT: Duration = Duration::from_secs(5);
 const STARTER: &str = "alpine:demo";
 const SAFE: libc::c_ulong = libc::MS_NODEV | libc::MS_NOSUID;
@@ -61,8 +65,68 @@ fn release_ramdisk() {
 fn filesystems() -> io::Result<()> {
     sys::mount("proc", "/proc", "proc", SAFE | libc::MS_NOEXEC, "")?;
     sys::mount("tmpfs", "/tmp", "tmpfs", SAFE, "mode=1777,size=240m")?;
-    sys::mount("/dev/vdb", "/store", "ext4", SAFE, "")?;
+    sys::mount("tmpfs", "/run", "tmpfs", SAFE, "mode=755")?;
+    for directory in ["/dev/pts", "/dev/shm", "/run/bolt"] {
+        fs::create_dir_all(directory)?;
+    }
+    chown("/run/bolt", Some(ENGINE_ID), Some(ENGINE_ID))?;
+    fs::set_permissions("/run/bolt", fs::Permissions::from_mode(0o700))?;
+    sys::mount(
+        "devpts",
+        "/dev/pts",
+        "devpts",
+        libc::MS_NOSUID | libc::MS_NOEXEC,
+        "mode=620,ptmxmode=666",
+    )?;
+    sys::mount("tmpfs", "/dev/shm", "tmpfs", SAFE, "mode=1777")?;
+    mapping_helpers()?;
+    control_groups()?;
+    // Without nosuid, so programs like su work in read-only containers. Their
+    // files belong to IDs that exist only inside containers.
+    sys::mount("/dev/vdb", "/store", "ext4", libc::MS_NODEV, "")?;
     chown("/store", Some(ENGINE_ID), Some(ENGINE_ID))
+}
+
+/// Only this directory holds programs that gain privileges. Everything else is
+/// mounted without set-user-ID support or belongs to the read-only image.
+fn mapping_helpers() -> io::Result<()> {
+    sys::mount(
+        "tmpfs",
+        "/setid",
+        "tmpfs",
+        libc::MS_NODEV,
+        "mode=755,size=4m",
+    )?;
+    let first = "/setid/newuidmap";
+    fs::write(first, fs::read("/usr/libexec/bolt-idmap")?)?;
+    fs::set_permissions(first, fs::Permissions::from_mode(0o4755))?;
+    fs::hard_link(first, "/setid/newgidmap")?;
+    sys::remount_read_only("/setid", libc::MS_NODEV)
+}
+
+/// Delegate one subtree to the engine account. Jobs with resource limits get
+/// sibling groups of the engine's own group, which cgroup v2 requires.
+fn control_groups() -> io::Result<()> {
+    sys::mount("sysfs", "/sys", "sysfs", SAFE | libc::MS_NOEXEC, "")?;
+    sys::mount(
+        "cgroup2",
+        "/sys/fs/cgroup",
+        "cgroup2",
+        SAFE | libc::MS_NOEXEC,
+        "nsdelegate",
+    )?;
+    const CONTROLLERS: &str = "+cpu +cpuset +io +memory +pids";
+    fs::write("/sys/fs/cgroup/cgroup.subtree_control", CONTROLLERS)?;
+    let engine = format!("{CGROUP}/engine");
+    fs::create_dir_all(&engine)?;
+    fs::write(format!("{CGROUP}/cgroup.subtree_control"), CONTROLLERS)?;
+    for group in [CGROUP, &engine] {
+        chown(group, Some(ENGINE_ID), Some(ENGINE_ID))?;
+        for file in ["cgroup.procs", "cgroup.threads", "cgroup.subtree_control"] {
+            chown(format!("{group}/{file}"), Some(ENGINE_ID), Some(ENGINE_ID))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn engine() -> Command {
@@ -72,6 +136,7 @@ pub fn engine() -> Command {
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .env("HOME", "/tmp")
         .env("BOLT_HOME", "/store")
+        .env("BOLT_CGROUP_PARENT", CGROUP)
         .stdin(Stdio::null());
     command
 }
@@ -99,7 +164,10 @@ fn serve() -> io::Result<()> {
     // was joined, so the child may continue with ordinary Rust code.
     let agent = sys::check(unsafe { libc::fork() })?;
     if agent == 0 {
-        let code = match become_engine_user().and_then(|()| agent::run()) {
+        let code = match fs::write(format!("{CGROUP}/engine/cgroup.procs"), "0")
+            .and_then(|()| become_engine_user())
+            .and_then(|()| agent::run())
+        {
             Ok(()) => 0,
             Err(error) => {
                 eprintln!("Bolt Linux agent: {error}");
@@ -120,6 +188,8 @@ fn serve() -> io::Result<()> {
 }
 
 fn become_engine_user() -> io::Result<()> {
+    // Databases and search engines refuse to start with the kernel's 4096.
+    sys::allow_open_files(65_536, 1_048_576)?;
     // SAFETY: plain credential calls. Groups and GID must change before UID.
     unsafe {
         sys::check(libc::setsid())?;

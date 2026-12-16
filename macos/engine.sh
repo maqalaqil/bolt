@@ -60,7 +60,17 @@ fi
 python3 "$here/Offline/prepare-boot.py" "$work" "$guest" "$res"
 mke2fs -q -F -t ext4 -E lazy_itable_init=1,lazy_journal_init=1 "$work/store.img" 4G
 python3 "$here/Offline/prepare-store.py" "$work" "$res"
+# Init copies the mapping helpers to a RAM disk that it owns, because files in
+# this image keep the account of the build machine. They enforce these ranges.
+mkdir -p "$work/root/setid" "$work/root/usr/libexec"
+install -m 755 "$guest" "$work/root/usr/libexec/bolt-idmap"
+for kind in uid gid; do
+    ln -s "/setid/new${kind}map" "$work/root/usr/bin/new${kind}map"
+    echo 'nobody:100000:65536' > "$work/root/etc/sub$kind"
+done
 mke2fs -q -t ext4 -O ^has_journal -F -d "$work/root" "$res/guest.img" 32M
 clang -Wall -Wextra -Werror -mmacosx-version-min=13.0 -fobjc-arc -framework Foundation \
-    -framework Virtualization "$here/Offline/Guest.m" "$here/Offline/Managed.m" -o "$bin/BoltGuest"
+    -framework Virtualization "$here/Offline/"{Guest,Managed,Engine,Relay}.m -o "$bin/BoltGuest"
+install -d "$res/bin"
+install -m 755 "$here/cli/bolt" "$res/bin/bolt"
 codesign --force --sign - --entitlements "$here/Offline/entitlements.plist" "$bin/BoltGuest"

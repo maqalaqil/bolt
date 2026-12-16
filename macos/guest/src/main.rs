@@ -8,12 +8,29 @@
 mod agent;
 #[cfg(target_os = "linux")]
 mod boot;
+#[cfg(target_os = "linux")]
+mod docker;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod idmap;
 mod policy;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod pump;
 #[cfg(target_os = "linux")]
 mod sys;
 
 #[cfg(target_os = "linux")]
 fn main() {
+    // The system image installs this program again as the two mapping helpers.
+    let mut arguments = std::env::args();
+    let called = arguments.next().unwrap_or_default();
+    let program = called.rsplit('/').next().unwrap_or_default();
+    if matches!(program, "newuidmap" | "newgidmap") {
+        if let Err(error) = idmap::run(program, &arguments.collect::<Vec<_>>()) {
+            eprintln!("{program}: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::process::id() != 1 {
         eprintln!("bolt-guest is the init process of Bolt's private Linux VM.");
         std::process::exit(2);

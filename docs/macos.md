@@ -87,6 +87,35 @@ Drag between the editor and output to resize the panes. Double-click the divider
 
 **Bolt → Settings** (Command+,) opens [desktop settings](desktop.md#desktop-settings) for appearance, text size, history, opening page, container defaults, VM resources, logs and agent connections. Changes save automatically. Bolt remembers these preferences, the pane split, the chosen runtime and the Lima instance name. The last 20 runs stay in memory until you clear the list, disable history or quit. If Lima was previously selected and is no longer installed, the complete Apple silicon app starts Bolt Linux without changing your saved choice.
 
+## Use Docker tools on the Mac
+
+Bolt Linux also serves the [Docker API](api.md) on a private Unix socket. Any Docker client on the Mac can use it. Install the Docker CLI yourself, Bolt does not include it. The `bolt` command is in the app bundle.
+
+```sh
+bolt=/Applications/Bolt.app/Contents/Resources/bin/bolt
+"$bolt" engine start
+"$bolt" engine status --json
+"$bolt" context create
+docker --context bolt run --rm --pull never --network none alpine:demo uname -a
+```
+
+| Command | Behavior |
+| --- | --- |
+| `bolt engine start` | Start Linux in the background and return when it accepts requests. It keeps running after you close the terminal or quit the app. |
+| `bolt engine stop` | Stop all containers and Linux. Images and volumes stay on disk. |
+| `bolt engine restart` | Stop, then start. |
+| `bolt engine status [--json]` | Print `stopped`, `starting`, `running` or `stopping` without starting anything. JSON adds the process ID, boot time, CPUs, memory and the Docker endpoint. |
+| `bolt context create` | Add a Docker context named `bolt`. Your current context stays selected. |
+| `bolt context use`, `bolt context rm` | Select the context, or remove it and return to `default` if it was selected. |
+
+Nothing changes your Docker configuration until you run `bolt context`. To try Bolt for one command only, set `DOCKER_HOST` to the address that `bolt engine status` prints.
+
+The socket is `docker.sock` in `~/Library/Application Support/Bolt/Linux/`. Only your Mac account can open the folder and the socket. Whoever can use the socket controls the engine, so do not share it. `BOLT_ENGINE_DIR` selects another private data folder. Its path and `/docker.sock` must fit in 103 bytes, the macOS limit for sockets.
+
+The app and the command use the same engine. If the app started Linux, quitting the app stops it. If `bolt engine start` did, the app connects to it and leaves it running. Startup errors are in `engine.log` in the data folder.
+
+[Docker API limits](compatibility.md) apply. Container records live as long as the engine runs.
+
 ## Run one isolated job per VM
 
 Choose **Isolated Linux** in **Runtime**, then open **Containers** with Command-1. Choose **Run live demo…** and confirm to watch a new line appear every second for 15 seconds. This read-only Alpine job leaves your editor draft untouched and replaces its displayed output. To watch your own script, click **Run script** in **Scripts** and return to **Containers**.
@@ -123,6 +152,7 @@ export PATH="$(brew --prefix e2fsprogs)/sbin:$PATH"
 bash macos/package.sh "$PWD/target/Bolt.app"
 bash macos/test-offline.sh "$PWD/target/Bolt.app"
 bash macos/test-managed.sh "$PWD/target/Bolt.app"
+bash macos/test-docker.sh "$PWD/target/Bolt.app"
 bash macos/dmg.sh "$PWD/target/Bolt.app" "$PWD/target/Bolt-macOS-arm64.dmg"
 ```
 
@@ -130,7 +160,7 @@ To reuse downloaded guest media, cache the Rust dependencies first. The MCP pack
 
 ### Build only the engine
 
-`bash macos/engine.sh "$PWD/target/Engine.app/Contents"` builds the VM, its boot files and the signed helper without the desktop app. `test-managed.sh` and `test-offline.sh` accept the result.
+`bash macos/engine.sh "$PWD/target/Engine.app/Contents"` builds the VM, its boot files and the signed helper without the desktop app. `test-managed.sh`, `test-offline.sh` and `test-docker.sh` accept the result.
 
 ### Measure cold starts
 
@@ -141,6 +171,14 @@ python3 macos/bench-boot.py 40 before=/path/to/old/Bolt.app after="$PWD/target/B
 ```
 
 Set `BOLT_GUEST_DEBUG=1` to print the kernel log when you run `BoltGuest managed FOLDER` yourself. The console makes that start slower.
+
+### Measure container starts
+
+`bench-docker.py` runs short containers through the API of several engines in alternating order. Each container has a unique name and is removed. The image must already exist in each engine.
+
+```sh
+python3 macos/bench-docker.py 100 "bolt=$HOME/Library/Application Support/Bolt/Linux/docker.sock=alpine:demo"
+```
 
 ## Optional external Lima instance
 
