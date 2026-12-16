@@ -45,7 +45,7 @@ pub(super) struct Resource {
 pub(super) struct Dependency {
     pub condition: String,
     #[serde(default)]
-    restart: bool,
+    pub restart: bool,
 }
 
 #[derive(Deserialize)]
@@ -824,7 +824,28 @@ pub(super) struct Legacy {
 }
 
 impl Legacy {
-    fn volume(&self, key: &str, name: String) -> String {
+    /// Every volume that an earlier version made for this file.
+    pub fn all(&self) -> Result<Vec<String>> {
+        let Some(prefix) = &self.prefix else {
+            return Ok(Vec::new());
+        };
+        let entries = match std::fs::read_dir(&self.volumes) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).context("listing volumes"),
+        };
+        let prefix = format!("{prefix}_");
+        let mut names = Vec::new();
+        for entry in entries {
+            let name = entry?.file_name().into_string().unwrap_or_default();
+            if name.starts_with(&prefix) {
+                names.push(name);
+            }
+        }
+        Ok(names)
+    }
+
+    pub fn volume(&self, key: &str, name: String) -> String {
         let Some(prefix) = &self.prefix else {
             return name;
         };

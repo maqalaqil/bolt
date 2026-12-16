@@ -1,17 +1,35 @@
 //! Compose projects. `load` reads a file exactly like Docker Compose, `plan`
 //! maps it to the runtime, and this module runs the commands. Batch jobs keep
 //! their sequential behavior. Service stacks use the supervisor.
+mod commands;
+mod container;
 mod document;
 mod dotenv;
+mod down;
+mod engine;
 mod files;
 mod forms;
+mod images;
+mod launch;
+mod listing;
 mod load;
 mod merge;
+mod once;
+mod output;
+mod patterns;
 mod plan;
+mod publish;
 mod schema;
+mod session;
+mod state;
+mod stats;
 mod template;
+mod times;
+mod transfer;
 mod units;
+mod up;
 mod variables;
+mod watch;
 
 use crate::{build, mounts, registry, runtime, supervisor};
 use anyhow::{bail, ensure, Context, Result};
@@ -144,26 +162,17 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         let args = text_args(args)?;
         return variables::execute(base, &options, &args);
     }
+    if std::env::var_os("BOLT_COMPOSE_ENGINE").is_some() && action != "config" {
+        return on_engine(base, &action, args, &mut options);
+    }
     let mut source = Source::locate(base, &options)?;
     if matches!(action.as_str(), "exec" | "port" | "logs" | "down" | "ps") {
         // Only the project name identifies the target. The file may have
         // changed since startup, so never plan or rebuild it here.
         let name = source.name(&options)?;
-        let key = supervisor::select(base, &name, &source.origin(), options.name.is_some())?;
-        return match action.as_str() {
-            "exec" => crate::exec::execute(base, Some(&key), args.collect()),
-            "port" => supervisor::port(base, Some(&key), args),
-            "logs" => supervisor::compose_logs(base, &key, args),
-            "down" => {
-                let grace = supervisor::stop_timeout(&mut args)?;
-                ensure!(args.next().is_none(), USAGE);
-                supervisor::stop(base, &key, grace)
-            }
-            _ => {
-                ensure!(args.next().is_none(), USAGE);
-                supervisor::request(base, &key, &action, None)
-            }
-        };
+        let key = supervisor::select(base, &name, &source.origin(), options.name.is_some())?
+            .unwrap_or_else(|| supervisor::project_key(&name));
+        return supervised(base, &key, &action, args);
     }
     if action == "config" {
         return config(base, &mut source, &mut options, args);
@@ -333,6 +342,152 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// Control a project that has its own supervisor instead of the engine.
+fn supervised(
+    base: &Path,
+    key: &str,
+    action: &str,
+    mut args: std::iter::Peekable<impl Iterator<Item = OsString>>,
+) -> Result<i32> {
+    match action {
+        "exec" => crate::exec::execute(base, Some(key), args.collect()),
+        "port" => supervisor::port(base, Some(key), args),
+        "logs" => supervisor::compose_logs(base, key, args),
+        "down" => {
+            let grace = supervisor::stop_timeout(&mut args)?;
+            ensure!(args.next().is_none(), USAGE);
+            supervisor::stop(base, key, grace)
+        }
+        "ps" => {
+            ensure!(args.next().is_none(), USAGE);
+            supervisor::request(base, key, action, None)
+        }
+        _ => bail!(
+            "an earlier version of Bolt still runs this project. Only ps, logs, port, exec and down work until you stop it with bolt compose down"
+        ),
+    }
+}
+
+/// Run a command through the engine, which owns the containers.
+fn on_engine(
+    base: &Path,
+    action: &str,
+    args: impl Iterator<Item = OsString>,
+    options: &mut Options,
+) -> Result<i32> {
+    let args = args
+        .map(OsString::into_string)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|_| anyhow::anyhow!("arguments must be UTF-8"))?;
+    match action {
+        "ls" => return listing::projects(base, args),
+        "version" => return listing::version(args),
+        _ => (),
+    }
+    if commands::handles(action)
+        || matches!(action, "attach" | "down" | "events" | "exec" | "volumes")
+    {
+        // The project name identifies the containers. A broken or missing
+        // file must not keep anyone from stopping them.
+        let mut dir = None;
+        let mut old_volumes = Vec::new();
+        let (project, declared) = match Source::locate(base, options) {
+            Ok(mut source) => {
+                let name = source.name(options)?;
+                let file = &source.origin();
+                if let Some(key) = supervisor::select(base, &name, file, options.name.is_some())? {
+                    let args = args.into_iter().map(OsString::from).peekable();
+                    return supervised(base, &key, action, args);
+                }
+                old_volumes = legacy(base, &source, options)?.all()?;
+                let declared = declared(&mut source, options).unwrap_or_default();
+                dir = options.name.is_none().then_some(source.dir);
+                (name, declared)
+            }
+            Err(e) => match options.name.clone().filter(|_| options.files.is_empty()) {
+                Some(name) => (name, BTreeSet::new()),
+                None => return Err(e),
+            },
+        };
+        let target = commands::Target {
+            base,
+            project: &project,
+            declared: &declared,
+            dir: dir.as_deref(),
+            old_volumes: &old_volumes,
+        };
+        return match action {
+            "down" => target.down(args),
+            "events" => target.events(args),
+            "exec" => target.exec(args),
+            "volumes" => target.volumes(args),
+            "attach" => target.attach(args),
+            _ => target.run(action, args),
+        };
+    }
+    ensure!(
+        matches!(
+            action,
+            "up" | "create" | "run" | "build" | "pull" | "push" | "scale" | "watch"
+        ),
+        USAGE
+    );
+    options.named = launch::named(action, &args)?;
+    let mut source = Source::locate(base, options)?;
+    let legacy = legacy(base, &source, options)?;
+    let loaded = source.load(options)?;
+    let project = Project::new(&loaded.root)?;
+    let environments = project.environments(&source)?;
+    let declared = declared(&mut source, options)?;
+    if !matches!(action, "build" | "pull" | "push") {
+        let found =
+            supervisor::select(base, &loaded.name, &source.origin(), options.name.is_some())?;
+        ensure!(
+            found.is_none(),
+            "an earlier version of Bolt still runs this project. Stop it with bolt compose down, then try again"
+        );
+    }
+    let target = commands::Target {
+        base,
+        project: &loaded.name,
+        declared: &declared,
+        dir: options.name.is_none().then_some(&*source.dir),
+        old_volumes: &[],
+    };
+    let launch = launch::Launch {
+        base,
+        source: &source,
+        loaded: &loaded,
+        project: &project,
+        environments: &environments,
+        target: &target,
+        legacy: &legacy,
+    };
+    match action {
+        "run" => launch.run(args),
+        "build" => launch.build(args),
+        "pull" => launch.pull(args),
+        "push" => launch.push(args),
+        "scale" => launch.scale(args),
+        "watch" => launch.watch(args),
+        _ => launch.up(args, action == "create"),
+    }
+}
+
+/// Every service of the file, also those without an active profile.
+fn declared(source: &mut Source, options: &Options) -> Result<BTreeSet<String>> {
+    let every = Options {
+        files: options.files.clone(),
+        directory: options.directory.clone(),
+        name: options.name.clone(),
+        env_files: options.env_files.clone(),
+        profiles: vec!["*".into()],
+        named: Vec::new(),
+        literal: options.literal,
+    };
+    Ok(source.load(&every)?.keys("services"))
 }
 
 /// A project under another name with `-p` starts with its own volumes. Call

@@ -5,20 +5,20 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 #[derive(Debug)]
-pub(super) enum Format {
+pub(crate) enum Format {
     Pretty,
     Json,
     Template(Vec<Part>),
 }
 
 #[derive(Debug)]
-pub(super) enum Part {
+pub(crate) enum Part {
     Text(String),
     Field { path: Vec<String>, json: bool },
 }
 
 impl Format {
-    pub(super) fn parse(text: Option<&str>) -> Result<Self> {
+    pub(crate) fn parse(text: Option<&str>) -> Result<Self> {
         let text = match text {
             None => return Ok(Self::Pretty),
             Some("json") => return Ok(Self::Json),
@@ -40,7 +40,7 @@ impl Format {
         Ok(Self::Template(parts))
     }
 
-    pub(super) fn render(&self, value: &Value) -> Result<String> {
+    pub(crate) fn render(&self, value: &Value) -> Result<String> {
         match self {
             Self::Pretty => Ok(serde_json::to_string_pretty(value)?),
             Self::Json => Ok(value.to_string()),
@@ -67,7 +67,7 @@ impl Format {
 }
 
 /// Text without quotes. Objects and arrays stay JSON.
-pub(super) fn plain(value: &Value) -> String {
+pub(crate) fn plain(value: &Value) -> String {
     value
         .as_str()
         .map_or_else(|| value.to_string(), str::to_owned)
