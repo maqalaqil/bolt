@@ -189,7 +189,12 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
             };
             // Services may share one build under one image name.
             if built.insert(&step.image)
-                && (rebuild || !base.join("tags").join(&step.image).try_exists()?)
+                && (rebuild
+                    || !crate::image::present(
+                        base,
+                        "tags",
+                        &crate::image::stored_name(base, &step.image)?,
+                    )?)
             {
                 build::execute(base, build.arguments(&step.image)?)?;
             }

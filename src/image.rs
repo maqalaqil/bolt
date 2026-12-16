@@ -1,5 +1,6 @@
 //! Per-user store for trusted, flattened root filesystems. Imports publish a
 //! complete tree first and atomically change the tag last. Readers never lock.
+pub(crate) mod name;
 mod owners;
 use crate::config::Defaults;
 use anyhow::{ensure, Context, Result};
@@ -12,16 +13,6 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{absolute, Path, PathBuf};
-
-pub(crate) fn validate_tag(tag: &str) -> Result<()> {
-    ensure!(
-        tag.len() <= 128
-            && tag.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-            && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b)),
-        "invalid local tag {tag:?}: start with a letter or digit, then use letters, digits, '_', '.', ':' or '-' (128 bytes max)"
-    );
-    Ok(())
-}
 
 pub(crate) fn valid_digest(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
@@ -39,14 +30,13 @@ struct Reference {
 
 impl Reference {
     fn read(base: &Path, tag: &str) -> Result<Self> {
-        validate_tag(tag)?;
         const LIMIT: usize = crate::config::MAX_CONFIG + 256;
         // The API event loop also reads these records. A malformed FIFO
         // or symlink in the store must not block it or redirect a lookup.
         let mut file = File::options()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(base.join("tags").join(tag))
+            .open(name::entry(base, "tags", tag)?)
             .with_context(|| format!("cannot read local image {tag:?}, import it first"))?;
         // Most records fit in one short read. Only the rest grow a buffer.
         let mut first = [0; 4096];
@@ -163,11 +153,46 @@ impl Resolved {
     }
 }
 
+/// Local images only. `demo` also finds `demo:latest` and the reverse, but
+/// never past an entry with the exact name, even a broken or pending one.
 pub fn resolve(base: &Path, tag: &str) -> Result<Resolved> {
-    let reference = Reference::read(base, tag)?;
+    let reference = match Reference::read(base, tag) {
+        Err(e) if missing(&e) && !present(base, "pending", tag)? => {
+            match name::alternate(tag).map(|other| Reference::read(base, &other)) {
+                Some(Err(other)) if missing(&other) => return Err(e),
+                Some(other) => other?,
+                None => return Err(e),
+            }
+        }
+        exact => exact?,
+    };
     let root = absolute(base)?.join("images").join(&reference.rootfs);
     ensure!(root.symlink_metadata()?.is_dir(), "invalid image directory");
     Ok(Resolved { root, reference })
+}
+
+fn missing(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<io::Error>()
+        .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+/// Even a dangling symlink counts as an existing entry.
+pub(crate) fn present(base: &Path, directory: &str, tag: &str) -> Result<bool> {
+    match fs::symlink_metadata(name::entry(base, directory, tag)?) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The spelling under which a resolvable name is stored.
+pub(crate) fn stored_name(base: &Path, tag: &str) -> Result<String> {
+    if !present(base, "tags", tag)? {
+        if let Some(other) = name::alternate(tag) {
+            return Ok(name::canonical(&other)?.into_owned());
+        }
+    }
+    Ok(name::canonical(tag)?.into_owned())
 }
 
 pub fn list(base: &Path) -> Result<Vec<(String, String)>> {
@@ -177,10 +202,7 @@ pub fn list(base: &Path) -> Result<Vec<(String, String)>> {
     }
     let mut result = Vec::new();
     for entry in fs::read_dir(tags)? {
-        let name = entry?
-            .file_name()
-            .into_string()
-            .map_err(|_| anyhow::anyhow!("invalid tag filename"))?;
+        let name = name::from_entry(entry?.file_name())?;
         let digest = Reference::read(base, &name)?.id();
         result.push((name, digest));
     }
@@ -269,7 +291,7 @@ pub(crate) fn import_in(
     scratch: &Path,
     config: Option<&Defaults>,
 ) -> Result<String> {
-    validate_tag(tag)?;
+    name::validate_new(tag)?;
     let mut input = BufReader::new(
         File::open(archive).with_context(|| format!("opening {}", archive.display()))?,
     );
@@ -337,7 +359,7 @@ pub(crate) fn import_in(
     };
     let path = stage.0.join("tag");
     fs::write(&path, reference.bytes())?;
-    fs::rename(path, tags.join(tag))?;
+    fs::rename(path, name::entry(base, "tags", tag)?)?;
     Ok(reference.id())
 }
 
@@ -504,19 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn reject_tag_and_digest_traversal() -> Result<()> {
-        for tag in [
-            "",
-            ".",
-            "..",
-            "../x",
-            "/tmp/foo",
-            "a/b",
-            "x\n",
-            &"a".repeat(129),
-        ] {
-            assert!(validate_tag(tag).is_err());
-        }
+    fn reject_digest_traversal() -> Result<()> {
         let stage = Stage::new(&std::env::temp_dir())?;
         fs::create_dir(stage.0.join("tags"))?;
         fs::write(stage.0.join("tags/x"), "../".repeat(21) + "a")?;

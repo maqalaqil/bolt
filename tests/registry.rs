@@ -92,6 +92,54 @@ fn pending_pull_is_offline_and_manual_import_wins() {
 }
 
 #[test]
+fn full_image_names_work_in_every_native_command() {
+    let store = Store::new("names");
+    let archive = store.archive("layer");
+    let bolt = |args: &[&str]| {
+        let out = store.cli().env("PATH", "").args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let name = "registry.example:5000/team/app:v1";
+    bolt(&["import", name, archive.to_str().unwrap()]);
+    bolt(&["tag", name, "docker.io/library/web:latest"]);
+    bolt(&["clone", "web", "team/copy", "--count", "2"]);
+    let listed = bolt(&["images"]);
+    let names: Vec<_> = listed
+        .lines()
+        .map(|l| l.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(names, [name, "team/copy-1", "team/copy-2", "web:latest"]);
+    let details: serde_json::Value =
+        serde_json::from_str(&bolt(&["image", "inspect", "docker.io/library/web"])).unwrap();
+    assert_eq!(details["RepoTags"], serde_json::json!(["web:latest"]));
+    // A deferred pull is found under the same spellings, and wins over a
+    // different image with the implied tag.
+    bolt(&[
+        "pull",
+        "--lazy",
+        "example.invalid/a",
+        "docker.io/team/later",
+    ]);
+    let check = store
+        .cli()
+        .args(["image", "check", "team/later"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&check.stdout).contains("pending_pull"));
+    for args in [
+        ["tag", "web", "app@sha256:aa"],
+        ["tag", "web", "team//app"],
+        ["tag", "web", "../app"],
+        ["tag", "web", "registry.example:5000/team/app:v1"],
+        ["import", "Team App", "missing.tar"],
+    ] {
+        let out = store.cli().args(args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}");
+    }
+}
+
+#[test]
 fn concurrent_first_imports_publish_one_image_and_allow_explicit_replacement() {
     let store = Store::new("first-boot");
     let archives = [store.archive("first"), store.archive("second")];
@@ -193,7 +241,7 @@ fn reject_invalid_jobs_before_a_cold_pull() {
         &["pool", "--memory-mb", "8796093022208", "test", "/bin/true"],
         &["run", "--pids-limit", "2147483648", "test", "/bin/true"],
         &["snapshot", "--read-only", "target", "test", "/bin/true"],
-        &["clone", "test", &"a".repeat(128), "--count", "2"],
+        &["clone", "test", &"a".repeat(254), "--count", "2"],
         &["run", "test", ""],
     ] {
         let out = store.cli().args(args).output().unwrap();

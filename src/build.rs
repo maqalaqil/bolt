@@ -65,7 +65,7 @@ impl Build {
             match flag {
                 "-t" | "--tag" => {
                     let name = value()?;
-                    image::validate_tag(name)?;
+                    image::name::validate_new(name)?;
                     ensure!(
                         tag.replace(name.to_owned()).is_none(),
                         "specify one local tag"

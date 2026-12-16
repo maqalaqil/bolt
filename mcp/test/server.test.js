@@ -58,6 +58,9 @@ test('host validates permissions, identities, paths, flags and arguments before 
   assert.deepEqual(calls, []);
   await invoke('jobs.run', { image: 'abc', script: 'echo "$HOME"' }, signal);
   assert.deepEqual(calls[0], ['run', '--rm', '--network', 'none', '--read-only', '--entrypoint', '/bin/sh', 'abc', '-ec', 'echo "$HOME"']);
+  const full = `registry.example:5000/team/app:v1@sha256:${'a'.repeat(64)}`;
+  await invoke('jobs.run', { image: full, script: 'true' }, signal);
+  assert.equal(calls.at(-1)[7], full);
   assert.throws(() => settings(['--socket', 'relative.sock']));
   assert.throws(() => settings(['--unrestricted']));
   assert.throws(() => settings(['--bolt', '/trusted', '--bolt', '/replacement']), /Duplicate/);

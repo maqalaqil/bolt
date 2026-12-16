@@ -271,7 +271,7 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
             "--trace" => job.trace = true,
             "--snapshot" => {
                 let name = value()?;
-                image::validate_tag(&name)?;
+                image::name::validate_new(&name)?;
                 job.snapshot = Some(name);
             }
             "--cpus" => {
@@ -338,7 +338,7 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
             }
             flag if flag.starts_with('-') => bail!("unsupported option {flag}"),
             _ => {
-                image::validate_tag(&flag)?;
+                image::name::validate(&flag)?;
                 job.args = args.collect();
                 ensure!(
                     job.args.first().is_none_or(|s| !s.is_empty()),
@@ -389,7 +389,7 @@ fn execute() -> Result<i32> {
         Some("clone") => return snapshot::branch(&store()?, args.collect()),
         Some("snapshot") => {
             let src = args.next().context("expected source tag")?;
-            image::validate_tag(src.to_str().context("expected UTF-8 source tag")?)?;
+            image::name::validate(src.to_str().context("expected UTF-8 source tag")?)?;
             let dst = args.next().context("expected new tag")?;
             let rest: Vec<_> = args.collect();
             ensure!(
@@ -606,7 +606,7 @@ mod tests {
             "--pids-limit 2147483648 foo",
             "--cpus 0.001 foo",
             "--cpus 100001 foo",
-            "not/a/tag",
+            "not/a/Tag",
             "--env foo",
             "-w relative foo",
             "--rm",

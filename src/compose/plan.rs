@@ -768,7 +768,7 @@ impl Project {
             .transpose()?
             .unwrap_or_default();
         let image = service.image(&loaded.name, name);
-        image::validate_tag(&image)?;
+        image::name::validate(&image)?;
         let Job { job, create } = service.job(name, context)?;
         Ok(Step {
             name: name.to_owned(),
