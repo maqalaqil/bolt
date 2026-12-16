@@ -114,13 +114,10 @@ fn root_device(path: &str) -> Option<String> {
 
 /// The device of the last mount on `/`, which hides earlier ones.
 fn device_at_root(mounts: &str) -> Option<String> {
-    mounts
-        .lines()
-        .filter_map(|line| {
-            let fields: Vec<_> = line.split(' ').collect();
-            (fields.get(4) == Some(&"/")).then(|| fields[2].to_owned())
-        })
-        .last()
+    mounts.lines().rev().find_map(|line| {
+        let fields: Vec<_> = line.split(' ').collect();
+        (fields.get(4) == Some(&"/")).then(|| fields[2].to_owned())
+    })
 }
 
 /// A line reads: ID PARENT DEVICE ROOT TARGET OPTIONS... - TYPE SOURCE OPTIONS.
