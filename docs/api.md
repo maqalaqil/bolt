@@ -444,7 +444,8 @@ Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.co
 | `StopSignal` | Default stop signal as a string, for example `"HUP"` or `"1"`. Defaults to `SIGTERM`. |
 | `StopTimeout` | Default grace period in whole seconds from 0 to 600. Defaults to one second. |
 | `User` | A string overrides the image user. Use [a name or number](registry.md#run-as-a-non-root-user) such as `"postgres"` or `"1001:1002"`. Exec uses the container identity unless its own `User` selects another. |
-| `NetworkingConfig` | For one [named network](networking.md#share-an-internal-bridge-with-docker), set `EndpointsConfig` with a key matching `NetworkMode`. For example, `{"EndpointsConfig":{"lab":{"Aliases":["server"]}}}` adds a DNS alias on `lab`. |
+| `NetworkingConfig` | For one [named network](networking.md#share-an-internal-bridge-with-docker), set `EndpointsConfig` with a key matching `NetworkMode`. For example, `{"EndpointsConfig":{"lab":{"Aliases":["server"]}}}` adds a DNS alias on `lab`. An endpoint also accepts `IPAMConfig.IPv4Address`, `MacAddress`, `Links` and `GwPriority`. |
+| `MacAddress` | Hardware address on the main network, for older clients. |
 | `WorkingDir` | An absolute path overrides the image directory. The fallback is `/`. |
 
 Docker sends `Entrypoint: [""]` for `--entrypoint ""`. This clears both defaults and requires a command. The API also accepts `Entrypoint: []` to clear just the entrypoint and keep the image command if one is available. Bolt passes the combined argument list directly to the executable. It returns HTTP 400 if the result has no executable or if the effective user is unsupported. The API never supplies an implicit shell.
@@ -455,6 +456,8 @@ Container inspect shows the effective `Config.Entrypoint` and `Config.Cmd` separ
 | --- | --- |
 | NetworkMode | `"none"`, `"bolt-loopback"`, or the name or ID of an existing network. Omitted, `"default"` and `"bridge"` select the [default bridge](networking.md#use-the-default-bridge-with-docker), which has outbound access. |
 | PortBindings, PublishAllPorts | [Host ports](#publish-a-port) for `bolt-loopback`, default bridge or named network jobs. |
+| Dns, DnsSearch, DnsOptions | [DNS settings](networking.md#choose-addresses-names-and-dns-servers) for a container on a network. |
+| Links | `NAME:ALIAS` strings for the main network. |
 | ConsoleSize | Initial terminal size in rows and columns, for example `[30, 100]`. A nonzero size requires `Tty`. |
 | ReadonlyRootfs | Boolean, false by default. |
 | Binds, Mounts | Optional arrays of [mount specifications](#mount-options). Use strings for `Binds` and objects for `Mounts`. |

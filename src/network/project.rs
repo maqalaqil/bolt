@@ -1,20 +1,20 @@
 //! Rootless networks of the API daemon, which stays in its original
 //! namespaces. A dedicated helper owns each network and its DNS server.
 use super::{
-    bridge::{self, Cable},
+    bridge::{self, Cable, Settings},
     control::{self, Order},
     guard_parent, isolate,
-    ports::Bound,
-    subnet::Subnet,
+    ports::{Bound, Refused},
+    subnet::{Addresses, Subnet},
     Kind, Mode, Session,
 };
 use anyhow::{ensure, Context, Result};
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Read},
-    net::Ipv4Addr,
+    net::{IpAddr, Ipv4Addr},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::net::UnixStream,
@@ -39,16 +39,49 @@ fn join_hub() -> Result<()> {
     }
 }
 
+/// How a network was created.
+#[derive(Clone, Debug)]
+pub(crate) struct Plan {
+    pub(crate) addresses: Addresses,
+    pub(crate) outbound: bool,
+    /// Members cannot reach each other.
+    pub(crate) isolated: bool,
+    pub(crate) mtu: Option<u32>,
+    /// Where published ports without an address listen.
+    pub(crate) publish: Option<IpAddr>,
+    /// Name of the bridge device.
+    pub(crate) bridge: String,
+    /// Containers call their devices by this name and a number.
+    pub(crate) device: String,
+}
+
+impl Plan {
+    pub(crate) fn new(addresses: Addresses, outbound: bool) -> Self {
+        Self {
+            addresses,
+            outbound,
+            isolated: false,
+            mtu: None,
+            publish: None,
+            bridge: bridge::DEVICE.to_owned(),
+            device: "eth".to_owned(),
+        }
+    }
+}
+
 pub(crate) struct Project {
-    subnet: Subnet,
-    outbound: bool,
+    plan: Plan,
     // Drop the namespace owner only when the last reservation has gone.
     owner: OwnedFd,
     // Reap DNS before dropping its channel. A normal network removal should
     // never look like a control socket failure to the helper.
     session: RefCell<Session>,
     control: RefCell<UnixStream>,
-    reserved: RefCell<BTreeMap<Ipv4Addr, Vec<String>>>,
+    /// Addresses in use. Automatic ones stay with a stopped container.
+    reserved: RefCell<BTreeSet<Ipv4Addr>>,
+    /// Addresses that containers asked for. Several may ask for the same one,
+    /// but only one at a time can run with it.
+    wanted: RefCell<Vec<Ipv4Addr>>,
     /// Names of the running members.
     names: RefCell<BTreeMap<Ipv4Addr, Vec<String>>>,
     /// Members that ask the DNS server of another network.
@@ -73,8 +106,8 @@ impl Project {
         self.owner.as_raw_fd()
     }
 
-    pub(crate) fn subnet(&self) -> Subnet {
-        self.subnet
+    pub(crate) fn plan(&self) -> &Plan {
+        &self.plan
     }
 
     // A pidfd event or a control-channel error invalidates this project.
@@ -90,7 +123,14 @@ impl Project {
         false
     }
 
-    pub(crate) fn start(subnet: Subnet, outbound: bool) -> Result<Rc<Self>> {
+    pub(crate) fn start(plan: Plan) -> Result<Rc<Self>> {
+        let settings = Settings {
+            subnet: plan.addresses.subnet,
+            outbound: plan.outbound,
+            dynamic: true,
+            device: plan.bridge.clone(),
+            mtu: plan.mtu,
+        };
         let (mut control, child) = UnixStream::pair()?;
         control.set_read_timeout(Some(Duration::from_secs(5)))?;
         control.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -103,14 +143,8 @@ impl Project {
             join_hub()?;
             // Changing identity clears the parent-death signal.
             guard_parent(parent)?;
-            bridge::serve(
-                subnet,
-                outbound,
-                super::private_network,
-                BTreeMap::new(),
-                child,
-                true,
-            )
+            let enter = super::private_network;
+            bridge::serve(&settings, enter, BTreeMap::new(), child)
         })?;
         let mut ready = [0];
         control
@@ -132,12 +166,12 @@ impl Project {
             let _ = HUB.set(namespace.into());
         }
         Ok(Rc::new(Self {
-            subnet,
-            outbound,
+            plan,
             owner,
             control: RefCell::new(control),
             session: RefCell::new(session),
             reserved: RefCell::default(),
+            wanted: RefCell::default(),
             names: RefCell::default(),
             guests: RefCell::default(),
             failed: Cell::new(false),
@@ -189,6 +223,11 @@ impl Project {
 pub(crate) struct Request {
     pub(crate) network: String,
     pub(crate) aliases: Vec<String>,
+    /// Other containers of this network and their names for this container.
+    pub(crate) links: Vec<(String, String)>,
+    pub(crate) address: Option<Ipv4Addr>,
+    pub(crate) mac: Option<[u8; 6]>,
+    pub(crate) priority: i64,
 }
 
 /// One network of a container.
@@ -196,8 +235,10 @@ pub(crate) struct Endpoint {
     request: Request,
     /// The container's name and its aliases, without duplicates.
     names: Vec<String>,
-    /// Names the device in the container.
-    number: u8,
+    /// Name of the device in the container, once it has one.
+    device: String,
+    /// Addresses of linked containers, found again before each start.
+    linked: Vec<(Ipv4Addr, Vec<String>)>,
     binding: Option<Binding>,
 }
 
@@ -205,11 +246,30 @@ struct Binding {
     project: Rc<Project>,
     id: String,
     ip: Ipv4Addr,
+    /// The container's own choice, which it only holds while it runs.
+    fixed: bool,
+    claimed: Cell<bool>,
     active: Cell<bool>,
 }
 
 impl Binding {
+    fn claim(&self) -> Result<()> {
+        if !self.claimed.get() {
+            let free = self.project.reserved.borrow_mut().insert(self.ip);
+            ensure!(free, Refused("Address already in use".to_owned()));
+            self.claimed.set(true);
+        }
+        Ok(())
+    }
+
     fn deactivate(&self) {
+        self.silence();
+        if self.fixed && self.claimed.replace(false) {
+            self.project.reserved.borrow_mut().remove(&self.ip);
+        }
+    }
+
+    fn silence(&self) {
         let project = &self.project;
         if !self.active.replace(false) {
             return;
@@ -229,7 +289,12 @@ impl Binding {
 impl Drop for Binding {
     fn drop(&mut self) {
         self.deactivate();
-        self.project.reserved.borrow_mut().remove(&self.ip);
+        if self.claimed.get() {
+            self.project.reserved.borrow_mut().remove(&self.ip);
+        }
+        let mut wanted = self.project.wanted.borrow_mut();
+        let index = wanted.iter().position(|ip| self.fixed && *ip == self.ip);
+        index.map(|index| wanted.swap_remove(index));
     }
 }
 
@@ -250,11 +315,12 @@ pub(crate) fn dns_name(name: &str) -> Result<String> {
 }
 
 impl Endpoint {
-    pub(crate) fn new(request: Request, number: u8) -> Self {
+    pub(crate) fn new(request: Request) -> Self {
         Self {
             request,
             names: Vec::new(),
-            number,
+            device: String::new(),
+            linked: Vec::new(),
             binding: None,
         }
     }
@@ -281,12 +347,6 @@ impl Endpoint {
         let Some(binding) = &self.binding else {
             return Ok(());
         };
-        let names = self.names.clone();
-        binding
-            .project
-            .reserved
-            .borrow_mut()
-            .insert(binding.ip, names);
         if binding.active.get() {
             self.activate()?;
         }
@@ -310,31 +370,69 @@ impl Endpoint {
         }
         let names = self.resolve_names(container)?;
         let mut members = project.reserved.borrow_mut();
+        let mut wanted = project.wanted.borrow_mut();
         // The kernel's limit for one bridge.
         ensure!(members.len() < 1023, "network full (1023 containers)");
-        let ip = project
-            .subnet
-            .members()
-            .find(|ip| !members.contains_key(ip));
-        let ip = ip.context("no free address in this network")?;
-        members.insert(ip, names.clone());
+        let addresses = &project.plan.addresses;
+        let ip = match self.request.address {
+            Some(ip) => {
+                ensure!(
+                    addresses.chosen,
+                    "user specified IP address is supported only when connecting to networks with user configured subnets"
+                );
+                ensure!(
+                    addresses.subnet.contains(ip),
+                    "no configured subnet contains IP address {ip}"
+                );
+                ensure!(addresses.available(ip), "Address already in use");
+                wanted.push(ip);
+                ip
+            }
+            None => {
+                let taken = |ip| members.contains(&ip) || wanted.contains(&ip);
+                let ip = addresses.free(taken);
+                let ip = ip.context("no free address in this network")?;
+                members.insert(ip);
+                ip
+            }
+        };
+        let fixed = self.request.address.is_some();
         self.request.network = network.to_owned();
         self.names = names;
         self.binding = Some(Binding {
             project: Rc::clone(project),
             id: id.to_owned(),
             ip,
+            fixed,
+            claimed: Cell::new(!fixed),
             active: Cell::new(false),
         });
         Ok(())
     }
 
-    pub(super) fn number(&self) -> u8 {
-        self.number
+    pub(super) fn claim(&self) -> Result<()> {
+        self.binding.as_ref().map_or(Ok(()), Binding::claim)
     }
 
-    pub(super) fn set_number(&mut self, number: u8) {
-        self.number = number;
+    pub(crate) fn request(&self) -> &Request {
+        &self.request
+    }
+
+    pub(crate) fn link(&mut self, linked: Vec<(Ipv4Addr, Vec<String>)>) {
+        self.linked = linked;
+    }
+
+    pub(super) fn device(&self) -> &str {
+        &self.device
+    }
+
+    fn rank(&self) -> (bool, i64) {
+        (self.outbound(), self.request.priority)
+    }
+
+    pub(crate) fn mac(&self) -> Option<[u8; 6]> {
+        let derived = || self.binding.as_ref().map(|b| bridge::mac(b.ip));
+        self.request.mac.or_else(derived)
     }
 
     pub(super) fn owner(&self) -> Option<&OwnedFd> {
@@ -350,7 +448,8 @@ impl Endpoint {
     }
 
     pub(crate) fn address(&self) -> Option<(Ipv4Addr, Subnet)> {
-        self.binding.as_ref().map(|b| (b.ip, b.project.subnet))
+        let binding = self.binding.as_ref()?;
+        Some((binding.ip, binding.project.plan.addresses.subnet))
     }
 
     pub(crate) fn names(&self) -> &[String] {
@@ -358,18 +457,25 @@ impl Endpoint {
     }
 
     pub(crate) fn outbound(&self) -> bool {
-        self.binding.as_ref().is_some_and(|b| b.project.outbound)
+        self.binding
+            .as_ref()
+            .is_some_and(|b| b.project.plan.outbound)
     }
 
     fn cable(&self, owned: bool) -> Result<Cable> {
         let binding = self.binding.as_ref();
         let binding = binding.context("private network is not initialized")?;
         let owner = owned.then(|| binding.project.owner.try_clone());
+        let plan = &binding.project.plan;
         Ok(Cable {
-            subnet: binding.project.subnet,
+            subnet: plan.addresses.subnet,
             address: binding.ip,
-            outbound: binding.project.outbound,
-            number: self.number,
+            mac: self.request.mac.unwrap_or(bridge::mac(binding.ip)),
+            outbound: plan.outbound,
+            device: self.device.clone(),
+            mtu: plan.mtu,
+            isolated: plan.isolated,
+            priority: self.request.priority,
             owner: owner.transpose()?,
         })
     }
@@ -393,9 +499,8 @@ impl Endpoint {
 impl Mode {
     pub(crate) fn request_networks(&mut self, requests: &[Request]) -> Result<()> {
         self.set("bridge")?;
-        for (number, request) in (0u8..).zip(requests) {
-            self.networks.push(Endpoint::new(request.clone(), number));
-        }
+        let endpoints = requests.iter().cloned().map(Endpoint::new);
+        self.networks.extend(endpoints);
         self.named = requests.first().map(|r| r.network.clone());
         Ok(())
     }
@@ -413,12 +518,36 @@ impl Mode {
         &mut self.networks
     }
 
+    /// Take the fixed addresses before a start. Stopping gives them back.
+    pub(crate) fn claim_addresses(&self) -> Result<()> {
+        self.networks.iter().try_for_each(Endpoint::claim)
+    }
+
     /// Use the networks after their assignment, which resolved their names.
     pub(crate) fn settle_networks(&mut self) {
         if let Some(first) = self.networks.first() {
             self.named = Some(first.network().to_owned());
         }
+        self.name_devices();
         self.refresh_kind();
+    }
+
+    /// Give each new endpoint the first free device name of its network.
+    pub(super) fn name_devices(&mut self) {
+        for index in 0..self.networks.len() {
+            let endpoint = &self.networks[index];
+            let Some(binding) = endpoint
+                .binding
+                .as_ref()
+                .filter(|_| endpoint.device.is_empty())
+            else {
+                continue;
+            };
+            let prefix = &binding.project.plan.device;
+            let free = |name: &String| self.networks.iter().all(|e| e.device != *name);
+            let name = (0u32..).map(|n| format!("{prefix}{n}")).find(free);
+            self.networks[index].device = name.unwrap_or_default();
+        }
     }
 
     pub(super) fn refresh_kind(&mut self) {
@@ -433,7 +562,12 @@ impl Mode {
     }
 
     fn home(&self) -> Option<&Endpoint> {
-        bridge::home(&self.networks, Endpoint::outbound)
+        bridge::home(&self.networks, Endpoint::rank)
+    }
+
+    /// Where published ports without an address of their own listen.
+    pub(crate) fn publish_address(&self) -> Option<IpAddr> {
+        self.home()?.binding.as_ref()?.project.plan.publish
     }
 
     pub(super) fn cables(&self) -> Result<Vec<Cable>> {
@@ -460,14 +594,27 @@ impl Mode {
         Some(self.home()?.address()?.0)
     }
 
+    /// Where containers on the main network reach the host.
+    pub(super) fn main_gateway(&self) -> Option<Ipv4Addr> {
+        let project = &self.home()?.binding.as_ref()?.project;
+        Some(project.plan.addresses.subnet.gateway)
+    }
+
     /// Resolve the names of every network through the server at home.
     pub(super) fn look_around(&self) -> Result<()> {
-        let Some(home) = self.home().filter(|_| self.networks.len() > 1) else {
+        let Some(own) = self.home().and_then(|home| home.binding.as_ref()) else {
             return Ok(());
         };
-        let Some(own) = &home.binding else {
-            return Ok(());
-        };
+        if !self.dns.servers.is_empty() {
+            own.active.set(true);
+            let servers = self.dns.servers.clone();
+            own.project.tell(&Order::Servers(own.ip, servers))?;
+        }
+        for (address, names) in self.networks.iter().flat_map(|e| &e.linked) {
+            own.active.set(true);
+            let order = Order::Link(*address, names.clone(), own.ip);
+            own.project.tell(&order)?;
+        }
         let others = self.networks.iter().filter_map(|e| e.binding.as_ref());
         for other in others.filter(|b| !Rc::ptr_eq(&b.project, &own.project)) {
             own.active.set(true);

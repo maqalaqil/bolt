@@ -1,5 +1,9 @@
 //! The host's resolver settings. Only outbound networks use them.
-use super::host::{self, Host};
+use super::{
+    address,
+    host::{self, Host},
+    subnet::Subnet,
+};
 use std::{
     fs,
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6},
@@ -13,6 +17,19 @@ const STUB_FILE: &str = "/run/systemd/resolve/resolv.conf";
 const STUB: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 53));
 const MAX_SERVERS: usize = 3;
 
+/// A container's own DNS settings, which replace those of the host.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Dns {
+    pub(crate) servers: Vec<IpAddr>,
+    /// A single dot stands for no search domains.
+    pub(crate) search: Vec<String>,
+    pub(crate) options: Vec<String>,
+    /// Entries of /etc/hosts.
+    pub(crate) hosts: Vec<super::hosts::Entry>,
+    /// The rest of the container's own full name.
+    pub(crate) domain: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Config {
     pub(super) servers: Vec<SocketAddr>,
@@ -24,6 +41,18 @@ impl Config {
     pub(super) fn host() -> Self {
         let read = |path| Self::parse(&fs::read_to_string(path).unwrap_or_default());
         read(HOST_FILE).past_stub(|| read(STUB_FILE))
+    }
+
+    pub(super) fn adjust(mut self, dns: &Dns) -> Self {
+        if !dns.search.is_empty() {
+            let domains = dns.search.iter().filter(|domain| *domain != ".");
+            let domains: Vec<&str> = domains.map(String::as_str).collect();
+            self.search = Some(domains.join(" ")).filter(|text| !text.is_empty());
+        }
+        if !dns.options.is_empty() {
+            self.options = Some(dns.options.join(" "));
+        }
+        self
     }
 
     /// Skip systemd's stub if it has just one server to ask. With several,
@@ -86,15 +115,19 @@ fn server(text: &str) -> Option<SocketAddr> {
 
 /// Follow changes of the host's file, for example after joining a VPN.
 pub(super) struct Upstream {
-    pub(super) host: Host,
+    /// An internal network has no way out.
+    host: Option<Host>,
+    /// Servers on the network itself are not reachable from the host.
+    inside: Option<Subnet>,
     current: Mutex<([Option<SystemTime>; 2], Config)>,
     fixed: bool,
 }
 
 impl Upstream {
-    pub(super) fn new(host: Host) -> Self {
+    pub(super) fn new(host: Option<Host>, inside: Subnet) -> Self {
         Self {
             host,
+            inside: Some(inside),
             current: Mutex::default(),
             fixed: false,
         }
@@ -107,10 +140,15 @@ impl Upstream {
             ..Config::default()
         };
         Self {
-            host: Host::start().unwrap(),
+            host: Some(Host::start().unwrap()),
+            inside: None,
             current: Mutex::new(([None; 2], config)),
             fixed: true,
         }
+    }
+
+    pub(super) fn outbound(&self) -> bool {
+        self.host.is_some()
     }
 
     pub(super) fn servers(&self) -> Vec<SocketAddr> {
@@ -125,15 +163,26 @@ impl Upstream {
         current.1.servers.clone()
     }
 
-    /// An unconnected host socket that can reach this server.
+    /// An unconnected socket that can reach this server.
     pub(super) fn socket(
         &self,
         server: SocketAddr,
         tcp: bool,
     ) -> std::io::Result<std::os::fd::OwnedFd> {
+        if let (IpAddr::V4(ip), Some(subnet)) = (server.ip(), self.inside) {
+            if subnet.contains(ip) {
+                let kind = if tcp {
+                    libc::SOCK_STREAM
+                } else {
+                    libc::SOCK_DGRAM
+                };
+                return address::socket(libc::AF_INET, kind, 0);
+            }
+        }
+        let host = self.host.as_ref();
+        let host = host.ok_or_else(|| std::io::Error::from_raw_os_error(libc::ENETUNREACH))?;
         let kind = if tcp { host::TCP } else { host::UDP };
-        self.host
-            .socket(if server.is_ipv6() { kind.v6() } else { kind })
+        host.socket(if server.is_ipv6() { kind.v6() } else { kind })
     }
 }
 
@@ -159,6 +208,22 @@ mod tests {
         for several in ["", "nameserver 9.9.9.9\nnameserver 10.0.0.1\n"] {
             assert_eq!(stub().past_stub(|| Config::parse(several)), stub());
         }
+        let own = Dns {
+            search: vec!["x.test".into(), "y.test".into()],
+            options: vec!["timeout:1".into(), "ndots:2".into()],
+            ..Dns::default()
+        };
+        let text = stub().adjust(&own).render([10, 0, 2, 1].into());
+        assert_eq!(
+            text,
+            "nameserver 10.0.2.1\nsearch x.test y.test\noptions timeout:1 ndots:2\n"
+        );
+        let own = Dns {
+            search: vec![".".into()],
+            ..Dns::default()
+        };
+        let text = stub().adjust(&own).render([10, 0, 2, 1].into());
+        assert_eq!(text, "nameserver 10.0.2.1\n");
         let empty = Config::parse("");
         assert!(empty.servers.is_empty());
         assert_eq!(empty.render([10, 0, 2, 1].into()), "nameserver 10.0.2.1\n");

@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     net::{SocketAddr, UdpSocket},
     os::fd::{AsRawFd, OwnedFd},
-    rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -124,7 +124,7 @@ fn lifetime(answer: &[u8], question: usize) -> Option<(u32, Vec<usize>)> {
 struct Pending {
     query: Query,
     client: SocketAddr,
-    servers: Rc<[SocketAddr]>,
+    servers: Arc<[SocketAddr]>,
     server: usize,
     socket: OwnedFd,
     deadline: Instant,
@@ -137,7 +137,7 @@ pub(super) struct Forwarder<'a> {
     upstream: &'a Upstream,
     poll: &'a OwnedFd,
     next: u64,
-    servers: Rc<[SocketAddr]>,
+    servers: Arc<[SocketAddr]>,
     checked: Option<Instant>,
     pending: HashMap<u64, Pending>,
     /// Connected sockets of resolvers on this machine. Queries that cross a
@@ -153,7 +153,7 @@ impl<'a> Forwarder<'a> {
             upstream,
             poll,
             next: first,
-            servers: Rc::new([]),
+            servers: Arc::new([]),
             checked: None,
             pending: HashMap::new(),
             idle: Vec::new(),
@@ -176,17 +176,25 @@ impl<'a> Forwarder<'a> {
         }
     }
 
-    /// Returns an answer that needs no server.
-    pub(super) fn ask(&mut self, query: Query, client: SocketAddr) -> Option<Reply> {
+    /// Returns an answer that needs no server. `own` are servers that only this client uses, so their answers are
+    /// not remembered for others.
+    pub(super) fn ask(
+        &mut self,
+        query: Query,
+        client: SocketAddr,
+        own: Option<Arc<[SocketAddr]>>,
+    ) -> Option<Reply> {
         let now = Instant::now();
         self.refresh(now);
-        if let Some(answer) = self.cache.find(&query, now) {
-            return Some((answer, client));
+        if own.is_none() {
+            if let Some(answer) = self.cache.find(&query, now) {
+                return Some((answer, client));
+            }
         }
         if self.pending.len() >= PENDING {
             return None;
         }
-        let servers = Rc::clone(&self.servers);
+        let servers = own.unwrap_or_else(|| Arc::clone(&self.servers));
         self.send(query, client, servers, 0)
     }
 
@@ -204,7 +212,7 @@ impl<'a> Forwarder<'a> {
         &mut self,
         query: Query,
         client: SocketAddr,
-        servers: Rc<[SocketAddr]>,
+        servers: Arc<[SocketAddr]>,
         first: usize,
     ) -> Option<Reply> {
         for server in first..servers.len() {
@@ -263,7 +271,9 @@ impl<'a> Forwarder<'a> {
             let next = pending.server + 1;
             return self.send(pending.query, pending.client, pending.servers, next);
         }
-        self.cache.keep(&pending.query, answer, Instant::now());
+        if Arc::ptr_eq(&pending.servers, &self.servers) {
+            self.cache.keep(&pending.query, answer, Instant::now());
+        }
         let server = pending.servers[pending.server];
         if server.ip().is_loopback() && self.idle.len() < IDLE {
             self.idle.push((server, pending.socket));
@@ -382,7 +392,7 @@ mod tests {
         let mut forwarder = Forwarder::new(&upstream, &poll, 10);
         let client: SocketAddr = "10.0.2.32:5000".parse().unwrap();
         let query = || Query::parse(QUESTION).unwrap();
-        assert!(forwarder.ask(query(), client).is_none());
+        assert!(forwarder.ask(query(), client, None).is_none());
         let mut buffer = vec![0; LARGEST];
         let (size, peer) = failing.recv_from(&mut buffer).unwrap();
         assert_eq!(&buffer[..size], QUESTION);
@@ -411,7 +421,10 @@ mod tests {
         });
         assert_eq!(reply, (expected.clone(), client));
         // The next one needs no server.
-        assert_eq!(forwarder.ask(query(), client), Some((expected, client)));
+        assert_eq!(
+            forwarder.ask(query(), client, None),
+            Some((expected, client))
+        );
         assert!(!forwarder.waiting());
     }
 }
