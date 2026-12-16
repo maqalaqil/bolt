@@ -9,6 +9,7 @@
 - `bolt compose` merges [several files](docs/compose.md#several-files) from repeated `-f` options, `COMPOSE_FILE` and `compose.override.yaml`, and supports `extends`, `include`, `!reset` and `!override`.
 - Use [full image names](docs/registry.md#name-an-image) such as `registry.example:5000/team/app:v1` in every command, Compose file and Docker client. Docker Hub spellings share one entry.
 - Accept the [unset options](docs/api.md#unset-fields) that the Docker CLI, Compose and the Docker SDKs send with every container, also from a terminal and with `--platform` for the host's architecture. Options that Bolt lacks return an error with their name.
+- Use Docker clients on the Mac through a [private socket](docs/macos.md#use-docker-tools-on-the-mac). `bolt engine start`, `stop`, `restart` and `status --json` control Linux without the app. `bolt context create` adds an optional Docker context and never selects it. Containers in the Mac VM now have their own users and resource limits.
 
 ## 0.3.0-dev.20 · Prerelease
 
