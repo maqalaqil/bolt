@@ -1,10 +1,12 @@
 //! Optional per-job resource limits. A cgroup v2 leaf holds the job from its
 //! first instruction until the launcher reaps it. Jobs without limits never
 //! touch any of this.
+mod members;
 mod options;
 mod parent;
 mod systemd;
 mod ulimit;
+pub(crate) use members::{tree, Stat};
 pub(crate) use options::{option, parse_host, HOST_FIELDS};
 pub(crate) use parent::delegation;
 pub(crate) use ulimit::Ulimit;
@@ -210,6 +212,8 @@ impl Limits {
 pub struct Group {
     path: PathBuf,
     directory: File,
+    /// The container started outside and keeps its original view.
+    adopted: bool,
 }
 
 impl Group {
@@ -224,7 +228,11 @@ impl Group {
                     let directory = File::open(&path).inspect_err(|_| {
                         let _ = fs::remove_dir(&path);
                     })?;
-                    return Ok(Self { path, directory });
+                    return Ok(Self {
+                        path,
+                        directory,
+                        adopted: false,
+                    });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e).context("creating delegated cgroup v2 leaf"),
@@ -287,8 +295,34 @@ impl Group {
         Ok(())
     }
 
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     pub(crate) fn read(&self, file: &str) -> io::Result<String> {
         fs::read_to_string(self.path.join(file))
+    }
+
+    /// Whether /proc/self/cgroup in the container shows this leaf as root.
+    pub(crate) fn private_view(&self) -> bool {
+        !self.adopted
+    }
+
+    /// Change the limits of a running container. Settings that are no longer
+    /// wanted return to the kernel's default.
+    pub(crate) fn update(&self, old: &Limits, new: &Limits) -> Result<()> {
+        let settings = new.settings()?;
+        let mut wanted: Vec<_> = old
+            .settings()?
+            .into_iter()
+            .filter(|s| !settings.iter().any(|new| new.file == s.file))
+            .map(|s| Setting {
+                value: default(s.file).into(),
+                ..s
+            })
+            .collect();
+        wanted.extend(settings);
+        self.apply(&wanted)
     }
 
     /// The kernel killed a process of this job for lack of memory.
@@ -298,6 +332,16 @@ impl Group {
                 .lines()
                 .any(|line| line.strip_prefix("oom_kill ").is_some_and(|n| n != "0"))
         })
+    }
+}
+
+fn default(file: &str) -> &'static str {
+    match file {
+        "memory.low" => "0",
+        "cpu.weight" => "100",
+        "cpu.max" => "max 100000",
+        file if file.starts_with("cpuset.") => "\n",
+        _ => "max",
     }
 }
 

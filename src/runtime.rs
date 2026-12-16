@@ -911,6 +911,21 @@ pub struct Child {
     out_of_memory: bool,
 }
 impl Child {
+    pub(crate) fn group(&self) -> Option<&crate::limits::Group> {
+        self.group.as_ref()
+    }
+
+    /// The container's cgroup, created now if it started without limits.
+    /// `commands` are the processes of its running execs.
+    pub(crate) fn confine(&mut self, commands: &[libc::pid_t]) -> Result<&crate::limits::Group> {
+        if self.group.is_none() {
+            let mut roots = vec![self.pid()];
+            roots.extend(commands);
+            self.group = Some(crate::limits::Group::adopt(&roots)?);
+        }
+        Ok(self.group.as_ref().unwrap())
+    }
+
     /// The kernel killed part of this finished job at its memory limit.
     pub(crate) fn out_of_memory(&self) -> bool {
         self.out_of_memory

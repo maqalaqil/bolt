@@ -67,7 +67,7 @@ fn unset(key: &str, value: &Value) -> bool {
     .matches(value)
 }
 
-fn host_unset(key: &str, value: &Value) -> bool {
+pub(super) fn host_unset(key: &str, value: &Value) -> bool {
     match key {
         "AutoRemove" | "Privileged" | "PublishAllPorts" | "ReadonlyRootfs" | "OomKillDisable"
         | "Init" => Unset::Flag,

@@ -127,6 +127,38 @@ Use `docker -H "unix://$socket" start ID` after an exit or `docker -H "unix://$s
 - Each attempt gets fresh process namespaces, standard streams and exec sessions. Existing exit waiters and log followers finish with their original attempt. A `condition=removed` waiter stays subscribed through restarts. To attach to a repeated run, start it first and then use `docker attach`.
 - Auto-remove containers cannot restart. If a writable root is unavailable, Bolt returns 409 before signalling a running process. Check the current state before choosing to recreate the container.
 
+### Pause a container
+
+```bash
+client pause report-job
+client unpause report-job
+```
+
+`POST /containers/{id}/pause` stops every process of a running container, including commands started with exec. `POST /containers/{id}/unpause` continues them. Both return 204, or 409 if the container is not running or already in that state. Docker answers 500 instead of 409 to unpause a container that is not paused. Inspect and list report `paused`. An exec in a paused container returns 409. Stop, kill and signals resume a paused container so that it can act on them.
+
+### Change limits while a container runs
+
+```bash
+client update --memory 256m --memory-swap 512m --cpus 1.5 --pids-limit 100 report-job
+```
+
+`POST /containers/{id}/update` takes the [limit fields](#create-options) of `HostConfig`, except `Ulimits` and `ShmSize`. It does not change a restart policy yet, so any `RestartPolicy` other than an unset one returns 400. Fields that are missing, `null`, `0` or empty stay as they are, and `"PidsLimit": -1` removes that limit. If the kernel refuses a value, the container keeps its old limits. The new limits also apply after a restart.
+
+Pause and update need [cgroup v2 delegation](limits.md#set-up-a-host). A container that started without limits moves into its own cgroup at the first of these requests. Memory that it used before then does not count toward its new limit.
+
+### Watch resource usage and processes
+
+```bash
+client stats report-job
+client stats --no-stream
+client top report-job
+client top report-job -o pid,user,rss,args
+```
+
+- `GET /containers/{id}/stats` sends one JSON object per second until the container exits. With `stream=false` it returns a single object after two samples, 100 ms apart. Add `one-shot=true` to skip the first sample.
+- CPU, task and network counters work for every container. A container with limits also reports block I/O and the cgroup's memory, which includes cached files. For others, memory is the anonymous memory of all processes, without files in `/dev/shm` or other tmpfs mounts.
+- `GET /containers/{id}/top?ps_args=-ef` lists processes with their IDs on the host and their users inside the container. It supports `-ef`, `aux` and `-o` with common column names. Bolt reads the process table itself and does not need `ps`.
+
 ## Names and list filters
 
 Use `POST /containers/create?name=report-job` or pass `--name report-job` to `docker run`. Names are case-sensitive, with 2 to 128 ASCII characters. Start with a letter or digit, then use letters, digits, dots, underscores or hyphens. Bolt reserves 12 to 64 lowercase hexadecimal characters for IDs and `bolt-` followed by 12 lowercase hexadecimal characters for generated names. Create and rename accept a single leading slash in the query value. Use the bare name in a route. Inspect and list display a leading slash.

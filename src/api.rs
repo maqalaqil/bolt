@@ -16,11 +16,14 @@ mod mounts;
 mod networks;
 mod ports;
 mod prune;
+mod resources;
 mod restart;
 mod retirement;
 mod signals;
 mod standby;
+mod stats;
 mod stdio;
+mod top;
 mod volumes;
 use crate::{image::Resolved, job_from, registry, runtime};
 use anyhow::{ensure, Context, Result};
@@ -81,6 +84,7 @@ struct Container {
     ready: bool,
     watch: ChildWatch,
     stopping: Option<signals::Stop>,
+    paused: bool,
 }
 
 // Built afresh before poll and consumed before dispatching any new requests.
@@ -189,6 +193,7 @@ impl Container {
             self.events.exit(status, finished);
             self.pidfd = None;
             self.mount_pin = None;
+            self.paused = false;
             self.exit.set(code);
             if let Some(stop) = self.stopping.take() {
                 if stop.requested {
@@ -214,6 +219,7 @@ enum Pending {
     Replay(PullStatus),
     Logs(logs::Follower),
     Events(Box<events::Stream>),
+    Stats(Box<stats::Stream>),
 }
 
 impl Pending {
@@ -224,6 +230,7 @@ impl Pending {
             Self::Restarted(status) => status.get().is_some(),
             Self::Logs(stream) => return stream.wake(timeout),
             Self::Events(stream) => return stream.wake(timeout),
+            Self::Stats(stream) => return stream.wake(timeout),
         };
         if ready {
             *timeout = 0;
@@ -737,7 +744,9 @@ impl State {
         ensure!(
             body.is_empty()
                 || (method == "POST"
-                    && (path == "containers/create" || docker::repeats_query(body, query)?)),
+                    && (path == "containers/create"
+                        || (path.starts_with("containers/") && path.ends_with("/update"))
+                        || docker::repeats_query(body, query)?)),
             "unexpected request body for this operation"
         );
         match (method, path) {
@@ -857,6 +866,7 @@ impl State {
                     ready: false,
                     watch: ChildWatch::default(),
                     stopping: None,
+                    paused: false,
                 };
                 if c.options.auto_remove {
                     self.auto_remove.push((id.clone(), c.exit.clone()));
@@ -882,6 +892,9 @@ impl State {
             }
             ("POST", "restart") => return self.restart(id, query),
             _ => {}
+        }
+        if let Some(reply) = self.resource_request(id, method, action, query, body) {
+            return reply;
         }
         let Some(c) = self.jobs.get_mut(id) else {
             return Ok(error(404, "unknown or ambiguous container"));
@@ -1228,6 +1241,14 @@ impl Client {
                 self.waiting = Some(Pending::Events(stream));
                 return Ok(());
             }
+            Reply::Wait(Pending::Stats(stream)) => {
+                if !stream.once() {
+                    self.close = true;
+                    self.output.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+                }
+                self.waiting = Some(Pending::Stats(stream));
+                return Ok(());
+            }
             Reply::Wait(Pending::Logs(mut stream)) => {
                 self.close = true;
                 stream.start(&mut self.output)?;
@@ -1315,6 +1336,15 @@ impl Client {
             self.buffered = true;
             self.deadline = Instant::now() + IO_TIMEOUT;
         }
+        if let Some(Pending::Stats(stream)) = &mut self.waiting {
+            if stream.once() {
+                let Some(reply) = stream.single() else {
+                    return Ok(true);
+                };
+                self.waiting = None;
+                self.respond(reply)?;
+            }
+        }
         if let Some(Pending::Logs(follower)) = &mut self.waiting {
             if !follower.forward_input(&mut self.stream, &mut self.input, events)? {
                 return Ok(false);
@@ -1336,12 +1366,23 @@ impl Client {
                 return Ok(true);
             }
         } else if let Some(
-            pending @ (Pending::NextExit(_) | Pending::Logs(_) | Pending::Events(_)),
+            pending @ (Pending::NextExit(_)
+            | Pending::Logs(_)
+            | Pending::Events(_)
+            | Pending::Stats(_)),
         ) = &mut self.waiting
         {
             if self.output.is_empty() {
                 match pending {
                     Pending::Events(stream) => {
+                        if !stream.advance(&mut self.output)? {
+                            self.waiting = None;
+                        }
+                        if self.output.is_empty() {
+                            return Ok(self.waiting.is_some());
+                        }
+                    }
+                    Pending::Stats(stream) => {
                         if !stream.advance(&mut self.output)? {
                             self.waiting = None;
                         }

@@ -147,6 +147,7 @@ impl Container {
             return Ok(match child.signal(sig) {
                 Ok(()) => {
                     self.events.signal(sig);
+                    self.resume()?;
                     Http(204, Value::Null)
                 }
                 Err(_) => error(500, "could not signal container"),
@@ -159,6 +160,7 @@ impl Container {
                 return Ok(error(500, "could not signal container"));
             }
             self.events.signal(signal);
+            self.resume()?;
         }
         let active = self.stopping.get_or_insert_with(|| Stop {
             requested: stop,

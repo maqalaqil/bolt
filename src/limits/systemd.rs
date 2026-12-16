@@ -4,7 +4,7 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -93,17 +93,7 @@ impl Message {
     }
 }
 
-fn request(unit: &str, pid: u32) -> Vec<u8> {
-    let mut body = Message::default();
-    body.string(unit);
-    body.string("fail");
-    body.array(8, |m| {
-        m.property("Description", "s", |m| m.string("Bolt containers"));
-        m.property("Delegate", "b", |m| m.u32(1));
-        m.property("PIDs", "au", |m| m.array(4, |m| m.u32(pid)));
-        m.property("CollectMode", "s", |m| m.string("inactive-or-failed"));
-    });
-    body.array(8, |_| {});
+fn request(method: &str, signature: &str, body: &Message) -> Vec<u8> {
     let mut message = Message(vec![b'l', 1, 0, 1]);
     message.u32(body.0.len() as u32);
     message.u32(1);
@@ -111,9 +101,9 @@ fn request(unit: &str, pid: u32) -> Vec<u8> {
         for (code, kind, value) in [
             (1, "o", "/org/freedesktop/systemd1"),
             (2, "s", "org.freedesktop.systemd1.Manager"),
-            (3, "s", "StartTransientUnit"),
+            (3, "s", method),
             (6, "s", "org.freedesktop.systemd1"),
-            (8, "g", "ssa(sv)a(sa(sv))"),
+            (8, "g", signature),
         ] {
             m.align(8);
             m.0.push(code);
@@ -126,8 +116,22 @@ fn request(unit: &str, pid: u32) -> Vec<u8> {
         }
     });
     message.align(8);
-    message.0.extend(body.0);
+    message.0.extend(&body.0);
     message.0
+}
+
+fn start_scope(unit: &str, pid: u32) -> Vec<u8> {
+    let mut body = Message::default();
+    body.string(unit);
+    body.string("fail");
+    body.array(8, |m| {
+        m.property("Description", "s", |m| m.string("Bolt containers"));
+        m.property("Delegate", "b", |m| m.u32(1));
+        m.property("PIDs", "au", |m| m.array(4, |m| m.u32(pid)));
+        m.property("CollectMode", "s", |m| m.string("inactive-or-failed"));
+    });
+    body.array(8, |_| {});
+    request("StartTransientUnit", "ssa(sv)a(sa(sv))", &body)
 }
 
 /// Total size of the first message and its type, once the header arrived.
@@ -159,9 +163,8 @@ fn explanation(message: &[u8]) -> String {
     )
 }
 
-/// Move this process into a new unit that its account may subdivide. The
-/// move has finished, and /proc/self/cgroup shows the unit, on success.
-pub(super) fn delegate(unit: &str) -> Result<()> {
+/// Send one request and wait until systemd accepts it.
+fn call(request: &[u8]) -> Result<()> {
     let path = session()?;
     let mut stream =
         UnixStream::connect(&path).with_context(|| format!("connecting to {}", path.display()))?;
@@ -169,7 +172,7 @@ pub(super) fn delegate(unit: &str) -> Result<()> {
     stream.set_write_timeout(Some(TIMEOUT))?;
     // The socket already proves who we are, so leave the identity out.
     stream.write_all(b"\0AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n")?;
-    stream.write_all(&request(unit, std::process::id()))?;
+    stream.write_all(request)?;
     let mut data = Vec::new();
     let mut chunk = [0; 4096];
     let mut greeted = false;
@@ -201,8 +204,7 @@ pub(super) fn delegate(unit: &str) -> Result<()> {
         } else if let Some((size, kind)) = frame(&data)? {
             if data.len() >= size {
                 match kind {
-                    // The job to start the unit now exists.
-                    2 => break,
+                    2 => return Ok(()),
                     3 => bail!("systemd: {}", explanation(&data[..size])),
                     _ => {
                         data.drain(..size);
@@ -213,6 +215,13 @@ pub(super) fn delegate(unit: &str) -> Result<()> {
         }
         read(&mut data)?;
     }
+}
+
+/// Move this process into a new unit that its account may subdivide. The
+/// move has finished, and /proc/self/cgroup shows the unit, on success.
+pub(super) fn delegate(unit: &str) -> Result<()> {
+    call(&start_scope(unit, std::process::id()))?;
+    // The reply only says that systemd queued the job to start the unit.
     let deadline = std::time::Instant::now() + TIMEOUT;
     while !super::parent::own_cgroup()?.ends_with(unit) {
         ensure!(
@@ -222,6 +231,24 @@ pub(super) fn delegate(unit: &str) -> Result<()> {
         std::thread::sleep(Duration::from_micros(100));
     }
     Ok(())
+}
+
+/// Move another process of this account into a directory of our unit.
+pub(super) fn attach(directory: &Path, pid: libc::pid_t) -> Result<()> {
+    let name = |path: &Path| path.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+    let unit = directory.parent().and_then(name);
+    let (Some(unit), Some(child)) = (unit.filter(|u| u.ends_with(".scope")), name(directory))
+    else {
+        bail!(
+            "no permission to move the container into {}",
+            directory.display()
+        );
+    };
+    let mut body = Message::default();
+    body.string(&unit);
+    body.string(&format!("/{child}"));
+    body.array(4, |m| m.u32(pid as u32));
+    call(&request("AttachProcessesToUnit", "ssau", &body))
 }
 
 /// Where the user manager keeps its units, if it is running.
@@ -241,7 +268,7 @@ mod tests {
 
     #[test]
     fn requests_are_aligned_and_sized() {
-        let message = request("bolt-1.scope", 4242);
+        let message = start_scope("bolt-1.scope", 4242);
         // The header describes this one message exactly.
         assert_eq!(frame(&message).unwrap(), Some((message.len(), 1)));
         assert!(message.windows(4).any(|w| w == 4242u32.to_le_bytes()));

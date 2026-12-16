@@ -42,6 +42,8 @@ If a limit cannot be enforced, the job does not start. Bolt reads each value bac
 
 A command started by [exec](services.md#run-a-command-inside-a-service) shares the service's budget and `--ulimit` values. If the service already fills its `--pids-limit`, exec fails. Leave room for diagnostic commands.
 
+To change limits while an API container runs, use [`docker update`](api.md#change-limits-while-a-container-runs).
+
 When the kernel stops a job for lack of memory, API inspect reports `State.OOMKilled`.
 
 ## Set up a host
