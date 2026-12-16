@@ -144,7 +144,9 @@ Bolt passes argument arrays directly to the process. An image with neither a com
 
 Bolt honors a supported image `User` unless you explicitly select another identity. Changing the executable or arguments leaves the user unchanged. The importer limits normalized settings to 128 KiB and each argument or environment array to 4,096 entries. Health checks, automatic volumes, exposed ports and stop signals from image metadata are unsupported.
 
-For built and pulled images, `Id` is the SHA-256 of Bolt’s versioned record containing the flattened archive digest and normalized settings. Two images with the same files can share storage and launch differently. `BoltRootFSDigest` identifies the stored archive bytes. `RootFS.Layers` lists the one uncompressed flattened layer. Use the original registry manifest digest to pin a remote source.
+For built, loaded and pulled images, `Id` is the digest of the original image configuration, the same one that Docker shows. `RootFS.Layers` lists the layers as Docker does. `BoltRootFSDigest` identifies the stored files. Use the manifest digest in `RepoDigests` to pin a remote source.
+
+Images share equal layers on disk, and a pull downloads only layers that the store does not have. An image that an earlier version stored as one tree stays that way. So does an image whose layers depend on each other's directories, which is rare. Nothing needs a migration.
 
 A raw `bolt import` and tags from older Bolt versions have no retained defaults. Their ID remains the archive digest. To recover defaults, [back up the store](operations.md#upgrade-and-rollback) and pull or build the image again.
 

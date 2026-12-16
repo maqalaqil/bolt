@@ -14,6 +14,12 @@ impl Hasher {
         self.0.update(data);
     }
 
+    #[allow(dead_code)] // For the build engine.
+    pub fn bytes(self) -> [u8; 32] {
+        let digest = self.0.finish();
+        digest.as_ref().try_into().expect("a SHA-256 digest")
+    }
+
     /// 64 lowercase digits, without the algorithm's name.
     pub fn finish(self) -> String {
         self.0
