@@ -4,7 +4,7 @@ use crate::{
     boot::engine,
     docker, names,
     policy::{permitted, valid},
-    shares, sys,
+    shares, ssh, sys,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -159,6 +159,7 @@ static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 pub fn run() -> io::Result<()> {
     let listener = sys::listen(PORT)?;
+    ssh::run()?;
     shares::watch(shares::listen()?);
     let docker_listener = docker::listen()?;
     // Connections queue from here on, so the Mac may start sending now.

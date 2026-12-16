@@ -23,6 +23,7 @@ mod pump;
 mod rosetta;
 #[cfg(target_os = "linux")]
 mod shares;
+mod ssh;
 #[cfg(target_os = "linux")]
 mod sys;
 

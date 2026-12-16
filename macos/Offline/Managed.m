@@ -18,7 +18,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-enum { readyPort = 4220, port = 4221, dockerPort = 4222, namePort = 4227, changePort = 4224, clockPort = 4225, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
+enum { readyPort = 4220, port = 4221, dockerPort = 4222, namePort = 4227, changePort = 4224, clockPort = 4225, sshPort = 4226, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
 static const off_t diskBytes = 4LL << 30;
 static const double diskSeconds = 10;
 static const rlim_t openFiles = 65536;
@@ -449,6 +449,43 @@ static void listenForClients(void) {
 @end
 static ReadyListener *readyDelegate;
 
+// Containers that mount the guest's SSH agent socket reach the agent of the Mac
+// user here. Keys stay on the Mac. Only signatures cross over.
+static int connectAgent(void) {
+    const char *path = getenv("SSH_AUTH_SOCK");
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    if (!path || !*path || strlcpy(address.sun_path, path, sizeof address.sun_path) >= sizeof address.sun_path)
+        return -1;
+    int agent = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (agent >= 0 && connect(agent, (struct sockaddr *)&address, sizeof address)) {
+        close(agent);
+        agent = -1;
+    }
+    return agent;
+}
+
+@interface AgentListener : NSObject <VZVirtioSocketListenerDelegate>
+@end
+@implementation AgentListener
+- (BOOL)listener:(VZVirtioSocketListener *)socket
+    shouldAcceptNewConnection:(VZVirtioSocketConnection *)connection
+               fromSocketDevice:(VZVirtioSocketDevice *)source {
+    (void)socket; (void)source;
+    int agent = stopping ? -1 : connectAgent();
+    if (agent < 0) return NO;
+    ++busy;
+    NSThread *thread = [[NSThread alloc] initWithBlock:^{
+        joinStreams(agent, connection.fileDescriptor);
+        close(agent);
+        dispatch_async(dispatch_get_main_queue(), ^{ [connection close]; release(); });
+    }];
+    thread.stackSize = 64 * 1024;
+    [thread start];
+    return YES;
+}
+@end
+static AgentListener *agentDelegate;
+
 @interface NameListener : NSObject <VZVirtioSocketListenerDelegate>
 @end
 @implementation NameListener
@@ -476,6 +513,10 @@ static void awaitBoot(void) {
     nameDelegate = [NameListener new];
     names.delegate = nameDelegate;
     [device setSocketListener:names forPort:namePort];
+    VZVirtioSocketListener *agents = [VZVirtioSocketListener new];
+    agentDelegate = [AgentListener new];
+    agents.delegate = agentDelegate;
+    [device setSocketListener:agents forPort:sshPort];
 }
 
 static void stop(void) {
