@@ -2,7 +2,7 @@
 //! fixes a missing one. Every check uses the real mechanism in a disposable
 //! child or store. Nothing here runs unless the user asks for it.
 pub(crate) mod diag;
-mod probe;
+pub(crate) mod probe;
 use crate::{limits::Limits, runtime::identity};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;

@@ -141,12 +141,14 @@ pub(super) fn bridge() -> Result<()> {
     Ok(())
 }
 
-struct Scratch(PathBuf);
+/// A private temporary directory, removed when dropped.
+pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
-    fn new() -> Result<Self> {
+    pub(crate) fn new(purpose: &str) -> Result<Self> {
         for n in 0..128 {
-            let path = env::temp_dir().join(format!("bolt-doctor-{}-{n}", std::process::id()));
+            let name = format!("bolt-{purpose}-{}-{n}", std::process::id());
+            let path = env::temp_dir().join(name);
             match DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -166,7 +168,7 @@ impl Drop for Scratch {
 /// Run a real container from a temporary store with this same program, and
 /// time the second run. The first one also prepares the new image.
 pub(super) fn container() -> Result<Duration> {
-    let scratch = Scratch::new()?;
+    let scratch = Scratch::new("doctor")?;
     let archive = scratch.0.join("image.tar");
     fs::write(&archive, image()?)?;
     let program = env::current_exe()?;
@@ -194,7 +196,7 @@ pub(super) fn container() -> Result<Duration> {
 
 /// The smallest image that can run: one static program that exits with 0.
 /// It needs no download and no file from the host.
-fn image() -> Result<Vec<u8>> {
+pub(crate) fn image() -> Result<Vec<u8>> {
     let mut tar = tar::Builder::new(Vec::new());
     for name in ["bin/", "dev/", "proc/", "tmp/"] {
         let mut header = tar::Header::new_gnu();
@@ -256,7 +258,7 @@ mod tests {
 
     #[test]
     fn the_test_program_runs_and_exits_cleanly() -> Result<()> {
-        let scratch = Scratch::new()?;
+        let scratch = Scratch::new("doctor")?;
         let path = scratch.0.join("true");
         let mut file = fs::File::options()
             .write(true)
@@ -283,7 +285,7 @@ mod tests {
     #[test]
     fn a_temporary_store_is_private_and_removed() -> Result<()> {
         use std::os::unix::fs::MetadataExt;
-        let scratch = Scratch::new()?;
+        let scratch = Scratch::new("doctor")?;
         let path = scratch.0.clone();
         assert_eq!(path.metadata()?.mode() & 0o777, 0o700);
         drop(scratch);
