@@ -25,6 +25,15 @@ expect 'status before the first start' stopped "$bolt" engine status
 "$bolt" engine start
 "$bolt" engine start
 "$bolt" engine status --json | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["state"]=="running" and s["dockerHost"].startswith("unix:///"), s'
+# The desktop app shares a running engine and leaves it running.
+python3 - "$app/Contents/MacOS/BoltGuest" "$BOLT_ENGINE_DIR" <<'PY'
+import subprocess, sys
+app = subprocess.Popen([sys.argv[1], "managed", sys.argv[2]], stdout=subprocess.PIPE)
+assert app.stdout.readline() == b"READY\n"
+app.terminate()
+app.wait(5)
+PY
+expect 'status after the app has quit' running bash -c '"$0" engine status | head -1' "$bolt"
 "$bolt" context create >/dev/null
 expect 'creating a context keeps the current one' default docker context show
 d() { docker --context bolt "$@"; }
