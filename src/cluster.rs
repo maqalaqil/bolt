@@ -38,6 +38,14 @@ const NODE: &str = include_str!("cluster/node.sh");
 const FAILURE: &str = "bolt-failure";
 const KUBECONFIG: &str = "/etc/rancher/k3s/k3s.yaml";
 const READY: [&str; 4] = ["kubectl", "wait", "--for=condition=Ready", "node/bolt"];
+/// Asks the kubelet itself, through the API server.
+const HEALTH: [&str; 4] = [
+    "kubectl",
+    "get",
+    "--raw",
+    "/api/v1/nodes/bolt/proxy/healthz",
+];
+const STOPPED: &str = "the cluster is not running. Start it with: bolt k8s start";
 // A node runs many small processes. This bounds a runaway pod all the same.
 const TASKS: &str = "16384";
 
@@ -141,15 +149,22 @@ impl Cluster<'_> {
         self.wait(timeout)
     }
 
+    /// After a restart the API still has the state from before the stop, so a
+    /// ready node counts only once its kubelet answers.
+    fn ready(&self, timeout: &str) -> Result<bool> {
+        let passes = |command: &[&str]| -> Result<bool> {
+            let command = [&["exec", NAME], command].concat();
+            Ok(self.output(&command)?.status.success())
+        };
+        Ok(passes(&HEALTH)? && passes(&[&READY[..], &[timeout]].concat())?)
+    }
+
     fn wait(&self, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
-        let mut command = vec!["exec", NAME];
-        command.extend(READY);
-        command.push("--timeout=2s");
         // The output ends with the node, so keep the last of it.
         let mut last = String::new();
         loop {
-            if self.output(&command)?.status.success() {
+            if self.ready("--timeout=2s")? {
                 return Ok(());
             }
             if !self.running()? {
@@ -171,16 +186,13 @@ impl Cluster<'_> {
     fn kubeconfig(&self) -> Result<String> {
         let text = self
             .checked(&["exec", NAME, "cat", KUBECONFIG])
-            .context("the cluster is not running")?;
+            .context(STOPPED)?;
         kubeconfig::rewrite(&text, self.port()?)
     }
 
     fn status(&self, json: bool) -> Result<i32> {
         let running = self.running()?;
-        let mut command = vec!["exec", NAME];
-        command.extend(READY);
-        command.push("--timeout=1s");
-        let ready = running && self.output(&command)?.status.success();
+        let ready = running && self.ready("--timeout=1s")?;
         let port = if running { Some(self.port()?) } else { None };
         if json {
             let state = serde_json::json!({"running": running, "ready": ready, "port": port});
@@ -212,6 +224,7 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
     let command = args.next().and_then(|arg| arg.into_string().ok());
     let cluster = Cluster { store };
     if command.as_deref() == Some("kubectl") {
+        ensure!(cluster.running()?, STOPPED);
         let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
         let flags = if terminal { "-it" } else { "-i" };
         let mut kubectl = cluster.bolt(&["exec", flags, NAME, "kubectl"])?;

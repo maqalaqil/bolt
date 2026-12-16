@@ -34,12 +34,13 @@ users:
   user:
     token: secret
 YAML
+(sleep 1; touch /tmp/kubelet) &
 exec nc -lk -p 6443 -e echo hello
 "#;
 const KUBECTL: &str = r#"#!/bin/sh
 case "$1" in
   wait) nc -z 127.0.0.1 6443 ;;
-  apply) cat ;;
+  get) [ "$2" != --raw ] || test -e /tmp/kubelet || exit 1; echo "$@" ;;
   *) echo "$@" ;;
 esac
 "#;
@@ -146,6 +147,9 @@ fn a_cluster_survives_a_stop_and_leaves_nothing_after_delete() {
         ],
         0,
     );
+    // The API answers before the kubelet does.
+    let kubelet = ["exec", "bolt-k8s", "test", "-e", "/tmp/kubelet"];
+    cluster.call(&kubelet, 0);
     let ready = format!("ready at https://127.0.0.1:{port}\n");
     assert_eq!(cluster.text(&["k8s", "status"]), ready);
     let started = cluster.node_file("arguments");
@@ -185,6 +189,7 @@ fn a_cluster_survives_a_stop_and_leaves_nothing_after_delete() {
     assert_eq!(cluster.call(&["k8s", "status"], 1).stdout, b"stopped\n");
     // The options of the first start still apply.
     cluster.call(&["k8s", "start", "--use"], 0);
+    cluster.call(&kubelet, 0);
     let config = cluster.kubeconfig();
     assert!(config.contains("current-context: bolt"), "{config}");
     assert_eq!(cluster.text(&["k8s", "status"]), ready);
