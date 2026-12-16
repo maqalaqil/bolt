@@ -22,6 +22,7 @@ pub(super) const ARM64: Arch = Arch {
     audit: 0xc000_00b7,
     column: 2,
 };
+#[cfg(any(test, target_arch = "aarch64"))]
 pub(super) const ARM: Arch = Arch {
     audit: 0x4000_0028,
     column: 3,
