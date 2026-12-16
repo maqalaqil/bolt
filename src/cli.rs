@@ -6,6 +6,7 @@ mod attach;
 mod events;
 mod format;
 mod networks;
+mod resources;
 mod session;
 use crate::client::Client;
 use anyhow::{bail, ensure, Context, Result};
@@ -30,6 +31,11 @@ pub fn handles(command: &str) -> bool {
             | "wait"
             | "rename"
             | "rm"
+            | "pause"
+            | "unpause"
+            | "update"
+            | "top"
+            | "stats"
             | "container"
             | "network"
             | "events"
@@ -57,18 +63,22 @@ fn run(server: &mut Server, command: &str, args: Vec<String>) -> Result<i32> {
         "wait" => wait(server, args),
         "rename" => rename(server, args),
         "rm" => remove(server, args),
+        "pause" => resources::pause(server, args, "pause"),
+        "unpause" => resources::pause(server, args, "unpause"),
+        "update" => resources::update(server, args),
+        "top" => resources::top(server, args),
+        "stats" => resources::stats(server, args),
         "info" => info(server, args),
         "events" => events::execute(server, args),
         "network" => networks::execute(server, args),
         "container" => {
-            let usage =
-                "usage: bolt container attach|inspect|kill|prune|rename|restart|rm|start|wait ...";
+            let usage = "usage: bolt container attach|inspect|kill|pause|prune|rename|restart|\
+                         rm|start|stats|top|unpause|update|wait ...";
             let (command, rest) = split(args, usage)?;
             match command.as_str() {
                 "prune" => prune(server, rest),
-                "attach" | "inspect" | "kill" | "rename" | "restart" | "rm" | "start" | "wait" => {
-                    run(server, &command, rest)
-                }
+                "attach" | "inspect" | "kill" | "pause" | "rename" | "restart" | "rm" | "start"
+                | "stats" | "top" | "unpause" | "update" | "wait" => run(server, &command, rest),
                 _ => bail!(usage),
             }
         }

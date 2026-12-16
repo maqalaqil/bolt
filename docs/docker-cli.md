@@ -13,6 +13,10 @@ These `bolt` commands send the same requests as their Docker counterparts to the
 | `bolt attach [--no-stdin] [--sig-proxy=false] [--detach-keys KEYS] NAME` | Connects this terminal or pipe to a running container and exits with its status. Ctrl-P Ctrl-Q leaves a container with a terminal running. |
 | `bolt kill [-s SIGNAL] NAME...` | Sends SIGKILL unless you name another signal. |
 | `bolt wait NAME...` | Prints each exit code once the container has stopped. |
+| `bolt pause NAME...`, `bolt unpause NAME...` | [Stops and continues every process](api.md#pause-a-container). |
+| `bolt update [LIMITS] NAME...` | [Changes limits](api.md#change-limits-while-a-container-runs) while the container runs, for example `--memory 256m --cpus 1.5`. |
+| `bolt stats [--no-stream] [-a] [--format FORMAT] [NAME...]` | Processor, memory, network and disk use, every second until you interrupt it. The format uses Docker's field names, such as `{{.Name}} {{.CPUPerc}}`. |
+| `bolt top NAME [-ef]`, `aux` or `-o COLUMN,...` | [Processes](api.md#watch-resource-usage-and-processes) with their IDs on the host. |
 | `bolt rename NAME NEW_NAME`, `bolt rm [-f] [-v] NAME...` | `-f` also stops a running container. |
 | `bolt container prune -f [--filter KEY=VALUE]...` | Accepts the [prune filters](api.md#remove-completed-containers). Without `-f` it does nothing and exits with status 125. |
 | `bolt network create`, `ls`, `inspect`, `rm` | Subject to the [network limits](networking.md#share-an-internal-bridge-with-docker) of the API. |

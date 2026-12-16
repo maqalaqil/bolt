@@ -7,7 +7,7 @@ use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     os::unix::{fs::DirBuilderExt, net::UnixStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread::sleep,
     time::Duration,
@@ -305,4 +305,47 @@ fn attach_uses_the_terminal_and_detaches() {
     assert_eq!(tty::attributes(&slave).c_lflag, before.c_lflag);
 
     server.ok(&["rm", "shell"]);
+}
+
+#[test]
+#[ignore = "set BOLT_TEST_ROOTFS"]
+fn pauses_limits_and_watches_containers() {
+    let server = Server::start("cli-control");
+    let script = "while :; do :; done";
+    server.create("busy", &["/bin/sh", "-c", script]);
+    server.create("idle", &["/bin/sleep", "300"]);
+    server.ok(&["start", "busy", "idle"]);
+
+    let top = server.ok(&["top", "idle", "-o", "pid,args"]);
+    let lines: Vec<_> = top.lines().collect();
+    assert!(lines[0].starts_with("PID "), "{top}");
+    assert!(lines[1].ends_with("   /bin/sleep 300"), "{top}");
+    assert_eq!(lines.len(), 2, "{top}");
+    assert!(server.ok(&["top", "idle"]).starts_with("UID "));
+    assert_eq!(server.bolt(&["top", "idle", "-Z"]).status.code(), Some(125));
+
+    let all = server.ok(&["stats", "--no-stream"]);
+    assert_eq!(all.lines().count(), 3, "{all}");
+    assert!(all.starts_with("CONTAINER ID"), "{all}");
+    let cpu = |name: &str| -> f64 {
+        let text = server.ok(&["stats", "--no-stream", "--format", "{{.CPUPerc}}", name]);
+        text.trim().trim_end_matches('%').parse().unwrap()
+    };
+    assert!(cpu("busy") > 10.0 && cpu("idle") < 10.0);
+    let out = server.bolt(&["stats", "--no-stream", "missing"]);
+    assert_eq!(out.status.code(), Some(125), "{out:?}");
+
+    assert_eq!(
+        server.ok(&["update", "--pids-limit", "50", "idle"]),
+        "idle\n"
+    );
+    let limit = "{{.HostConfig.PidsLimit}}";
+    assert_eq!(server.ok(&["inspect", "-f", limit, "idle"]), "50\n");
+    assert_eq!(server.ok(&["pause", "busy"]), "busy\n");
+    let state = "{{.State.Status}}";
+    assert_eq!(server.ok(&["inspect", "-f", state, "busy"]), "paused\n");
+    assert!(cpu("busy") < 10.0);
+    assert_eq!(server.bolt(&["pause", "busy"]).status.code(), Some(1));
+    assert_eq!(server.ok(&["unpause", "busy"]), "busy\n");
+    assert!(cpu("busy") > 10.0);
 }

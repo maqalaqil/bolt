@@ -158,6 +158,10 @@ pub(crate) struct Reply<'a> {
 }
 
 impl Reply<'_> {
+    pub(crate) fn status(&self) -> u16 {
+        self.status
+    }
+
     /// Turn an error status into the message that the engine sent with it.
     pub(crate) fn success(mut self) -> Result<Self> {
         if (200..400).contains(&self.status) {
