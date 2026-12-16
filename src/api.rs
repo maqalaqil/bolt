@@ -385,7 +385,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
         anyhow::bail!("unsupported HostConfig option {field:?}");
     }
     let tag = v["Image"].as_str().context("missing image")?;
-    crate::image::validate_tag(tag)?;
+    crate::image::name::validate(tag)?;
     let mut argv = vec![];
     let mut opt = |key: &str, val: &Value| -> Result<()> {
         argv.push(OsString::from(key));
@@ -657,12 +657,11 @@ impl State {
         base: &Path,
         tag: &str,
     ) -> std::result::Result<(Resolved, Vec<String>), Reply> {
-        crate::image::validate_tag(tag).map_err(|_| error(400, "invalid local tag"))?;
+        crate::image::name::validate(tag).map_err(|e| error(400, &e.to_string()))?;
         if let Ok(image) = crate::image::resolve(base, tag) {
             return Ok((image, Vec::new()));
         }
-        let absent = |dir: &str| matches!(base.join(dir).join(tag).try_exists(), Ok(false));
-        if !absent("pending") {
+        if !matches!(crate::image::present(base, "pending", tag), Ok(false)) {
             if let Some(pull) = self.pulls.get(tag) {
                 return Err(Reply::Wait(Pending::Pull(pull.status.clone())));
             }
@@ -681,7 +680,7 @@ impl State {
         // then consider a materialized :latest or a unique image ID.
         match images::local_source(base, tag) {
             Ok(images::Source::Found(image, names)) => Ok((image, names)),
-            Ok(images::Source::Missing) => Err(error(404, "unknown image")),
+            Ok(images::Source::Missing) => Err(error(404, &format!("No such image: {tag}"))),
             Ok(images::Source::Ambiguous) => Err(error(409, "ambiguous image ID")),
             Err(e) => {
                 eprintln!("bolt: resolving image {tag}: {e:#}");
@@ -762,21 +761,18 @@ impl State {
             }
             ("GET", p) if p.starts_with("images/") && p.ends_with("/json") => {
                 ensure!(query.is_empty(), "unsupported image query");
-                let Some(name) = p
-                    .strip_prefix("images/")
-                    .and_then(|s| s.strip_suffix("/json"))
-                else {
-                    return Ok(error(404, "unknown image"));
-                };
+                let name = &images::path_name(p, "/json")?;
                 let (image, names) = match self.lookup(base, name) {
                     Ok(p) => p,
                     Err(reply) => return Ok(reply),
                 };
                 return Ok(match image.inspect(name) {
                     Ok(mut details) => {
-                        if !names.is_empty() {
-                            details["RepoTags"] = json!(names);
-                        }
+                        details["RepoTags"] = if names.is_empty() {
+                            json!([crate::image::stored_name(base, name)?])
+                        } else {
+                            json!(names)
+                        };
                         Http(200, details)
                     }
                     Err(e) => {

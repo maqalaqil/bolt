@@ -72,7 +72,7 @@ pub(crate) fn lock(base: &Path, tag: &str) -> Result<File> {
 }
 
 fn lock_with(base: &Path, tag: &str, mode: TagLock) -> Result<File> {
-    image::validate_tag(tag)?;
+    let entry = image::name::entry(base, "pull-locks", tag)?;
     let locks = base.join("pull-locks");
     for dir in [&locks, &base.join("pending")] {
         DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
@@ -83,7 +83,7 @@ fn lock_with(base: &Path, tag: &str, mode: TagLock) -> Result<File> {
         .create(true)
         .truncate(false)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(locks.join(tag))?;
+        .open(entry)?;
     let flags = match mode {
         TagLock::Wait => libc::LOCK_EX,
         TagLock::Try => libc::LOCK_EX | libc::LOCK_NB,
@@ -164,7 +164,7 @@ fn publish(
     config: Option<&crate::config::Defaults>,
 ) -> Result<String> {
     let digest = image::import_in(base, tag, archive, scratch, config)?;
-    if let Err(e) = fs::remove_file(base.join("pending").join(tag)) {
+    if let Err(e) = fs::remove_file(image::name::entry(base, "pending", tag)?) {
         if e.kind() != io::ErrorKind::NotFound {
             return Err(e.into());
         }
@@ -206,17 +206,9 @@ fn fetch(base: &Path, tag: &str, source: &str, scratch: &Path) -> Result<String>
     publish(base, tag, &rootfs, &temp.0, Some(&config))
 }
 
-// Writers must hold the destination lock. Even a dangling symlink counts as
-// an existing entry, and errors must never authorize replacement.
+// Writers must hold the destination lock. Errors never authorize replacement.
 pub(crate) fn claimed(base: &Path, tag: &str) -> Result<bool> {
-    for directory in ["tags", "pending"] {
-        match fs::symlink_metadata(base.join(directory).join(tag)) {
-            Ok(_) => return Ok(true),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Ok(false)
+    Ok(image::present(base, "tags", tag)? || image::present(base, "pending", tag)?)
 }
 
 /// An explicit import supersedes a pending pull. First-run seeding instead
@@ -237,6 +229,7 @@ pub(crate) fn tag_local(
     target: &str,
     mode: TagLock,
 ) -> Result<()> {
+    image::name::validate_new(target)?;
     let _lock = lock_with(base, target, mode)?;
     if claimed(base, target)? {
         return Err(io::Error::new(
@@ -249,7 +242,7 @@ pub(crate) fn tag_local(
     let reference = temp.0.join("reference");
     pinned.write_reference(&reference)?;
     // Publish a complete record without overwriting even a racing entry.
-    fs::hard_link(reference, base.join("tags").join(target))
+    fs::hard_link(reference, image::name::entry(base, "tags", target)?)
         .with_context(|| format!("creating tag {target}"))?;
     Ok(())
 }
@@ -258,7 +251,10 @@ pub(crate) fn tag_local(
 // when a pending record also exists. The offline check cannot repair it.
 fn unresolved_issue(base: &Path, tag: &str) -> &'static str {
     for (dir, issue) in [("tags", "invalid_reference"), ("pending", "pending_pull")] {
-        match fs::symlink_metadata(base.join(dir).join(tag)) {
+        let Ok(path) = image::name::entry(base, dir, tag) else {
+            return "invalid_reference";
+        };
+        match fs::symlink_metadata(path) {
             Ok(meta) if meta.is_file() => return issue,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             _ => return "invalid_reference",
@@ -270,7 +266,7 @@ fn unresolved_issue(base: &Path, tag: &str) -> &'static str {
 fn check_images(base: &Path, names: &[&str]) -> Result<i32> {
     use serde::ser::{SerializeSeq, Serializer};
     for name in names {
-        image::validate_tag(name)?;
+        image::name::validate(name)?;
     }
     // Stream one record at a time. A batch can repeat large configurations.
     let mut writer = serde_json::Serializer::new(io::stdout().lock());
@@ -321,7 +317,8 @@ pub fn image_command(base: &Path, args: Vec<OsString>) -> Result<i32> {
         }
         ["inspect", name] => {
             let image = resolve(base, name)?;
-            println!("{}", serde_json::to_string_pretty(&image.inspect(name)?)?);
+            let name = image::stored_name(base, name)?;
+            println!("{}", serde_json::to_string_pretty(&image.inspect(&name)?)?);
         }
         ["check", names @ ..] if !names.is_empty() => return check_images(base, names),
         ["tag", source, target] => {
@@ -341,16 +338,17 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     ensure!(args.len() == 2, "{USAGE}");
     let source = source_name(args[0].to_str().context(USAGE)?)?;
     let tag = args[1].to_str().context(USAGE)?;
+    image::name::validate_new(tag)?;
     let _lock = lock(base, tag)?;
     if lazy {
         ensure!(
-            !base.join("tags").join(tag).try_exists()?,
+            !image::present(base, "tags", tag)?,
             "tag {tag} is already materialized, use a new tag or pull without --lazy"
         );
         let temp = Temp::new(base)?;
         let meta = temp.0.join("source");
         fs::write(&meta, source)?;
-        fs::rename(meta, base.join("pending").join(tag))?;
+        fs::rename(meta, image::name::entry(base, "pending", tag)?)?;
         println!("{tag} pending (full pull on first use)");
     } else {
         let digest = fetch(base, tag, &source, base)?;
@@ -369,12 +367,19 @@ pub(crate) fn resolve_in(base: &Path, tag: &str, scratch: &Path) -> Result<image
     if initial.is_ok() {
         return initial;
     }
-    image::validate_tag(tag)?;
-    let pending = base.join("pending").join(tag);
-    if !pending.try_exists()? {
+    let other = image::name::alternate(tag);
+    let mut deferred = None;
+    for name in std::iter::once(tag).chain(other.as_deref()) {
+        if image::present(base, "pending", name)? {
+            deferred = Some(name);
+            break;
+        }
+    }
+    let Some(tag) = deferred else {
         // A concurrent cold pull can complete between the two lookups.
         return image::resolve(base, tag);
-    }
+    };
+    let pending = image::name::entry(base, "pending", tag)?;
     let _lock = lock(base, tag)?;
     if let Ok(path) = image::resolve(base, tag) {
         return Ok(path);

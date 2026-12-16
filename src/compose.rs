@@ -267,7 +267,7 @@ impl Service {
         shared: bool,
         env_budget: &mut usize,
     ) -> Result<runtime::Job> {
-        image::validate_tag(&self.image)?;
+        image::name::validate(&self.image)?;
         if let Some(context) = &self.build {
             ensure!(
                 !context.is_empty() && !context.contains(['$', '\0']) && !context.contains("://"),

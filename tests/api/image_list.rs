@@ -88,8 +88,8 @@ fn reject_unknown_filters_and_oversized_or_invalid_stores() {
         "unknown=1",
         "filters=[]",
         r#"filters={"label":["unsupported"]}"#,
-        r#"filters={"reference":["a*b*"]}"#,
-        r#"filters={"reference":["ab?"]}"#,
+        r#"filters={"reference":["a[bc]"]}"#,
+        r#"filters={"reference":[""]}"#,
         r#"filters={"reference":{"demo":false}}"#,
         r#"filters={"reference":["a"],"reference":["b"]}"#,
         r#"filters={"dangling":["yes"]}"#,
@@ -259,8 +259,10 @@ fn tag_rejects_unsafe_inputs_and_never_waits_for_an_import() {
         "repo=app:wrong",
         "repo=Mixed",
         "repo=app..test",
-        "repo=a%2Fb",
-        "repo=docker.io%2Fteam%2Fdemo",
+        "repo=a%2F%2Fb",
+        "repo=team%2FMixed",
+        "repo=team%2Fapp%40sha256:aa",
+        "repo=https:%2F%2Fexample.com%2Fapp",
         "repo=..",
         "repo=app&tag=.",
         "repo=app&tag=",
@@ -277,7 +279,8 @@ fn tag_rejects_unsafe_inputs_and_never_waits_for_an_import() {
     for source in [
         "../demo",
         "%2e%2e%2fdemo",
-        "private%2Fdemo",
+        "private%2F%2Fdemo",
+        "private/Demo",
         "foo@sha256:bad",
     ] {
         server.call("POST", &format!("/images/{source}/tag?repo=invalid"), 400);
@@ -426,5 +429,52 @@ fn docker_run_by_image_id_preserves_identity_through_logs_and_removal() {
         server.call("GET", &inspect, 404);
     }
     assert_eq!(server.call("GET", "/info", 200)["Images"], 1);
+    server.shutdown();
+}
+
+#[test]
+fn full_names_resolve_in_every_docker_spelling() {
+    let mut server = Server::start("image-full-names");
+    let digest = seed(&server, "app:v1");
+    let tag = |query: &str| server.call("POST", &format!("/images/app:v1/tag?{query}"), 201);
+    tag("repo=localhost:5000%2Fteam%2Fapp&tag=v1");
+    tag("repo=docker.io%2Fteam%2Fapp");
+    // One file per name, never a directory named by a client.
+    let tags = server.base.join("tags");
+    assert!(tags.join("localhost:5000+team+app:v1").is_file());
+    for (name, stored) in [
+        ("localhost:5000/team/app:v1", "localhost:5000/team/app:v1"),
+        (
+            "localhost:5000%2Fteam%2Fapp%3Av1",
+            "localhost:5000/team/app:v1",
+        ),
+        ("team/app", "team/app:latest"),
+        ("docker.io/team/app:latest", "team/app:latest"),
+        ("docker.io/library/app:v1", "app:v1"),
+    ] {
+        let details = server.call("GET", &format!("/v1.44/images/{name}/json"), 200);
+        assert_eq!(details["Id"], format!("sha256:{digest}"));
+        assert_eq!(details["RepoTags"], json!([stored]), "{name}");
+    }
+    let names = |pattern: &str| {
+        let filters = json!({"reference":[pattern]});
+        let rows = server.call("GET", &format!("/images/json?filters={filters}"), 200);
+        rows[0]["RepoTags"].clone()
+    };
+    assert_eq!(names("*/team/*"), json!(["localhost:5000/team/app:v1"]));
+    assert_eq!(names("docker.io/team/app"), json!(["team/app:latest"]));
+    assert_eq!(names("app:v?"), json!(["app:v1"]));
+    let job = server.create_body(&json!({
+        "Image":"docker.io/team/app", "Cmd":["true"], "HostConfig":{"NetworkMode":"none"}
+    }));
+    let filters = json!({"ancestor":["localhost:5000/team/app:v1"]});
+    let found = server.call("GET", &format!("/containers/json?all=1&filters={filters}"), 200);
+    assert_eq!(found[0]["Image"], "docker.io/team/app");
+    server.call("DELETE", &job, 204);
+    let absent = server.call("GET", "/images/localhost:5000/team/other/json", 404);
+    assert_eq!(
+        absent["message"],
+        "No such image: localhost:5000/team/other"
+    );
     server.shutdown();
 }

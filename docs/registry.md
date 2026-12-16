@@ -25,6 +25,20 @@ The first argument identifies the source and the second is a local tag. For repr
 
 Pending tags live under `$BOLT_HOME/pending`. The image listing shows materialized tags. Concurrent first users of a tag share one successful download. Warm runs use the image store and require no crane installation or registry access. If a fetch fails, a later lookup can retry. A successful explicit import or eager pull supersedes the pending reference. A lazy registration refuses to replace a materialized tag.
 
+## Name an image
+
+Every command that takes a local image accepts a short name such as `base` or `app:v1` and the full reference that Docker uses.
+
+| Name | Refers to |
+| --- | --- |
+| `alpine`, `alpine:latest` | The same image, unless you stored both names yourself |
+| `docker.io/library/alpine:3.22`, `library/alpine:3.22`, `alpine:3.22` | One entry, listed as `alpine:3.22` |
+| `docker.io/team/app:v1`, `team/app:v1` | One entry, listed as `team/app:v1` |
+| `registry.example:5000/team/app:v1` | An image from another registry |
+| `team/app@sha256:…` | Exact content. A tag next to a digest is ignored, as in Docker. You cannot assign a digest to an image. |
+
+Use lowercase letters, digits and the separators `.`, `_`, `__` and `-` in a path. Short names also accept uppercase letters. A short name has at most 128 bytes, a full one 255. Names are offline. Adding a registry to a name does not contact it.
+
 ## Tag a local image
 
 Give an existing image a second name for a test or release.
@@ -38,7 +52,7 @@ bolt image inspect app:stable
 
 `bolt tag` and `bolt image tag` pin the source image ID and its startup settings under a new local name. Both names share the immutable files. Importing or pulling a different image into the original name later leaves the new name unchanged. Concurrent writers to the same new name can publish only one alias.
 
-Use an existing materialized source and a fresh target. Bolt rejects occupied targets, including pending downloads. Tagging and listing stay offline. To fetch a pending source first, run `bolt image inspect SOURCE`, or use [`bolt clone`](snapshots.md) to fetch and create one or more names. The source and target are Bolt local tags, up to 128 ASCII characters. Start with a letter or digit and use letters, digits, periods, underscores, colons or hyphens. Registry paths containing slashes are unsupported as local names.
+Use an existing materialized source and a fresh target. Bolt rejects occupied targets, including pending downloads. Tagging and listing stay offline. To fetch a pending source first, run `bolt image inspect SOURCE`, or use [`bolt clone`](snapshots.md) to fetch and create one or more names. The source and target are [image names](#name-an-image).
 
 `bolt image ls` and `bolt images` both show one line per materialized tag with its image ID, sorted by tag.
 
