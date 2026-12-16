@@ -2,6 +2,8 @@
 
 ## 0.3.0-dev.19 · Unreleased
 
+- Containers now run with Docker's default [system call filter](docs/security-options.md#system-call-filter). Choose another profile or none with `--security-opt seccomp=`.
+- A foreground `bolt run` started from a terminal has its [own terminal](docs/security-options.md), so shells inside have working job control and resizing.
 - Set [desktop preferences and container defaults](docs/desktop.md#desktop-settings) on macOS, Linux and Windows. Adjust the managed Mac VM's CPU and memory at its next start.
 - Configure background jobs before launch and inspect their settings afterward. Change a running native service's [restart policy](docs/services.md#change-a-running-services-restart-policy) from Desktop or with `bolt update --id ID --restart POLICY NAME`.
 
@@ -16,8 +18,6 @@
 - Container root now has Docker's default capabilities inside its own namespaces. Containers also see a read-only `/sys`.
 - Explain a missing `uidmap` package when a container needs several users, without a warning on every other launch.
 - Change capabilities with [`--cap-add`, `--cap-drop` and `--privileged`](docs/registry.md#change-capabilities), also for `exec` and in Compose. Setuid programs and file capabilities in images now work on hosts with delegated IDs. Turn them off with `--security-opt no-new-privileges`.
-- Containers now run with Docker's default [system call filter](docs/security-options.md#system-call-filter). Choose another profile or none with `--security-opt seccomp=`.
-- A foreground `bolt run` started from a terminal has its [own terminal](docs/security-options.md), so shells inside have working job control and resizing.
 - Listen on [ports below 1024](docs/networking.md) as any container user. Images such as `nginx:alpine` run on their standard port.
 - Inspect or delete files owned by container users with [`bolt unshare`](docs/registry.md#file-ownership).
 
