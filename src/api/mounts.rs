@@ -10,7 +10,14 @@ use std::{
 };
 
 #[derive(Default)]
-pub(super) struct Shares(Vec<(PathBuf, bool)>);
+pub(super) struct Shares {
+    folders: Vec<(PathBuf, bool)>,
+    /// This server's socket, if containers may have it.
+    engine: Option<PathBuf>,
+}
+
+/// Where Docker's clients expect the socket inside and outside a container.
+const USUAL_SOCKETS: [&str; 2] = ["/var/run/docker.sock", "/run/docker.sock"];
 
 impl Shares {
     pub(super) fn parse(
@@ -27,11 +34,19 @@ impl Shares {
                     standby = false;
                     continue;
                 }
+                Some("--allow-api-socket") => {
+                    ensure!(
+                        shares.engine.is_none(),
+                        "duplicate --allow-api-socket option"
+                    );
+                    shares.engine = Some(socket.to_owned());
+                    continue;
+                }
                 Some("--allow-bind") => false,
                 Some("--allow-bind-ro") => true,
-                _ => bail!("expected --no-standby, --allow-bind DIR or --allow-bind-ro DIR"),
+                _ => bail!("expected --no-standby, --allow-api-socket, --allow-bind DIR or --allow-bind-ro DIR"),
             };
-            ensure!(shares.0.len() < 64, "at most 64 shared directories");
+            ensure!(shares.folders.len() < 64, "at most 64 shared directories");
             let path = args.next().context("missing shared directory")?;
             let name = path.to_str().context("expected a UTF-8 shared directory")?;
             ensure!(
@@ -42,21 +57,21 @@ impl Shares {
             let path = PathBuf::from(mounts::new(name, "/share", read_only)?.source());
             ensure!(
                 shares
-                    .0
+                    .folders
                     .iter()
                     .all(|(p, _)| !path.starts_with(p) && !p.starts_with(&path)),
                 "shared directories must not overlap"
             );
-            shares.0.push((path, read_only));
+            shares.folders.push((path, read_only));
         }
-        if !shares.0.is_empty() {
+        if !shares.folders.is_empty() {
             fs::create_dir_all(base)?;
             let store = base.canonicalize()?;
             let parent = socket
                 .parent()
                 .context("missing socket directory")?
                 .canonicalize()?;
-            for (root, _) in &shares.0 {
+            for (root, _) in &shares.folders {
                 ensure!(
                     !parent.starts_with(root),
                     "a shared directory would expose the API socket"
@@ -71,15 +86,37 @@ impl Shares {
         Ok((shares, standby))
     }
 
+    /// The server's own socket, if the source names it and it is granted. The
+    /// usual path of Docker's socket means it too, unless something is there.
+    fn engine_at(&self, source: &Path) -> Result<Option<PathBuf>> {
+        let Some(socket) = &self.engine else {
+            return Ok(None);
+        };
+        let socket = socket.canonicalize().context("finding the API socket")?;
+        let found = match source.canonicalize() {
+            Ok(path) => path == socket,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                USUAL_SOCKETS.iter().any(|usual| Path::new(usual) == source)
+            }
+            Err(_) => false,
+        };
+        Ok(found.then_some(socket))
+    }
+
     /// Replace each source by its real path and check that one.
     pub(super) fn authorize(&self, store: &Path, entries: &mut [Mount]) -> Result<()> {
         for entry in entries {
             let Some(written) = entry.bind() else {
                 continue;
             };
+            if let Some(socket) = self.engine_at(written)? {
+                let socket = socket.to_str().context("expected a UTF-8 socket path")?;
+                entry.pin_engine(socket.to_owned());
+                continue;
+            }
             let (path, exists) = mounts::locate(written)?;
             let (_, read_only) = self
-                .0
+                .folders
                 .iter()
                 .find(|(root, _)| path.starts_with(root))
                 .context(

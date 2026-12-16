@@ -258,6 +258,20 @@ Stop the second server with Ctrl-C and remove the example file and directory whe
 
 Choose up to 64 existing, non-overlapping absolute directories. The shares cannot overlap the Bolt store or expose the API socket. Bolt resolves and checks bind sources at create and walks them again without following symlinks at launch. `docker run -v` creates a missing directory below a writable share.
 
+### Let a container control the engine
+
+Tools such as Portainer, Traefik or Testcontainers expect the API socket inside their container. **This gives the container full control of the engine.** It can start other containers, read every volume and use all folders shared by the server, in effect with your own rights to them. `:ro` does not limit this, since it protects only the file and not what is sent through it. Use images that you trust.
+
+The server refuses it unless it was started with `--allow-api-socket`.
+
+```sh
+bolt serve --socket "$BOLT_HOME/run/api.sock" --allow-api-socket
+docker -H "unix://$BOLT_HOME/run/api.sock" run --rm --network none --pull never \
+  -v /var/run/docker.sock:/var/run/docker.sock local:demo ls -l /var/run/docker.sock
+```
+
+As a source, `/var/run/docker.sock` stands for the socket of the Bolt server if that path does not exist on the host. If Docker is installed too, name the Bolt socket's own path instead, so that the container cannot end up with the wrong engine. The socket belongs to the container's root user. A container keeps the socket it started with, so restart the container after restarting the server. A native job with `bolt run -v` needs no grant, because whoever starts it already controls the engine.
+
 ### Mount options
 
 - Supply a total of at most 64 mounts in `HostConfig.Binds`, `HostConfig.Mounts`, `HostConfig.Tmpfs` and `Volumes`. Each target must be absolute and can be used once. Targets may lie inside other mounts. Missing targets are created, also on a read-only root. A writable mount can still change persistent data on a read-only root.
