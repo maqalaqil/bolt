@@ -367,7 +367,7 @@ secrets: {s: {file: ./s.txt}}
                 "Mounts": [
                     {"Type": "volume", "Source": "p_vol", "Target": "/data", "VolumeOptions": {}},
                     {"Type": "bind", "Source": "/ROOT/b", "Target": "/b", "ReadOnly": true,
-                        "BindOptions": {"CreateMountpoint": true}},
+                        "BindOptions": {}},
                     {"Type": "volume", "Target": "/anon", "VolumeOptions": {}},
                     {"Type": "tmpfs", "Target": "/tm", "TmpfsOptions": {"SizeBytes": 1048576, "Mode": 448}},
                     {"Type": "volume", "Source": "p_vol", "Target": "/nc", "VolumeOptions": {"NoCopy": true}},
