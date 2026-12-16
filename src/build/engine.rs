@@ -8,6 +8,7 @@ use super::{
     hashes::Hashes,
     ignore::Ignore,
     plan::{self, Plan, Source, Unsupported},
+    prune,
     state::{Action, Copy, State},
     transfer::{self, Import, Step},
     tree::{self, Tree},
@@ -854,8 +855,9 @@ fn numeric(user: &str) -> bool {
         .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Flush the new layers after the caller has its answer.
-pub fn sync_later(base: &Path) {
+/// Flush the new layers, and remove old ones if there are too many, after the
+/// caller has its answer.
+pub fn settle_later(base: &Path) {
     // SAFETY: the launcher is single threaded. The child never returns.
     if unsafe { libc::fork() } != 0 {
         return;
@@ -872,7 +874,8 @@ pub fn sync_later(base: &Path) {
             libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32);
         }
         std::mem::forget(null);
-        Cache::open(base)?.sync()
+        Cache::open(base)?.sync()?;
+        prune::clean(base)
     };
     let code = i32::from(run().is_err());
     // SAFETY: leave without running the parent's destructors.

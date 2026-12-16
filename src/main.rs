@@ -43,6 +43,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
              [--secret id=ID,src=FILE] [--ssh default] [--label NAME=VALUE] [--network default|none]
              [--cache-from type=local,src=DIR] [--cache-to type=local,dest=DIR] [--pull]
              [--no-cache] [-q] [--iidfile FILE] [--builder auto|native|buildkit] CONTEXT
+  bolt builder du | prune [-a] [--filter until=AGE] [--max-used-space SIZE]
   bolt volume create [--label KEY[=VALUE]]... NAME | ls [--filter label=KEY[=VALUE]]...
   bolt volume inspect NAME | rm NAME
   bolt pull [--lazy | --platform linux/ARCH] IMAGE [TAG] | docker-archive:FILE TAG
@@ -407,6 +408,7 @@ fn execute() -> Result<i32> {
             registry::resolve_in(&store()?, &tag, Path::new(&scratch))?;
         }
         Some("build") => return build::execute(&store()?, args.collect()),
+        Some("builder") => return build::prune::command(&store()?, args.collect()),
         Some("volume") => return mounts::execute(&store()?, args.collect()),
         Some("load") => return registry::load(&store()?, args.collect()),
         Some("push") => return registry::push(&store()?, args.collect()),

@@ -28,11 +28,19 @@ impl Filters {
         let Some(encoded) = filters else {
             return Ok(Self::default());
         };
-        let raw = decode_query_value(encoded)?;
+        Self::read(&decode_query_value(encoded)?)
+    }
+
+    pub(super) fn read(raw: &str) -> Result<Self> {
         // A serde struct also accepts positional arrays. In particular, []
         // must never select every record on a destructive route.
         ensure!(raw.trim_start().starts_with('{'), "expected filters object");
-        Ok(serde_json::from_str(&raw)?)
+        Ok(serde_json::from_str(raw)?)
+    }
+
+    /// Whether nothing but a time is asked for.
+    pub(super) fn only_time(&self) -> bool {
+        self.label.is_empty() && self.exclude.is_empty() && self.dangling.is_empty()
     }
 
     /// Whether the labels match, and no excluded one does.
@@ -55,33 +63,38 @@ impl Filters {
             [value] => value.as_str(),
             _ => anyhow::bail!("expected one until filter"),
         };
-        let (digits, scale) = match value.as_bytes().last() {
-            Some(b's') => (&value[..value.len() - 1], 1),
-            Some(b'm') => (&value[..value.len() - 1], 60),
-            Some(b'h') => (&value[..value.len() - 1], 3600),
-            _ => (value, 0),
-        };
-        ensure!(
-            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()),
-            "expected Unix seconds or an integer duration in s, m or h"
-        );
-        let count = digits.parse::<u64>()?;
-        let at = if scale == 0 {
-            // Keep the same range as event timestamps. A millisecond value
-            // accidentally supplied as seconds would otherwise select all jobs.
-            let timestamp = Duration::from_secs(count);
-            ensure!(
-                timestamp.as_nanos() <= i64::MAX as u128,
-                "timestamp out of range"
-            );
-            UNIX_EPOCH.checked_add(timestamp)
-        } else {
-            now.checked_sub(Duration::from_secs(
-                count.checked_mul(scale).context("until filter overflow")?,
-            ))
-        };
-        Ok(Some(at.context("until filter out of range")?))
+        moment(value, now).map(Some)
     }
+}
+
+/// The time that an `until` filter names.
+pub(crate) fn moment(value: &str, now: SystemTime) -> Result<SystemTime> {
+    let (digits, scale) = match value.as_bytes().last() {
+        Some(b's') => (&value[..value.len() - 1], 1),
+        Some(b'm') => (&value[..value.len() - 1], 60),
+        Some(b'h') => (&value[..value.len() - 1], 3600),
+        _ => (value, 0),
+    };
+    ensure!(
+        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()),
+        "expected Unix seconds or an integer duration in s, m or h"
+    );
+    let count = digits.parse::<u64>()?;
+    let at = if scale == 0 {
+        // Keep the same range as event timestamps. A millisecond value
+        // accidentally supplied as seconds would otherwise select all jobs.
+        let timestamp = Duration::from_secs(count);
+        ensure!(
+            timestamp.as_nanos() <= i64::MAX as u128,
+            "timestamp out of range"
+        );
+        UNIX_EPOCH.checked_add(timestamp)
+    } else {
+        now.checked_sub(Duration::from_secs(
+            count.checked_mul(scale).context("until filter overflow")?,
+        ))
+    };
+    at.context("until filter out of range")
 }
 
 impl State {

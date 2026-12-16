@@ -65,6 +65,26 @@ fn recorded(base: &Path, key: &str) -> Option<u64> {
         .ok()
 }
 
+/// The size of one layer. The first call measures it.
+pub(crate) fn layer(base: &Path, key: &str) -> Result<u64> {
+    if let Some(size) = recorded(base, key) {
+        return Ok(size);
+    }
+    let size = space(&base.join("images").join(key))?;
+    let stage = super::store::stage(base)?;
+    record(base, &stage.0, key, size)?;
+    Ok(size)
+}
+
+/// The layers of all images that have a name.
+pub(crate) fn layers(base: &Path) -> Result<HashSet<String>> {
+    let mut found = HashSet::new();
+    for reference in names(base)?.values() {
+        found.extend(keys(base, reference)?);
+    }
+    Ok(found)
+}
+
 /// What an image takes without measuring anything. None for images that an
 /// earlier version stored.
 pub(crate) fn known(base: &Path, reference: &Reference) -> Result<Option<u64>> {

@@ -554,3 +554,39 @@ fn command_line_options_reach_the_image() {
     ok(child.wait_with_output().unwrap());
     assert_eq!(p.sh("cat /piped"), "1");
 }
+
+#[test]
+#[ignore = "needs BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn the_cache_survives_its_images_until_a_prune() {
+    let Some(p) = Project::new("prune") else {
+        return;
+    };
+    p.write(
+        "Dockerfile",
+        "FROM base\nRUN echo a > /a\nRUN --mount=type=cache,target=/c echo b > /c/b\nRUN cat /a > /b\n",
+    );
+    ok(p.build(&[]));
+    let steps = cached(&p.build(&[]));
+    assert_eq!(steps, 3);
+    let list = ok(p.bolt(&["builder", "du"]));
+    assert!(
+        list.contains("exec.cachemount") && list.contains("regular"),
+        "{list}"
+    );
+    ok(p.bolt(&["rmi", "app"]));
+    assert_eq!(cached(&p.build(&[])), steps);
+    // Layers of an image are only removed on request.
+    ok(p.bolt(&["builder", "prune", "--filter", "until=1h"]));
+    assert_eq!(cached(&p.build(&[])), steps);
+    let images = || fs::read_dir(p.0.join("store/images")).unwrap().count();
+    ok(p.bolt(&["rmi", "app"]));
+    let before = images();
+    ok(p.bolt(&["builder", "prune"]));
+    assert!(images() < before);
+    assert!(!ok(p.bolt(&["builder", "du"])).contains("cachemount"));
+    assert_eq!(cached(&p.build(&[])), 0);
+    ok(p.bolt(&["builder", "prune", "--all"]));
+    assert_eq!(p.sh("cat /b"), "a\n");
+    assert_eq!(cached(&p.build(&[])), 0);
+    assert!(!p.bolt(&["builder", "prune", "--what"]).status.success());
+}

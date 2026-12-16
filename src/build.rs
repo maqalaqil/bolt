@@ -12,6 +12,7 @@ mod mount;
 mod options;
 mod plan;
 mod prepared;
+pub(crate) mod prune;
 mod ssh;
 mod state;
 mod transfer;
@@ -49,7 +50,7 @@ impl Build {
             }
             let built = self.run_engine(store)?;
             if built.changed {
-                engine::sync_later(store);
+                engine::settle_later(store);
             }
             Ok(built.id)
         })?;

@@ -109,8 +109,11 @@ impl Transfers {
         // Nearly every request stops here, without parsing it twice.
         let start = &input[..input.len().min(32)];
         let has = |text: &[u8]| start.windows(text.len()).any(|w| w == text);
-        let possible =
-            has(b"/images/") || has(b"/auth") || has(b"/distribution/") || has(b"/system/df");
+        let possible = has(b"/images/")
+            || has(b"/auth")
+            || has(b"/distribution/")
+            || has(b"/system/df")
+            || has(b"/build/prune");
         if !possible {
             return None;
         }

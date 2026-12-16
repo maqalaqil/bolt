@@ -84,6 +84,8 @@ impl Cache {
             }
         }
         .context("locking a cache mount")?;
+        // A cleanup starts with what nobody has used for the longest time.
+        let _ = held.set_modified(std::time::SystemTime::now());
         let data = path.join("data");
         if !data.try_exists()? {
             create(&path, &data, fill).context("creating a cache mount")?;

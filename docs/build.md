@@ -104,6 +104,18 @@ bolt build -t app:dev --cache-from type=local,src=cache --cache-to type=local,de
 
 The directory holds the layers of the final image. Add `mode=max` to keep those of every stage. Another machine, such as the next CI job, can then skip the same steps. A missing or damaged cache makes a build slower, but never makes it fail.
 
+### Free the space of the cache
+
+```sh
+bolt builder du
+bolt builder prune --filter until=168h
+bolt builder prune --all
+```
+
+`du` lists the layers that build steps left, the directories of [cache mounts](#mounts-for-one-step) and the contexts that clients sent. `SHARED` layers also belong to an image, so removing them from the cache frees nothing. `prune` keeps those unless you add `--all`. `--filter until=AGE` removes only what no build has used for that time, and `--max-used-space 5GB` removes the oldest entries until the rest fits. The next build runs the affected steps again.
+
+Once a day, after a build, Bolt does the same on its own when the cache takes more than a tenth of the disk, but at least 2 GiB. Removing an image never removes cached layers. A prune stops with an error while a build, pull or load is running.
+
 ### What BuildKit is still used for
 
 These features are not built in. With `--builder auto`, Bolt prints one line with the reason and uses BuildKit instead:

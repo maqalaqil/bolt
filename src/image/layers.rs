@@ -490,7 +490,6 @@ pub fn pin(base: &Path, name: &str, layers: &[Layer]) -> Result<()> {
     record(&base.join("pins").join(name), text.as_bytes())
 }
 
-#[allow(dead_code)]
 pub fn unpin(base: &Path, name: &str) -> Result<()> {
     crate::mounts::validate_name(name)?;
     match fs::remove_file(base.join("pins").join(name)) {
@@ -512,7 +511,7 @@ pub(crate) fn try_lease(base: &Path) -> Result<Option<Lease>> {
 }
 
 /// None while anybody has a lease.
-pub(super) fn exclusive(base: &Path) -> Result<Option<Lease>> {
+pub(crate) fn exclusive(base: &Path) -> Result<Option<Lease>> {
     lease_with(base, libc::LOCK_EX | libc::LOCK_NB)
 }
 

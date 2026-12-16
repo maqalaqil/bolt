@@ -45,6 +45,11 @@ pub struct Hit {
     pub created: String,
 }
 
+/// The name under which the layers of images keep this one.
+pub(super) fn pin_name(layer: &str) -> String {
+    format!("build-{layer}")
+}
+
 pub struct Cache {
     base: PathBuf,
     records: PathBuf,
@@ -80,11 +85,8 @@ impl Cache {
     /// A missing, damaged or unfinished record is a miss, never an error.
     pub fn get(&self, key: &str) -> Option<Hit> {
         let mut text = String::new();
-        File::open(self.records.join(key))
-            .ok()?
-            .take(MAX_RECORD)
-            .read_to_string(&mut text)
-            .ok()?;
+        let file = File::open(self.records.join(key)).ok()?;
+        (&file).take(MAX_RECORD).read_to_string(&mut text).ok()?;
         let fields: Vec<&str> = text.strip_suffix('\n')?.split('\n').collect();
         let [layer, created, boot] = fields.as_slice() else {
             return None;
@@ -94,6 +96,8 @@ impl Cache {
             return None;
         }
         let layer = Layer::from_key(&self.base, layer).ok()??;
+        // A cleanup starts with what nobody has used for the longest time.
+        let _ = file.set_modified(SystemTime::now());
         Some(Hit {
             layer,
             created: (*created).to_owned(),
@@ -102,7 +106,7 @@ impl Cache {
 
     pub fn put(&self, key: &str, hit: &Hit) -> Result<()> {
         // Removing images must not remove what only the cache uses.
-        let pin = format!("build-{}", hit.layer.key());
+        let pin = pin_name(hit.layer.key());
         if !self.base.join("pins").join(&pin).exists() {
             layers::pin(&self.base, &pin, std::slice::from_ref(&hit.layer))?;
         }
@@ -147,7 +151,7 @@ pub fn now() -> String {
     timestamp(time.as_secs(), time.subsec_nanos())
 }
 
-fn timestamp(seconds: u64, nanoseconds: u32) -> String {
+pub(super) fn timestamp(seconds: u64, nanoseconds: u32) -> String {
     let (days, rest) = (seconds / 86400, seconds % 86400);
     // Count years from March, so that a leap day is the last one.
     let shifted = days + 719_468;

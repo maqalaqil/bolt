@@ -15,7 +15,7 @@ pub(crate) use monitor::timestamp;
 mod mounts;
 mod networks;
 mod ports;
-mod prune;
+pub(crate) mod prune;
 mod restart;
 mod retirement;
 mod signals;

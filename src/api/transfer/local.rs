@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     api::{boolean, filters::decode_query_value, prune::Filters, query_args},
+    build::prune as builds,
     image::{load, remove, save, store, usage},
 };
 use anyhow::{ensure, Context, Result};
@@ -26,6 +27,7 @@ pub(super) enum Local {
     Prune,
     History(String),
     Usage,
+    PruneBuilds,
 }
 
 impl Local {
@@ -37,6 +39,7 @@ impl Local {
         match (method, path) {
             ("POST", "/images/load") => Some(Self::Load),
             ("POST", "/images/prune") => Some(Self::Prune),
+            ("POST", "/build/prune") => Some(Self::PruneBuilds),
             ("GET", "/images/get") => Some(Self::Save(None)),
             ("GET", "/system/df") => Some(Self::Usage),
             ("GET", _) => name("/get")
@@ -109,6 +112,7 @@ pub(super) fn run(
         },
         Local::Remove(name) => delete(base, head, name, state),
         Local::Prune => prune(base, head),
+        Local::PruneBuilds => prune_builds(base, head),
         Local::History(name) => history(base, head, name),
         Local::Usage => disk(base, head, state),
     };
@@ -253,6 +257,29 @@ fn prune(base: &Path, head: &Head) -> Result<Value> {
     Ok(json!({"ImagesDeleted": removed.items(), "SpaceReclaimed": removed.space}))
 }
 
+fn prune_builds(base: &Path, head: &Head) -> Result<Value> {
+    let mut options = Options::parse(&head.query)?;
+    let all = options.flag("all")?;
+    let filters = options.text("filters");
+    let filters = Filters::read(filters.as_deref().unwrap_or("{}")).map_err(invalid)?;
+    ensure!(
+        filters.only_time(),
+        Invalid("only the until filter works for build caches".into())
+    );
+    let sizes = ["max-used-space", "reserved-space", "keep-storage"];
+    let mut sizes = sizes.map(|key| options.text(key)).into_iter().flatten();
+    let keep = sizes.next().map(|size| builds::size(&size));
+    options.finish()?;
+    let limits = builds::Limits {
+        all,
+        until: filters.cutoff(SystemTime::now()).map_err(invalid)?,
+        keep: keep.transpose().map_err(invalid)?.filter(|size| *size > 0),
+    };
+    crate::runtime::identity::enter(base)?;
+    let pruned = builds::prune(base, &limits)?;
+    Ok(json!({"CachesDeleted": pruned.removed, "SpaceReclaimed": pruned.space}))
+}
+
 fn history(base: &Path, head: &Head, name: &str) -> Result<Value> {
     Options::parse(&head.query)?.finish()?;
     crate::runtime::identity::enter(base)?;
@@ -286,6 +313,9 @@ fn disk(base: &Path, head: &Head, state: &Value) -> Result<Value> {
     }
     if wants("volume") {
         answer["Volumes"] = volumes(base, state, &containers)?;
+    }
+    if wants("build-cache") {
+        answer["BuildCache"] = json!(builds::report(base)?);
     }
     if wants("container") {
         answer["Containers"] = json!(containers);
@@ -342,6 +372,7 @@ mod tests {
                 Some(Local::Remove(name())),
             ),
             ("GET", "/system/df", Some(Local::Usage)),
+            ("POST", "/build/prune", Some(Local::PruneBuilds)),
             ("GET", "/images/json", None),
             ("GET", "/images/a/json", None),
             ("POST", "/images/a/tag", None),
