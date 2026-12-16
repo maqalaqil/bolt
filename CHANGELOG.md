@@ -44,7 +44,7 @@
 - Keep files in memory with [`--tmpfs`](docs/mounts.md#keep-files-in-memory) or `--mount type=tmpfs`. Containers with a read-only root no longer need their mount targets in the image.
 - **Removing or pruning a volume now deletes its data**, as in Docker. Before, only empty volumes could be removed. Volumes in use stay protected.
 - [Check local images](docs/registry.md#check-image-compatibility-offline) before migration and [prune empty, unused volumes](docs/mounts.md#prune-volumes) with Docker label filters.
-- Docker clients always see why Bolt refuses an upload such as `docker import`, `docker load` or `docker build`. `docker import` could end with "broken pipe" instead.
+- Docker clients always see why Bolt refuses an upload such as `docker import`, `docker load` or `docker build`. `docker import` could end with "broken pipe" instead, also for large uploads on a busy machine.
 - Run a container under a loaded AppArmor profile with [`--security-opt apparmor=PROFILE`](docs/security-options.md#apparmor-and-selinux).
 - Hide and protect the same [kernel files](docs/security-options.md#kernel-files) as Docker. Programs can now write to their own entries in `/proc/self`. Turn this off with `--security-opt systempaths=unconfined`.
 - A container that started on a [project network](docs/networking.md) right after another one had ended, or that restarted, could lose its connections. Other containers got “Connection refused”, or connections timed out, mostly on busy machines. All releases since dev.17 are affected.

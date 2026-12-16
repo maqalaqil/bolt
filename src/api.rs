@@ -1263,6 +1263,10 @@ impl Client {
             if self.buffered {
                 *timeout = 0;
             }
+            if let Some(pause) = self.refused.as_ref().and_then(refusal::Rest::pause) {
+                *timeout = (*timeout).min(pause.as_nanos().div_ceil(1_000_000) as i32);
+                return 0;
+            }
             libc::POLLIN
         }
     }
@@ -1492,11 +1496,17 @@ impl Client {
         } else if Instant::now() >= self.deadline {
             return Ok(false);
         } else if let Some(rest) = self.refused.as_mut().filter(|_| self.output.is_empty()) {
+            // After both sides have finished sending, little can be left.
+            if events & libc::POLLHUP == 0 && rest.pause().is_some() {
+                return Ok(true);
+            }
             // One read per turn, as for every other client.
-            return match rest.discard(&self.stream) {
-                Err(e) if retry(&e) => Ok(true),
-                result => result,
+            let more = match rest.discard(&self.stream) {
+                Err(e) if retry(&e) => true,
+                result => result?,
             };
+            self.deadline = rest.deadline();
+            return Ok(more);
         } else if self.output.is_empty() {
             if !std::mem::take(&mut self.buffered) {
                 if events & libc::POLLIN == 0 {
@@ -1623,7 +1633,9 @@ impl Client {
             self.deadline = Instant::now() + IO_TIMEOUT;
             if self.refused.is_some() {
                 self.stream.shutdown(std::net::Shutdown::Write)?;
-                self.deadline = Instant::now() + refusal::MAX_TIME;
+                let rest = refusal::Rest::default();
+                self.deadline = rest.deadline();
+                self.refused = Some(rest);
                 return Ok(true);
             }
             return Ok(!self.close || self.pending());
@@ -2087,7 +2099,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_upload_has_a_limit_in_bytes_and_in_time() -> Result<()> {
+    fn a_refused_upload_becomes_slow_and_has_a_limit_in_time() -> Result<()> {
         for silent in [false, true] {
             let (local, mut peer) = UnixStream::pair()?;
             let mut client = Client::new(local)?;
@@ -2111,15 +2123,21 @@ mod tests {
                 continue;
             }
             let mut sent = 0;
-            loop {
+            let paused = |client: &Client| client.refused.as_ref().unwrap().pause().is_some();
+            while !paused(&client) {
                 peer.write_all(&[0; 8192])?;
                 sent += 8192;
-                if !turn(&mut client, libc::POLLIN)? {
-                    break;
-                }
-                assert!(sent < 5 << 20, "no limit");
+                assert!(turn(&mut client, libc::POLLIN)?);
+                assert!(sent < 5 << 20, "never slow");
             }
             assert!(sent >= 4 << 20, "{sent}");
+            // The rest stays in the connection, and poll does not report it.
+            let mut timeout = 500;
+            if client.interest(&mut timeout) == 0 {
+                assert!(timeout <= 15, "{timeout}");
+            }
+            client.deadline = Instant::now();
+            assert!(!turn(&mut client, libc::POLLIN)?);
         }
         Ok(())
     }
