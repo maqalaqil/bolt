@@ -45,6 +45,7 @@
 - Long command lines in Docker’s process list now show the beginning of the command. Linux guest ID mapping helpers match the distribution’s behavior.
 - Pausing a container with hundreds of processes no longer holds up other API clients. The kernel's work moves to a short-lived helper process.
 - Connect a container to [several networks](docs/networking.md#join-several-networks), also while it runs, with `docker network connect` and `disconnect`. Each API network now has its own subnet, and containers can share an alias.
+- Push images with `bolt push`, save credentials with `bolt login` and find images with `bolt search`. Docker clients can [do the same](docs/registry.md#push-an-image) through the API.
 
 ## 0.3.0-dev.23 · Prerelease
 

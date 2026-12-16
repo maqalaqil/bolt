@@ -156,6 +156,11 @@ impl Resolved {
         self.reference.id()
     }
 
+    /// The stored manifest of a pulled image.
+    pub(crate) fn manifest(&self) -> Option<&str> {
+        self.reference.manifest.as_deref()
+    }
+
     pub fn defaults(&self) -> Option<&Defaults> {
         self.reference.config.as_ref()
     }

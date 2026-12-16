@@ -79,6 +79,41 @@ pub(crate) fn origins(settings: &Settings, host: &str) -> Result<Vec<Origin>> {
     Ok(origins)
 }
 
+/// Ask a registry if it accepts these credentials.
+pub(crate) fn check(client: &Client, registry: &str, credentials: &Credentials) -> Result<()> {
+    let mut failure = None;
+    for origin in origins(client.settings(), registry)? {
+        match greet(client, &origin.url("/v2/"), credentials) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.is::<Denied>() || e.is::<Limited>() => return Err(e),
+            Err(e) => failure = Some(e),
+        }
+    }
+    Err(failure.context("no registry address")?)
+}
+
+fn greet(client: &Client, url: &Url, credentials: &Credentials) -> Result<()> {
+    let denied = || Denied("incorrect username or password".into());
+    // The user waits at a prompt, so a refusal is final at once.
+    let patience = Patience::new(url.origin.authority(), true, None);
+    let allowed = |reply| {
+        let reply = patience.check(reply, &mut Refusals::default())?;
+        reply.context("the registry refused the request")
+    };
+    let mut reply = allowed(client.get(url, &[])?)?;
+    if reply.status == 401 {
+        let _ = reply.body(64 * 1024);
+        let header = auth::answer(client, &reply, "", Some(credentials), &patience)?;
+        let header = header.ok_or_else(denied)?;
+        reply = allowed(client.get(url, &[("Authorization", &header)])?)?;
+    }
+    match reply.status {
+        200 => Ok(()),
+        401 | 403 => Err(denied().into()),
+        status => bail!("{url} is not a container registry (HTTP {status})"),
+    }
+}
+
 impl<'a> Repository<'a> {
     pub fn new(
         client: &'a Client,
@@ -153,6 +188,20 @@ impl<'a> Repository<'a> {
             }
         }
         Err(failure.context("no registry address")?)
+    }
+
+    /// Send to an address that the registry named. Authorization never goes
+    /// to another host.
+    pub fn follow(
+        &self,
+        url: &Url,
+        send: &mut impl FnMut(&'a Client, &Url, &[(&str, &str)]) -> Result<Response<'a>>,
+    ) -> Result<Response<'a>> {
+        if self.active.get() == Some(&url.origin) {
+            self.authorized(url, send)
+        } else {
+            send(self.client, url, &[])
+        }
     }
 
     /// Send again while the registry asks for patience.
