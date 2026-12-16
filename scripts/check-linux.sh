@@ -62,6 +62,11 @@ if command -v docker >/dev/null; then
 fi
 export BOLT_TEST_DOCKER_ARCHIVE="$work/alpine.tar"
 python3 bench/mkimage.py "$work/alpine.tgz" "$BOLT_TEST_DOCKER_ARCHIVE" "$arch"
+if [[ -S ${XDG_RUNTIME_DIR:-/run/user/$EUID}/systemd/private ]]; then
+    echo "Resource limits are tested in this account's systemd session."
+else
+    echo "No systemd user session: tests of enforced resource limits are skipped."
+fi
 outbound=outbound_requires_slirp_and_excludes_host_loopback
 cargo test --locked -- --include-ignored --skip "$outbound"
 # Give the HTTP fixture a non-loopback address in a disposable outer network.

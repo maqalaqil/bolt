@@ -1,88 +1,161 @@
-//! End-to-end checks with a trusted Alpine rootfs. Set BOLT_TEST_CGROUP_PARENT
-//! for an additional live check of an already delegated cgroup v2 subtree.
+//! End-to-end checks with a trusted Alpine rootfs. Limits work without setup
+//! in a systemd user session. Set BOLT_TEST_CGROUP_PARENT to also check an
+//! already delegated cgroup v2 subtree.
 use std::{
     env, fs,
     io::{BufRead, BufReader, Write},
-    os::unix::fs::DirBuilderExt,
-    path::PathBuf,
-    process::{Command, Stdio},
+    os::unix::fs::{DirBuilderExt, MetadataExt},
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
+
+const PARENT: &str = "BOLT_CGROUP_PARENT";
 
 struct Store(PathBuf);
 impl Drop for Store {
     fn drop(&mut self) {
+        let _ = self.bolt().args(["stop", "app"]).output();
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Store {
+    fn new(name: &str) -> Self {
+        let path = env::temp_dir().join(format!("bolt-limit-{name}-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let store = Self(path);
+        let rootfs = env::var_os("BOLT_TEST_ROOTFS").expect("set BOLT_TEST_ROOTFS");
+        let imported = store.bolt().args(["import", "limit"]).arg(rootfs).output();
+        assert!(imported.as_ref().unwrap().status.success(), "{imported:?}");
+        store
+    }
+
+    fn bolt(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_bolt"));
+        c.env("BOLT_HOME", &self.0).env_remove(PARENT);
+        c
+    }
+
+    fn run(&self, options: &[&str], script: &str) -> Output {
+        self.bolt()
+            .arg("run")
+            .args(options)
+            .args(["limit", "/bin/sh", "-ec", script])
+            .output()
+            .unwrap()
+    }
+}
+
+/// Whether this account can ask systemd for a delegated cgroup.
+fn session(store: &Store) -> bool {
+    let uid = fs::metadata(&store.0).unwrap().uid();
+    let base = env::var_os("XDG_RUNTIME_DIR")
+        .map_or_else(|| PathBuf::from(format!("/run/user/{uid}")), PathBuf::from);
+    base.join("systemd/private").exists()
+}
+
+fn cgroup(pid: u32) -> PathBuf {
+    let text = fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
+    let path = text.lines().find_map(|l| l.strip_prefix("0::/")).unwrap();
+    Path::new("/sys/fs/cgroup").join(path)
+}
+
+/// The only leaf that this launcher created below the parent.
+fn leaf(parent: &Path, launcher: u32) -> PathBuf {
+    let mut leaves = fs::read_dir(parent).unwrap().filter_map(|entry| {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        name.starts_with(&format!("bolt-{launcher}-"))
+            .then(|| entry.path())
+    });
+    let found = leaves.next().expect("no cgroup for the job");
+    assert!(leaves.next().is_none());
+    found
+}
+
+fn eventually(mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready() {
+        assert!(Instant::now() < deadline, "timed out");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Start a job that prints one line and then waits for input.
+fn hold(mut command: Command, options: &[&str], script: &str) -> (Child, String) {
+    let mut child = command
+        .arg("run")
+        .args(options)
+        .args(["limit", "/bin/sh", "-ec"])
+        .arg(format!("{script}; read -r go"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    (child, line)
+}
+
+fn release(mut child: Child) {
+    child.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "set BOLT_TEST_ROOTFS"]
+fn refuse_to_run_without_the_requested_limits() {
+    let store = Store::new("refuse");
+    for (key, value, expected) in [
+        // No session and no override, then a directory that is no cgroup.
+        ("XDG_RUNTIME_DIR", &store.0, "enable-linger"),
+        (PARENT, &store.0, PARENT),
+    ] {
+        for option in ["--memory=64m", "--cpus=0.375", "--pids-limit=8"] {
+            let out = store
+                .bolt()
+                .env(key, value)
+                .args(["run", option, "limit", "/bin/echo", "unexpected"])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(125), "{out:?}");
+            assert!(out.stdout.is_empty(), "unexpected job execution");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(expected),
+                "{out:?}"
+            );
+        }
+        // Per-process limits and /dev/shm do not need a cgroup.
+        let out = store
+            .bolt()
+            .env(key, value)
+            .args(["run", "--ulimit=core=0", "--shm-size=1m", "limit"])
+            .args(["/bin/sh", "-c", "ulimit -c"])
+            .output()
+            .unwrap();
+        assert_eq!(out.stdout, b"0\n", "{out:?}");
     }
 }
 
 #[test]
 #[ignore = "set BOLT_TEST_ROOTFS and optionally BOLT_TEST_CGROUP_PARENT"]
-fn fail_closed_and_check_delegated_limits() {
-    let rootfs = env::var_os("BOLT_TEST_ROOTFS").expect("set BOLT_TEST_ROOTFS");
-    let store = Store(env::temp_dir().join(format!("bolt-limit-test-{}", std::process::id())));
-    fs::DirBuilder::new().mode(0o700).create(&store.0).unwrap();
-    let bolt = || {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_bolt"));
-        c.env("BOLT_HOME", &store.0)
-            .env_remove("BOLT_CGROUP_PARENT");
-        c
-    };
-    let imported = bolt()
-        .args(["import", "limit"])
-        .arg(rootfs)
-        .output()
-        .unwrap();
-    assert!(imported.status.success(), "{imported:?}");
-    let opts = [
-        "run",
-        "--memory-mb",
-        "64",
-        "--cpus",
-        "0.375",
-        "--pids-limit",
-        "8",
-        "limit",
-    ];
-    let mut no_delegation = bolt();
-    let mut ordinary_dir = bolt();
-    ordinary_dir.env("BOLT_CGROUP_PARENT", &store.0);
-    for cmd in [&mut no_delegation, &mut ordinary_dir] {
-        let out = cmd
-            .args(opts)
-            .args(["/bin/echo", "unexpected"])
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(125), "{out:?}");
-        assert!(out.stdout.is_empty(), "unexpected job execution");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("BOLT_CGROUP_PARENT"));
-    }
-
-    let Some(parent) = env::var_os("BOLT_TEST_CGROUP_PARENT") else {
+fn apply_limits_in_a_given_subtree() {
+    let Some(parent) = env::var_os("BOLT_TEST_CGROUP_PARENT").map(PathBuf::from) else {
         return;
     };
-    // Hold the child open until the test has inspected the kernel values.
-    let mut child = bolt()
-        .env("BOLT_CGROUP_PARENT", &parent)
-        .args(opts)
-        .args([
-            "/bin/sh",
-            "-ec",
-            "test -z \"${BOLT_CGROUP_PARENT+x}\"; cat /proc/self/cgroup; read -r go",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut membership = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut membership)
-        .unwrap();
-    let name = membership.trim_end().rsplit('/').next().unwrap();
-    assert!(
-        name.starts_with(&format!("bolt-{}-", child.id())),
-        "{membership:?}"
+    let store = Store::new("subtree");
+    let mut command = store.bolt();
+    command.env(PARENT, &parent);
+    let (child, _) = hold(
+        command,
+        &["--memory-mb", "64", "--cpus", "0.375", "--pids-limit", "8"],
+        "test -z \"${BOLT_CGROUP_PARENT+x}\"; echo ready",
     );
-    let leaf = PathBuf::from(&parent).join(name);
+    let leaf = leaf(&parent, child.id());
     for (key, value) in [
         ("memory.max", "67108864"),
         ("cpu.max", "37500 100000"),
@@ -90,25 +163,62 @@ fn fail_closed_and_check_delegated_limits() {
     ] {
         assert_eq!(fs::read_to_string(leaf.join(key)).unwrap().trim(), value);
     }
-    child.stdin.take().unwrap().write_all(b"go\n").unwrap();
-    assert!(child.wait().unwrap().success());
+    release(child);
     assert!(!leaf.exists(), "job cgroup still exists after reap");
+}
+
+#[test]
+#[ignore = "set BOLT_TEST_ROOTFS"]
+fn limits_need_no_setup_in_a_user_session() {
+    let store = Store::new("session");
+    if !session(&store) {
+        let out = store.run(&["--memory=64m"], "echo unexpected");
+        assert_eq!(out.status.code(), Some(125), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("enable-linger"));
+        return;
+    }
+    let (child, line) = hold(
+        store.bolt(),
+        &[
+            "-m",
+            "64m",
+            "--memory-swap=96m",
+            "--memory-reservation=32m",
+            "--cpus=0.375",
+            "--cpu-shares=1024",
+            "--cpuset-cpus=0",
+            "--pids-limit=8",
+        ],
+        // The job sees its own limits and cannot change them.
+        "cd /sys/fs/cgroup; ! (echo max >memory.max) 2>/dev/null; \
+         echo $(cat /proc/self/cgroup memory.max pids.max cpu.max)",
+    );
+    assert_eq!(line, "0::/ 67108864 8 37500 100000\n");
+    let launcher = cgroup(child.id());
+    assert!(launcher.ends_with("launcher"), "{}", launcher.display());
+    let parent = launcher.parent().unwrap().to_owned();
+    let leaf = leaf(&parent, child.id());
+    for (key, value) in [
+        ("memory.max", "67108864"),
+        ("memory.low", "33554432"),
+        ("cpu.max", "37500 100000"),
+        ("cpu.weight", "100"),
+        ("cpuset.cpus", "0"),
+        ("pids.max", "8"),
+    ] {
+        assert_eq!(
+            fs::read_to_string(leaf.join(key)).unwrap().trim(),
+            value,
+            "{key}"
+        );
+    }
+    release(child);
+    // systemd collects the transient scope once the launcher has left.
+    eventually(|| !parent.exists());
 
     // The shell needs one extra task for /bin/true before the trailing echo.
     for (limit, should_succeed) in [("1", false), ("2", true)] {
-        let result = bolt()
-            .env("BOLT_CGROUP_PARENT", &parent)
-            .args([
-                "run",
-                "--pids-limit",
-                limit,
-                "limit",
-                "/bin/sh",
-                "-ec",
-                "/bin/true; echo ok",
-            ])
-            .output()
-            .unwrap();
+        let result = store.run(&["--pids-limit", limit], "/bin/true; echo ok");
         assert_eq!(result.status.success(), should_succeed, "{result:?}");
         if should_succeed {
             assert_eq!(result.stdout, b"ok\n");
@@ -116,5 +226,73 @@ fn fail_closed_and_check_delegated_limits() {
             assert!(result.stdout.is_empty());
             assert_ne!(result.status.code(), Some(125));
         }
+    }
+    // Scratch files count as memory, so this job exceeds its budget.
+    let result = store.run(
+        &["-m", "16m", "--memory-swap", "16m"],
+        "head -c 64m /dev/zero >/tmp/big; echo unexpected",
+    );
+    assert!(!result.status.success() && result.stdout.is_empty());
+}
+
+#[test]
+#[ignore = "set BOLT_TEST_ROOTFS"]
+fn commands_in_a_limited_service_share_its_budget() {
+    let store = Store::new("service");
+    if !session(&store) {
+        return;
+    }
+    let start = |pids: &str| {
+        let out = store
+            .bolt()
+            .args(["run", "-d", "--name", "app", "--pids-limit", pids])
+            .args(["--ulimit=nofile=64:128", "limit", "sleep", "60"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let exec = |script: &str| {
+        store
+            .bolt()
+            .args(["exec", "app", "sh", "-ec", script])
+            .output()
+            .unwrap()
+    };
+    start("8");
+    let out = exec(
+        "cat /proc/1/cgroup /proc/self/cgroup /sys/fs/cgroup/pids.max; ulimit -Sn; ulimit -Hn",
+    );
+    assert_eq!(out.stdout, b"0::/\n0::/\n8\n64\n128\n", "{out:?}");
+    assert!(store
+        .bolt()
+        .args(["stop", "app"])
+        .status()
+        .unwrap()
+        .success());
+    start("1");
+    let out = exec("echo unexpected");
+    assert_eq!(out.status.code(), Some(125), "{out:?}");
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+#[ignore = "set BOLT_TEST_ROOTFS"]
+fn shared_memory_has_the_requested_size() {
+    let store = Store::new("shm");
+    let out = store.run(
+        &["--shm-size=2m", "--read-only"],
+        "stat -c %a /dev/shm; head -c 2m /dev/zero >/dev/shm/a; echo full; \
+         ! (echo more >/dev/shm/b) 2>/dev/null; echo done",
+    );
+    assert_eq!(out.stdout, b"1777\nfull\ndone\n", "{out:?}");
+    for option in [
+        "--shm-size=1",
+        "--ulimit=nofile=2:1",
+        "--memory=1",
+        "--cpuset-cpus=x",
+    ] {
+        let out = store.run(&[option], "echo unexpected");
+        assert_eq!(out.status.code(), Some(125), "{out:?}");
+        assert!(out.stdout.is_empty(), "{option}");
     }
 }

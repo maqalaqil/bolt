@@ -453,11 +453,17 @@ The create query takes `name` and `platform`. Images are stored for the host’s
 | Binds, Mounts | Optional arrays of [mount specifications](#mount-options). Use strings for `Binds` and objects for `Mounts`. |
 | VolumeDriver | Omit, leave empty or use `local`. |
 | AutoRemove | Boolean, false by default. Removes the record and frees the name after exit or a failed start. Existing subscriptions keep the final output and status. |
-| Memory | Integer bytes in whole MiB, for example 67108864 for 64 MiB. The byte count must fit in a signed 64-bit integer. |
-| NanoCpus | Integer in increments of 10,000 from 10,000,000 to 100,000,000,000,000. For example 375,000,000 grants 0.375 CPU. |
+| Memory, MemoryReservation | Integer bytes. The kernel rounds down to whole pages. |
+| MemorySwap | Integer bytes for memory and swap together, or `-1` for no swap limit. Requires `Memory`. |
+| NanoCpus | Billionths of a CPU in increments of 10,000, from 10,000,000. For example 375,000,000 grants 0.375 CPU. Excludes `CpuQuota` and `CpuPeriod`. |
+| CpuQuota, CpuPeriod | Integer microseconds. |
+| CpuShares | Integer from 2 to 262,144. |
+| CpusetCpus, CpusetMems | Lists such as `"0-2,4"`. |
 | PidsLimit | Integer from 1 to 2,147,483,647 tasks. |
+| Ulimits | Array of `{"Name":"nofile","Soft":1024,"Hard":2048}`. |
+| ShmSize | Integer bytes for a separate `/dev/shm`. |
 
-A limit that is missing, `null` or `0` means no limit. `PidsLimit` also accepts `-1`. Before resolving an image, the server rejects unsupported fields and checks that it can enforce each requested limit without rounding. To enforce any CPU, memory or task limit, start the daemon with [a delegated cgroup v2 parent](limits.md) in `BOLT_CGROUP_PARENT`. A parent-side launch failure, including unavailable controllers, returns HTTP 500. Failures during child setup appear as exit status 125. The server never retries without the requested limits.
+A limit that is missing, `null` or `0` means no limit. `PidsLimit` also accepts `-1`. Before resolving an image, the server rejects unsupported fields and invalid limits. CPU time, memory and task limits work [without setup in a systemd user session](limits.md#set-up-a-host). A parent-side launch failure, including unavailable controllers, returns HTTP 500. Failures during child setup appear as exit status 125. The server never retries without the requested limits. Inspect returns all limits, and `State.OOMKilled` after the kernel stopped a job for lack of memory.
 
 ## MCP Code Mode
 

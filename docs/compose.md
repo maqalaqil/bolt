@@ -215,7 +215,7 @@ In `config`, a service with `profiles: [debug]` is inactive until you enable the
 - `env_file` accepts a path or an ordered list of [environment files](#environment-files).
 - `cap_add`, `cap_drop`, `privileged` and `security_opt: [no-new-privileges]` [change capabilities](registry.md#change-capabilities) of one service. `security_opt: [seccomp:FILE]` selects a [system call filter](security-options.md#system-call-filter). A relative path starts at the project directory.
 - `user` overrides an image user with a name or number, such as `postgres` or `"1001:1002"`. `group_add` lists extra groups. Both require [delegated Linux IDs](registry.md#run-as-a-non-root-user). Services on the same bridge can use different IDs. An offline setup job can run alongside bridged services in the same project.
-- `working_dir` must be an absolute directory available inside the job after mounting. `hostname` and `read_only` match `bolt run`. Set `cpus`, `pids_limit` and `mem_limit`, or `deploy.resources.limits`, with [delegated cgroup v2 controllers](limits.md). A memory limit must be a whole number of MiB.
+- `working_dir` must be an absolute directory available inside the job after mounting. `hostname` and `read_only` match `bolt run`. Set `cpus`, `pids_limit` and `mem_limit`, or `deploy.resources.limits`, to [limit resources](limits.md).
 - `volumes` accepts bind mounts and named volumes in short and long syntax, such as `["./src:/workspace:ro", "data:/data"]`. `up` creates a missing source directory of a short bind mount. A source that starts with `~` is in your home directory. See [mount restrictions](mounts.md).
 - Declare named volumes at the top level. Use `volumes: {data: {name: shared-data}}` to deliberately share a stable volume across projects or CLI jobs.
 

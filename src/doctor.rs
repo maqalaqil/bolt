@@ -294,9 +294,10 @@ fn container() -> Check {
 
 fn limits() -> Check {
     let limits = Limits {
-        memory_mb: Some(64),
+        memory: Some(64 << 20),
         pids: Some(16),
-        cpus: Some(1.0),
+        cpu_quota: Some(100_000),
+        ..Limits::default()
     };
     // This creates and removes one empty group, exactly as a limited job does.
     match limits.prepare() {
@@ -305,7 +306,8 @@ fn limits() -> Check {
             "limits",
             Status::Warn,
             format!("{e:#}"),
-            "Delegate a cgroup to use --memory-mb, --cpus and --pids-limit (docs/limits.md)",
+            "Use a systemd user session, or delegate a cgroup to use --memory, --cpus and \
+             --pids-limit (docs/limits.md)",
         ),
     }
 }

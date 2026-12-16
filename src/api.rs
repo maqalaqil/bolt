@@ -405,9 +405,6 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
             k.as_str(),
             "NetworkMode"
                 | "ReadonlyRootfs"
-                | "Memory"
-                | "NanoCpus"
-                | "PidsLimit"
                 | "AutoRemove"
                 | "ConsoleSize"
                 | "Binds"
@@ -419,7 +416,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
                 | "CapDrop"
                 | "Privileged"
                 | "SecurityOpt"
-        )
+        ) && !crate::limits::HOST_FIELDS.contains(&k.as_str())
     }) {
         anyhow::bail!("unsupported HostConfig option {field:?}");
     }
@@ -504,34 +501,10 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
             .as_bool()
             .context("ReadonlyRootfs must be a boolean")?;
     }
-    if let Some(value) = host.get("Memory") {
-        let bytes = value
-            .as_u64()
-            .context("Memory must be an integer in bytes")?;
-        ensure!(
-            bytes % (1 << 20) == 0,
-            "Memory must be a whole number of MiB"
-        );
-        job.limits.memory_mb = Some(bytes >> 20);
-    }
-    if let Some(value) = host.get("PidsLimit") {
-        job.limits.pids = Some(
-            value
-                .as_u64()
-                .context("PidsLimit must be a positive integer")?,
-        );
-    }
-    if let Some(value) = host.get("NanoCpus") {
-        // The CLI uses a 100 ms period and a whole number of quota microseconds.
-        let nano = value
-            .as_u64()
-            .context("NanoCpus must be a positive integer")?;
-        ensure!(nano % 10_000 == 0, "NanoCpus must be a multiple of 10000");
-        job.limits.cpus = Some(nano as f64 / 1_000_000_000.0);
-    }
+    crate::limits::parse_host(host, &mut job.limits)?;
     // Apply the CLI's range checks before a deferred pull can run. Delegation
     // and kernel enforcement are checked at start, as for the CLI.
-    job.limits.settings()?;
+    job.limits.validate()?;
     Ok((tag, job, options))
 }
 
@@ -2048,13 +2021,10 @@ mod tests {
         });
         let (_, job, _) = parse_create(body.to_string().as_bytes())?;
         assert!(job.read_only);
+        let limits = &job.limits;
         assert_eq!(
-            job.limits.settings()?,
-            vec![
-                ("memory.max", "67108864".to_string()),
-                ("pids.max", "8".to_string()),
-                ("cpu.max", "37500 100000".to_string()),
-            ]
+            (limits.memory, limits.pids, limits.cpu_quota),
+            (Some(64 << 20), Some(8), Some(37_500))
         );
         Ok(())
     }
@@ -2065,7 +2035,13 @@ mod tests {
         for (key, val) in [
             ("ReadonlyRootfs", json!("true")),
             ("AutoRemove", json!(1)),
-            ("Memory", json!(1_048_577)),
+            ("Memory", json!(1_048_575)),
+            ("MemorySwap", json!(1 << 20)),
+            ("CpusetCpus", json!("all")),
+            ("CpuShares", json!(1)),
+            ("ShmSize", json!(-1)),
+            ("Ulimits", json!([{"Name":"none","Soft":1,"Hard":1}])),
+            ("Ulimits", json!([{"Name":"core","Soft":1}])),
             ("Memory", json!(1_u64 << 63)),
             ("NanoCpus", json!(9_990_000)),
             ("NanoCpus", json!(10_000_001)),

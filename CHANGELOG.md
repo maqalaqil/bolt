@@ -9,6 +9,7 @@
 - `bolt compose` merges [several files](docs/compose.md#several-files) from repeated `-f` options, `COMPOSE_FILE` and `compose.override.yaml`, and supports `extends`, `include`, `!reset` and `!override`.
 - Use [full image names](docs/registry.md#name-an-image) such as `registry.example:5000/team/app:v1` in every command, Compose file and Docker client. Docker Hub spellings share one entry.
 - Accept the [unset options](docs/api.md#unset-fields) that the Docker CLI, Compose and the Docker SDKs send with every container, also from a terminal and with `--platform` for the host's architecture. Options that Bolt lacks return an error with their name. The SDKs can also run a command right after starting a container. Clients can ask for any Docker API version from 1.24 to 1.44.
+- [Limit memory, swap, CPU and processes](docs/limits.md) without host setup on systemd distributions. Docker's options also cover CPU sets, weights, `--ulimit` and `--shm-size`. Jobs see their own limits in `/sys/fs/cgroup`, and API inspect reports `OOMKilled`.
 
 ## 0.3.0-dev.20 · Prerelease
 

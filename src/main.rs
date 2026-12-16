@@ -94,9 +94,16 @@ Run options (before tag)
   -v, --volume SRC:DST[:ro|rw]  Absolute host directory or named volume
   --mount SPEC          type=bind|volume,src=...,dst=...[,readonly]
   --read-only           Make the root filesystem read-only
-  --memory-mb N         cgroup v2 memory limit in MiB
-  --pids-limit N        cgroup v2 task count limit
-  --cpus N              cgroup v2 CPU quota, e.g. 0.5
+  -m, --memory SIZE     Memory limit, e.g. 512m or 2g
+  --memory-swap SIZE    Memory and swap together, -1 for unlimited swap
+  --memory-reservation SIZE  Memory to protect from reclaim
+  --cpus N              CPU quota, e.g. 0.5
+  --cpu-quota US, --cpu-period US  The same quota in microseconds
+  -c, --cpu-shares N    Relative CPU weight, 1024 by default
+  --cpuset-cpus LIST, --cpuset-mems LIST  CPUs and memory nodes, e.g. 0-2,4
+  --pids-limit N        Limit on processes and threads
+  --ulimit NAME=SOFT[:HARD]  Per-process limit such as nofile=1024, repeatable
+  --shm-size SIZE       Size of /dev/shm
   --snapshot TAG        Save filesystem after a successful command
   --scratch-mb N        Write limit in MiB on the overlay (default none)
   -w, --workdir PATH    Override image working directory (fallback /)
@@ -274,21 +281,6 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
                 image::name::validate_new(&name)?;
                 job.snapshot = Some(name);
             }
-            "--cpus" => {
-                let cpus: f64 = value()?.parse()?;
-                ensure!(cpus.is_finite() && cpus > 0.0, "invalid CPU limit");
-                job.limits.cpus = Some(cpus)
-            }
-            "--memory-mb" => {
-                let mb: u64 = value()?.parse()?;
-                ensure!(mb > 0, "invalid memory limit");
-                job.limits.memory_mb = Some(mb)
-            }
-            "--pids-limit" => {
-                let n: u64 = value()?.parse()?;
-                ensure!(n > 0, "invalid task count");
-                job.limits.pids = Some(n)
-            }
             "--read-only" => job.read_only = true,
             "-u" | "--user" => {
                 ensure!(job.user.as_str().is_empty(), "duplicate --user");
@@ -336,7 +328,12 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
                 ensure!(!key.is_empty(), "empty environment name");
                 job.env.push((key.into(), v.into()));
             }
-            flag if flag.starts_with('-') => bail!("unsupported option {flag}"),
+            key if key.starts_with('-') => {
+                ensure!(
+                    limits::option(&mut job.limits, key, &mut value)?,
+                    "unsupported option {key}"
+                );
+            }
             _ => {
                 image::name::validate(&flag)?;
                 job.args = args.collect();
@@ -345,7 +342,7 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
                     "empty executable"
                 );
                 // Validate before a cold lookup can invoke a registry helper.
-                job.limits.settings()?;
+                job.limits.validate()?;
                 if !job.mounts.is_empty() {
                     ensure!(job.snapshot.is_none(), "cannot snapshot a job with mounts");
                     mounts::validate(&job.mounts)?;

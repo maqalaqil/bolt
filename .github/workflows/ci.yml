@@ -115,6 +115,26 @@ jobs:
               sudo usermod "--add-sub${kind}s" "$start-$((start + 65535))" "$account"
             fi
           done
+      - name: Start a user session that delegates cgroups
+        run: |
+          # The resource limit tests skip hosts without a session. Follow
+          # docs/limits.md, because systemd 249 delegates only some controllers.
+          uid=$(id -u)
+          sudo mkdir -p /etc/systemd/system/user@.service.d
+          printf '[Service]\nDelegate=cpu cpuset io memory pids\n' |
+            sudo tee /etc/systemd/system/user@.service.d/delegate.conf
+          sudo systemctl daemon-reload
+          sudo loginctl enable-linger "$(id -un)"
+          for _ in $(seq 50); do
+            test -S "/run/user/$uid/systemd/private" && break
+            sleep 0.2
+          done
+          cgroup=/sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service
+          if ! grep cpuset "$cgroup/cgroup.controllers"; then
+            systemctl status "user@$uid.service" --no-pager || true
+            sudo journalctl -b -u "user@$uid.service" -u "user-runtime-dir@$uid.service" --no-pager | tail -40
+            exit 1
+          fi
       - name: Install locked Code Mode test dependencies
         run: |
           node -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
