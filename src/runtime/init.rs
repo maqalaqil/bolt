@@ -377,19 +377,29 @@ mod tests {
         time::Duration,
     };
 
-    /// Run a shell script below the init program, outside a container.
-    fn run(script: &str) -> Child {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", script]).stdout(Stdio::piped());
+    /// Spawn a command below init, outside a container. Like the launcher,
+    /// close every inherited file first. That includes the pipe on which
+    /// `spawn` reports errors, so print them here.
+    fn spawn(mut command: Command, start: fn() -> Result<()>) -> Child {
+        let begin = move || {
+            if let Err(error) = super::super::close_except([]).and_then(|()| start()) {
+                eprintln!("bolt: {error:#}");
+                // SAFETY: ends this child, which shares no state.
+                unsafe { libc::_exit(125) };
+            }
+            Ok(())
+        };
         // SAFETY: the closure only uses system calls and short allocations in
         // a child that replaces itself right afterwards.
-        unsafe {
-            command.pre_exec(|| match Program::prepare().and_then(Program::start) {
-                Ok(()) => Ok(()),
-                Err(e) => Err(io::Error::other(e.to_string())),
-            });
-        }
-        command.spawn().unwrap()
+        unsafe { command.pre_exec(begin) };
+        command.stdout(Stdio::piped()).spawn().unwrap()
+    }
+
+    /// Run a shell script below the init program.
+    fn run(script: &str) -> Child {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        spawn(command, || Program::prepare()?.start())
     }
 
     fn line(child: &mut Child) -> String {
@@ -461,21 +471,22 @@ mod tests {
     fn the_command_does_not_start_without_init() {
         // This file is no program, so the exec fails.
         let mut command = Command::new("/bin/echo");
-        command.arg("started").stdout(Stdio::piped());
-        // SAFETY: as in `run`.
-        unsafe {
-            command.pre_exec(|| {
-                let start = || {
-                    let mut program = Program::prepare()?;
-                    program.file = File::open("/dev/null")?;
-                    program.start()
-                };
-                start().map_err(|e| io::Error::other(e.to_string()))
-            });
-        }
-        let out = command.spawn().unwrap().wait_with_output().unwrap();
+        command.arg("started");
+        let child = spawn(command, || {
+            let mut program = Program::prepare()?;
+            program.file = File::open("/dev/null")?;
+            program.start()
+        });
+        let out = child.wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(125));
         assert!(out.stdout.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn open_files_of_the_launcher_do_not_matter() {
+        // Other tests in this process can also hold many files.
+        let _files: Vec<File> = (0..200).map(|_| File::open("/dev/null").unwrap()).collect();
+        assert_eq!(run("exit 7").wait().unwrap().code(), Some(7));
     }
 
     #[test]
