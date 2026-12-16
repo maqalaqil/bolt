@@ -293,7 +293,7 @@ fn filters(args: &Args) -> Result<String> {
     let mut map = serde_json::Map::new();
     for filter in args.all("--filter") {
         let (key, value) = match filter.split_once("!=") {
-            Some((key, value)) if key == "label" => ("label!", value),
+            Some(("label", value)) => ("label!", value),
             _ => filter
                 .split_once('=')
                 .context("expected --filter KEY=VALUE")?,
