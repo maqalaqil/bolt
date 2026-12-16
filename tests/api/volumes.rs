@@ -559,8 +559,11 @@ fn volume_labels_survive_restart_and_follow_the_volume_lifetime() {
     server.call("DELETE", "/volumes/cache?force=1", 409);
     assert_eq!(server.call("GET", "/volumes/cache", 200), info);
     assert_eq!(fs::read(data.join("keep")).unwrap(), b"data");
-    drop(lease);
+    // A test that starts a program at this moment still has a copy.
+    let inherited = lease.try_clone().unwrap();
+    super::release_lock(lease);
     server.call("DELETE", "/volumes/cache", 204);
+    drop(inherited);
     assert!(!metadata.exists());
     // Simulate a daemon interrupted between rmdir and metadata cleanup.
     fs::write(&metadata, labels.to_string()).unwrap();
