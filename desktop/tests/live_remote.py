@@ -37,6 +37,10 @@ async def exercise(home):
         sid = next(csv.reader(identity.splitlines()))[1]
         subprocess.run(["icacls.exe", private_key, "/inheritance:r", "/grant:r", f"*{sid}:F"],
                        check=True, stdout=subprocess.DEVNULL)
+        # Hosted Windows also adds an explicit OWNER RIGHTS grant. It is
+        # separate from the account SID and OpenSSH rejects it on a private key.
+        subprocess.run(["icacls.exe", private_key, "/remove:g", "*S-1-3-4"],
+                       check=True, stdout=subprocess.DEVNULL)
     else:
         private_key.touch(mode=0o600, exist_ok=False)
     private_key.write_bytes(client.export_private_key())
