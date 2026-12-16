@@ -40,11 +40,11 @@ export function settings(args) {
 
 // No host shell. The guest shell, when requested, gets the script as one
 // argument after the validated image tag. Never echo the full command on error.
-function launch(file, args, signal, input) {
+function launch(file, args, signal, input, cwd) {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = execFile(file, args, {
-      signal, timeout: 14000, killSignal: 'SIGKILL', maxBuffer: 512 * 1024, windowsHide: true
+      signal, cwd, timeout: 14000, killSignal: 'SIGKILL', maxBuffer: 512 * 1024, windowsHide: true
     }, (error, stdout, stderr) => {
       if (error && typeof error.code !== 'number') {
         reject(new Error('Bolt process failed: ' + (error.code || error.signal || 'cancelled')));
@@ -63,10 +63,13 @@ export function managedWsl(state, root) {
   }
   const file = join(root, 'System32', 'wsl.exe');
   const prefix = ['--distribution', state.name, '--user', 'bolt', '--cd', '/home/bolt', '--exec'];
+  // WSL keeps a host process running after a command ends. It inherits the
+  // current folder, which Windows then refuses to move or delete.
+  const run = (args, signal) => launch(file, [...prefix, ...args], signal, undefined, dirname(file));
   return async (args, signal) => {
-    const check = await launch(file, [...prefix, '/bin/cat', '/etc/bolt-runtime-id'], signal);
+    const check = await run(['/bin/cat', '/etc/bolt-runtime-id'], signal);
     if (check.exitCode || check.stdout.trim() !== state.token) throw new Error('Unexpected Bolt WSL guest identity');
-    return launch(file, [...prefix, '/usr/bin/timeout', '-k', '2s', '12s', '/home/bolt/.bolt-desktop/bolt', ...args], signal);
+    return run(['/usr/bin/timeout', '-k', '2s', '12s', '/home/bolt/.bolt-desktop/bolt', ...args], signal);
   };
 }
 

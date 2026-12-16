@@ -4,6 +4,7 @@
 
 - Add [MCP Code Mode](docs/mcp.md) for local agents. Discover operations with `search` and run JavaScript workflows with `execute`.
 - Connect and disconnect supported clients from Desktop with read-only defaults. The server and sandbox ship in the Mac app, Linux and Windows packages and Linux CLI archives. No external Node.js installation is needed.
+- On Windows, MCP Code Mode no longer keeps the agent's project folder locked after it runs a command.
 
 - Offer an ad-hoc signed, unnotarized [Apple Silicon preview](docs/macos.md) with a local build alternative. macOS may block the download.
 - Run unmodified service images such as Redis, PostgreSQL, MySQL, MongoDB and ClickHouse with their default entrypoints on [hosts with delegated IDs](docs/registry.md#run-as-a-non-root-user). Select users and groups by name, add groups with `--group-add` and pick a user for `exec`. File owners survive imports, builds, snapshots and volumes.

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { connect } from './client.js';
 import { operations } from '../catalog.js';
 import { evaluate } from '../sandbox.js';
@@ -63,6 +66,19 @@ test('host validates permissions, identities, paths, flags and arguments before 
   assert.throws(() => settings(['--bolt', '/trusted', '--bolt', '/replacement']), /Duplicate/);
   assert.throws(() => managedWsl({ name: 'Ubuntu', ready: true, token: 'a'.repeat(64) }, 'C:/Windows'));
   assert.ok(!operations({}, run, 'darwin').catalog.some(x => x.name.startsWith('volumes.')));
+});
+
+test('WSL never keeps the client folder open', { skip: process.platform === 'win32' }, async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'bolt-wsl-')));
+  t.after(() => rmSync(root, { recursive: true }));
+  const system = join(root, 'System32');
+  const token = 'a'.repeat(64);
+  mkdirSync(system);
+  // Stand in for wsl.exe: answer the identity check, then report the folder.
+  writeFileSync(join(system, 'wsl.exe'),
+    `#!/bin/sh\ncase "$*" in *bolt-runtime-id) echo ${token} ;; *) pwd ;; esac\n`, { mode: 0o700 });
+  const run = managedWsl({ name: 'Bolt-' + 'b'.repeat(24), ready: true, token }, root);
+  assert.equal((await run(['--version'], signal)).stdout.trim(), system);
 });
 
 test('Docker log frames preserve split UTF-8, stream identity and truncation', () => {
