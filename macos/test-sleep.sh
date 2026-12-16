@@ -6,7 +6,12 @@ work=$(mktemp -d /tmp/bolt-sleep.XXXXXX)
 export BOLT_ENGINE_DIR="$work/engine" BOLT_ENGINE_IDLE=3 DOCKER_CONFIG="$work/config"
 unset DOCKER_HOST DOCKER_CONTEXT
 bolt="$app/Contents/Resources/bin/bolt"
-trap 'code=$?; [[ $code == 0 ]] || tail -20 "$BOLT_ENGINE_DIR/engine.log" >&2; "$bolt" engine stop || :; rm -rf -- "$work"' EXIT
+cleanup() {
+    [[ $? == 0 ]] || tail -20 "$BOLT_ENGINE_DIR/engine.log" >&2 || :
+    "$bolt" engine stop || :
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
 mkdir -m 700 "$DOCKER_CONFIG"
 fail() { echo "$1" >&2; exit 1; }
 field() { "$bolt" engine status --json | python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1], ""))' "$1"; }
