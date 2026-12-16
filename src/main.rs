@@ -601,7 +601,7 @@ mod tests {
             "-p 8000:80 --network=none foo",
             "-p 0.0.0.0:8000:80 foo",
             "-v cache:/cache --snapshot leak foo",
-            "-v cache:/data -v data:/data/tmp foo",
+            "-v cache:/data -v data:/data/ foo",
             "--mount type=bind,src=relative,dst=/data foo",
             "--scratch-mb 0 foo",
             "--memory-mb 8796093022208 foo",
