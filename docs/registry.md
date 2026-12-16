@@ -227,6 +227,14 @@ bolt scan --json alpine:demo > report.json
 
 `--only-fixed` hides findings that have no fixed version yet. `--fail-on` takes `negligible`, `low`, `medium`, `high` or `critical` and makes the command exit with status 2 if it finds that severity or a worse one. `--json` prints Grype's JSON report. Grype's own configuration file and `GRYPE_*` variables still apply.
 
+Bolt keeps a short record of each completed scan. List them, newest first, without scanning again:
+
+```bash
+bolt scan --history alpine:demo
+```
+
+A record has the time, the image ID, the number of findings per severity, how many of them have a fix, and the versions of Grype and its database. It does not name the findings. Add `--json` for the complete records. Bolt keeps the last 50 of each image name, also after the image is removed, in `scans` in its store.
+
 The scan runs on your machine and the image is not uploaded. Grype downloads its vulnerability database on first use and updates it later. To scan offline, run `grype db update` beforehand and set `GRYPE_DB_AUTO_UPDATE=false`.
 
 Bolt copies the image into a temporary directory in its store for the scan, so it needs free space for one uncompressed copy. The copy is deleted afterwards. If the scan is killed, delete the `.scan-*` directory it left in the store. Grype runs as your account without extra rights. The report shows no entrypoint or image history because Bolt passes only the files.
