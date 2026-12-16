@@ -103,6 +103,35 @@ impl Layer {
         scratch.as_ref().is_some_and(|directory| !directory.made())
     }
 
+    /// Choose the files of a container that has never run. Somebody else has
+    /// to create them, and then confirm that.
+    pub(crate) fn prepare(&self, store: &Path) -> Creation {
+        let mut scratch = self.scratch.borrow_mut();
+        Creation(
+            scratch
+                .get_or_insert_with(|| Rc::new(Directory::retained(store)))
+                .clone(),
+        )
+    }
+
+    /// The path of the files within the store, if they exist on disk.
+    pub(crate) fn relative(&self) -> Option<String> {
+        self.reusable();
+        let scratch = self.scratch.borrow();
+        let disk = scratch.as_ref()?.relative()?;
+        disk.made.then(|| disk.path.to_owned())
+    }
+
+    /// The mount that the next start continues with.
+    pub(crate) fn root(&self) -> Result<Option<File>> {
+        Ok(self
+            .root
+            .borrow()
+            .as_ref()
+            .map(File::try_clone)
+            .transpose()?)
+    }
+
     /// Give up the files. Whoever receives them has to delete them.
     pub(crate) fn discard(&self) -> Option<Discarded> {
         // The mount can still be waiting in the channel of the last start.
@@ -169,6 +198,20 @@ impl Layer {
                 .context("restoring the writable container root");
         }
         Ok(true)
+    }
+}
+
+/// Files that are being created for a container.
+pub(crate) struct Creation(Rc<Directory>);
+
+impl Creation {
+    /// The path within the store.
+    pub(crate) fn relative(&self) -> Option<String> {
+        Some(self.0.relative()?.path.to_owned())
+    }
+
+    pub(crate) fn confirm(&self) {
+        self.0.confirm();
     }
 }
 

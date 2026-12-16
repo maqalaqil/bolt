@@ -150,6 +150,12 @@ impl State {
         if let Some(denied) = c.blocked() {
             return Ok(denied);
         }
+        if self.files.busy(id) {
+            return Ok(error(
+                409,
+                "files are still being copied into this container",
+            ));
+        }
         // A container of an earlier server has a result but no process.
         let repeated = c.child.is_some() || c.exit.get().is_some();
         if repeated {

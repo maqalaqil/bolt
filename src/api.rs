@@ -6,6 +6,7 @@ mod create;
 mod docker;
 mod events;
 mod exec;
+mod files;
 mod filters;
 pub(crate) mod health;
 mod images;
@@ -22,7 +23,7 @@ mod prune;
 mod purge;
 pub(crate) mod reclaim;
 mod records;
-mod refusal;
+pub(crate) mod refusal;
 mod resources;
 mod restart;
 mod retirement;
@@ -680,6 +681,7 @@ struct State {
     records: records::Records,
     saving: Vec<saving::Saving>,
     reclaimer: reclaim::Reclaimer,
+    files: files::Helpers,
     bridges: networks::Bridges,
     // Drop order matters. Reap every exec before waiting on namespace PID 1.
     execs: HashMap<String, exec::Record>,
@@ -771,19 +773,25 @@ impl State {
             if let Some(c) = self.jobs.remove(id) {
                 c.events.record("destroy", SystemTime::now());
                 self.execs.retain(|_, r| r.owner != *id);
-                removed.push(c);
+                removed.push((id.clone(), c));
             }
             false
         });
-        for container in removed {
-            self.forget(base, container);
+        for (id, container) in removed {
+            self.forget(base, &id, container);
         }
     }
 
-    /// Drop a record together with the volumes that only it could name.
-    fn forget(&mut self, base: &Path, mut container: Container) {
+    /// Drop a record together with the files and volumes that only it could
+    /// name.
+    fn forget(&mut self, base: &Path, id: &str, mut container: Container) {
         let entries = std::mem::take(&mut container.job.mounts);
-        drop(container);
+        // It has files of its own if any were copied in beforehand.
+        if container.job.restart_layer.is_some() {
+            self.discard(id, container);
+        } else {
+            drop(container);
+        }
         self.remove_anonymous(base, &entries);
     }
 
@@ -1151,6 +1159,8 @@ struct Request<'a> {
     consumed: usize,
     close: bool,
     upgrade: bool,
+    /// A body that does not have to fit into memory.
+    upload: Option<files::Body<'a>>,
 }
 
 // Only consume complete, unambiguous frames. Leave pipelined bytes for the
@@ -1173,7 +1183,31 @@ fn parse(input: &[u8]) -> Result<Option<Request<'_>>> {
     let mut close = req.version != Some(1);
     let mut upgrade = false;
     let mut conn_upgrade = false;
+    let route = unversioned(path).unwrap_or(path);
+    let route = route.split('?').next().unwrap_or(route);
+    let upload = matches!(
+        files::route(req.method.unwrap_or_default(), route),
+        Some((_, crate::files::Operation::Write))
+    );
+    let mut chunked = false;
+    let mut expect = false;
     for item in req.headers.iter() {
+        if upload && item.name.eq_ignore_ascii_case("transfer-encoding") {
+            ensure!(
+                !chunked && item.value.eq_ignore_ascii_case(b"chunked"),
+                "unsupported HTTP framing"
+            );
+            chunked = true;
+            continue;
+        }
+        if upload && item.name.eq_ignore_ascii_case("expect") {
+            ensure!(
+                item.value.eq_ignore_ascii_case(b"100-continue"),
+                "unsupported HTTP framing"
+            );
+            expect = true;
+            continue;
+        }
         ensure!(
             !item.name.eq_ignore_ascii_case("transfer-encoding")
                 && !item.name.eq_ignore_ascii_case("expect"),
@@ -1216,6 +1250,27 @@ fn parse(input: &[u8]) -> Result<Option<Request<'_>>> {
             "only exec start and container attach support HTTP Upgrade"
         );
     }
+    if upload {
+        ensure!(!(chunked && length.is_some()), "ambiguous HTTP framing");
+        let framing = if chunked {
+            crate::files::http::Framing::Chunked
+        } else {
+            crate::files::http::Framing::Length(length.unwrap_or(0) as u64)
+        };
+        return Ok(Some(Request {
+            method: req.method.context("method")?,
+            path,
+            body: &[],
+            consumed: input.len(),
+            close: true,
+            upgrade: false,
+            upload: Some(files::Body {
+                received: &input[header..],
+                framing,
+                expect,
+            }),
+        }));
+    }
     let n = length.unwrap_or(0);
     ensure!(n <= MAX_BODY, "request too large");
     let consumed = header + n;
@@ -1229,6 +1284,7 @@ fn parse(input: &[u8]) -> Result<Option<Request<'_>>> {
         consumed,
         close,
         upgrade,
+        upload: None,
     }))
 }
 
@@ -1614,11 +1670,27 @@ impl Client {
             }
             let reply = match parse(&self.input) {
                 Ok(None) => return Ok(true),
-                Ok(Some(r)) => {
+                Ok(Some(mut r)) => {
                     // Reject overload before starting any exec process or
                     // switching protocols. Existing controls still work.
                     let path = unversioned(r.path).unwrap_or(r.path);
-                    let route = path.split('?').next().unwrap_or(path);
+                    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+                    if let Some(target) = files::route(r.method, route) {
+                        let uploading = r.upload.is_some();
+                        let body = r.upload.take().unwrap_or_default();
+                        let reply = state
+                            .serve_files(base, &self.stream, target, query, body)
+                            .unwrap_or_else(|e| Some(error(400, &format!("{e:#}"))));
+                        let Some(reply) = reply else {
+                            return Ok(false);
+                        };
+                        self.close = true;
+                        if uploading && !matches!(reply, Reply::Wait(_)) {
+                            self.refuse();
+                        }
+                        self.respond(reply)?;
+                        return Ok(true);
+                    }
                     if waiters >= MAX_WITH_STOPS
                         && r.method == "POST"
                         && (route.ends_with("/stop")
@@ -1774,6 +1846,7 @@ fn run_loop(base: &Path, listener: &UnixListener, state: &mut State) -> Result<(
             state.reclaimer.submit(files);
         }
         state.reclaimer.tick(now, &mut timeout);
+        state.files.tick(&mut timeout);
         state.standby.tick(
             now,
             clients.iter().filter_map(|c| c.ticket.as_ref()),

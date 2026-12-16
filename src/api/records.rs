@@ -484,6 +484,7 @@ impl State {
 
     /// Delete what the store still has of a container that was removed.
     pub(super) fn discard(&mut self, id: &str, container: Container) {
+        self.files.cancel(id);
         if let Some(entry) = container.record.as_ref().filter(|entry| entry.stored()) {
             self.records.delete(CONTAINERS, id, entry.files, false);
         }
@@ -498,6 +499,7 @@ impl State {
 
     /// Stop every container and leave the store ready for another server.
     pub(super) fn close(&mut self) {
+        self.files.settle();
         self.execs.clear();
         // Health probes too: the init of a container waits for them.
         for container in self.jobs.values_mut() {

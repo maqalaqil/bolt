@@ -5,6 +5,7 @@
 - The API server keeps answering while the kernel holds a killed process, for example because of a dead network mount. It used to wait for that process.
 - `docker start` succeeds for a container that already runs, as in Docker. It failed with "already started".
 - Find API containers and internal networks again [after a server restart](docs/api.md#containers-after-a-server-restart), with their files and last exit status. Container files are on disk instead of in memory until you remove the container. Only one server can use a store at a time.
+- [Copy files](docs/docker-cli.md#copy-files-and-compare-a-container) into and out of containers with `docker cp`, also while they are stopped. Compare a container with its image with `docker diff` and save its files with `docker export`.
 
 ## 0.3.0-dev.24 · Prerelease
 

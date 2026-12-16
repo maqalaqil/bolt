@@ -259,17 +259,17 @@ fn reserved(root: &File, target: &File) -> Result<bool> {
 }
 
 /// Fill empty volumes while the image is still visible at every target.
-fn fill_volumes(store: &Path, mounts: &[Mount]) -> Result<()> {
-    let root = File::open(".")?;
+/// `root` has the files of the image.
+pub(crate) fn fill_volumes(store: &Path, root: &File, mounts: &[Mount]) -> Result<()> {
     for m in mounts.iter().filter(|m| m.copy) {
         let Some(name) = m.volume_name() else {
             continue;
         };
         let target = CString::new(m.target.as_os_str().as_bytes())?;
-        let image = match open_in_root(&root, &target) {
+        let image = match open_in_root(root, &target) {
             // Never copy the whole root into a volume; mounting there is refused.
             Ok(image) => Some(image).filter(|f| {
-                f.metadata().is_ok_and(|info| info.is_dir()) && !is_root(&root, f).unwrap_or(true)
+                f.metadata().is_ok_and(|info| info.is_dir()) && !is_root(root, f).unwrap_or(true)
             }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e).with_context(|| format!("opening {:?}", m.target)),
@@ -287,7 +287,7 @@ fn fill_volumes(store: &Path, mounts: &[Mount]) -> Result<()> {
 }
 
 /// The volume's directory, or the folder of the host behind it.
-fn open_volume(store: &Path, m: &Mount) -> Result<(File, Option<(PathBuf, Mount)>)> {
+pub(super) fn open_volume(store: &Path, m: &Mount) -> Result<(File, Option<(PathBuf, Mount)>)> {
     let (volume, folder) = match driver::open(store, m)? {
         Some((source, path, folder)) => (source, Some((path, folder))),
         None => {
@@ -311,7 +311,7 @@ pub fn install(store: &Path, mounts: &[Mount], fresh: bool) -> Result<()> {
     }
     let store = store.canonicalize()?;
     if fresh {
-        fill_volumes(&store, mounts)?;
+        fill_volumes(&store, &File::open(".")?, mounts)?;
     }
     // A mount inside another one has to follow it, or it would be hidden.
     let mut ordered: Vec<&Mount> = mounts.iter().collect();
