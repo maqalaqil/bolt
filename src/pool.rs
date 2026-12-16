@@ -292,6 +292,10 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         !job.network.enabled(),
         "pool workers require --network none"
     );
+    ensure!(
+        !job.mounts.iter().any(|mount| mount.anonymous()),
+        "jobs of a pool would share an anonymous volume. Give the volume a name"
+    );
     let image = registry::resolve(base, &tag)?;
     image.apply(&mut job, true)?;
     let image = image.root;

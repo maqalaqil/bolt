@@ -72,6 +72,14 @@ bolt run --rm -v site:/usr/share/nginx/html nginx ls /usr/share/nginx/html
 - An unfinished copy is never used as data. If Bolt is interrupted, the next start repeats or completes it. A directory named `.bolt-copy-in-progress` in the volume is reserved for this.
 - Use `nocopy` or `volume-nocopy` to keep the volume empty. Sockets are left out. A device node at the target stops the start with an error.
 
+## Let a container have its own volume
+
+Leave out the source, as in `-v /data` or `--mount type=volume,dst=/data`, to give a container a new volume under a generated name. It starts with the image's files like any other volume and keeps its data on disk instead of in memory.
+
+- A native job or service deletes its anonymous volumes when it ends. A [pool](pool.md) refuses them, because its jobs would share one.
+- An API container keeps them while its record exists, also across restarts. `docker run --rm` and `docker rm -v` delete them with their data. `docker rm` without `-v` leaves them behind.
+- They carry the label `com.docker.volume.anonymous`, as in Docker. `docker volume prune` without `--all` deletes exactly the unused volumes with this label. `docker volume create` without a name sets it too.
+
 ## Host requirements
 
 Mounts require Linux 5.12 or newer with [open_tree](https://man7.org/linux/man-pages/man2/open_tree.2.html), [mount_setattr](https://man7.org/linux/man-pages/man2/mount_setattr.2.html) and [move_mount](https://man7.org/linux/man-pages/man2/move_mount.2.html) enabled. Bolt pins sources and targets, applies `nodev`, `nosuid` and the requested read-only flag before attachment, and preserves stricter host mount flags. Bind mounts are non-recursive. Choose a source without nested mount points. A kernel or policy that denies a required operation causes setup to fail before the job command runs.
@@ -132,9 +140,9 @@ Back up both `$BOLT_HOME/volumes/` and `$BOLT_HOME/volume-labels/` together. The
 
 If a label file is malformed or repeats a key, Bolt refuses to inspect, remove or prune that volume. Stop clients writing to the store and restore the matching label file from a trusted backup. Check the result with `bolt volume inspect NAME` before retrying cleanup. Deleting the label file would remove any protection provided by label filters.
 
-Only the local driver without driver options is supported. Remove an unused volume with `docker --host "$socket" volume rm demo-cache` or `bolt volume rm demo-cache`. **Both delete its data and labels without asking.** A failed removal of a busy volume preserves everything, even with `--force`. Stopped containers can still hold a volume until they are removed. Generated names do not trigger automatic cleanup.
+Only the local driver without driver options is supported. Remove an unused volume with `docker --host "$socket" volume rm demo-cache` or `bolt volume rm demo-cache`. **Both delete its data and labels without asking.** A failed removal of a busy volume preserves everything, even with `--force`. Stopped containers can still hold a volume until they are removed.
 
-A removed volume first moves to `$BOLT_HOME/volume-trash/` in one step, which frees its name at once. Its files are then deleted from there. The API answers a removal without waiting for that. If the deletion is interrupted, the next `bolt serve` completes it. Links in a volume are deleted and never followed.
+A removed volume first moves to `$BOLT_HOME/volume-trash/` in one step, which frees its name at once. Its files are then deleted from there. The API answers a removal without waiting for that. If the deletion is interrupted, the next `bolt serve` completes it. A running server logs the path of files that it could not delete and tries again, first after a second and later every five minutes. Links in a volume are deleted and never followed.
 
 ## Prune volumes
 
@@ -146,11 +154,11 @@ docker --host "$socket" volume ls --filter dangling=true --filter label=project=
 docker --host "$socket" volume prune --all --filter label=project=demo --filter 'label!=keep'
 ```
 
-Without `--all`, Docker requests only anonymous volumes. Bolt gives every volume a persistent name, including generated names, so the default prune removes nothing. With `--all`, an unfiltered prune removes every unused volume in this store. `--force` skips the confirmation prompt. It cannot bypass active leases.
+Without `--all`, Docker requests only [anonymous volumes](#let-a-container-have-its-own-volume). With `--all`, an unfiltered prune removes every unused volume in this store. `--force` skips the confirmation prompt. It cannot bypass active leases.
 
 Created, running and exited containers hold leases until their records are removed. Leases held by other Bolt processes also prevent deletion.
 
-`POST /volumes/prune` accepts an empty body and URL-encoded `filters` such as `{"all":["true"],"label":["project=demo"],"label!":["keep"]}`. Every inclusion condition must match. A volume matching all exclusion conditions is protected. The response lists `VolumesDeleted` and, once the files are deleted, reports the size of their contents as `SpaceReclaimed`. A file with several names counts once. Each removal emits a volume `destroy` event.
+`POST /volumes/prune` accepts an empty body and URL-encoded `filters` such as `{"all":["true"],"label":["project=demo"],"label!":["keep"]}`. Every inclusion condition must match. A volume matching all exclusion conditions is protected. The response lists `VolumesDeleted` and, once the files are deleted, reports the size of their contents as `SpaceReclaimed`. If some files could not be deleted, it returns HTTP 500 instead of a number. The volumes are gone, and the server keeps trying to delete the files. A file with several names counts once. Each removal emits a volume `destroy` event.
 
 Invalid filters return HTTP 400 before deletion. A scan exceeding 1,024 entries fails before deletion with HTTP 500. A later storage error can interrupt the operation after some removals. If this happens, list the remaining volumes before retrying.
 

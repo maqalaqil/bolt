@@ -255,11 +255,14 @@ services:
     image: seeded
     command: [ls, -A, /seed]
     volumes: [{type: volume, source: long, target: /seed, volume: {nocopy: true}}]
+  anonymous: {image: seeded, command: [cat, /seed/config], volumes: [/seed]}
 volumes: {copied: {}, short: {}, long: {}}
 "#;
     fs::write(&project, text).unwrap();
     let output = s.run(&["compose", "-f", project.to_str().unwrap(), "up"], 0);
-    assert_eq!(output, "original\n");
+    assert_eq!(output, "original\noriginal\n");
+    // The anonymous one is gone.
+    assert_eq!(s.run(&["volume", "ls"], 0).lines().count(), 3);
 }
 
 #[test]

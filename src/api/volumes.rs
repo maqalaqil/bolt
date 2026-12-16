@@ -8,13 +8,7 @@ use crate::mounts;
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{
-    collections::BTreeMap,
-    fmt::Write,
-    fs::File,
-    io::{self, Read},
-    path::Path,
-};
+use std::{collections::BTreeMap, io, path::Path};
 
 // Bound the directory scan and work done in one turn of the API event loop.
 // Larger stores remain accessible by name or through the Bolt CLI.
@@ -47,17 +41,16 @@ impl Create {
             request.driver_opts.is_none_or(|opts| opts.is_empty()),
             "volume driver options are unsupported"
         );
-        let labels = labels::Labels::from_map(request.labels)?;
-        if request.name.is_empty() {
-            let mut bytes = [0u8; 32];
-            File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-            // Generated names have the same storage and removal rules as
-            // explicit names. They are not tied to any container's lifetime.
-            let mut name = String::with_capacity(64);
-            for byte in bytes {
-                write!(name, "{byte:02x}")?;
-            }
-            return Ok((name, labels));
+        let generated = request.name.is_empty();
+        let mut map = request.labels;
+        if generated {
+            map.get_or_insert_with(|| UniqueMap(BTreeMap::new()))
+                .0
+                .insert(mounts::ANONYMOUS.into(), String::new());
+        }
+        let labels = labels::Labels::from_map(map)?;
+        if generated {
+            return Ok((mounts::generated_name()?, labels));
         }
         mounts::validate_name(&request.name)?;
         Ok((request.name, labels))
@@ -170,6 +163,25 @@ fn failure(e: &anyhow::Error) -> Reply {
 }
 
 impl State {
+    /// The record is gone and with it the leases of its volumes.
+    pub(super) fn remove_anonymous(&mut self, base: &Path, entries: &[mounts::Mount]) {
+        for entry in entries.iter().filter(|entry| entry.anonymous()) {
+            match mounts::remove_volume(base, entry.source()) {
+                Ok(removed) => self.volume_removed(entry.source(), removed),
+                // Another container may use it, or a client removed it.
+                Err(e) if matches!(failure(&e), Http(404 | 409, _)) => (),
+                Err(e) => eprintln!("bolt: removing an anonymous volume: {e:#}"),
+            }
+        }
+    }
+
+    fn volume_removed(&mut self, name: &str, removed: mounts::Removed) {
+        self.events.volume(name, "destroy");
+        if let mounts::Removed::Files(item) = removed {
+            self.purges.discard(item);
+        }
+    }
+
     fn prune_volumes(&mut self, base: &Path, query: &str) -> Result<Reply> {
         let filters: PruneFilters = parse_filters(query)?;
         let all = match filters.all.as_slice() {
@@ -177,37 +189,37 @@ impl State {
             [value] => boolean(Some(value))?,
             _ => anyhow::bail!("expected one all filter"),
         };
-        // Even generated names are persistent. Never infer anonymous status
-        // from a name's length, contents or user-controlled labels.
         let (mut deleted, mut files) = (Vec::new(), Vec::new());
-        if all {
-            let names = match mounts::volume_names(base, MAX_LIST) {
-                Ok(names) => names,
-                Err(_) => return Ok(error(500, "could not list local volumes (limit 1024)")),
-            };
-            for name in names {
-                match mounts::remove_volume_if(base, &name, |labels| {
-                    filters.label.matches(labels)
-                        && (filters.exclude.is_empty() || !filters.exclude.matches(labels))
-                }) {
-                    Ok(Some(removed)) => {
-                        self.events.volume(&name, "destroy");
-                        deleted.push(name);
-                        if let mounts::Removed::Files(item) = removed {
-                            files.push(item);
-                        }
+        let names = match mounts::volume_names(base, MAX_LIST) {
+            Ok(names) => names,
+            Err(_) => return Ok(error(500, "could not list local volumes (limit 1024)")),
+        };
+        for name in names {
+            match mounts::remove_volume_if(base, &name, |labels| {
+                (all || labels.contains_key(mounts::ANONYMOUS))
+                    && filters.label.matches(labels)
+                    && (filters.exclude.is_empty() || !filters.exclude.matches(labels))
+            }) {
+                Ok(Some(removed)) => {
+                    self.events.volume(&name, "destroy");
+                    deleted.push(name);
+                    if let mounts::Removed::Files(item) = removed {
+                        files.push(item);
                     }
-                    Ok(None) => (),
-                    Err(e) => match kind(&e) {
-                        Some(io::ErrorKind::WouldBlock | io::ErrorKind::NotFound) => (),
-                        _ => {
-                            return Ok(error(
-                                500,
-                                "volume prune interrupted, check remaining volumes",
-                            ))
-                        }
-                    },
                 }
+                Ok(None) => (),
+                Err(e) => match kind(&e) {
+                    Some(io::ErrorKind::WouldBlock | io::ErrorKind::NotFound) => (),
+                    _ => {
+                        for item in files {
+                            self.purges.discard(item);
+                        }
+                        return Ok(error(
+                            500,
+                            "volume prune interrupted, check remaining volumes",
+                        ));
+                    }
+                },
             }
         }
         Ok(self.purges.report(base, deleted, &files))
@@ -262,10 +274,7 @@ impl State {
                 // never bypasses a lease.
                 Ok(match mounts::remove_volume(base, name) {
                     Ok(removed) => {
-                        self.events.volume(name, "destroy");
-                        if let mounts::Removed::Files(item) = removed {
-                            self.purges.discard(base, item);
-                        }
+                        self.volume_removed(name, removed);
                         Http(204, Value::Null)
                     }
                     Err(e) if force && kind(&e) == Some(io::ErrorKind::NotFound) => {

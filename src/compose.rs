@@ -9,6 +9,7 @@ mod load;
 mod merge;
 mod plan;
 mod schema;
+mod storage;
 mod template;
 mod units;
 mod variables;

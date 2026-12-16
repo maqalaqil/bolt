@@ -55,7 +55,12 @@ fn contents(volume: &File) -> Result<(bool, bool)> {
 }
 
 fn claim(volume: &File) -> Result<Option<File>> {
-    let staging = copy::directory(volume, OsStr::new(STAGING))?;
+    let staging = match copy::directory(volume, OsStr::new(STAGING)) {
+        // It was there, but its owner has finished and removed it meanwhile.
+        // Without any link the volume itself is gone.
+        Err(e) if super::missing(&e) && volume.metadata()?.nlink() > 0 => return Ok(None),
+        directory => directory?,
+    };
     // SAFETY: the lock stays with this open file description until close.
     copy::check(unsafe { libc::flock(staging.as_raw_fd(), libc::LOCK_EX) })?;
     let current = super::attach::open_child(volume, OsStr::new(STAGING), libc::O_PATH);
@@ -120,4 +125,36 @@ fn remove(volume: &File, _claimed: &File) -> Result<()> {
     // SAFETY: a pinned directory and a single terminated name.
     copy::check(unsafe { libc::unlinkat(volume.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) })
         .context("removing the copy directory")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn a_copy_that_another_container_finishes_meanwhile_is_no_error() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("bolt-claim-{}", std::process::id()));
+        fs::create_dir(&path)?;
+        let volume = File::open(&path)?;
+        let stop = AtomicBool::new(false);
+        let result = std::thread::scope(|scope| {
+            // Finished copies remove the directory at any moment.
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = fs::create_dir(path.join(STAGING));
+                    let _ = fs::remove_dir(path.join(STAGING));
+                }
+            });
+            let result = (0..20_000).try_for_each(|_| claim(&volume).map(drop));
+            stop.store(true, Ordering::Relaxed);
+            result
+        });
+        let _ = fs::remove_dir(path.join(STAGING));
+        fs::remove_dir(&path)?;
+        result?;
+        // A volume that no longer exists is an error and not waited for.
+        assert!(claim(&volume).is_err());
+        Ok(())
+    }
 }

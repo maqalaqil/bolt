@@ -28,6 +28,8 @@ pub struct Mount {
     external: bool,
     /// Start an empty volume with the image's files.
     copy: bool,
+    /// The volume belongs to this container and has a generated name.
+    anonymous: bool,
 }
 
 impl Mount {
@@ -52,6 +54,10 @@ impl Mount {
         self
     }
 
+    pub(crate) fn anonymous(&self) -> bool {
+        self.anonymous
+    }
+
     pub(crate) fn source(&self) -> &str {
         &self.source
     }
@@ -63,6 +69,16 @@ impl Mount {
     pub(crate) fn read_only(&self) -> bool {
         self.read_only
     }
+}
+
+/// The label by which Docker, its clients and Bolt recognize volumes that
+/// nobody has named. Pruning selects them by default.
+pub(crate) const ANONYMOUS: &str = "com.docker.volume.anonymous";
+
+pub(crate) fn generated_name() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 pub fn validate_name(name: &str) -> Result<()> {
@@ -110,15 +126,25 @@ pub(crate) fn new(source: &str, target: &str, read_only: bool) -> Result<Mount> 
         read_only,
         external: false,
         copy: true,
+        anonymous: false,
+    })
+}
+
+/// A new volume for one container. Its name is chosen here, so a container
+/// that restarts finds the same data.
+pub(crate) fn anonymous(target: &str, read_only: bool) -> Result<Mount> {
+    Ok(Mount {
+        anonymous: true,
+        ..new(&generated_name()?, target, read_only)?
     })
 }
 
 pub fn parse(spec: &str) -> Result<Mount> {
     let mut parts = spec.split(':');
     let source = parts.next().unwrap();
-    let target = parts
-        .next()
-        .context("expected SOURCE:/target[:OPTIONS], anonymous volumes are unsupported")?;
+    let Some(target) = parts.next() else {
+        return anonymous(source, false);
+    };
     let (mut mode, mut nocopy) = (None, false);
     for option in parts.next().into_iter().flat_map(|list| list.split(',')) {
         match option {
@@ -164,8 +190,21 @@ pub fn parse_long(spec: &str) -> Result<Mount> {
             "duplicate mount option {key:?}"
         );
     }
-    let source = source.context("missing mount source")?;
-    match kind.unwrap_or("volume") {
+    let target = target.context("missing mount target")?;
+    let read_only = read_only.unwrap_or(false);
+    let kind = kind.unwrap_or("volume");
+    let source = match source {
+        None if kind == "volume" => {
+            let mount = anonymous(target, read_only)?;
+            return Ok(if nocopy == Some(true) {
+                mount.without_copy()
+            } else {
+                mount
+            });
+        }
+        source => source.context("missing mount source")?,
+    };
+    match kind {
         "bind" => {
             clean_path(source)?;
             ensure!(nocopy.is_none(), "volume-nocopy requires type=volume");
@@ -173,11 +212,7 @@ pub fn parse_long(spec: &str) -> Result<Mount> {
         "volume" => validate_name(source)?,
         _ => bail!("expected type=bind or type=volume"),
     }
-    let mount = new(
-        source,
-        target.context("missing mount target")?,
-        read_only.unwrap_or(false),
-    )?;
+    let mount = new(source, target, read_only)?;
     Ok(if nocopy == Some(true) {
         mount.without_copy()
     } else {
@@ -445,7 +480,12 @@ pub(crate) fn hold_volumes_with(
             held.push(lease_external(store, name)?);
             continue;
         }
-        let (lease, created) = volume(store, name, Some(&VolumeLabels::new()), false)?;
+        let labels = entry
+            .anonymous
+            .then(|| (ANONYMOUS.to_owned(), String::new()))
+            .into_iter()
+            .collect();
+        let (lease, created) = volume(store, name, Some(&labels), false)?;
         if created {
             on_create(name);
         }
@@ -559,7 +599,10 @@ pub(crate) fn remove_volume_if(
         }
         Err(e) => return Err(e.into()),
     };
-    forget_labels(store, name)?;
+    // The volume is gone. `create_volume` never inherits what is left here.
+    if let Err(error) = forget_labels(store, name) {
+        eprintln!("bolt: deleting the labels of the removed volume {name:?}: {error:#}");
+    }
     Ok(Some(removed))
 }
 
@@ -585,6 +628,28 @@ fn volume_options<'a>(
         apply(inline.or_else(|| args.next()).context(VOLUME_USAGE)?)?;
     }
     Ok(name)
+}
+
+/// Delete the anonymous volumes of a container that no longer exists. One
+/// that another container still uses is kept, as in Docker.
+pub(crate) fn remove_anonymous(store: &Path, mounts: &[Mount]) {
+    for m in mounts.iter().filter(|m| m.anonymous) {
+        let result = match remove_volume(store, &m.source) {
+            Ok(Removed::Files(item)) => trash::purge(store, &[item]).map(drop),
+            Ok(Removed::Done) => Ok(()),
+            Err(e) if missing(&e) || busy(&e) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(error) = result {
+            eprintln!("bolt: removing anonymous volume {}: {error:#}", m.source);
+        }
+    }
+}
+
+pub(crate) fn busy(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|e| e.kind() == io::ErrorKind::WouldBlock)
 }
 
 fn missing(error: &anyhow::Error) -> bool {
@@ -745,6 +810,7 @@ mod tests {
         for invalid in [
             "",
             "tmp",
+            "/proc/x",
             "../x:/tmp",
             "a/b:/tmp",
             "cache:/tmp:Z",
@@ -777,7 +843,7 @@ mod tests {
             "type=volume,src=/work,target=/dest",
             "type=tmpfs,src=cache,dst=/data",
             "src=cache",
-            "target=/src",
+            "type=bind,target=/src",
             "src=cache,dst=/data,readonly,ro",
             "src=cache,dst=/data,src=other",
             "src=cache,dst=/data,destination=/other",
@@ -788,6 +854,24 @@ mod tests {
         ] {
             assert!(parse_long(invalid).is_err(), "{invalid}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_target_alone_names_a_new_volume() -> Result<()> {
+        let mounts = [
+            parse("/data")?,
+            parse("/data/")?,
+            parse_long("dst=/data")?,
+            parse_long("type=volume,dst=/data,ro")?,
+        ];
+        for (index, mount) in mounts.iter().enumerate() {
+            assert!(mount.anonymous() && mount.target() == Path::new("/data"));
+            assert_eq!(mount.read_only(), index == 3);
+            let name = mount.volume_name().unwrap();
+            assert!(name.len() == 64 && mounts[..index].iter().all(|m| m.source != name));
+        }
+        assert!(!parse("cache:/data")?.anonymous());
         Ok(())
     }
 
