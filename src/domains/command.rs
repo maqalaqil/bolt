@@ -114,7 +114,7 @@ fn serve(store: &Path, options: &Options) -> Result<i32> {
         true => None,
         false => Some(bind(options.https, &HTTPS)?),
     };
-    let backends = Arc::new(Published::new(store.join("run/bolt.sock")));
+    let backends = Arc::new(Published::new(store.join("run/bolt.sock"))?);
     let authority = directory(store);
     let router = Arc::new(Router::new(
         backends,

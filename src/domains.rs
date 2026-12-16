@@ -7,6 +7,7 @@ mod command;
 mod containers;
 mod proxy;
 mod request;
+mod routes;
 use anyhow::{Context, Result};
 use certificate::{Authority, ZONE};
 pub(crate) use command::execute;

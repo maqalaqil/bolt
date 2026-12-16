@@ -187,7 +187,19 @@ fn containers_open_by_name_over_http_and_trusted_https() {
         let mode = entry.unwrap().metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
-    setup.ok(&["rm", "-f", "site"]);
-    let out = curl(&[&format!("http://site.bolt.localhost:{http}/")]);
-    assert!(String::from_utf8_lossy(&out.stdout).contains("no running container"));
+    // The router remembers ports, but never longer than they are right.
+    let url = format!("http://site.bolt.localhost:{http}/");
+    for round in 0..5 {
+        setup.ok(&["rm", "-f", "site"]);
+        let out = curl(&[&url]);
+        let reply = String::from_utf8_lossy(&out.stdout);
+        assert!(reply.contains("no running container"), "{round}: {reply}");
+        setup.web("site");
+        let open = (0..100).any(|_| {
+            sleep(Duration::from_millis(20));
+            let out = curl(&["--fail", &url]);
+            out.status.success() && out.stdout.starts_with(b"GET / ")
+        });
+        assert!(open, "round {round}");
+    }
 }

@@ -1,12 +1,14 @@
-//! Finds the web port behind a local name. The server is asked for every
-//! connection, so names follow containers without any registration.
-use super::{Backends, Missing};
+//! Finds the web port behind a local name. The server is asked, so names
+//! follow containers without any registration.
+use super::{routes::Routes, Backends, Missing};
 use crate::client::Client;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::{
     net::{Ipv4Addr, SocketAddrV4, TcpStream},
     path::PathBuf,
+    sync::Arc,
+    thread,
     time::Duration,
 };
 
@@ -17,22 +19,39 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) struct Published {
     socket: PathBuf,
+    routes: Arc<Routes>,
 }
 
 impl Published {
-    pub(super) fn new(socket: PathBuf) -> Self {
-        Self { socket }
+    pub(super) fn new(socket: PathBuf) -> Result<Self> {
+        let routes = Arc::new(Routes::default());
+        let (follower, server) = (routes.clone(), socket.clone());
+        thread::Builder::new()
+            .name("events".into())
+            .stack_size(128 * 1024)
+            .spawn(move || follower.follow(&server))?;
+        Ok(Self { socket, routes })
+    }
+
+    fn dial(port: u16) -> Result<TcpStream> {
+        let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        TcpStream::connect(address).with_context(|| format!("connecting to {address}"))
     }
 }
 
 impl Backends for Published {
     fn open(&self, name: &str) -> Result<TcpStream> {
+        // A container that just stopped refuses. Then the server knows more.
+        if let Some(socket) = self.routes.get(name).and_then(|p| Self::dial(p).ok()) {
+            return Ok(socket);
+        }
+        let mark = self.routes.mark();
         let list = Client::new(&self.socket, Some(TIMEOUT))
             .json("GET", "/v1.44/containers/json", None)
             .context("asking the Bolt server for its containers")?;
         let port = host_port(&list, name)?;
-        let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
-        TcpStream::connect(address).with_context(|| format!("connecting to {address}"))
+        self.routes.keep(name, port, mark);
+        Self::dial(port)
     }
 }
 
