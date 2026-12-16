@@ -15,6 +15,7 @@ use anyhow::{bail, ensure, Context, Result};
 use load::{Loaded, Options, Source};
 use plan::{Legacy, Notes, Project};
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
@@ -120,7 +121,8 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     if matches!(action.as_str(), "exec" | "port" | "logs" | "down" | "ps") {
         // Only the project name identifies the target. The file may have
         // changed since startup, so never plan or rebuild it here.
-        let key = supervisor::project_key(&source.name(&options)?);
+        let name = source.name(&options)?;
+        let key = supervisor::select(base, &name, &source.file, options.name.is_some())?;
         return match action.as_str() {
             "exec" => crate::exec::execute(base, Some(&key), args.collect()),
             "port" => supervisor::port(base, Some(&key), args),
@@ -144,11 +146,12 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         "pull" | "build" if args.next().is_none() => None,
         _ => bail!(USAGE),
     };
+    let legacy = legacy(base, &source, &options)?;
     let loaded = source.load(&options)?;
     let project = Project::new(&loaded.root)?;
     let environments = project.environments(&source)?;
     let notes = Notes::default();
-    let mut steps = project.plan(&loaded, &environments, &legacy(base, &source), &notes)?;
+    let mut steps = project.plan(&loaded, &environments, &legacy, &notes)?;
     notes.print();
     if let Some(name) = up.as_ref().and_then(|up| up.exit_from.as_ref()) {
         ensure!(
@@ -156,6 +159,12 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
             "unknown exit service {name}"
         );
     }
+
+    let old_volumes = legacy.used.get();
+    let mut lease = match up {
+        Some(_) => supervisor::vacant(base, &loaded.name, &source.file, old_volumes)?,
+        None => None,
+    };
 
     // Fail before any build or launch, even if only the final service
     // references a missing external volume. The foreground process keeps
@@ -250,9 +259,15 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
                 },
             )
             .collect();
+        // The supervisor takes this lock for as long as it runs.
+        drop(lease.take());
         return supervisor::start(
             base,
-            &supervisor::project_key(&loaded.name),
+            supervisor::Key {
+                name: &supervisor::project_key(&loaded.name),
+                file: Some(&source.file),
+                old_volumes,
+            },
             tasks,
             up.detached,
             up.exit_from.as_deref(),
@@ -272,11 +287,18 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     Ok(0)
 }
 
-fn legacy(base: &Path, source: &Source) -> Legacy {
-    Legacy {
+/// A project under another name with `-p` starts with its own volumes. Call
+/// this before `load`, which makes the chosen name the usual one.
+fn legacy(base: &Path, source: &Source, options: &Options) -> Result<Legacy> {
+    let usual = match &options.name {
+        Some(name) => source.usual_name().is_ok_and(|usual| *name == usual),
+        None => true,
+    };
+    Ok(Legacy {
         volumes: base.join("volumes"),
-        prefix: supervisor::path_key(&source.file),
-    }
+        prefix: usual.then(|| supervisor::path_key(&source.file)),
+        used: Cell::new(false),
+    })
 }
 
 fn config(
@@ -310,13 +332,14 @@ fn config(
             _ => bail!(USAGE),
         }
     }
+    let legacy = legacy(base, source, options)?;
     let loaded = source.load(options)?;
     let project = Project::new(&loaded.root)?;
     let environments = project.environments(source)?;
     // Docker would accept this file. Say what `up` cannot run, since this
     // command is the way to check a project before moving it.
     let notes = Notes::default();
-    let plan = project.plan(&loaded, &environments, &legacy(base, source), &notes);
+    let plan = project.plan(&loaded, &environments, &legacy, &notes);
     notes.print();
     if let Err(e) = plan {
         eprintln!("bolt: warning: bolt compose up cannot run this project: {e:#}");

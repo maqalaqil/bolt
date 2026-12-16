@@ -8,6 +8,8 @@
 - Set [desktop preferences and container defaults](docs/desktop.md#desktop-settings) on macOS, Linux and Windows. Adjust the managed Mac VM's CPU and memory at its next start.
 - Configure background jobs before launch and inspect their settings afterward. Change a running native service's [restart policy](docs/services.md#change-a-running-services-restart-policy) from Desktop or with `bolt update --id ID --restart POLICY NAME`.
 - Measure container starts on your own machine with [`bolt bench`](docs/benchmarking.md#measure-your-own-machine), alone or next to another engine.
+- `bolt compose` reads [the Docker Compose file format](docs/compose.md#compose-file-format): variables and `.env`, `name`, anchors and merges, `x-` fields, profiles, build settings, text commands, and short and long ports and volumes. New options are `-p`, `--env-file`, `--profile`, `--project-directory` and `config --format json`. `config` now accepts settings that Bolt cannot run yet and warns about them. `up` still refuses them.
+- `bolt compose` now identifies a project by [its name](docs/compose.md#project-name), not by the path of its file. Existing volumes stay in use. A project that an earlier version started stays under control until `down`, and `up` refuses to start a second copy of it.
 
 ## 0.3.0-dev.18 · Prerelease
 
@@ -15,9 +17,6 @@
 - Connect and disconnect supported clients from Desktop with read-only defaults. The server and sandbox ship in the Mac app, Linux and Windows packages and Linux CLI archives. No external Node.js installation is needed.
 
 - Offer an ad-hoc signed, unnotarized [Apple Silicon preview](docs/macos.md) with a local build alternative. macOS may block the download.
-- Check a host with [`bolt doctor`](docs/operations.md#check-the-host-with-bolt-doctor), which prints the fix for each missing part, and save a report without secrets for a bug with `bolt diag report`.
-- `bolt compose` reads [the Docker Compose file format](docs/compose.md#compose-file-format): variables and `.env`, `name`, anchors and merges, `x-` fields, profiles, build settings, text commands, and short and long ports and volumes. New options are `-p`, `--env-file`, `--profile`, `--project-directory` and `config --format json`. `config` now accepts settings that Bolt cannot run yet and warns about them. `up` still refuses them.
-- `bolt compose` now identifies a project by [its name](docs/compose.md#project-name), not by the path of its file. Stop running projects before upgrading. Existing project volumes stay in use.
 - Run unmodified service images such as Redis, PostgreSQL, MySQL, MongoDB and ClickHouse with their default entrypoints on [hosts with delegated IDs](docs/registry.md#run-as-a-non-root-user). Select users and groups by name, add groups with `--group-add` and pick a user for `exec`. File owners survive imports, builds, snapshots and volumes.
 - Container root now has Docker's default capabilities inside its own namespaces. Containers also see a read-only `/sys`.
 - Explain a missing `uidmap` package when a container needs several users, without a warning on every other launch.

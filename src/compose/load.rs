@@ -161,6 +161,11 @@ impl Source {
         }
     }
 
+    /// The name without `-p`.
+    pub fn usual_name(&self) -> Result<String> {
+        self.name(&Options::default())
+    }
+
     fn chosen_name(&self, options: &Options) -> Result<Option<String>> {
         let Some(name) = options
             .name

@@ -165,9 +165,9 @@ Bolt differs from Docker Compose in these cases.
 
 The name comes from the first of these that is set: `-p`, the `COMPOSE_PROJECT_NAME` variable, the `name` field, and the name of the project directory. Bolt changes the last two to lowercase and drops characters other than letters, digits, `-` and `_`. A name from `-p` or the variable must already have that form.
 
-Commands such as `ps` and `down` find a running project by this name. Two projects in directories with the same name therefore need different names. A named volume is stored as `NAME_KEY`, such as `demo_data`.
+Commands such as `ps` and `down` find a running project by this name. Two projects in directories with the same name therefore need different names. If another Compose file started the project, for example because you moved or copied the directory, these commands stop with a message that names that file. Use `-p NAME` to control the project anyway. `up` never replaces a running project. A named volume is stored as `NAME_KEY`, such as `demo_data`.
 
-Earlier versions identified a project by the path of its Compose file and stored volumes as `compose-<hash>_KEY`. Run `down` with the old version before upgrading. Bolt keeps using an old volume when it exists and the new name does not.
+Earlier versions identified a project by the path of its Compose file and stored volumes as `compose-<hash>_KEY`. If one of them still runs your project, `ps`, `logs`, `port`, `exec` and `down` control it without `-p`. `up` asks you to run `down` first. Run these commands from the same Compose file path as before. Bolt keeps using an old volume when it exists and the new name does not, unless `-p` selects another name.
 
 ### Variables
 

@@ -11,7 +11,7 @@ use crate::{health, image, job_from, mounts, network, runtime, supervisor};
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     path::{Path, PathBuf},
@@ -789,14 +789,20 @@ type Volumes<'a> = (BTreeMap<&'a str, String>, BTreeMap<String, bool>);
 /// Compose file path. Keep using such a volume instead of starting empty.
 pub(super) struct Legacy {
     pub volumes: PathBuf,
-    pub prefix: String,
+    pub prefix: Option<String>,
+    /// A volume of an earlier version is in use.
+    pub used: Cell<bool>,
 }
 
 impl Legacy {
     fn volume(&self, key: &str, name: String) -> String {
-        let old = format!("{}_{key}", self.prefix);
+        let Some(prefix) = &self.prefix else {
+            return name;
+        };
+        let old = format!("{prefix}_{key}");
         let exists = |name: &str| self.volumes.join(name).symlink_metadata().is_ok();
         if !exists(&name) && exists(&old) {
+            self.used.set(true);
             old
         } else {
             name

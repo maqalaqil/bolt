@@ -478,7 +478,11 @@ fn execute() -> Result<i32> {
                 };
                 return supervisor::start(
                     &base,
-                    &format!("run-{name}"),
+                    supervisor::Key {
+                        name: &format!("run-{name}"),
+                        file: None,
+                        old_volumes: false,
+                    },
                     vec![task],
                     true,
                     None,

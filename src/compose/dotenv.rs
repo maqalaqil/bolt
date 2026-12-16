@@ -89,12 +89,16 @@ fn parse_raw(text: &str, env: &mut Variables, lookup: Lookup) -> Result<()> {
 fn parse(text: &str, env: &mut Variables, lookup: Lookup, missing: &Missing) -> Result<()> {
     let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let mut rest = text.as_str();
+    // Count each newline once. Files can have very many short lines.
+    let (mut line, mut counted) = (1, 0);
     loop {
         rest = rest.trim_start();
         if rest.is_empty() {
             return Ok(());
         }
-        let line = text[..text.len() - rest.len()].matches('\n').count() + 1;
+        let position = text.len() - rest.len();
+        line += text[counted..position].matches('\n').count();
+        counted = position;
         if rest.starts_with('#') {
             rest = rest.find('\n').map_or("", |end| &rest[end..]);
             continue;
