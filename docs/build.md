@@ -124,7 +124,24 @@ These features are not built in. With `--builder auto`, Bolt prints one line wit
 * `RUN --device`, and custom `# syntax` frontends
 * caches in a registry or another service
 
-BuildKit needs a running daemon and `buildctl` from its [releases](https://github.com/moby/buildkit/releases). Set `BUILDKIT_HOST` if the daemon uses a different socket from the default. It then controls build-time network access, registry credentials and its own cache.
+```sh
+bolt builder install
+bolt builder status
+bolt builder stop
+```
+
+Bolt manages this BuildKit. The first build that needs it downloads a pinned [release](https://github.com/moby/buildkit/releases) of about 95 MB and checks its digest. `bolt builder install` does that in advance, or takes a downloaded archive: `bolt builder install buildkit-v0.35.2.linux-arm64.tar.gz`. BuildKit runs without root, in Bolt's [user mapping](registry.md#run-as-a-non-root-user) and a private network with outbound access. It stops when no build has used it for five minutes. Until then it takes about 70 MB of memory. Its programs and its cache are in `BOLT_HOME/builder`. After `bolt builder stop` you can delete that directory.
+
+If `buildctl` is in `PATH` or `BUILDKIT_HOST` is set, Bolt uses your own daemon instead.
+
+For features that Bolt's endpoint for Docker clients refuses, start the builder and connect Buildx to it:
+
+```sh
+docker buildx create --name bolt --driver remote "$(bolt builder start)"
+docker buildx build --builder bolt --load -t app:dev .
+```
+
+The builder has to run when Buildx connects, so repeat `bolt builder start` after a pause.
 
 ## Compared with Docker
 

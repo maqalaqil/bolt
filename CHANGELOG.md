@@ -10,6 +10,7 @@
 - `docker build` works through Bolt's socket, [with Buildx and with the classic endpoint](docs/docker-cli.md#build-an-image-through-the-docker-api). It runs on Bolt's own engine and starts no BuildKit container.
 - Builds accept [`--build-context` and `--add-host`](docs/build.md#options-and-limits), and Docker clients can also lend SSH agents with `--ssh`.
 - `ADD` in a Dockerfile downloads from [addresses and Git repositories](docs/build.md), with `--checksum`, `--unpack` and `--keep-git-dir`, and unpacks zstd, xz and bzip2 archives. `COPY` supports `--parents` and `--exclude`.
+- Bolt downloads, starts and stops [BuildKit](docs/build.md#what-buildkit-is-still-used-for) on its own for the few builds that still need it. It runs without root and stops after five idle minutes.
 
 ## 0.3.0-dev.24 · Prerelease
 

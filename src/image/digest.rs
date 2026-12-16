@@ -1,7 +1,10 @@
 //! SHA-256 with the processor's own instructions where it has them. Layers
 //! are large enough for that to decide how long a pull takes.
 use ring::digest::{Context, SHA256};
-use std::fmt::Write;
+use std::{
+    fmt::Write as _,
+    io::{self, Read, Write},
+};
 
 pub(crate) struct Hasher(Context);
 
@@ -49,4 +52,18 @@ pub(crate) fn parse(text: &str) -> anyhow::Result<&str> {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
         .ok_or_else(|| anyhow::anyhow!("unsupported digest {text:?}, expected sha256"))
+}
+
+/// Copy everything and return the digest of it.
+pub fn copy(mut from: impl Read, to: &mut impl Write) -> io::Result<String> {
+    let mut hash = Hasher::new();
+    let mut buffer = vec![0; 128 * 1024];
+    loop {
+        let count = from.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(hash.finish());
+        }
+        hash.update(&buffer[..count]);
+        to.write_all(&buffer[..count])?;
+    }
 }

@@ -31,7 +31,7 @@ pub(crate) const MAX_DOCKERFILE: u64 = dockerfile::MAX_FILE;
 pub(crate) use prepared::Prepared;
 pub(crate) use worker::{wait_any, Worker};
 
-use crate::{image, registry};
+use crate::{builder, image, registry};
 use anyhow::{ensure, Context, Result};
 use options::{Builder, Options};
 use std::{
@@ -96,7 +96,13 @@ impl Build {
         )
     }
 
-    fn export(&self, scratch: &Path, archive: &Path, log: Option<&File>) -> Result<()> {
+    fn export(
+        &self,
+        store: &Path,
+        scratch: &Path,
+        archive: &Path,
+        log: Option<&File>,
+    ) -> Result<()> {
         // Expose only the selected Dockerfile and its optional ignore file,
         // even when -f points to a directory outside the build context.
         let files = scratch.join("frontend");
@@ -117,7 +123,13 @@ impl Build {
         let context = options.context.to_str();
         let context = context.context("expected UTF-8 context path")?;
         let files = files.to_str().context("expected UTF-8 store path")?;
-        let mut build = Command::new("buildctl");
+        let lease = match builder::external() {
+            true => None,
+            false => Some(builder::Lease::new(store, options.offline)?),
+        };
+        let mut build = lease
+            .as_ref()
+            .map_or_else(|| Command::new("buildctl"), builder::Lease::client);
         build
             .args(["build", "--frontend", "dockerfile.v0", "--local"])
             .arg(format!("context={context}"))
@@ -162,7 +174,7 @@ impl Build {
                 None => Stdio::inherit(),
             })
             .status()
-            .context("running buildctl (install BuildKit and configure BUILDKIT_HOST)")?;
+            .context("running buildctl")?;
         ensure!(status.success(), "BuildKit build failed ({status})");
         Ok(())
     }
@@ -291,7 +303,7 @@ impl Build {
             options.platform
         );
         let archive = scratch.join("image.tar");
-        self.export(scratch, &archive, log)?;
+        self.export(store, scratch, &archive, log)?;
         let mut id = String::new();
         for tag in &options.tags {
             id = registry::load_archive(store, &archive, tag)?;
