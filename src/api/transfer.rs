@@ -1,7 +1,7 @@
 //! Image transfers last for minutes and need blocking network access. The API
 //! process only recognizes such a request and passes its connection to a
 //! child, which answers the client directly. Other clients never wait.
-use super::{filters::decode_query_value, query_args};
+use super::{filters::decode_query_value, query_args, refusal};
 use crate::{
     image::{name::Remote, store::Platform},
     registry::{self, client, pull, Credentials},
@@ -308,6 +308,10 @@ pub(crate) fn run(base: &Path) -> Result<i32> {
     }
     let failed = result.is_err();
     reply.finish(result);
+    if failed {
+        // docker import sends a whole archive. The client may be gone.
+        let _ = refusal::close(&reply.0.lock().unwrap().stream);
+    }
     Ok(i32::from(failed))
 }
 

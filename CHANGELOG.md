@@ -29,6 +29,7 @@
 - Give a container its own [anonymous volume](docs/mounts.md#let-a-container-have-its-own-volume) with `-v /data`. `--rm` and `docker rm -v` delete it, `docker volume prune` finds forgotten ones.
 - **Removing or pruning a volume now deletes its data**, as in Docker. Before, only empty volumes could be removed. Volumes in use stay protected.
 - [Check local images](docs/registry.md#check-image-compatibility-offline) before migration and [prune empty, unused volumes](docs/mounts.md#prune-volumes) with Docker label filters.
+- Docker clients always see why Bolt refuses an upload such as `docker import`, `docker load` or `docker build`. `docker import` could end with "broken pipe" instead.
 
 ## 0.3.0-dev.20 · Prerelease
 

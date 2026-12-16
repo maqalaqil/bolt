@@ -33,6 +33,8 @@ mod ports;
 mod primary;
 #[path = "api/prune.rs"]
 mod prune;
+#[path = "api/refusal.rs"]
+mod refusal;
 #[path = "api/relay.rs"]
 mod relay;
 #[path = "api/restart.rs"]

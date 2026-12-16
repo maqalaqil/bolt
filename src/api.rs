@@ -17,6 +17,7 @@ mod networks;
 mod ports;
 mod prune;
 mod purge;
+mod refusal;
 mod restart;
 mod retirement;
 mod shutdown;
@@ -1162,6 +1163,8 @@ struct Client {
     output: Vec<u8>,
     written: usize,
     close: bool,
+    /// Set if the client may still be sending a request that was refused.
+    refused: Option<refusal::Rest>,
     waiting: Option<Pending>,
     attached: Option<exec::Attached>,
     buffered: bool,
@@ -1178,6 +1181,7 @@ impl Client {
             output: Vec::with_capacity(512),
             written: 0,
             close: false,
+            refused: None,
             waiting: None,
             attached: None,
             buffered: false,
@@ -1188,6 +1192,12 @@ impl Client {
 
     fn pending(&self) -> bool {
         self.waiting.is_some() || self.attached.is_some()
+    }
+
+    /// Answer a request that has not been read to its end, and close.
+    fn refuse(&mut self) {
+        self.close = true;
+        self.refused = Some(refusal::Rest::default());
     }
 
     fn interest(&self, timeout: &mut i32) -> i16 {
@@ -1323,7 +1333,12 @@ impl Client {
         waiters: usize,
     ) -> io::Result<bool> {
         let allow_stream = waiters < MAX_WAITERS;
-        if events & (libc::POLLERR | libc::POLLNVAL | libc::POLLHUP) != 0 {
+        let mut gone = libc::POLLERR | libc::POLLNVAL | libc::POLLHUP;
+        if self.refused.is_some() && self.output.is_empty() {
+            // Both sides have finished sending, but there can be input left.
+            gone &= !libc::POLLHUP;
+        }
+        if events & gone != 0 {
             return Ok(false);
         }
         if let Some(ticket) = &self.ticket {
@@ -1441,6 +1456,12 @@ impl Client {
             self.respond(exited(code))?;
         } else if Instant::now() >= self.deadline {
             return Ok(false);
+        } else if let Some(rest) = self.refused.as_mut().filter(|_| self.output.is_empty()) {
+            // One read per turn, as for every other client.
+            return match rest.discard(&self.stream) {
+                Err(e) if retry(&e) => Ok(true),
+                result => result,
+            };
         } else if self.output.is_empty() {
             if !std::mem::take(&mut self.buffered) {
                 if events & libc::POLLIN == 0 {
@@ -1458,7 +1479,7 @@ impl Client {
                 Ok(false) => {}
                 Ok(true) => return Ok(false),
                 Err(e) => {
-                    self.close = true;
+                    self.refuse();
                     self.respond(error(503, &format!("{e:#}")))?;
                     return Ok(true);
                 }
@@ -1544,7 +1565,7 @@ impl Client {
                     reply
                 }
                 Err(e) => {
-                    self.close = true;
+                    self.refuse();
                     error(400, &e.to_string())
                 }
             };
@@ -1565,6 +1586,11 @@ impl Client {
             self.output.clear();
             self.written = 0;
             self.deadline = Instant::now() + IO_TIMEOUT;
+            if self.refused.is_some() {
+                self.stream.shutdown(std::net::Shutdown::Write)?;
+                self.deadline = Instant::now() + refusal::MAX_TIME;
+                return Ok(true);
+            }
             return Ok(!self.close || self.pending());
         }
         Ok(true)
@@ -2012,6 +2038,44 @@ mod tests {
         );
         assert!(watch.startup_ready(&fds));
         assert!(startup.executed().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_upload_has_a_limit_in_bytes_and_in_time() -> Result<()> {
+        for silent in [false, true] {
+            let (local, mut peer) = UnixStream::pair()?;
+            let mut client = Client::new(local)?;
+            let mut state = State::default();
+            let mut turn = |client: &mut Client, events| {
+                client.advance(Path::new("/"), &mut state, events, MAX_WAITERS)
+            };
+            write!(
+                peer,
+                "POST /images/load HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+            )?;
+            assert!(turn(&mut client, libc::POLLIN)?);
+            // The answer is complete before anything is thrown away.
+            let mut answer = String::new();
+            peer.read_to_string(&mut answer)?;
+            assert!(answer.starts_with("HTTP/1.1 400 ") && answer.ends_with('}'));
+            if silent {
+                assert!(turn(&mut client, 0)?);
+                client.deadline = Instant::now();
+                assert!(!turn(&mut client, 0)?);
+                continue;
+            }
+            let mut sent = 0;
+            loop {
+                peer.write_all(&[0; 8192])?;
+                sent += 8192;
+                if !turn(&mut client, libc::POLLIN)? {
+                    break;
+                }
+                assert!(sent < 5 << 20, "no limit");
+            }
+            assert!(sent >= 4 << 20, "{sent}");
+        }
         Ok(())
     }
 
