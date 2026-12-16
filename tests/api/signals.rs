@@ -2,17 +2,18 @@
 //! the shell's readiness marker before sending any catchable signal to PID 1.
 use super::*;
 
-fn wait_for_log(server: &Server, job: &str, marker: &str) {
+pub(super) fn wait_for_log(server: &Server, job: &str, marker: &str) {
     let deadline = Instant::now() + TIMEOUT;
     loop {
-        let [stdout, _] = server.logs(job, "stdout=1", false);
+        let [stdout, stderr] = server.logs(job, "stdout=1&stderr=1", false);
         let output = String::from_utf8_lossy(&stdout);
         if output.lines().any(|line| line == marker) {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "missing {marker:?} in {output:?}"
+            "missing {marker:?} in {output:?}, errors: {:?}",
+            String::from_utf8_lossy(&stderr)
         );
         thread::sleep(Duration::from_millis(5));
     }

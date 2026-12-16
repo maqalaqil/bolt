@@ -360,6 +360,7 @@ pub(super) fn eligible(job: &Job) -> bool {
         && !job.network.enabled()
         && job.mounts.is_empty()
         && job.snapshot.is_none()
+        && !job.init
         && !job.trace
         && job.limits.memory_mb.is_none()
         && job.limits.pids.is_none()

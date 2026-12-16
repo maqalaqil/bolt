@@ -40,8 +40,9 @@ fn validate(job: &Job) -> Result<()> {
             && job.mounts.is_empty()
             && job.limits.settings()?.is_empty()
             && job.snapshot.is_none()
+            && !job.init
             && !job.trace,
-        "standby requires a root container user and an offline job without mounts, limits, snapshots or tracing"
+        "standby requires a root container user and an offline job without mounts, limits, snapshots, init or tracing"
     );
     ensure!(
         !job.args.is_empty() && !job.cwd.is_empty(),
@@ -264,6 +265,7 @@ fn serve(
         cwd,
         hostname,
         read_only: template.read_only,
+        init: false,
         scratch_mb: template.scratch_mb,
         entrypoint: None,
         clear_cmd: false,
@@ -390,6 +392,7 @@ pub(crate) mod tests {
         reject(|w, _| w.image = "other".into(), &capture, &gate)?;
         reject(|_, j| j.scratch_mb = Some(1), &capture, &gate)?;
         reject(|_, j| j.read_only = !j.read_only, &capture, &gate)?;
+        reject(|_, j| j.init = true, &capture, &gate)?;
         reject(|_, j| j.limits.pids = Some(1), &capture, &gate)?;
         reject(|_, j| j.network.set("loopback").unwrap(), &capture, &gate)?;
         reject(|_, j| j.snapshot = Some("output".into()), &capture, &gate)?;
