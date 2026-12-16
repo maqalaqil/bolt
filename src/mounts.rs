@@ -15,7 +15,7 @@ use std::{
 };
 
 mod attach;
-pub(crate) use attach::{attach, bind_source, install, walk};
+pub(crate) use attach::{attach, bind_source, install, open_source, walk};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
@@ -40,15 +40,9 @@ impl Mount {
         self.expected = None;
     }
 
-    /// Open a host path for this mount, if it is the one that was shared.
-    pub(crate) fn open_bind(&self, store: &Path) -> Result<File> {
-        let path = Path::new(&self.source);
-        let file = bind_source(path, store)?;
-        ensure!(
-            self.expected.is_none_or(|known| Identity::of(&file).is_ok_and(|found| found == known)),
-            "{path:?} was replaced since the container was created. Create the container again, or share the directory with: bolt bind allow DIR"
-        );
-        Ok(file)
+    /// Open what this mounts. The store must be a canonical path.
+    pub(crate) fn open(&self, store: &Path) -> Result<File> {
+        open_source(&self.source, self.expected, store)
     }
 
     pub(crate) fn volume_name(&self) -> Option<&str> {

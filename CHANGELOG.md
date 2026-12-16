@@ -2,6 +2,7 @@
 
 ## 0.3.0-dev.21 · Unreleased
 
+- [Copy files](docs/docker-cli.md#copy-files-and-compare-a-container) into and out of containers with `docker cp`, also while they are stopped. Compare a container with its image with `docker diff` and save its files with `docker export`.
 - Let Docker clients mount a host directory with [`bolt bind allow DIR`](docs/api.md#share-a-host-directory), without a restart of the server. Reaching the socket is still not enough to mount host files.
 - Start the API server on demand with [`bolt socket`](docs/api.md#start-the-server), which prints the socket for Docker clients. Commands such as `bolt inspect` start it too. `bolt serve` no longer needs `--socket`.
 - Find API containers and internal networks again [after a server restart](docs/api.md#containers-after-a-server-restart), with their files and last exit status. Container files are on disk instead of in memory until you remove the container. Only one server can use a store at a time.
