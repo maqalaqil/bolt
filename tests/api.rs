@@ -3,6 +3,8 @@
 #[path = "api/clients.rs"]
 mod clients;
 mod common;
+#[path = "api/connect.rs"]
+mod connect;
 #[path = "api/docker_flow.rs"]
 mod docker_flow;
 #[path = "api/events.rs"]

@@ -13,6 +13,7 @@
 - Linux [sleeps when nothing uses it](docs/macos.md#sleep-when-unused) and wakes for the next command. Needs macOS 14 or later.
 - Publish [UDP ports, port ranges and addresses other than localhost](docs/api.md#publish-a-port), also with `-P`. **Through the Docker API, `-p 8080:80` now accepts connections from other machines, as with Docker.** Use `bolt serve --publish-ip 127.0.0.1` to keep such ports local. Native `bolt run` and `bolt compose` still publish on localhost unless you name an address.
 - Pausing a container with hundreds of processes no longer holds up other API clients. The kernel's work moves to a short-lived helper process.
+- Connect a container to [several networks](docs/networking.md#join-several-networks), also while it runs, with `docker network connect` and `disconnect`. Each API network now has its own subnet, and containers can share an alias.
 
 ## 0.3.0-dev.23 · Prerelease
 

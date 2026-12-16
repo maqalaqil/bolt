@@ -17,10 +17,15 @@ const BATCH: usize = 200;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) enum Order {
-    /// Replace the DNS names of one address.
-    Name(Ipv4Addr, Vec<String>),
+    /// Replace the DNS names of one address. With a viewer, only this member
+    /// can resolve them.
+    Name(Ipv4Addr, Vec<String>, Option<Ipv4Addr>),
+    /// Forget what only this member could resolve.
+    Blind(Ipv4Addr),
     /// Serve the attached sockets for one address.
     Open(Ipv4Addr, Vec<(SocketAddr, u16, Protocol)>),
+    /// Close the ports of one address.
+    Withdraw(Ipv4Addr),
     /// Drop the names and ports of one address.
     Release(Ipv4Addr),
 }
