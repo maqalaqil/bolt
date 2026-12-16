@@ -16,6 +16,7 @@
 - After a Compose file moved or was renamed, `bolt compose up` refuses to share volumes or bind sources with the copy of the project that dev.19 or earlier started. It also refuses if it cannot tell.
 - Start part of a project with [`bolt compose up SERVICE...`](docs/compose.md#choose-a-command). Dependencies start too, unless you add `--no-deps`. `build` and `pull` also accept service names.
 - Mount [single files and sockets](docs/mounts.md#mount-a-single-file), place mounts inside other mounts and mount through image links such as `/var/run`. Paths may contain `.`, `..` and trailing slashes.
+- Run a small [init process](docs/services.md#run-an-init-process) above the command with `--init`, `init: true` in Compose or `docker run --init`. It passes signals on and collects orphaned processes.
 
 ## 0.3.0-dev.20 · Prerelease
 

@@ -548,3 +548,67 @@ services:
     .unwrap();
     s.call(&["compose", "up", "--exit-code-from", "bad"], 127);
 }
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn init_supervises_foreground_jobs_services_and_compose() {
+    let s = Store::new("init");
+    // The command is a child of PID 1 in the same container.
+    let check = "test \"$(cat /proc/1/comm)/$PPID\" = bolt-init/1 && cat && exit 11";
+    let mut job = s
+        .bolt()
+        .args(["run", "--init", "demo", "sh", "-c", check])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    job.stdin.take().unwrap().write_all(b"input").unwrap();
+    let result = job.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(11), "{result:?}");
+    assert_eq!(result.stdout, b"input");
+    s.call(&["run", "--init", "--read-only", "demo", "/missing"], 127);
+    s.call(&["run", "--init", "demo", "/etc/alpine-release"], 126);
+
+    s.call(
+        &[
+            "run", "-d", "--init", "--name", "app", "demo", "sleep", "60",
+        ],
+        0,
+    );
+    let name = s.call(&["exec", "app", "cat", "/proc/1/comm"], 0);
+    assert_eq!(name.stdout, b"bolt-init\n");
+    // The process holds no setting of the launcher, not even the arguments.
+    let found = s.call(
+        &[
+            "exec",
+            "app",
+            "sh",
+            "-c",
+            "tr '\\0' ' ' </proc/1/cmdline; cat /proc/1/environ; ls /proc/1/fd",
+        ],
+        0,
+    );
+    let found = String::from_utf8(found.stdout).unwrap();
+    assert!(found.starts_with("bolt-init "), "{found}");
+    assert!(!found.contains('='), "{found}");
+    assert_eq!(
+        found
+            .split_once(' ')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .skip(1)
+            .collect::<Vec<_>>(),
+        ["0", "1", "2"]
+    );
+    // sleep has no handler for TERM. Only PID 1 may ignore it.
+    let started = Instant::now();
+    s.call(&["stop", "app"], 0);
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    let yaml = "services:\n  web: {image: demo, init: true, command: [sleep, '60']}\n";
+    fs::write(s.0.join("compose.yaml"), yaml).unwrap();
+    s.call(&["compose", "up", "-d"], 0);
+    let name = s.call(&["compose", "exec", "web", "cat", "/proc/1/comm"], 0);
+    assert_eq!(name.stdout, b"bolt-init\n");
+}

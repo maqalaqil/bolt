@@ -13,6 +13,8 @@ mod filters;
 mod image_list;
 #[path = "api/info.rs"]
 mod info;
+#[path = "api/init.rs"]
+mod init;
 #[path = "api/labels.rs"]
 mod labels;
 #[path = "api/log_timestamps.rs"]

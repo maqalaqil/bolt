@@ -384,6 +384,7 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
             k.as_str(),
             "NetworkMode"
                 | "ReadonlyRootfs"
+                | "Init"
                 | "Memory"
                 | "NanoCpus"
                 | "PidsLimit"
@@ -482,6 +483,9 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
         job.read_only = value
             .as_bool()
             .context("ReadonlyRootfs must be a boolean")?;
+    }
+    if let Some(value) = host.get("Init") {
+        job.init = value.as_bool().context("Init must be a boolean")?;
     }
     if let Some(value) = host.get("Memory") {
         let bytes = value

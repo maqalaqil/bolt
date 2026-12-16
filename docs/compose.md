@@ -216,6 +216,7 @@ In `config`, a service with `profiles: [debug]` is inactive until you enable the
 - `build` takes a local directory, or a mapping with `context`, `dockerfile`, `args`, `target`, `no_cache` and `pull`. Services can share one image name if their builds are identical.
 - `environment` accepts a map or a list of `NAME=VALUE`. A name without a value takes it from your [variables](#variables). If it is unset there, the container does not get it, not even from an `env_file`.
 - `env_file` accepts a path or an ordered list of [environment files](#environment-files).
+- `init: true` runs a small [init process](services.md#run-an-init-process) above the command.
 - `cap_add`, `cap_drop`, `privileged` and `security_opt: [no-new-privileges]` [change capabilities](registry.md#change-capabilities) of one service. `security_opt: [seccomp:FILE]` selects a [system call filter](security-options.md#system-call-filter). A relative path starts at the project directory.
 - `user` overrides an image user with a name or number, such as `postgres` or `"1001:1002"`. `group_add` lists extra groups. Both require [delegated Linux IDs](registry.md#run-as-a-non-root-user). Services on the same bridge can use different IDs. An offline setup job can run alongside bridged services in the same project.
 - `working_dir` must be an absolute directory available inside the job after mounting. `hostname` and `read_only` match `bolt run`. Set `cpus`, `pids_limit` and `mem_limit`, or `deploy.resources.limits`, with [delegated cgroup v2 controllers](limits.md). A memory limit must be a whole number of MiB.
@@ -224,7 +225,7 @@ In `config`, a service with `profiles: [debug]` is inactive until you enable the
 
 ### Settings that Bolt cannot run yet
 
-`up` checks the whole project first. It refuses a setting that it cannot provide, names it, and changes nothing. Examples are `secrets`, `configs`, `devices`, `ulimits`, `tmpfs`, `extra_hosts`, `init`, `tty`, more than one replica, and anonymous volumes.
+`up` checks the whole project first. It refuses a setting that it cannot provide, names it, and changes nothing. Examples are `secrets`, `configs`, `devices`, `ulimits`, `tmpfs`, `extra_hosts`, `tty`, more than one replica, and anonymous volumes.
 
 Settings without an effect in Bolt print a warning and the project runs. These are `annotations`, `attach`, `container_name`, `develop`, `expose`, `labels`, `logging`, `mem_reservation`, `pull_policy`, `stop_grace_period`, and the `deploy` settings for a cluster. Check `stop_grace_period` in particular. Pass the time to [`down -t`](services.md#graceful-shutdown) instead.
 

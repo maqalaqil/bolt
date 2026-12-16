@@ -168,6 +168,8 @@ pub(super) struct Service {
     pids_limit: Option<i64>,
     #[serde(default)]
     read_only: bool,
+    #[serde(default)]
+    init: bool,
     network_mode: Option<String>,
     networks: Option<BTreeMap<String, Option<Attachment>>>,
     scale: Option<i64>,
@@ -541,6 +543,7 @@ impl Service {
         args.extend(self.volumes(context, &mut create)?);
         for (flag, on) in [
             ("--read-only", self.read_only),
+            ("--init", self.init),
             ("--privileged", self.privileged),
         ] {
             if on {
