@@ -73,7 +73,7 @@ impl Restart {
     }
 }
 
-fn backoff(previous: Duration, uptime: Duration) -> Duration {
+pub(crate) fn backoff(previous: Duration, uptime: Duration) -> Duration {
     if previous.is_zero() || uptime >= Duration::from_secs(10) {
         Duration::from_millis(100)
     } else {

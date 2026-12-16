@@ -27,6 +27,8 @@ mod mounts;
 mod networks;
 #[path = "api/offline.rs"]
 mod offline;
+#[path = "api/policy.rs"]
+mod policy;
 #[path = "api/ports.rs"]
 mod ports;
 #[path = "api/primary.rs"]

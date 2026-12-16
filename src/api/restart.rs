@@ -79,7 +79,7 @@ impl State {
         // Validate all options before signalling. A created or exited job
         // returns 304 from stop and can start without a polling round trip.
         match c.control(true, query)? {
-            Http(304, _) => self.start_container(base, id, true),
+            Http(304 | 204, _) => self.start_container(base, id, true),
             Reply::Wait(Pending::Stopped(stopped)) => {
                 let done = Completion::default();
                 self.restarts.push(Request {
@@ -227,6 +227,7 @@ impl State {
             c.watch = ChildWatch::default();
         }
         c.started = Some(started);
+        c.retry = Default::default();
         c.changed();
         c.events.record("start", started);
         if !c.job.network.enabled() {

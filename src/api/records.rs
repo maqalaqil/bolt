@@ -37,6 +37,10 @@ struct Record {
     started: Option<SystemTime>,
     finished: Option<SystemTime>,
     exit: Option<i32>,
+    #[serde(default)]
+    stopped: bool,
+    #[serde(default)]
+    restarts: u32,
     layer: Option<String>,
     image: String,
     request: String,
@@ -338,13 +342,21 @@ impl State {
             container.finished = Some(SystemTime::now());
             container.changed();
         }
+        container.retry.manual = record.stopped;
+        container.retry.count = record.restarts;
+        container.resume();
         Ok(container)
     }
 
-    /// Write the records that changed a moment ago.
-    pub(super) fn save_records(&mut self, now: Instant, timeout: &mut i32) {
+    /// Write the records that changed a moment ago. Return the containers
+    /// that have to start again now.
+    pub(super) fn save_records(&mut self, now: Instant, timeout: &mut i32) -> Vec<String> {
+        let mut retries = Vec::new();
         for (id, container) in &mut self.jobs {
             container.logs.save(now, timeout);
+            if container.retry_due(now, timeout) {
+                retries.push(id.clone());
+            }
             let Some(due) = container.record.as_ref().and_then(|entry| entry.due) else {
                 continue;
             };
@@ -355,6 +367,7 @@ impl State {
                 save(&self.records, id, container, now);
             }
         }
+        retries
     }
 
     /// Delete what the store still has of a container that was removed.
@@ -434,6 +447,8 @@ fn save(records: &Records, id: &str, container: &mut Container, now: Instant) {
         started: container.started,
         finished: container.finished,
         exit: container.exit.get().filter(|_| container.started.is_some()),
+        stopped: container.retry.manual,
+        restarts: container.retry.count,
         layer: layer.or_else(|| entry.layer.clone()),
         image: std::mem::take(&mut entry.image),
         request: std::mem::take(&mut entry.request),

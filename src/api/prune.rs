@@ -78,7 +78,7 @@ impl State {
         for (id, c) in &self.jobs {
             // A created record can already have a queued start or attach.
             // Only a reaped child has a final status and can be reclaimed.
-            let Some(code) = c.exit.get() else {
+            let Some(code) = c.exit.get().filter(|_| !c.restarting()) else {
                 continue;
             };
             let labels = c.options.labels.map();

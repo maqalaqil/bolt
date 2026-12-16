@@ -139,11 +139,34 @@ Use `docker -H "unix://$socket" start ID` after an exit or `docker -H "unix://$s
 - Each attempt gets fresh process namespaces, standard streams and exec sessions. Existing exit waiters and log followers finish with their original attempt. A `condition=removed` waiter stays subscribed through restarts. To attach to a repeated run, start it first and then use `docker attach`.
 - Auto-remove containers cannot restart. If a writable root is unavailable, Bolt returns 409 before signalling a running process. Check the current state before choosing to recreate the container.
 
+### Restart policies
+
+```bash
+docker -H "unix://$socket" run -d --name worker --restart on-failure:3 --network none local:demo
+docker -H "unix://$socket" inspect -f '{{.State.Status}} {{.RestartCount}}' worker
+```
+
+| Policy | When Bolt starts the container again |
+| --- | --- |
+| `no` | Never. This is the default. |
+| `on-failure`, `on-failure:N` | After a nonzero exit status, at most `N` times. |
+| `always` | After every exit. After a server restart, even if you had stopped the container. |
+| `unless-stopped` | After every exit and after a server restart, unless you had stopped the container. |
+
+- The first retry follows after 100 ms. The delay doubles up to one minute and starts over once a run lasted 10 seconds.
+- `docker stop`, or `docker kill` with `KILL` or the container's stop signal, ends the retries until you start the container again. Other signals do not.
+- While it waits for the next attempt, the container is `restarting`. Then `exec` and `rm` without `--force` return 409. `RestartCount` starts at zero again when you start the container yourself.
+- `docker logs -f` and attached clients end with each attempt, as in Docker. Unlike in Docker, `docker wait` on a `restarting` container returns the last exit status at once.
+- `--rm` cannot be combined with a policy.
+- Policies apply while a Bolt server runs. Bolt does not start its server after a reboot. Let your service manager do that.
+
 ### Containers after a server restart
 
 Containers and internal networks belong to the store in `BOLT_HOME`. A new server finds them with the same ID, name, image, labels, files and last exit status, even if the old one was killed. Start them again as usual.
 
-- Stopping the server also stops its containers. A container that was running when the server was killed reports exit status 255.
+- Stopping the server also stops its containers. Each one receives its stop signal and has its own [stop timeout](#send-a-signal-or-stop-a-job), ten seconds by default. Set a longer one for databases with `--stop-timeout`. A second SIGTERM to the server kills them at once.
+- Containers with a [restart policy](#restart-policies) start again with the next server.
+- A container that was running when the server was killed reports exit status 255.
 - The new server needs the same `--allow-bind` options. Without them, it lists a container that uses a shared directory but refuses to start it.
 - One server at a time can use a store. A second one exits with an error.
 - Changes reach the store within a fraction of a second, or later if the disk is very busy. If the server is killed or the machine loses power right after a change, that change can be missing.
