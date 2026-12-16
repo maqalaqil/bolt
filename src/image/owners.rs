@@ -342,6 +342,35 @@ pub(super) fn read_account_file(root: &File, path: &CStr) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+/// The same for one layer of an image. `None` leaves the answer to the layers
+/// below. A deleted file is empty, as a container would not find it either.
+pub(super) fn account_file_in_layer(root: &File, path: &CStr) -> Result<Option<Vec<u8>>> {
+    let parent = match open_beneath(root, c"etc") {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).context("reading /etc of an image layer"),
+    };
+    let whiteout =
+        |file: &File| -> Result<bool> { Ok(super::diff::is_whiteout(&file.metadata()?)) };
+    // A link such as /etc -> /usr/etc still resolves within this layer.
+    if parent.metadata()?.is_symlink() {
+        return read_account_file(root, path).map(Some);
+    }
+    if whiteout(&parent)? {
+        return Ok(Some(Vec::new()));
+    }
+    match open_beneath(root, path) {
+        Ok(file) if whiteout(&file)? => Ok(Some(Vec::new())),
+        Ok(_) => read_account_file(root, path).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let path = PathBuf::from(format!("/proc/self/fd/{}/.", parent.as_raw_fd()));
+            // An opaque directory hides the same directory in lower layers.
+            Ok(super::diff::is_opaque(&path)?.then(Vec::new))
+        }
+        Err(e) => Err(e).with_context(|| format!("reading image file {path:?}")),
+    }
+}
+
 fn open_at(root: &File, path: &CStr, flags: i32, resolve: u64) -> std::io::Result<File> {
     // SAFETY: initialized open_how, a live directory and a terminated path.
     unsafe {

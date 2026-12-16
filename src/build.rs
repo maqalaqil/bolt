@@ -1,34 +1,32 @@
 //! Build a single native image with an existing BuildKit daemon. Only a
 //! completed, validated Docker archive can replace the selected local tag.
-#[allow(dead_code)]
 mod beneath;
-#[allow(dead_code)]
+mod cache;
 mod dockerfile;
-#[allow(dead_code)]
+mod engine;
 mod expand;
-#[allow(dead_code)]
 mod hashes;
-#[allow(dead_code)]
 mod ignore;
-#[allow(dead_code)]
 mod plan;
-#[allow(dead_code)]
 mod state;
-#[allow(dead_code)]
 mod tree;
-#[allow(dead_code)]
+mod worker;
 mod write;
 use crate::{image, registry};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     ffi::OsString,
     fs::{self, DirBuilder, File},
-    os::unix::fs::DirBuilderExt,
+    io,
+    os::{
+        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+        unix::fs::DirBuilderExt,
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
-const USAGE: &str = "usage: bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--pull] [--no-cache] CONTEXT";
+const USAGE: &str = "usage: bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--pull] [--no-cache] [--builder auto|native|buildkit] CONTEXT";
 const PLATFORM: &str = if cfg!(target_arch = "aarch64") {
     "platform=linux/arm64"
 } else {
@@ -39,8 +37,19 @@ struct Build {
     tag: String,
     context: PathBuf,
     dockerfile: PathBuf,
-    opts: Vec<String>,
+    args: expand::Env,
+    target: Option<String>,
+    pull: bool,
     no_cache: bool,
+    builder: Builder,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Builder {
+    /// Bolt's own engine, or BuildKit for what it cannot build yet.
+    Auto,
+    Native,
+    BuildKit,
 }
 
 // Match the Docker CLI's Go boolean flags. A bare flag must leave the
@@ -61,7 +70,8 @@ impl Build {
         let mut context = None;
         let mut pull = false;
         let mut no_cache = false;
-        let mut opts = Vec::new();
+        let mut builder = Builder::Auto;
+        let mut env = expand::Env::default();
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             let raw = arg.to_str().context("expected UTF-8 build arguments")?;
@@ -97,21 +107,23 @@ impl Build {
                 }
                 "--build-arg" => {
                     let pair = value()?;
-                    let (key, _) = pair
+                    let (key, value) = pair
                         .split_once('=')
                         .context("expected --build-arg NAME=VALUE")?;
-                    ensure!(
-                        key.as_bytes()
-                            .first()
-                            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-                            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
-                        "invalid build argument name"
-                    );
-                    opts.push(format!("build-arg:{pair}"));
+                    ensure!(expand::is_name(key), "invalid build argument name");
+                    env.set(key, value);
+                }
+                "--builder" => {
+                    builder = match value()? {
+                        "auto" => Builder::Auto,
+                        "native" => Builder::Native,
+                        "buildkit" => Builder::BuildKit,
+                        name => bail!("expected --builder auto, native or buildkit, not {name:?}"),
+                    }
                 }
                 "--target" => {
                     ensure!(
-                        target.replace(value()?).is_none(),
+                        target.replace(value()?.to_owned()).is_none(),
                         "specify one target stage"
                     );
                 }
@@ -120,12 +132,6 @@ impl Build {
                 _ if raw.starts_with('-') => bail!("unsupported build option {flag}"),
                 _ => ensure!(!raw.is_empty() && context.replace(raw).is_none(), "{USAGE}"),
             }
-        }
-        if let Some(stage) = target {
-            opts.push(format!("target={stage}"));
-        }
-        if pull {
-            opts.push("image-resolve-mode=pull".into());
         }
         let tag = tag.context(USAGE)?;
         let context =
@@ -143,9 +149,39 @@ impl Build {
             tag,
             context,
             dockerfile,
-            opts,
+            args: env,
+            target,
+            pull,
             no_cache,
+            builder,
         })
+    }
+
+    fn native(&self, store: &Path) -> Result<String> {
+        // The engine changes this process for good. BuildKit may still need it.
+        let worker = worker::Worker::start(0, || {
+            let id = self.run_engine(store)?;
+            engine::sync_later(store);
+            Ok(id)
+        })?;
+        Ok(worker::wait_any(&mut vec![worker])?.1)
+    }
+
+    fn run_engine(&self, store: &Path) -> Result<String> {
+        // Commands must not read the terminal or mix into Bolt's own output.
+        let _streams = Streams::redirect()?;
+        engine::build(
+            store,
+            &engine::Request {
+                context: &self.context,
+                dockerfile: &self.dockerfile,
+                args: self.args.clone(),
+                target: self.target.as_deref(),
+                no_cache: self.no_cache,
+                pull: self.pull,
+                tags: vec![&self.tag],
+            },
+        )
     }
 
     fn export(&self, scratch: &Path, archive: &Path) -> Result<()> {
@@ -177,8 +213,14 @@ impl Build {
             .arg("--local")
             .arg(format!("dockerfile={files}"))
             .args(["--opt", PLATFORM]);
-        for opt in &self.opts {
-            build.arg("--opt").arg(opt);
+        for (name, value) in &self.args.0 {
+            build.arg("--opt").arg(format!("build-arg:{name}={value}"));
+        }
+        if let Some(stage) = &self.target {
+            build.arg("--opt").arg(format!("target={stage}"));
+        }
+        if self.pull {
+            build.args(["--opt", "image-resolve-mode=pull"]);
         }
         if self.no_cache {
             build.arg("--no-cache");
@@ -196,6 +238,53 @@ impl Build {
     }
 }
 
+/// While this lives, stdin is empty and stdout goes to stderr.
+struct Streams([OwnedFd; 2]);
+
+impl Streams {
+    fn redirect() -> Result<Self> {
+        let keep = |fd: BorrowedFd| fd.try_clone_to_owned();
+        let saved = [keep(io::stdin().as_fd())?, keep(io::stdout().as_fd())?];
+        let null = File::open("/dev/null")?;
+        replace(null.as_fd(), 0)?;
+        replace(io::stderr().as_fd(), 1)?;
+        Ok(Self(saved))
+    }
+}
+
+impl Drop for Streams {
+    fn drop(&mut self) {
+        for (fd, saved) in self.0.iter().enumerate() {
+            let _ = replace(saved.as_fd(), fd as i32);
+        }
+    }
+}
+
+fn replace(from: BorrowedFd, to: i32) -> io::Result<()> {
+    // SAFETY: a live source and one of the three standard descriptors.
+    if unsafe { libc::dup2(from.as_raw_fd(), to) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Find a base image locally, or pull it under a name of its own.
+fn base_image(base: &Path, name: &str, pull: bool) -> Result<image::Resolved> {
+    if !pull && image::validate_tag(name).is_ok() {
+        if let Ok(found) = registry::resolve(base, name) {
+            return Ok(found);
+        }
+    }
+    let tag = format!(
+        "build-base-{}",
+        &cache::Key::new("base").part(name).finish()[..32]
+    );
+    if pull || image::resolve(base, &tag).is_err() {
+        registry::execute(base, vec![name.into(), tag.clone().into()])?;
+    }
+    image::resolve(base, &tag)
+}
+
 pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     let build = Build::parse(args)?;
     DirBuilder::new().recursive(true).mode(0o700).create(base)?;
@@ -204,6 +293,18 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         !store.starts_with(&build.context) && !build.context.starts_with(&store),
         "keep the build context and BOLT_HOME in separate directories"
     );
+    if build.builder != Builder::BuildKit {
+        match build.native(&store) {
+            Ok(id) => {
+                println!("{} sha256:{id}", build.tag);
+                return Ok(0);
+            }
+            Err(error) if build.builder == Builder::Auto && error.is::<plan::Unsupported>() => {
+                eprintln!("bolt: building with BuildKit, because the native builder does not support this yet: {error}");
+            }
+            Err(error) => return Err(error),
+        }
+    }
     let scratch = registry::Temp::new(&store)?;
     let archive = scratch.0.join("image.tar");
     let source = format!(

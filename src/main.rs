@@ -179,6 +179,7 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
         clear_cmd: false,
         hostname: "bolt".into(),
         scratch_mb: None,
+        disk: None,
         read_only: false,
         trace: false,
         limits: limits::Limits::default(),

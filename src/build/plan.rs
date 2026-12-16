@@ -156,7 +156,29 @@ impl Plan {
         }
     }
 
-    fn needs(&self, stage: usize) -> Result<Vec<usize>> {
+    /// Names of the images that the needed stages start or copy from.
+    pub fn images(&self) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        let mut add = |source| {
+            if let Source::Image(name) = source {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        };
+        for &index in &self.order {
+            add(self.stages[index].from.clone());
+            for step in &self.stages[index].steps {
+                if let (Kind::Copy { .. }, Some(from)) = (&step.kind, step.flag("from")?) {
+                    add(self.source(index, from));
+                }
+            }
+        }
+        Ok(names)
+    }
+
+    /// The earlier stages that one stage starts or copies from.
+    pub fn needs(&self, stage: usize) -> Result<Vec<usize>> {
         let mut needed = Vec::new();
         if let Source::Stage(index) = self.stages[stage].from {
             needed.push(index);

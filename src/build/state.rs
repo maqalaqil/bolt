@@ -62,7 +62,7 @@ pub struct Copy {
     pub inline: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct State {
     pub config: Map<String, Value>,
     pub author: Option<String>,
@@ -123,10 +123,16 @@ impl State {
         state
     }
 
+    /// ONBUILD instructions for the next stage that uses this one.
+    pub fn triggers(&self) -> Vec<String> {
+        strings(self.config.get("OnBuild").unwrap_or(&Value::Null))
+    }
+
     /// A stage that starts from another stage keeps its settings but not its
     /// build arguments.
     pub fn inherit(&self) -> Self {
         let mut next = self.clone();
+        next.config.remove("OnBuild");
         next.args.clear();
         next.values = next.env.clone();
         next.command_set = false;

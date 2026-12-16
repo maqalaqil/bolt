@@ -262,6 +262,7 @@ fn serve(
         hostname,
         read_only: template.read_only,
         scratch_mb: template.scratch_mb,
+        disk: None,
         entrypoint: None,
         clear_cmd: false,
         trace: false,

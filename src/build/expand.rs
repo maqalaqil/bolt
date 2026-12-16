@@ -12,7 +12,7 @@ pub fn is_name(text: &str) -> bool {
 }
 
 /// Later entries replace earlier ones but keep the earlier position.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Env(pub Vec<(String, String)>);
 
 impl Env {

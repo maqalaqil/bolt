@@ -11,15 +11,9 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{
     collections::HashMap,
     ffi::{CStr, CString, OsStr, OsString},
-    fs::{self, File},
+    fs::File,
     io::{self, Read, Seek},
-    os::{
-        fd::AsRawFd,
-        unix::{
-            ffi::OsStrExt,
-            fs::{MetadataExt, PermissionsExt},
-        },
-    },
+    os::fd::AsRawFd,
     path::{Component, Path},
 };
 
@@ -635,14 +629,6 @@ fn write_attribute(file: &File, name: &CStr, value: &[u8]) -> Result<()> {
         )
     })
     .with_context(|| format!("setting attribute {name:?}"))?;
-    Ok(())
-}
-
-/// The mode of the merged root comes from the writable layer. Start it with
-/// the attributes of the layer below.
-pub fn match_root(upper: &Path, lower: &Path) -> Result<()> {
-    let below = fs::metadata(lower)?;
-    fs::set_permissions(upper, fs::Permissions::from_mode(below.mode() & 0o7777))?;
     Ok(())
 }
 
