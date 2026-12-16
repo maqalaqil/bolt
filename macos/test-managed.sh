@@ -3,7 +3,10 @@
 # external kernels, downloads or Lima installations are used by this test.
 set -euo pipefail
 app=${1:?"Pass an absolute path to a complete Bolt.app"}
-codesign --verify --deep --strict "$app"
+# engine.sh alone fills Contents without the app's metadata.
+if [[ -e $app/Contents/Info.plist ]]; then codesign --verify --deep --strict "$app"; fi
+export BOLT_VERSION
+BOLT_VERSION=$(awk -F'"' '/^version =/ {print $2; exit}' "$(dirname "$0")/../Cargo.toml")
 env -u BOLT_KERNEL -u BOLT_LIMACTL python3 - "$app" <<'PY'
 from contextlib import contextmanager
 import hashlib
@@ -11,7 +14,6 @@ import io
 import json
 import os
 from pathlib import Path
-import plistlib
 import select
 import subprocess
 import sys
@@ -21,7 +23,7 @@ import time
 
 contents = Path(sys.argv[1]).resolve() / "Contents"
 helper = contents / "MacOS/BoltGuest"
-version = plistlib.loads((contents / "Info.plist").read_bytes())["BoltEngineVersion"]
+version = os.environ["BOLT_VERSION"]
 script = ["--network", "none", "--read-only", "--entrypoint", "/bin/sh", "alpine:demo", "-ec"]
 
 @contextmanager

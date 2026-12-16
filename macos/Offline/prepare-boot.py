@@ -10,9 +10,10 @@ import struct
 import sys
 import zlib
 
+# ext4 requests crc32c by algorithm name, which modules.dep does not record.
 # Each list loads in order in its own thread. See macos/guest/src/boot.rs.
 STAGES = {
-    "disks": ["virtio_blk", "ext4"],
+    "disks": ["virtio_blk", "crc32c_generic", "ext4"],
     "services": ["vmw_vsock_virtio_transport", "virtio-rng", "overlay"],
 }
 
