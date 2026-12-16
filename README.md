@@ -17,13 +17,13 @@ Bolt is an open-source container engine written in Rust. Run a database for a pr
 
 ## Desktop apps
 
-The [dev.18 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.18) includes the engine, an offline Alpine image and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.18/SHA256SUMS) before installing.
+The [dev.19 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.19) includes the engine, an offline Alpine image and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.19/SHA256SUMS) before installing.
 
 | Platform | Download | Runtime |
 | --- | --- | --- |
-| [macOS](docs/macos.md) | [Apple Silicon DMG](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.18/Bolt-macOS-arm64.dmg) | Built-in Linux VM |
-| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.18/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
-| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.18/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.18/Bolt-linux-aarch64.deb) | Native Linux |
+| [macOS](docs/macos.md) | [Apple Silicon DMG](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.19/Bolt-macOS-arm64.dmg) | Built-in Linux VM |
+| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.19/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
+| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.19/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.19/Bolt-linux-aarch64.deb) | Native Linux |
 
 The Mac preview is ad-hoc signed and **unnotarized**. macOS may block it. The Windows and Linux builds are unsigned.
 
@@ -33,17 +33,23 @@ The Mac preview is ad-hoc signed and **unnotarized**. macOS may block it. The Wi
 
 Closing the window leaves background services running while their Linux host stays up. Quitting the managed Mac app shuts down its VM and containers.
 
-## New on master
+## New in dev.19
 
-These features are available in [source builds](#linux-quick-start) and [current CI builds](https://github.com/maqalaqil/bolt/actions/workflows/ci.yml?query=branch%3Amaster). The dev.18 downloads predate them.
+**Upgrade from every earlier version.** dev.19 fixes a [container isolation problem](https://github.com/maqalaqil/bolt/security/advisories/GHSA-mvxc-5g7q-vxxv). Restart containers, Compose projects and `bolt serve` after upgrading.
 
-- **[Remote environments](docs/remote.md)** let you inspect and manage Linux containers over SSH from Mac, Linux or Windows. Review production changes and AI jobs with a second team member.
 - **[Desktop settings](docs/desktop.md#desktop-settings)** let you choose the opening screen, log preferences and defaults for new containers. [Change a running service’s restart policy](docs/services.md#change-a-running-services-restart-policy) without interrupting it.
 - **[`bolt doctor`](docs/operations.md#check-the-host-with-bolt-doctor)** checks the Linux host before your first run. `bolt diag report` writes a local diagnostic file that omits logs, command lines and environment values.
 - **[Container isolation](docs/security-options.md)** now includes a default seccomp filter and a private terminal for foreground runs launched from a terminal.
+
+## New on master
+
+These features are available in [source builds](#linux-quick-start) and [current CI builds](https://github.com/maqalaqil/bolt/actions/workflows/ci.yml?query=branch%3Amaster). The dev.19 downloads predate them.
+
+- **[Remote environments](docs/remote.md)** let you inspect and manage Linux containers over SSH from Mac, Linux or Windows. Review production changes and AI jobs with a second team member.
 - **[`bolt bench`](docs/benchmarking.md#measure-your-own-machine)** measures container starts on your own machine, alone or next to another engine.
 - **[Docker-style commands](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli)** such as `bolt inspect`, `start`, `rm` and `events` manage the containers of the Bolt API without the Docker CLI.
 - **[`bolt scan`](docs/registry.md#scan-an-image-for-vulnerabilities)** finds known vulnerabilities in a local image with Grype.
+- **[Docker Compose files](docs/compose.md#compose-file-format)** work with more of the format, including variables, `.env`, profiles and anchors.
 
 [View the changelog](CHANGELOG.md) · [Follow open pull requests](https://github.com/maqalaqil/bolt/pulls)
 

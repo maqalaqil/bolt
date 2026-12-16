@@ -1,6 +1,6 @@
 # Install Bolt Desktop on Ubuntu
 
-For [remote management](remote.md) in dev.19, open **Environments**. The client uses `/usr/bin/ssh`. The installer grants no inbound access. Provision a separate Linux runtime account to host a shared environment.
+For [remote management](remote.md) in dev.20, open **Environments**. The client uses `/usr/bin/ssh`. The installer grants no inbound access. Provision a separate Linux runtime account to host a shared environment.
 
 In dev.19, open [Settings](desktop.md#desktop-settings) with Ctrl+, to set desktop defaults. Select a container for [configuration and live restart policy changes](desktop.md#container-settings).
 

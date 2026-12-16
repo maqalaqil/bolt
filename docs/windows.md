@@ -1,6 +1,6 @@
 # Bolt Desktop on Windows
 
-Use **Environments** in dev.19 to [manage a remote Linux host](remote.md). This requires Windows OpenSSH Client. Store keys and verified host entries in `%USERPROFILE%\.ssh`. The connection runs outside WSL.
+Use **Environments** in dev.20 to [manage a remote Linux host](remote.md). This requires Windows OpenSSH Client. Store keys and verified host entries in `%USERPROFILE%\.ssh`. The connection runs outside WSL.
 
 In dev.19, open [Settings](desktop.md#desktop-settings) with Ctrl+, to set desktop defaults. Select a container for [configuration and live restart policy changes](desktop.md#container-settings).
 

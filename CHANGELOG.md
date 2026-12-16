@@ -1,19 +1,24 @@
 # Changelog
 
-## 0.3.0-dev.19 · Unreleased
+## 0.3.0-dev.20 · Unreleased
 
+- Manage API containers and networks [without the Docker CLI](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli): `bolt inspect`, `start`, `restart`, `kill`, `wait`, `rename`, `rm`, `container prune`, `network`, `events` and `info`.
+- Measure container starts on your own machine with [`bolt bench`](docs/benchmarking.md#measure-your-own-machine), alone or next to another engine.
+- `bolt compose` reads [the Docker Compose file format](docs/compose.md#compose-file-format): variables and `.env`, `name`, anchors and merges, `x-` fields, profiles, build settings, text commands, and short and long ports and volumes. New options are `-p`, `--env-file`, `--profile`, `--project-directory` and `config --format json`. `config` now accepts settings that Bolt cannot run yet and warns about them. `up` still refuses them.
+- `bolt compose` now identifies a project by [its name](docs/compose.md#project-name), not by the path of its file. Existing volumes stay in use. A project that an earlier version started stays under control until `down`, and `up` refuses to start a second copy of it.
 - Manage [remote Linux environments](docs/remote.md) from all three desktop apps. Use restricted SSH keys, per-person roles, production approvals, remote Code Mode and a shared audit log.
+- Find known vulnerabilities in a local image with [`bolt scan`](docs/registry.md#scan-an-image-for-vulnerabilities), which runs Grype.
+- Start the managed Mac VM faster. One static program replaces the boot scripts, the kernel prints nothing without a console and the app learns about readiness without polling. Compare two builds with [`macos/bench-boot.py`](docs/macos.md#measure-cold-starts).
+
+## 0.3.0-dev.19 · Prerelease
+
+**Security release.** Earlier versions did not fully separate a container from the account that started it. Upgrade, then restart containers, Compose projects and `bolt serve`. See the [advisory](https://github.com/maqalaqil/bolt/security/advisories/GHSA-mvxc-5g7q-vxxv).
+
 - Check a host with [`bolt doctor`](docs/operations.md#check-the-host-with-bolt-doctor), which prints the fix for each missing part, and save a report without secrets for a bug with `bolt diag report`.
 - Containers now run with Docker's default [system call filter](docs/security-options.md#system-call-filter). Choose another profile or none with `--security-opt seccomp=`.
 - A foreground `bolt run` started from a terminal has its [own terminal](docs/security-options.md), so shells inside have working job control and resizing.
 - Set [desktop preferences and container defaults](docs/desktop.md#desktop-settings) on macOS, Linux and Windows. Adjust the managed Mac VM's CPU and memory at its next start.
 - Configure background jobs before launch and inspect their settings afterward. Change a running native service's [restart policy](docs/services.md#change-a-running-services-restart-policy) from Desktop or with `bolt update --id ID --restart POLICY NAME`.
-- Find known vulnerabilities in a local image with [`bolt scan`](docs/registry.md#scan-an-image-for-vulnerabilities), which runs Grype.
-- Manage API containers and networks [without the Docker CLI](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli): `bolt inspect`, `start`, `restart`, `kill`, `wait`, `rename`, `rm`, `container prune`, `network`, `events` and `info`.
-- Measure container starts on your own machine with [`bolt bench`](docs/benchmarking.md#measure-your-own-machine), alone or next to another engine.
-- `bolt compose` reads [the Docker Compose file format](docs/compose.md#compose-file-format): variables and `.env`, `name`, anchors and merges, `x-` fields, profiles, build settings, text commands, and short and long ports and volumes. New options are `-p`, `--env-file`, `--profile`, `--project-directory` and `config --format json`. `config` now accepts settings that Bolt cannot run yet and warns about them. `up` still refuses them.
-- `bolt compose` now identifies a project by [its name](docs/compose.md#project-name), not by the path of its file. Existing volumes stay in use. A project that an earlier version started stays under control until `down`, and `up` refuses to start a second copy of it.
-- Start the managed Mac VM faster. One static program replaces the boot scripts, the kernel prints nothing without a console and the app learns about readiness without polling. Compare two builds with [`macos/bench-boot.py`](docs/macos.md#measure-cold-starts).
 
 ## 0.3.0-dev.18 · Prerelease
 

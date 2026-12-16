@@ -12,7 +12,7 @@ The [bundled local stdio server](docs/mcp.md#choose-permissions) runs agent Java
 
 ## Supported use
 
-The development branch `master` contains the latest fixes. The published 0.2.0-rc.2 candidate predates the service and mount features. The project has no long-term support branch. Report regressions against the latest candidate. Security fixes and upgrade instructions will be recorded in the changelog and, where appropriate, a GitHub advisory.
+The development branch `master` contains the latest fixes. Versions before 0.3.0-dev.19 have a [known isolation problem](https://github.com/maqalaqil/bolt/security/advisories/GHSA-mvxc-5g7q-vxxv) and should not be used. The project has no long-term support branch. Report regressions against the latest candidate. Security fixes and upgrade instructions will be recorded in the changelog and, where appropriate, a GitHub advisory.
 
 Use Bolt with trusted images, job definitions and callers on a dedicated unprivileged Linux account. Review dependencies and validate the provenance of every archive before import. Pin registry content by digest. The runtime has not received an independent isolation audit. Do not offer it as an internet-facing execution service or a sandbox for hostile code.
 

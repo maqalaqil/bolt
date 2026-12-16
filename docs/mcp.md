@@ -13,7 +13,7 @@ Dev.19 builds support [remote Code Mode](remote.md#remote-code-mode) through a d
 
 ## Connect your agent
 
-Bolt 0.3.0-dev.18 includes the server, its JavaScript runtime and the QuickJS sandbox in the desktop packages and Linux CLI archives. You can use it offline without installing Node.js, npm or an MCP plugin. Earlier downloads do not include it.
+Bolt 0.3.0-dev.19 includes the server, its JavaScript runtime and the QuickJS sandbox in the desktop packages and Linux CLI archives. You can use it offline without installing Node.js, npm or an MCP plugin. Downloads before 0.3.0-dev.18 do not include it.
 
 1. Open Bolt and wait for the engine to be ready. On a Mac, choose **Bolt Linux** in the runtime card. Windows uses the managed WSL 2 guest.
 2. Open **Runtime** and find **MCP Code Mode**. Choose Codex, Cursor, VS Code or, on macOS and Windows, Claude Desktop. Select **Connect** on macOS or **Connect agent** on Linux and Windows.
