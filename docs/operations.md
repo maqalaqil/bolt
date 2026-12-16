@@ -117,7 +117,7 @@ Volumes are not affected. Images that the earlier version loads again also work 
 3. Back up the stopped store, including `owners/`, with permissions and hard links preserved. Reimport older images without ownership records before using non-root users. Install the new binary under a versioned path, test in a separate store, then switch the supervisor to the tested version.
 4. Run the preflight, read-only job and API probes again. On failure, stop the new version and select the previous executable and its matching store backup. Never restore onto a live store.
 
-After an unclean shutdown, first confirm that the old process and workers are gone. Inspect any stale socket, staging directories and [cgroup leaves](limits.md) before cleanup. Preserve logs and a copy of the store for diagnosis. Reimport damaged layers from verified archives.
+After an unclean shutdown, first confirm that the old process and workers are gone. The next server replaces the old socket by itself. Inspect any staging directories and [cgroup leaves](limits.md) before cleanup. Preserve logs and a copy of the store for diagnosis. Reimport damaged layers from verified archives.
 
 ## What the runtime does
 

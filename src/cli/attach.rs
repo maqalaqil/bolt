@@ -1,7 +1,7 @@
 //! `bolt attach`: the streams of a running container in this terminal.
 use super::{
     args::{Args, Opt},
-    container, explain,
+    container,
     session::{self, Ending, Event, Session},
     Server,
 };
@@ -42,14 +42,12 @@ pub(super) fn execute(server: &mut Server, args: Vec<String>) -> Result<i32> {
     let mut waiter = server.another();
     let mut reply = waiter
         .client
-        .send("POST", &format!("/v1.44/{target}/wait"), None)
-        .map_err(explain)?
+        .send("POST", &format!("/v1.44/{target}/wait"), None)?
         .success()?;
     let query = format!("stream=1&stdin={}&stdout=1&stderr=1", u8::from(input));
     let (stream, early) = server
         .client
-        .upgrade(&format!("/v1.44/{target}/attach?{query}"), None)
-        .map_err(explain)?;
+        .upgrade(&format!("/v1.44/{target}/attach?{query}"), None)?;
     let session = Session {
         stream,
         early,

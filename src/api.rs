@@ -23,6 +23,7 @@ mod prune;
 mod purge;
 pub(crate) mod reclaim;
 mod records;
+pub(crate) use records::owned;
 pub(crate) mod refusal;
 mod resources;
 mod restart;
@@ -55,7 +56,6 @@ use std::{
     io::{self, Read, Write},
     os::fd::{AsRawFd, OwnedFd},
     os::unix::{
-        fs::MetadataExt,
         net::{UnixListener, UnixStream},
         process::CommandExt,
     },
@@ -2073,8 +2073,10 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
         ..State::default()
     };
     state.standby.disabled = !standby;
-    let (listener, bound) = crate::supervisor::private_listener(socket)?;
+    let (listener, bound) = crate::daemon::listen(base, socket)?;
+    let link = crate::daemon::Link::create(base, socket);
     let result = (|| {
+        let _link = link?;
         listener.set_nonblocking(true)?;
         crate::limits::spare::enable();
         state.restore(base)?;
@@ -2084,11 +2086,8 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
     state.close();
     crate::limits::spare::discard();
     // Do not remove a replacement socket if the original was moved or unlinked.
-    if fs::symlink_metadata(socket).is_ok_and(|m| (m.dev(), m.ino()) == (bound.dev(), bound.ino()))
-    {
-        fs::remove_file(socket)?;
-    }
-    result
+    let removed = crate::daemon::unlink(socket, &bound);
+    result.and(removed)
 }
 
 /// Entry points for the fuzz tests. True if the request was accepted.

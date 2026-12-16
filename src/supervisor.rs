@@ -86,7 +86,7 @@ impl Endpoint {
 pub(crate) fn private_listener(path: &Path) -> Result<(UnixListener, fs::Metadata)> {
     // SAFETY: no concurrent filesystem or thread creation in this process.
     let previous = unsafe { libc::umask(0o177) };
-    let listener = UnixListener::bind(path);
+    let listener = crate::daemon::with_short_path(path, |path| UnixListener::bind(path));
     unsafe {
         libc::umask(previous);
     }

@@ -255,6 +255,17 @@ impl Records {
     }
 }
 
+/// Whether some server owns the store at this moment.
+pub(crate) fn owned(store: &Path) -> Result<bool> {
+    match File::open(store.join(CONTAINERS).join("lock")) {
+        Ok(lock) => Ok(!try_lock(&lock)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        // The server explains a broken store better when it starts.
+        Err(e) if e.kind() == io::ErrorKind::NotADirectory => Ok(false),
+        Err(e) => Err(e).context("opening the container records"),
+    }
+}
+
 struct Found<T> {
     id: String,
     files: Files,

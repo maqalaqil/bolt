@@ -7,6 +7,7 @@ mod cli;
 mod client;
 mod compose;
 mod config;
+mod daemon;
 mod doctor;
 mod exec;
 mod files;
@@ -85,7 +86,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
                              Measure container start on this machine
   bolt doctor [--json]       Check that Bolt works here and how to fix it
   bolt diag report [-o FILE] Write a report without secrets to attach to a bug
-  bolt serve --socket PATH   Concurrent local lifecycle API
+  bolt socket                Start the local API if necessary and print its socket
+  bolt serve [--socket PATH]  Run the local API in the foreground
     [--allow-bind DIR | --allow-bind-ro DIR]...  Share selected host directories
     [--allow-api-socket]                   Let containers control this engine
     [--no-standby]          Disable advance preparation of offline jobs
@@ -534,12 +536,16 @@ fn execute() -> Result<i32> {
             );
         }
         Some("serve") => {
-            ensure!(
-                args.next().as_deref() == Some(std::ffi::OsStr::new("--socket")),
-                "expected --socket PATH"
-            );
-            let socket = args.next().context("missing socket path")?;
-            api::serve(&store()?, Path::new(&socket), args)?;
+            let (base, mut args) = (store()?, args.peekable());
+            let socket = match args.next_if(|arg| arg == "--socket") {
+                Some(_) => args.next().context("missing socket path")?.into(),
+                None => daemon::default_socket(&base)?,
+            };
+            api::serve(&base, &socket, args)?;
+        }
+        Some("socket") => {
+            ensure!(args.next().is_none(), "usage: bolt socket");
+            daemon::command(&store()?)?;
         }
         Some("relay") => relay::execute(args.collect())?,
         Some("oci") => return oci::execute(args.collect()),

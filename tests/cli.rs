@@ -199,11 +199,12 @@ fn lists_networks_and_streams_events() {
 }
 
 #[test]
-fn explains_a_stopped_server_and_bad_usage() {
+fn explains_a_server_that_cannot_start_and_bad_usage() {
     let server = Server::new("cli-stopped");
+    fs::write(server.base.join("containers"), "").unwrap();
     let out = server.bolt(&["info"]);
     assert_eq!(out.status.code(), Some(125), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("bolt serve --socket"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("the server did not start"));
     for args in [
         &["rm"][..],
         &["rm", "--all", "x"],
