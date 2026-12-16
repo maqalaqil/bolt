@@ -16,6 +16,7 @@
 
 enum { readyPort = 4220, port = 4221, dockerPort = 4222, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
 static const off_t diskBytes = 4LL << 30;
+static const double diskSeconds = 10;
 static const char *socketName = "control.sock";
 static const char *sockets[] = {"control.sock", "docker.sock", "engine.sock"};
 static const char *storeName = "images.ext4";
@@ -274,6 +275,24 @@ static VZVirtioBlockDeviceConfiguration *drive(NSURL *url, BOOL readOnly) {
     return [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:attachment];
 }
 
+static void startLinux(void) {
+    vm = [[VZVirtualMachine alloc] initWithConfiguration:vmConfiguration];
+    vm.delegate = (id<VZVirtualMachineDelegate>)delegate;
+    device = (VZVirtioSocketDevice *)vm.socketDevices.firstObject;
+    awaitBoot();
+    [vm startWithCompletionHandler:^(NSError *error) {
+        if (!error) return;
+        // The configuration was valid before. A macOS process of the former
+        // VM can hold the disk for a moment after that engine has ended.
+        BOOL busy = [error.domain isEqual:VZErrorDomain] && error.code == VZErrorInvalidVirtualMachineConfiguration;
+        if (!busy || stopping || CFAbsoluteTimeGetCurrent() - launched > diskSeconds) fatal(error.localizedDescription);
+        vm.delegate = nil;
+        device = nil;
+        vm = nil;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ startLinux(); });
+    }];
+}
+
 // "bolt engine start" may already run the VM of this folder. The desktop app
 // then uses it and leaves it running. No data is touched here.
 static void attach(void) {
@@ -329,9 +348,7 @@ int managedMain(int argc, char **argv) {
     }
     NSError *error = nil;
     if (![config validateWithError:&error]) fatal(error.localizedDescription);
-    vm = [[VZVirtualMachine alloc] initWithConfiguration:config];
     delegate = [ManagedVM new];
-    vm.delegate = delegate;
     signal(SIGTERM, SIG_IGN);
     termination = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
     dispatch_source_set_event_handler(termination, ^{ stop(); });
@@ -344,16 +361,12 @@ int managedMain(int argc, char **argv) {
         });
     });
     if (!detached) {
-    parentWatch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-    dispatch_source_set_timer(parentWatch, DISPATCH_TIME_NOW, NSEC_PER_SEC, 100 * NSEC_PER_MSEC);
-    dispatch_source_set_event_handler(parentWatch, ^{ if (owner <= 1 || getppid() != owner) stop(); });
-    dispatch_resume(parentWatch);
+        parentWatch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(parentWatch, DISPATCH_TIME_NOW, NSEC_PER_SEC, 100 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(parentWatch, ^{ if (owner <= 1 || getppid() != owner) stop(); });
+        dispatch_resume(parentWatch);
     }
-    device = (VZVirtioSocketDevice *)vm.socketDevices.firstObject;
-    awaitBoot();
-    [vm startWithCompletionHandler:^(NSError *startError) {
-        if (startError) fatal(startError.localizedDescription);
-    }];
+    startLinux();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30LL * NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{ if (!ready && !stopping) fatal(@"Linux did not start within 30 seconds."); });
     dispatch_main();

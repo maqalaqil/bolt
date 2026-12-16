@@ -81,7 +81,9 @@ fn filesystems() -> io::Result<()> {
     sys::mount("tmpfs", "/dev/shm", "tmpfs", SAFE, "mode=1777")?;
     mapping_helpers()?;
     control_groups()?;
-    sys::mount("/dev/vdb", "/store", "ext4", SAFE, "")?;
+    // Without nosuid, so programs like su work in read-only containers. Their
+    // files belong to IDs that exist only inside containers.
+    sys::mount("/dev/vdb", "/store", "ext4", libc::MS_NODEV, "")?;
     chown("/store", Some(ENGINE_ID), Some(ENGINE_ID))
 }
 
