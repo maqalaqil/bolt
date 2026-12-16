@@ -18,6 +18,7 @@
 - Mount [single files and sockets](docs/mounts.md#mount-a-single-file), place mounts inside other mounts and mount through image links such as `/var/run`. Paths may contain `.`, `..` and trailing slashes.
 - Run a small [init process](docs/services.md#run-an-init-process) above the command with `--init`, `init: true` in Compose or `docker run --init`. It passes signals on and collects orphaned processes.
 - Containers start faster with the system call filter. Its programs are shorter, and `--cap-drop ALL` uses one prepared ahead of time.
+- Containers with `--cap-drop ALL` start faster. Their [system call filter](docs/security-options.md#system-call-filter) is prepared ahead of time.
 
 ## 0.3.0-dev.20 · Prerelease
 
