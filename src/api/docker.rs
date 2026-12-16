@@ -387,6 +387,7 @@ mod tests {
     #[test]
     fn malformed_settings_are_rejected() {
         for (key, value) in [
+            ("NetworkMode", json!("host")),
             ("Privileged", json!("true")),
             ("Binds", json!(["/src:/dst:shared"])),
             ("CapAdd", json!(["NET"])),
@@ -413,6 +414,7 @@ mod tests {
             ("User", json!("a:b:c")),
             ("Entrypoint", json!("test")),
             ("NetworkingConfig", json!({"EndpointsConfig":{"net":{}}})),
+            ("NetworkingConfig", json!([1])),
             ("HostConfig", json!([])),
         ] {
             let mut bad = client("cli");
@@ -440,8 +442,8 @@ mod tests {
         }
         let mut body = json!({"Image":"demo"});
         strip_defaults(&mut body).unwrap();
-        let error = refusal(parse(&body));
-        assert!(error.contains("--network none"), "{error}");
+        let (_, _, options) = parse(&body).unwrap();
+        assert!(options.ports.is_some(), "not on the default bridge");
         // An alias on the default network is a setting.
         let mut body =
             json!({"NetworkingConfig":{"EndpointsConfig":{"default":{"Aliases":["a"]}}}});

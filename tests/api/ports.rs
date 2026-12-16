@@ -26,7 +26,7 @@ fn unsafe_port_bindings_are_rejected_before_image_resolution() {
     let mut server = Server::start("port-policy");
     for body in [
         binding("none", "tcp", "127.0.0.1", "0"),
-        binding("bridge", "tcp", "127.0.0.1", ""),
+        binding("host", "tcp", "127.0.0.1", ""),
         binding(LOOPBACK, "udp", "127.0.0.1", "0"),
         binding(LOOPBACK, "tcp", "", ""),
         binding(LOOPBACK, "tcp", "0.0.0.0", "9999"),

@@ -428,8 +428,8 @@ services:
 }
 
 #[test]
-#[ignore = "requires slirp4netns, BOLT_TEST_ROOTFS and a local BOLT_TEST_OUTBOUND IPv4 address"]
-fn outbound_requires_slirp_and_excludes_host_loopback() {
+#[ignore = "requires BOLT_TEST_ROOTFS and a local BOLT_TEST_OUTBOUND IPv4 address"]
+fn outbound_is_opt_in_and_excludes_host_loopback() {
     let Ok(value) = env::var("BOLT_TEST_OUTBOUND") else {
         eprintln!("Set BOLT_TEST_OUTBOUND to run the local outbound fixture");
         return;
@@ -445,7 +445,7 @@ fn outbound_requires_slirp_and_excludes_host_loopback() {
     local.set_nonblocking(true).unwrap();
     let url = format!("http://{}/fixture", host.local_addr().unwrap());
     let gateway = format!(
-        "http://10.0.2.2:{}/fixture",
+        "http://10.0.2.1:{}/fixture",
         local.local_addr().unwrap().port()
     );
 
@@ -518,43 +518,18 @@ fn outbound_requires_slirp_and_excludes_host_loopback() {
 }
 
 #[test]
-#[ignore = "requires rootless Linux namespaces and BOLT_TEST_ROOTFS"]
-fn unavailable_bridge_tools_do_not_fall_back_or_leave_listeners() {
-    let store = Store::new("unavailable");
-    let addr = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap();
+#[ignore = "requires rootless Linux bridge support and BOLT_TEST_ROOTFS"]
+fn networks_need_no_programs_from_the_host() {
+    let store = Store::new("tools");
     let empty = store.0.join("empty");
     fs::create_dir(&empty).unwrap();
-    for mode in ["bridge", "slirp"] {
+    for mode in ["none", "bridge", "slirp"] {
         let out = store
             .cli()
             .env("PATH", &empty)
-            .args([
-                "run",
-                "--network",
-                mode,
-                "-p",
-                &format!("{}:8080", addr.port()),
-                "demo",
-                "/bin/true",
-            ])
+            .args(["run", "--network", mode, "demo", "/bin/true"])
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(125), "{out:?}");
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("iproute2"),
-            "{out:?}"
-        );
-        TcpListener::bind(addr).expect("setup failure leaked the host listener");
+        assert!(out.status.success(), "{mode}: {out:?}");
     }
-    // No network helper is required for an ordinary offline job.
-    let out = store
-        .cli()
-        .env("PATH", empty)
-        .args(["run", "demo", "/bin/true"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
 }
