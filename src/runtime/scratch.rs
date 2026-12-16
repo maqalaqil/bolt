@@ -60,6 +60,10 @@ impl Directory {
             for name in ["upper", "work"] {
                 fs::create_dir(directory.path.join(name))?;
             }
+            // It becomes the container's root directory, which every user has to
+            // enter. The API server creates files without access for others.
+            let upper = directory.path.join("upper");
+            fs::set_permissions(upper, fs::Permissions::from_mode(0o755))?;
             return Ok(directory);
         }
     }
