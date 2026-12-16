@@ -99,7 +99,7 @@ fn unsafe_and_unsupported_mounts_fail_before_lookup_or_creation() {
     );
     for host in [
         json!({"Binds":["/proc/data"]}),
-        json!({"Binds":["cache:/data:delegated"]}),
+        json!({"Binds":["cache:/data:odd"]}),
         json!({"Binds":["cache:/data:ro,rw"]}),
         json!({"Binds":["cache:/proc/private"]}),
         json!({"Binds":["cache:/data","another:/data/"]}),
@@ -528,5 +528,124 @@ fn docker_mounts_files_in_memory() {
     );
     assert_eq!(docker(&server, &["volume", "ls", "-q"]), "");
     docker(&server, &["rm", "memory"]);
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS, Linux user namespaces and mount_setattr"]
+fn grants_apply_to_the_real_path_of_a_source() {
+    let project = Project::new("links");
+    let work = project.path("work");
+    symlink("inside", project.0.join("work/link")).unwrap();
+    fs::create_dir(project.0.join("work/inside")).unwrap();
+    symlink(project.0.join("work"), project.0.join("entry")).unwrap();
+    symlink(project.0.join("work-other"), project.0.join("work/out")).unwrap();
+    let mut server = Server::with_demo_options("links", &["--allow-bind", &work]);
+    let start = |source: &str, options: &str, command: &str| {
+        let job = server.create(
+            &["sh", "-ec", command],
+            json!({"NetworkMode":"none","Binds":[format!("{source}:/w{options}")]}),
+        );
+        server.call("POST", &format!("{job}/start"), 204);
+        server.call("POST", &format!("{job}/wait"), 200)["StatusCode"].clone()
+    };
+    assert_eq!(start(&project.path("work/link"), ":z", "echo x >/w/one"), 0);
+    assert_eq!(
+        start(&project.path("entry/inside"), "", "echo x >/w/two"),
+        0
+    );
+    // A missing folder is made below a writable share and nowhere else.
+    assert_eq!(
+        start(&project.path("work/link/new/deep"), "", "echo x >/w/three"),
+        0
+    );
+    for file in ["one", "two", "new/deep/three"] {
+        assert!(project.0.join("work/inside").join(file).is_file(), "{file}");
+    }
+    for source in ["work/out", "work/out/new", "work-other/new", "new"] {
+        reject(
+            &server,
+            json!({"Binds":[format!("{}:/w", project.path(source))]}),
+        );
+    }
+    reject(
+        &server,
+        json!({"Mounts":[{"Type":"bind","Source":project.path("work/none"),"Target":"/w"}]}),
+    );
+    assert!(!project.0.join("work-other/new").exists() && !project.0.join("new").exists());
+    // A link that changes after the check is not followed again.
+    let job = server.create(
+        &["touch", "/w/leak"],
+        json!({"NetworkMode":"none","Binds":[format!("{}:/w", project.path("work/link"))]}),
+    );
+    fs::remove_file(project.0.join("work/link")).unwrap();
+    symlink(project.0.join("work-other"), project.0.join("work/link")).unwrap();
+    server.call("POST", &format!("{job}/start"), 204);
+    server.call("POST", &format!("{job}/wait"), 200);
+    assert!(project.0.join("work/inside/leak").is_file());
+    assert!(!project.0.join("work-other/leak").exists());
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires Docker CLI, BOLT_TEST_ROOTFS, Linux user namespaces and mount_setattr"]
+fn docker_shares_the_volumes_of_another_container() {
+    if env::var_os("BOLT_TEST_DOCKER_CLI").is_none() {
+        return;
+    }
+    let mut server = Server::with_demo_options("volumes-from", &[]);
+    let run = |options: &[&str], script: &str| {
+        let common = ["run", "--network", "none", "--pull", "never"];
+        docker(
+            &server,
+            &[&common[..], options, &["demo", "sh", "-ec", script]].concat(),
+        )
+    };
+    run(
+        &[
+            "--name",
+            "first",
+            "-v",
+            "/one",
+            "-v",
+            "named:/two",
+            "--tmpfs",
+            "/three",
+        ],
+        "echo one >/one/file; echo two >/two/file",
+    );
+    // Its own mounts win, and its declared volumes do not.
+    let script = "cat /one/file; ls /two; ! test -e /three; ! touch /one/x 2>/dev/null";
+    run(
+        &[
+            "--rm",
+            "--volumes-from",
+            "first:ro",
+            "-v",
+            "/one",
+            "-v",
+            "other:/two",
+        ],
+        script,
+    );
+    let shown = run(
+        &["--rm", "--volumes-from", "first"],
+        "cat /one/file /two/file",
+    );
+    assert_eq!(shown, "one\ntwo\n");
+    // Its end left the volumes alone, because the first container has them.
+    assert_eq!(
+        run(&["--rm", "--volumes-from", "first"], "cat /one/file"),
+        "one\n"
+    );
+    for (from, code) in [("nobody", 404), ("first:up", 400)] {
+        let body = json!({"Image":"demo","Cmd":["true"],"HostConfig":{"NetworkMode":"none","VolumesFrom":[from]}});
+        read_reply(
+            server.request("POST", "/containers/create", &body.to_string()),
+            code,
+        );
+    }
+    docker(&server, &["rm", "-v", "first"]);
+    assert_eq!(docker(&server, &["volume", "ls", "-q"]), "named\nother\n");
     server.shutdown();
 }

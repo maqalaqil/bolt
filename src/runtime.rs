@@ -161,7 +161,13 @@ fn setup_root(
 ) -> Result<()> {
     // All subsequent mount points live inside this mount namespace. Paths in
     // overlay options are relative to the store so commas in HOME are harmless.
-    mount(c"none", c"/", c"", libc::MS_REC | libc::MS_PRIVATE, None)?;
+    let follow = job.mounts.iter().any(crate::mounts::Mount::follows_host);
+    let propagation = if follow {
+        libc::MS_SLAVE
+    } else {
+        libc::MS_PRIVATE
+    };
+    mount(c"none", c"/", c"", libc::MS_REC | propagation, None)?;
     let store = image
         .parent()
         .and_then(Path::parent)

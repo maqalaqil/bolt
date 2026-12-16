@@ -276,12 +276,12 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
             "--network" => job.network.set(&value()?)?,
             key if key.starts_with("--network=") => job.network.set(&key[10..])?,
             "-p" | "--publish" => job.network.publish(&value()?)?,
-            "-v" | "--volume" => job.mounts.push(mounts::parse(&value()?)?),
+            "-v" | "--volume" => job.mounts.push(mounts::parse_cli(&value()?)?),
             "--tmpfs" => job.mounts.push(mounts::parse_tmpfs(&value()?)?),
             key if key.starts_with("--tmpfs=") => job.mounts.push(mounts::parse_tmpfs(&key[8..])?),
             "--mount" => job.mounts.push(mounts::parse_long(&value()?)?),
             key if key.starts_with("--mount=") => job.mounts.push(mounts::parse_long(&key[8..])?),
-            key if key.starts_with("--volume=") => job.mounts.push(mounts::parse(&key[9..])?),
+            key if key.starts_with("--volume=") => job.mounts.push(mounts::parse_cli(&key[9..])?),
             key if key.starts_with("--publish=") => job.network.publish(&key[10..])?,
             key if key == "--entrypoint" || key.starts_with("--entrypoint=") => {
                 ensure!(job.entrypoint.is_none(), "duplicate --entrypoint");

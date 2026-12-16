@@ -1,6 +1,7 @@
 //! The syntax of `--volume`, `--tmpfs` and `--mount`.
-use super::{anonymous, new, tmpfs::Tmpfs, validate_name, Mount};
+use super::{anonymous, new, tmpfs::Tmpfs, validate_name, BindOptions, Mount};
 use anyhow::{bail, ensure, Context, Result};
+use std::{collections::BTreeMap, path::Path};
 
 /// Resolve `.`, `..` and repeated slashes by name alone, as Docker does.
 pub(super) fn clean_path(path: &str) -> Result<String> {
@@ -23,23 +24,84 @@ pub(super) fn clean_path(path: &str) -> Result<String> {
     Ok(format!("/{}", parts.join("/")))
 }
 
+/// `--volume` of the command line, where a source may be relative.
+pub fn parse_cli(spec: &str) -> Result<Mount> {
+    match spec.split_once(':') {
+        Some((source, rest)) if relative(source) => parse(&format!("{}:{rest}", absolute(source)?)),
+        _ => parse(spec),
+    }
+}
+
+fn relative(source: &str) -> bool {
+    matches!(source, "." | "..") || source.starts_with("./") || source.starts_with("../")
+}
+
+fn absolute(source: &str) -> Result<String> {
+    let folder = std::env::current_dir().context("finding the current directory")?;
+    let folder = folder.to_str().context("expected a UTF-8 directory name")?;
+    ensure!(
+        !folder.contains(':'),
+        "use --mount in a directory with a colon in its name"
+    );
+    Ok(format!("{folder}/{source}"))
+}
+
+/// `SOURCE:/target[:OPTIONS]`, or a target alone.
 pub fn parse(spec: &str) -> Result<Mount> {
     let mut parts = spec.split(':');
     let source = parts.next().unwrap();
     let Some(target) = parts.next() else {
         return anonymous(source, false);
     };
-    let (mut mode, mut nocopy) = (None, false);
+    let bind = source.starts_with('/');
+    let (mut mode, mut nocopy, mut propagation, mut other) = (None, None, None, Vec::new());
     for option in parts.next().into_iter().flat_map(|list| list.split(',')) {
-        match option {
-            "ro" | "rw" if mode.is_none() => mode = Some(option == "ro"),
-            "nocopy" if !nocopy && !source.starts_with('/') => nocopy = true,
-            _ => bail!("unsupported or duplicate mount option {option:?}"),
-        }
+        let repeated = match option {
+            "ro" | "rw" => mode.replace(option).is_some(),
+            "nocopy" if !bind => nocopy.replace(option).is_some(),
+            "private" | "rprivate" | "slave" | "rslave" | "shared" | "rshared" if bind => {
+                propagation.replace(option).is_some()
+            }
+            "z" | "Z" | "cached" | "delegated" | "consistent" => {
+                without_effect(option)?;
+                other.contains(&option) || {
+                    other.push(option);
+                    false
+                }
+            }
+            _ => bail!("unsupported mount option {option:?}"),
+        };
+        ensure!(!repeated, "duplicate mount option {option:?}");
     }
     ensure!(parts.next().is_none(), "unexpected mount field");
-    let mount = new(source, target, mode.unwrap_or(false))?;
-    Ok(if nocopy { mount.without_copy() } else { mount })
+    let mut mount = new(source, target, mode == Some("ro"))?;
+    if bind {
+        let mut options = BindOptions {
+            create: true,
+            ..BindOptions::default()
+        };
+        options.propagation(propagation.unwrap_or_default())?;
+        mount = mount.with_bind(options);
+    }
+    Ok(if nocopy.is_some() {
+        mount.without_copy()
+    } else {
+        mount
+    })
+}
+
+/// Docker accepts these everywhere, but on Linux without SELinux they change
+/// nothing.
+pub(crate) fn without_effect(option: &str) -> Result<()> {
+    match option {
+        "z" | "Z" => ensure!(
+            !Path::new("/sys/fs/selinux/enforce").exists(),
+            "Bolt cannot relabel files for SELinux, see option {option:?}"
+        ),
+        "" | "default" | "cached" | "delegated" | "consistent" => {}
+        _ => bail!("unsupported mount option {option:?}"),
+    }
+    Ok(())
 }
 
 /// `--tmpfs PATH[:OPTIONS]`.
@@ -48,79 +110,140 @@ pub fn parse_tmpfs(spec: &str) -> Result<Mount> {
     super::memory(target, Tmpfs::parse(options)?)
 }
 
-/// `--mount KEY=VALUE,...`. A key can appear once.
+/// `--mount KEY=VALUE,...`. A key can appear once, except for labels.
 pub fn parse_long(spec: &str) -> Result<Mount> {
-    let (mut kind, mut source, mut target) = (None, None, None);
-    let (mut read_only, mut nocopy) = (None, None);
-    let (mut size, mut mode) = (None, None);
-    for field in spec.split(',') {
-        let (key, value) = field.split_once('=').unwrap_or((field, "true"));
-        let switch = match key {
-            "ro" | "readonly" => Some(&mut read_only),
-            "volume-nocopy" => Some(&mut nocopy),
-            _ => None,
-        };
-        if let Some(switch) = switch {
-            let value = value
-                .parse::<bool>()
-                .with_context(|| format!("expected {key}=true or false"))?;
-            ensure!(
-                switch.replace(value).is_none(),
-                "duplicate mount option {key:?}"
-            );
-            continue;
-        }
-        ensure!(field.contains('='), "expected key=value in --mount");
-        let slot = match key {
-            "type" => &mut kind,
-            "src" | "source" => &mut source,
-            "dst" | "target" | "destination" => &mut target,
-            "tmpfs-size" => &mut size,
-            "tmpfs-mode" => &mut mode,
-            _ => bail!("unsupported mount option {key:?}"),
-        };
-        ensure!(
-            slot.replace(value).is_none(),
-            "duplicate mount option {key:?}"
-        );
-    }
-    let target = target.context("missing mount target")?;
-    let read_only = read_only.unwrap_or(false);
-    let kind = kind.unwrap_or("volume");
-    ensure!(
-        kind == "volume" || nocopy.is_none(),
-        "volume-nocopy requires type=volume"
-    );
-    ensure!(
-        kind == "tmpfs" || (size.is_none() && mode.is_none()),
-        "tmpfs-size and tmpfs-mode require type=tmpfs"
-    );
+    let mut fields = Fields::read(spec)?;
+    let target = fields.take("target").context("missing mount target")?;
+    let read_only = fields.switch("readonly")?;
+    let kind = fields.take("type").unwrap_or("volume");
+    let source = fields.take("source");
+    without_effect(fields.take("consistency").unwrap_or_default())?;
     let mount = match (kind, source) {
         ("bind", source) => {
             let source = source.context("missing mount source")?;
-            clean_path(source)?;
-            new(source, target, read_only)?
+            let source = if relative(source) {
+                absolute(source)?
+            } else {
+                source.to_owned()
+            };
+            clean_path(&source)?;
+            let mut options = BindOptions::default();
+            options.propagation(fields.take("bind-propagation").unwrap_or_default())?;
+            let recursion = fields.take("bind-recursive").unwrap_or("enabled");
+            options.recursion(recursion, read_only)?;
+            new(&source, target, read_only)?.with_bind(options)
         }
-        ("volume", None) => anonymous(target, read_only)?,
-        ("volume", Some(name)) => {
-            validate_name(name)?;
-            new(name, target, read_only)?
+        ("volume", source) => {
+            let mut mount = match source {
+                None => anonymous(target, read_only)?,
+                Some(name) => {
+                    validate_name(name)?;
+                    new(name, target, read_only)?
+                }
+            };
+            if fields.switch("volume-nocopy")? {
+                mount = mount.without_copy();
+            }
+            if let Some(path) = fields.take("volume-subpath") {
+                mount = mount.with_subpath(path)?;
+            }
+            let driver = fields.take("volume-driver").unwrap_or("local");
+            ensure!(driver == "local", "only local volumes are supported");
+            mount.with_labels(std::mem::take(&mut fields.labels))?
         }
         ("tmpfs", source) => {
             ensure!(source.is_none(), "type=tmpfs has no source");
-            let size = size.map(bytes).transpose()?;
-            let mode = mode
+            let size = fields.take("tmpfs-size").map(bytes).transpose()?;
+            let mode = fields
+                .take("tmpfs-mode")
                 .map(|mode| u32::from_str_radix(mode, 8).context("expected an octal tmpfs-mode"))
                 .transpose()?;
             super::memory(target, Tmpfs::new(read_only, size, mode)?)?
         }
         _ => bail!("expected type=bind, type=volume or type=tmpfs"),
     };
-    Ok(if nocopy == Some(true) {
-        mount.without_copy()
-    } else {
-        mount
-    })
+    fields.finish(kind)?;
+    Ok(mount)
+}
+
+/// Split at commas, except within a field in double quotes, as Docker does.
+fn split(spec: &str) -> Result<Vec<&str>> {
+    let (mut fields, mut rest) = (Vec::new(), Some(spec));
+    while let Some(text) = rest {
+        let (field, after) = match text.strip_prefix('"') {
+            Some(quoted) => {
+                let (field, after) = quoted
+                    .split_once('"')
+                    .context("missing closing quote in --mount")?;
+                ensure!(
+                    after.is_empty() || after.starts_with(','),
+                    "unexpected text after a quoted field in --mount"
+                );
+                (field, after.strip_prefix(','))
+            }
+            None => match text.split_once(',') {
+                Some((field, after)) => (field, Some(after)),
+                None => (text, None),
+            },
+        };
+        fields.push(field);
+        rest = after;
+    }
+    Ok(fields)
+}
+
+/// The fields that no one has used yet, under their usual names.
+struct Fields<'a> {
+    values: BTreeMap<&'a str, &'a str>,
+    labels: BTreeMap<String, String>,
+}
+
+impl<'a> Fields<'a> {
+    fn read(spec: &'a str) -> Result<Self> {
+        let (mut values, mut labels) = (BTreeMap::new(), BTreeMap::new());
+        for field in split(spec)? {
+            let (key, value) = match field.split_once('=') {
+                Some(pair) => pair,
+                None if matches!(field, "ro" | "readonly" | "volume-nocopy") => (field, "true"),
+                None => bail!("expected key=value in --mount, not {field:?}"),
+            };
+            let key = match key {
+                "src" => "source",
+                "dst" | "destination" => "target",
+                "ro" => "readonly",
+                key => key,
+            };
+            let repeated = if key == "volume-label" {
+                let (name, value) = value.split_once('=').unwrap_or((value, ""));
+                labels.insert(name.to_owned(), value.to_owned()).is_some()
+            } else {
+                values.insert(key, value).is_some()
+            };
+            ensure!(!repeated, "duplicate mount option {key:?}");
+        }
+        Ok(Self { values, labels })
+    }
+
+    fn take(&mut self, key: &str) -> Option<&'a str> {
+        self.values.remove(key)
+    }
+
+    fn switch(&mut self, key: &str) -> Result<bool> {
+        self.take(key).map_or(Ok(false), |value| {
+            value
+                .parse()
+                .with_context(|| format!("expected {key}=true or false"))
+        })
+    }
+
+    fn finish(self, kind: &str) -> Result<()> {
+        let key = self.values.keys().next().copied();
+        let key = key.or((!self.labels.is_empty()).then_some("volume-label"));
+        match key {
+            Some(key) => bail!("unsupported mount option {key:?} with type={kind}"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// A size such as `64m` or `1GiB`, in powers of 1024 as in Docker.
@@ -145,13 +268,37 @@ fn bytes(text: &str) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use crate::mounts::bind::Inner;
+
+    #[test]
+    fn quoted_fields_can_contain_commas() -> Result<()> {
+        let mount = parse_long(r#"type=bind,"src=/a,b",dst=/c,ro"#)?;
+        assert_eq!(mount.source(), "/a,b");
+        assert_eq!(mount.target(), Path::new("/c"));
+        assert!(mount.read_only());
+        for bad in [
+            r#"type=bind,"src=/a,dst=/c"#,
+            r#"type=bind,"src=/a"b,dst=/c"#,
+            r#"type=bind,"src=/a""b",dst=/c"#,
+            "type=bind,src=/a,dst=/c,",
+            "type=bind,src=/a,b,dst=/c",
+        ] {
+            assert!(parse_long(bad).is_err(), "{bad}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn mount_syntax_and_modes() -> Result<()> {
+        // Only the short form creates a missing directory, as in Docker.
+        let long = parse_long("type=bind,source=/work dir,target=/src,readonly")?;
+        assert!(!long.creates_source());
         assert_eq!(
             parse("/work dir:/src:ro")?,
-            parse_long("type=bind,source=/work dir,target=/src,readonly")?
+            long.with_bind(BindOptions {
+                create: true,
+                ..BindOptions::default()
+            })
         );
         assert_eq!(
             parse("cache-1:/tmp:rw")?,
@@ -175,7 +322,11 @@ mod tests {
             "/proc/x",
             "../x:/tmp",
             "a/b:/tmp",
-            "cache:/tmp:Z",
+            "cache:/tmp:rslave",
+            "/work:/tmp:rshared",
+            "/work:/tmp:slave,private",
+            "/work:/tmp:z,z",
+            "./work:/tmp",
             "cache:/tmp:ro:rw",
             "cache:/tmp:ro,rw",
             "cache:/tmp:",
@@ -218,6 +369,20 @@ mod tests {
             "src=cache,dst=/data,foo=x",
             "src=cache,dst=/data,ro=invalid",
             "src=cache,dst=/data,volume-nocopy=1",
+            "src=cache,dst=/data,volume-label=a,volume-label=a=b",
+            "src=cache,dst=/data,volume-driver=nfs",
+            "src=cache,dst=/data,volume-subpath=../x",
+            "src=cache,dst=/data,volume-subpath=/x",
+            "src=cache,dst=/data,volume-subpath=",
+            "src=cache,dst=/data,bind-propagation=rslave",
+            "type=bind,src=/a,dst=/data,volume-subpath=x",
+            "type=bind,src=/a,dst=/data,volume-label=x",
+            "type=bind,src=/a,dst=/data,bind-propagation=rshared",
+            "type=bind,src=/a,dst=/data,bind-propagation=up",
+            "type=bind,src=/a,dst=/data,bind-recursive=readonly",
+            "type=bind,src=/a,dst=/data,bind-recursive=maybe",
+            "type=bind,src=/a,dst=/data,bind-nonrecursive",
+            "type=bind,src=/a,dst=/data,consistency=odd",
             "type=bind,src=/work,dst=/data,volume-nocopy",
         ] {
             assert!(parse_long(invalid).is_err(), "{invalid}");
@@ -252,9 +417,49 @@ mod tests {
             ("/a b/...", "/a b/..."),
         ] {
             let mount = parse(&format!("{written}:{written}"))?;
-            assert_eq!(mount, new(clean, clean, false)?);
+            // `--volume` makes a missing source, as Docker does.
+            let bind = BindOptions {
+                create: true,
+                ..BindOptions::default()
+            };
+            assert_eq!(mount, new(clean, clean, false)?.with_bind(bind));
             assert_eq!(mount.source(), clean);
             assert_eq!(mount.target(), Path::new(clean));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bind_and_volume_options_of_both_forms() -> Result<()> {
+        let bind = |spec: &str| parse_long(spec).map(|m| m.bind);
+        assert!(parse("/a:/b:ro,z,rslave,cached")?.follows_host());
+        assert!(!parse("/a:/b:private,delegated")?.follows_host());
+        parse("cache:/b:Z,nocopy")?;
+        assert_eq!(
+            bind("type=bind,src=/a,dst=/b,bind-propagation=slave,consistency=cached")?,
+            BindOptions {
+                slave: true,
+                ..BindOptions::default()
+            }
+        );
+        for (value, inner) in [
+            ("enabled", Inner::Follow),
+            ("disabled", Inner::Skip),
+            ("writable,ro", Inner::Writable),
+            ("readonly,ro", Inner::Follow),
+        ] {
+            let spec = format!("type=bind,src=/a,dst=/b,bind-recursive={value}");
+            assert_eq!(bind(&spec)?.inner, inner, "{value}");
+        }
+        let mount = parse_long("src=v,dst=/b,volume-subpath=a/b,volume-label=x=1,volume-label=y")?;
+        assert_eq!(mount.subpath.as_deref(), Some(Path::new("a/b")));
+        assert_eq!(mount.labels.len(), 2);
+        let folder = std::env::current_dir()?;
+        for (written, source) in [("./x/../y", folder.join("y")), (".", folder.clone())] {
+            let long = parse_long(&format!("type=bind,src={written},dst=/b"))?;
+            assert_eq!(long.bind(), Some(source.as_path()));
+            let short = parse_cli(&format!("{written}:/b:ro"))?;
+            assert!(short.bind() == Some(source.as_path()) && short.read_only());
         }
         Ok(())
     }

@@ -430,7 +430,9 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
         assert!(out.stdout.is_empty());
     }
     for refused in [
-        "volumes: [{type: volume, target: /data, volume: {subpath: a}}]",
+        "volumes: [{type: bind, source: ., target: /data, volume: {subpath: a}}]",
+        "volumes: [{type: volume, target: /data, bind: {propagation: rslave}}]",
+        "volumes: ['.:/data:rshared']",
         "volumes: ['T:/dir:/data:ro']",
         "volumes: [{type: tmpfs, source: a, target: /data}]",
         "volumes: [{type: bind, source: ., target: /data, tmpfs: {size: 1m}}]",
