@@ -6,17 +6,31 @@ Use a dedicated, unprivileged Linux account and trusted callers. Anyone who can 
 
 To manage API containers from another machine, use [Environments](remote.md) with a restricted SSH key. The gateway checks typed operations against a host policy. Keep the socket private to its Linux account.
 
-## Run a job
-
-Import a trusted Alpine root filesystem as `local:demo` in the same store first. In one terminal, start the server in the foreground.
+## Start the server
 
 ```bash
-export BOLT_HOME="${BOLT_HOME:-$HOME/.local/share/bolt}"
-mkdir -p -m 700 "$BOLT_HOME/run"
-bolt serve --socket "$BOLT_HOME/run/bolt.sock" </dev/null
+bolt socket
 ```
 
-In a second terminal, use the same store and send a create, start, wait and remove sequence. The example needs Bash, curl and Python 3. It prints the exit status and cleans up the record on failure.
+This prints the socket of the server for your store, `$BOLT_HOME/run/bolt.sock`. It starts the server in the background if none is running. The server keeps running after you close the terminal, until you stop it or the machine shuts down. Commands that run at the same time share one server.
+
+- For the Docker CLI and other Docker clients, use `export DOCKER_HOST="unix://$(bolt socket)"`.
+- Messages of the server are in `$BOLT_HOME/run/server.log`. The log starts over at 1 MiB, when the server starts.
+- `$BOLT_HOME/run` must not be writable by others. The socket has mode 0600.
+
+Run the server yourself to set options such as [`--allow-bind`](#share-a-host-directory), to see its output, or under a service manager:
+
+```bash
+bolt serve </dev/null
+```
+
+`--socket PATH` selects another socket. The default path then leads to it, so that `bolt socket` and other clients still find this server. Only one server can use a store.
+
+After a crash or a power loss, the next command that needs the server starts it again. Your service manager has to restart a server that you run yourself, for example with `Restart=on-failure` in systemd.
+
+## Run a job
+
+Import a trusted Alpine root filesystem as `local:demo` in the same store and [start the server](#start-the-server) first. Then send a create, start, wait and remove sequence. The example needs Bash, curl and Python 3. It prints the exit status and cleans up the record on failure.
 
 ```bash
 (
@@ -397,7 +411,7 @@ Removing the record or stopping the daemon discards its logs. Anyone with socket
 - Container deletion returns 409 while a job runs unless the caller supplies `?force=1`. The optional `v` boolean from `docker rm -v` leaves named volumes intact. Existing waiters still receive the final status after forced removal. Future calls for a removed ID return 404.
 - Container creation, volume creation, exec creation and exec start accept request bodies. Use `POST /containers/{id}/wait?condition=not-running` for a wait that allows connection reuse. A pending wait with no query sends headers immediately. Its JSON body uses chunked encoding on persistent connections and ends at EOF when the caller requests close. The same handshake lets a client register `?condition=next-exit` or `?condition=removed` before starting a job. The former completes on exit, the latter when the record is removed. A failed start releases next-exit waiters with status 125. Deleting a job before start also reports 125.
 - Create and image inspection wait for a deferred image in a separate process. The daemon runs up to four concurrent pulls and shares a single pull across requests for the same tag. A fifth distinct cold tag receives HTTP 503. Each pull has a five-minute deadline, including time spent waiting on a store lock. Failure or timeout returns HTTP 500. Callers can retry. Other connections can continue to inspect cached images and control jobs while a pull runs. Materialize images before a latency-sensitive batch. See [the concurrent benchmark](benchmarking.md) for a same-host comparison.
-- SIGINT and SIGTERM shut down the server, terminate jobs and pull process groups, reap the direct children and remove the staging directories and socket it created. A helper process unmounts the writable layers afterwards, which can wait for a busy disk. Containers [stay for the next server](#containers-after-a-server-restart). Abrupt termination can leave a socket path. Verify that no live daemon owns the socket before removing it.
+- SIGINT and SIGTERM shut down the server, terminate jobs and pull process groups, reap the direct children and remove the staging directories and socket it created. A helper process unmounts the writable layers afterwards, which can wait for a busy disk. Containers [stay for the next server](#containers-after-a-server-restart). A killed server leaves its socket, and the next one on this path removes it. It never removes the socket of a live server or of another user, a link or any other file. Then it exits with an error.
 
 ### Offline network cleanup
 

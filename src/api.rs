@@ -19,6 +19,7 @@ mod ports;
 mod prune;
 pub(crate) mod reclaim;
 mod records;
+pub(crate) use records::owned;
 mod restart;
 mod retirement;
 mod shutdown;
@@ -40,7 +41,6 @@ use std::{
     io::{self, Read, Write},
     os::fd::{AsRawFd, OwnedFd},
     os::unix::{
-        fs::MetadataExt,
         net::{UnixListener, UnixStream},
         process::CommandExt,
     },
@@ -1727,8 +1727,10 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
         ..State::default()
     };
     state.standby.disabled = !standby;
-    let (listener, bound) = crate::supervisor::private_listener(socket)?;
+    let (listener, bound) = crate::daemon::listen(base, socket)?;
+    let link = crate::daemon::Link::create(base, socket);
     let result = (|| {
+        let _link = link?;
         listener.set_nonblocking(true)?;
         state.restore(base)?;
         run_loop(base, &listener, &mut state)
@@ -1736,11 +1738,8 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
     // Dropping the state afterwards reaps every other child.
     state.close();
     // Do not remove a replacement socket if the original was moved or unlinked.
-    if fs::symlink_metadata(socket).is_ok_and(|m| (m.dev(), m.ino()) == (bound.dev(), bound.ino()))
-    {
-        fs::remove_file(socket)?;
-    }
-    result
+    let removed = crate::daemon::unlink(socket, &bound);
+    result.and(removed)
 }
 
 #[cfg(test)]
