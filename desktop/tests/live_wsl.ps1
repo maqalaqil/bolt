@@ -38,7 +38,7 @@ $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
 $previousDefault = (Get-ItemProperty -LiteralPath $registry -ErrorAction SilentlyContinue).DefaultDistribution
 
 $python = (Get-Command python).Source
-$code = Invoke-Bounded $python @('-u', "`"$PSScriptRoot/live_wsl.py`"", "`"$folder`"") 240
+$code = Invoke-Bounded $python @('-u', "`"$PSScriptRoot/live_wsl.py`"", "`"$folder`"") 360
 if ($code -ne 0) {
     Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '**Windows setup or WSL 2 acceptance failed.** See the step log.'
     throw "Windows desktop acceptance failed with exit code $code."

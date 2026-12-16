@@ -16,9 +16,13 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows_sys::Win32::System::{
-    SystemInformation::GetSystemDirectoryW,
-    Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW},
+use windows_sys::Win32::{
+    Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT},
+    System::{
+        Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
+        SystemInformation::GetSystemDirectoryW,
+        Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW},
+    },
 };
 
 const DOCKER: &str = r"\\.\pipe\bolt_engine";
@@ -103,6 +107,16 @@ fn wsl() -> Result<PathBuf> {
     Ok(PathBuf::from(String::from_utf16(&buffer[..length])?).join("wsl.exe"))
 }
 
+/// Windows hands every inheritable handle to a child, not only its own three.
+/// The server would keep the pipe of a caller open that reads our output to
+/// its end, so that caller would wait until the engine stops.
+fn keep_own_streams() {
+    for stream in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: an unset or closed handle only makes the call fail.
+        unsafe { SetHandleInformation(GetStdHandle(stream), HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
 fn start() -> Result<()> {
     if ask("status").is_some() {
         return Ok(());
@@ -111,6 +125,7 @@ fn start() -> Result<()> {
     Guest::load(&folder)?;
     let path = folder.join("engine.log");
     let log = File::create(&path)?;
+    keep_own_streams();
     let mut server = Command::new(std::env::current_exe()?)
         .arg("serve")
         // Do not keep the folder of the caller in use.
