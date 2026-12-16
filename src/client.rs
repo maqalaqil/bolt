@@ -86,6 +86,40 @@ impl Client {
         })
     }
 
+    /// Send a request that turns the connection into a byte stream in both
+    /// directions. Returns the bytes that arrived with the reply, too.
+    pub(crate) fn upgrade(
+        &mut self,
+        target: &str,
+        body: Option<&Value>,
+    ) -> Result<(UnixStream, Vec<u8>)> {
+        let mut stream = self.connect()?;
+        let body = body.map(Value::to_string).unwrap_or_default();
+        let head = format!(
+            "POST {target} HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.get_mut().write_all(head.as_bytes())?;
+        let (status, framing, reusable) = read_head(&mut stream, "POST")?;
+        if status != 101 {
+            let reply = Reply {
+                client: self,
+                stream: Some(stream),
+                status,
+                framing,
+                reusable,
+            };
+            reply.success()?;
+            bail!("the engine did not open a stream (HTTP {status})");
+        }
+        let early = stream.buffer().to_vec();
+        let stream = stream.into_inner();
+        stream.set_read_timeout(None)?;
+        stream.set_write_timeout(None)?;
+        Ok((stream, early))
+    }
+
     /// Send a request and read its JSON reply. An empty reply is null.
     pub(crate) fn json(
         &mut self,
