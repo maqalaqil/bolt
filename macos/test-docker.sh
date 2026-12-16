@@ -45,7 +45,11 @@ code=0; d "${run[@]}" "$image" sh -c 'exit 37' || code=$?
 digest=$(head -c 5000000 /dev/urandom | tee "$work/data" | d "${run[@]}" -i "$image" sha256sum | cut -d' ' -f1)
 [[ $digest == "$(shasum -a 256 <"$work/data" | cut -d' ' -f1)" ]] || { echo 'standard input changed' >&2; exit 1; }
 expect 'two users' $'0\n1001' d "${run[@]}" "$image" sh -c 'id -u; su -s /bin/sh -c "id -u" nobody >/dev/null; touch /tmp/f; chown 1001 /tmp/f; stat -c %u /tmp/f'
-expect 'memory limit' 67108864 d "${run[@]}" --memory 64m "$image" cat /sys/fs/cgroup/memory.max
+# tail keeps its whole input in memory because it contains no line break.
+fill='head -c 150000000 /dev/zero | tail | wc -c'
+expect 'a job below its memory limit' 150000000 d "${run[@]}" --memory 400m "$image" sh -c "$fill"
+code=0; d "${run[@]}" --memory 64m "$image" sh -c "set -o pipefail; $fill" >/dev/null 2>&1 || code=$?
+[[ $code == 137 ]] || { echo "a job above its memory limit exited with $code" >&2; exit 1; }
 d run -d --pull never --network none --name clock "$image" sh -c 'echo started; exec sleep 300' >/dev/null
 expect 'exec' inside d exec clock echo inside
 expect 'logs' started d logs clock
