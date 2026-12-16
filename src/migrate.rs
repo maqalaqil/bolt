@@ -9,7 +9,7 @@ use crate::{
     },
     image,
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
 use serde_json::Value;
 use source::Source;
 use std::{
@@ -104,7 +104,7 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
         Opt::flag("--dry-run", None),
     ];
     let args = Args::parse(args, USAGE, &known)?;
-    ensure!(args.names().is_empty(), USAGE);
+    args.names(0, 0)?;
     let wanted: Vec<_> = args.all("--image").map(str::to_owned).collect();
     let mut source = Source::open(args.get("--from").context(USAGE)?)?;
     let listed = source.json("/images/json")?;
