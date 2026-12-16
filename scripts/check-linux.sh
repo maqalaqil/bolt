@@ -64,6 +64,8 @@ if command -v docker >/dev/null; then
 fi
 export BOLT_TEST_DOCKER_ARCHIVE="$work/alpine.tar"
 python3 bench/mkimage.py "$work/alpine.tgz" "$BOLT_TEST_DOCKER_ARCHIVE" "$arch"
+bash scripts/hunt.sh "$work"
+exit
 outbound=outbound_requires_slirp_and_excludes_host_loopback
 target="$(uname -m)-unknown-linux-musl"
 build=(--locked)

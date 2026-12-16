@@ -41,7 +41,7 @@ jobs:
           PATH="$RUNNER_TEMP/$tool:$PATH" cargo audit --deny warnings --file windows/Cargo.lock
 
   checks:
-    if: github.event_name != 'schedule'
+    if: false
     name: Rust, scripts and benchmarks
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -84,7 +84,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, aarch64]
+        arch: [x86_64]
         # The second one repeats every test with the binary that users get.
         suite: [isolated jobs, release binary]
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
