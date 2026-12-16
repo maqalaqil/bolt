@@ -786,3 +786,24 @@ fn stats_commit_export_and_push_use_the_engine() {
         "{posts:?}"
     );
 }
+
+#[test]
+fn every_command_explains_itself_without_a_file() {
+    let engine = Engine::new("services: {a: {image: i}}\n");
+    let empty = engine.dir.join("empty");
+    fs::create_dir(&empty).unwrap();
+    for command in [
+        "attach", "build", "commit", "cp", "create", "down", "events", "exec", "export", "images",
+        "kill", "logs", "ls", "pause", "port", "ps", "pull", "push", "restart", "rm", "run",
+        "scale", "start", "stats", "stop", "top", "unpause", "up", "version", "volumes", "wait",
+        "watch",
+    ] {
+        let out = engine.elsewhere("empty", &[command, "--help"]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{command}: {out:?}");
+        assert!(
+            text.starts_with("usage: bolt compose "),
+            "{command}: {out:?}"
+        );
+    }
+}

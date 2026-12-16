@@ -163,7 +163,19 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         return variables::execute(base, &options, &args);
     }
     if std::env::var_os("BOLT_COMPOSE_ENGINE").is_some() && action != "config" {
-        return on_engine(base, &action, args, &mut options);
+        let help = args.peek().is_some_and(|arg| arg == "--help");
+        if help {
+            // Help needs no Compose file.
+            options.name.get_or_insert_with(|| "help".into());
+        }
+        return match on_engine(base, &action, args, &mut options) {
+            // Each command reports its usage as the error of a wrong call.
+            Err(usage) if help && usage.to_string().starts_with("usage:") => {
+                println!("{usage}");
+                Ok(0)
+            }
+            result => result,
+        };
     }
     let mut source = Source::locate(base, &options)?;
     if matches!(action.as_str(), "exec" | "port" | "logs" | "down" | "ps") {
