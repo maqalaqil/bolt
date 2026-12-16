@@ -43,7 +43,7 @@ static void received(ConstFSEventStreamRef stream, void *info, size_t count, voi
     (void)stream; (void)info; (void)ids;
     const FSEventStreamEventFlags content = kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved
         | kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemModified
-        | kFSEventStreamEventFlagItemInodeMetaMod | kFSEventStreamEventFlagItemChangeOwner;
+        | kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagItemInodeMetaMod | kFSEventStreamEventFlagItemChangeOwner;
     char **paths = eventPaths;
     NSMutableData *batch = [NSMutableData data];
     for (size_t i = 0; i < count; ++i) {

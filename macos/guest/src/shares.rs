@@ -1,12 +1,13 @@
 //! Mac folders at their Mac paths, and the file changes made on the Mac.
 use crate::sys;
 use std::{
-    collections::HashMap,
-    ffi::CString,
+    collections::{HashMap, HashSet},
+    ffi::{CString, OsStr},
     fs::{self, File},
     io::{self, Read},
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
-    path::{Component, Path},
+    os::unix::ffi::OsStrExt,
+    path::{Component, Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 const PORT: u32 = 4224;
@@ -38,6 +39,7 @@ fn plain(path: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
+static SHARED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 static GRANTED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
 /// Folders that Docker clients may mount. They reach only files that the Mac
@@ -72,51 +74,114 @@ pub fn mount_all(arguments: &str) -> io::Result<()> {
             }
         }
     }
+    let _ = SHARED.set(folders.iter().map(ToString::to_string).collect());
     let _ = GRANTED.set(granted);
     Ok(())
 }
 
+/// The Mac folders that running containers have mounted. Only these matter:
+/// the rest of the home folder must never be touched from here.
+fn mounted(folders: &[String]) -> Vec<PathBuf> {
+    let own = root_device("/proc/self/mountinfo");
+    let mut namespaces = HashSet::new();
+    let mut found = Vec::new();
+    let Ok(processes) = fs::read_dir("/proc") else {
+        return found;
+    };
+    for process in processes.flatten() {
+        let path = process.path();
+        let Ok(namespace) = fs::read_link(path.join("ns/mnt")) else {
+            continue;
+        };
+        if !namespaces.insert(namespace) {
+            continue;
+        }
+        let Ok(mounts) = fs::read_to_string(path.join("mountinfo")) else {
+            continue;
+        };
+        // Programs of the engine itself still see the root of this system.
+        if device_at_root(&mounts) == own {
+            continue;
+        }
+        found.extend(binds(&mounts, folders));
+    }
+    found
+}
+
+fn root_device(path: &str) -> Option<String> {
+    device_at_root(&fs::read_to_string(path).ok()?)
+}
+
+/// The device of the last mount on `/`, which hides earlier ones.
+fn device_at_root(mounts: &str) -> Option<String> {
+    mounts
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<_> = line.split(' ').collect();
+            (fields.get(4) == Some(&"/")).then(|| fields[2].to_owned())
+        })
+        .last()
+}
+
+/// A line reads: ID PARENT DEVICE ROOT TARGET OPTIONS... - TYPE SOURCE OPTIONS.
+fn binds(mounts: &str, folders: &[String]) -> Vec<PathBuf> {
+    mounts
+        .lines()
+        .filter_map(|line| {
+            let (mount, filesystem) = line.split_once(" - ")?;
+            let tag = filesystem.strip_prefix("virtiofs mac")?;
+            let folder = folders.get(tag.split(' ').next()?.parse::<usize>().ok()?)?;
+            let root = unescape(mount.split(' ').nth(3)?);
+            let inside = Path::new(OsStr::from_bytes(&root)).strip_prefix("/").ok()?;
+            Some(Path::new(folder).join(inside))
+        })
+        .collect()
+}
+
+/// The kernel writes spaces and some other bytes as a backslash and three
+/// octal digits.
+fn unescape(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let code = (bytes[at] == b'\\')
+            .then(|| text.get(at + 1..at + 4))
+            .flatten()
+            .and_then(|digits| u8::from_str_radix(digits, 8).ok());
+        out.push(code.unwrap_or(bytes[at]));
+        at += if code.is_some() { 4 } else { 1 };
+    }
+    out
+}
+
+type Version = (i64, i64, u64);
+
 /// Setting a modification time to its current value changes nothing in the
 /// file, but Linux reports it to watchers as a modification. The Mac reports
 /// this access in turn, so each version of a file is announced only once.
-fn announce(path: &Path, seen: &mut HashMap<Vec<u8>, (i64, i64, u64)>) {
+fn announce(path: &Path, seen: &mut HashMap<Vec<u8>, Version>) {
     const REMEMBERED: usize = 4096;
-    let Ok(status) = fs::symlink_metadata(path) else {
-        return;
-    };
-    let version = (status.mtime(), status.mtime_nsec(), status.size());
-    if seen.len() >= REMEMBERED {
-        seen.clear();
-    }
-    if seen.insert(path.as_os_str().as_bytes().to_vec(), version) == Some(version) {
-        return;
-    }
     let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
         return;
     };
-    let times = [
-        libc::timespec {
-            tv_sec: 0,
-            tv_nsec: libc::UTIME_OMIT,
-        },
-        libc::timespec {
-            tv_sec: version.0,
-            tv_nsec: version.1,
-        },
-    ];
-    // SAFETY: the path and both times live for the duration of the call.
-    unsafe {
-        libc::utimensat(
-            libc::AT_FDCWD,
-            name.as_ptr(),
-            times.as_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
+    // Cached attributes could hide the change, or put an old time back.
+    let Ok(version) = sys::fresh_version(&name) else {
+        return;
     };
+    if seen.len() >= REMEMBERED {
+        seen.clear();
+    }
+    if seen.insert(name.as_bytes().to_vec(), version) != Some(version) {
+        let _ = sys::set_modified(&name, version.0, version.1);
+    }
 }
 
-fn receive(mut mac: File) -> io::Result<()> {
+fn receive(mut mac: File, folders: &[String]) -> io::Result<()> {
+    const REFRESH: Duration = Duration::from_millis(500);
     let mut seen = HashMap::new();
+    let mut active = Vec::new();
+    let mut checked: Option<Instant> = None;
     loop {
         let mut size = [0u8; 4];
         mac.read_exact(&mut size)?;
@@ -126,11 +191,15 @@ fn receive(mut mac: File) -> io::Result<()> {
         }
         let mut paths = vec![0; size];
         mac.read_exact(&mut paths)?;
-        for path in paths
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-        {
-            let path = Path::new(std::ffi::OsStr::from_bytes(path));
+        if checked.is_none_or(|time| time.elapsed() > REFRESH) {
+            active = mounted(folders);
+            checked = Some(Instant::now());
+        }
+        for path in paths.split(|byte| *byte == 0) {
+            let path = Path::new(OsStr::from_bytes(path));
+            if !active.iter().any(|folder| path.starts_with(folder)) {
+                continue;
+            }
             announce(path, &mut seen);
             // A watched folder also needs to learn about removed names.
             if let Some(parent) = path
@@ -147,10 +216,10 @@ pub fn watch(listener: File) {
     std::thread::spawn(move || loop {
         match sys::accept(&listener) {
             Ok(Some(mac)) => {
-                let _ = receive(mac);
+                let _ = receive(mac, SHARED.get().map_or(&[], Vec::as_slice));
             }
             Ok(None) => {}
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     });
 }
@@ -171,5 +240,20 @@ mod tests {
         );
         assert!(folders("bolt.shares=relative,/a/../b,").is_empty());
         assert!(folders("quiet").is_empty());
+    }
+
+    #[test]
+    fn finds_only_mounted_folders() {
+        let shared = ["/Users/a".to_owned(), "/private/tmp".to_owned()];
+        let mounts = "30 29 0:40 / / rw - overlay overlay rw\n\
+            31 30 0:27 /my\\040app /work rw,nosuid - virtiofs mac0 rw\n\
+            32 30 0:28 / /tmp ro master:3 - virtiofs mac1 rw\n\
+            33 30 0:29 /x /x rw - virtiofs mac7 rw\n\
+            34 30 0:30 /y /y rw - tmpfs tmpfs rw\n";
+        assert_eq!(
+            binds(mounts, &shared),
+            [Path::new("/Users/a/my app"), Path::new("/private/tmp")]
+        );
+        assert_eq!(device_at_root(mounts).as_deref(), Some("0:40"));
     }
 }

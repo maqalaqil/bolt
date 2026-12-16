@@ -65,6 +65,22 @@ def wait(what, change, name):
     raise SystemExit(f"{what}: no event within 5 s, log: {lines()}")
 wait("changed file", lambda: (folder / "input").write_text("second"), "input")
 wait("new file", lambda: (folder / "added").write_text("x"), "added")
+# A change right after another one must not be lost, whatever Linux has cached.
+for number in range(30):
+    before = len(lines())
+    (folder / "input").write_text("x" * (number + 1))
+    start = time.monotonic()
+    while not any("input" in line for line in lines()[before:]):
+        if time.monotonic() > start + 5:
+            raise SystemExit(f"quick change {number} was lost")
+        time.sleep(0.01)
+# Files outside the mounted folder stay untouched by the engine.
+outside = folder.parent / "outside"
+outside.write_text("x")
+changed = outside.stat().st_ctime_ns
+time.sleep(1.5)
+if outside.stat().st_ctime_ns != changed:
+    raise SystemExit("the engine touched a file that no container mounts")
 time.sleep(1)
 quiet = len(lines())
 time.sleep(2)
