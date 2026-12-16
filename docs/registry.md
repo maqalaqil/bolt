@@ -162,6 +162,22 @@ docker -H "unix://$socket" run --rm --pull never --network none \
   --user 1001:1002 local:demo id
 ```
 
+## Scan an image for vulnerabilities
+
+Install [Grype](https://github.com/anchore/grype/releases) on the Linux machine that runs Bolt, then scan a local image.
+
+```bash
+bolt scan alpine:demo
+bolt scan --only-fixed --fail-on high alpine:demo
+bolt scan --json alpine:demo > report.json
+```
+
+`--only-fixed` hides findings that have no fixed version yet. `--fail-on` takes `negligible`, `low`, `medium`, `high` or `critical` and makes the command exit with status 2 if it finds that severity or a worse one. `--json` prints Grype's JSON report. Grype's own configuration file and `GRYPE_*` variables still apply.
+
+The scan runs on your machine and the image is not uploaded. Grype downloads its vulnerability database on first use and updates it later. To scan offline, run `grype db update` beforehand and set `GRYPE_DB_AUTO_UPDATE=false`.
+
+Bolt copies the image into a temporary directory in its store for the scan, so it needs free space for one uncompressed copy. The copy is deleted afterwards. If the scan is killed, delete the `.scan-*` directory it left in the store. Grype runs as your account without extra rights. The report shows no entrypoint or image history because Bolt passes only the files.
+
 ## Offline integration test
 
 With a trusted Alpine x86-64 minirootfs at `alpine.tgz` and crane installed, run from the project root on x86-64 Linux.

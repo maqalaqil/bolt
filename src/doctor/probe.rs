@@ -7,7 +7,7 @@ use std::{
     fs::{self, DirBuilder},
     io::{self, Read, Write},
     os::unix::fs::DirBuilderExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     ptr,
     time::{Duration, Instant},
@@ -146,16 +146,19 @@ pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
     pub(crate) fn new(purpose: &str) -> Result<Self> {
+        Self::within(&env::temp_dir(), &format!("bolt-{purpose}"))
+    }
+
+    pub(crate) fn within(parent: &Path, prefix: &str) -> Result<Self> {
         for n in 0..128 {
-            let name = format!("bolt-{purpose}-{}-{n}", std::process::id());
-            let path = env::temp_dir().join(name);
+            let path = parent.join(format!("{prefix}-{}-{n}", std::process::id()));
             match DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e).context("creating a temporary store"),
+                Err(e) => return Err(e).context("creating a temporary directory"),
             }
         }
-        bail!("cannot allocate a temporary store")
+        bail!("cannot allocate a temporary directory")
     }
 }
 

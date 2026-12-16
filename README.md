@@ -43,6 +43,7 @@ These features are available in [source builds](#linux-quick-start) and [current
 - **[Container isolation](docs/security-options.md)** now includes a default seccomp filter and a private terminal for foreground runs launched from a terminal.
 - **[`bolt bench`](docs/benchmarking.md#measure-your-own-machine)** measures container starts on your own machine, alone or next to another engine.
 - **[Docker-style commands](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli)** such as `bolt inspect`, `start`, `rm` and `events` manage the containers of the Bolt API without the Docker CLI.
+- **[`bolt scan`](docs/registry.md#scan-an-image-for-vulnerabilities)** finds known vulnerabilities in a local image with Grype.
 
 [View the changelog](CHANGELOG.md) · [Follow open pull requests](https://github.com/maqalaqil/bolt/pulls)
 
