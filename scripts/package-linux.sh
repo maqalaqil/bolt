@@ -38,10 +38,9 @@ for arch in aarch64 x86_64; do
     if [[ $arch == x86_64 ]]; then mcp_arch=x64; fi
     python3 mcp/package.py "$folder/bolt-mcp" "linux-$mcp_arch"
     cp LICENSE SECURITY.md THIRD_PARTY.md demo.sh "$folder/"
-    mkdir -p "$folder/docs" "$folder/examples/stack" "$folder/src/api"
+    mkdir -p "$folder/docs" "$folder/examples/stack"
     cp examples/{compose,bridge,compose-offline,compose-localhost,docker-bridge}.yaml "$folder/examples/"
     cp examples/stack/{Dockerfile,compose.yaml,counter.py,check.py,README.md} "$folder/examples/stack/"
-    cp src/api/detached-defaults.json "$folder/src/api/"
     cp docs/*.md "$folder/docs/"
     cp bench/alpine.sh bench/compare.py bench/host_info.py "$folder/bench/"
     cp "$notices" licenses/musl-1.2.5.txt "$folder/licenses/"

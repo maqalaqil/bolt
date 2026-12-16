@@ -33,6 +33,10 @@ impl Config {
         let mode = host["NetworkMode"].as_str().context(
             "HostConfig must specify NetworkMode none, bolt-loopback or a named internal bridge",
         )?;
+        ensure!(
+            mode != "default",
+            "Bolt has no default outbound network yet, choose --network none, bolt-loopback or an internal bridge"
+        );
         let loopback = mode == MODE;
         let project = if loopback || mode == "none" {
             ensure!(

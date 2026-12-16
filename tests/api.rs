@@ -1,5 +1,7 @@
 //! The socket tests run without user namespaces. Lifecycle tests additionally
 //! need BOLT_TEST_ROOTFS and support for launching rootless containers.
+#[path = "api/clients.rs"]
+mod clients;
 mod common;
 #[path = "api/docker_flow.rs"]
 mod docker_flow;
@@ -224,6 +226,26 @@ impl Drop for Server {
         let _ = self.process.kill();
         let _ = self.process.wait();
         let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+/// Close a listener and wait until its port is free. A process that another
+/// test starts at this moment keeps a copy until its exec.
+fn release_port(listener: std::net::TcpListener) {
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let local = format!("0100007F:{port:04X}");
+    let deadline = Instant::now() + TIMEOUT;
+    let listening = || {
+        let sockets = fs::read_to_string("/proc/net/tcp").unwrap();
+        sockets.lines().any(|line| {
+            let mut fields = line.split_ascii_whitespace().skip(1);
+            fields.next() == Some(&local) && fields.nth(1) == Some("0A")
+        })
+    };
+    while listening() {
+        assert!(Instant::now() < deadline, "port {port} is still open");
+        thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -890,7 +912,6 @@ fn validate_container_names_before_image_lookup() {
         read_reply(server.request("POST", &path, job), status);
     };
     for invalid in [
-        "name=",
         "name=x",
         "name=-bad",
         "name=../bad",
@@ -912,6 +933,8 @@ fn validate_container_names_before_image_lookup() {
     create(&format!("name={}", "a".repeat(129)), 400);
     create(&format!("name={}", "z".repeat(128)), 404);
     create("name=xy", 404);
+    // Docker generates a name for an empty one.
+    create("name=", 404);
     create("name=%2f%41bc", 404);
     assert_eq!(server.call("GET", "/containers/json?all=1", 200), json!([]));
     server.shutdown();
