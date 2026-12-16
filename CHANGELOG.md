@@ -2,6 +2,7 @@
 
 ## 0.3.0-dev.21 · Unreleased
 
+- Keep [container logs on disk](docs/docker-cli.md#retention-and-delivery), also across server restarts, instead of the last 256 KiB in memory. Limit them with `--log-opt max-size` and `max-file`, and print labels and variables with `docker logs --details`.
 - [Copy files](docs/docker-cli.md#copy-files-and-compare-a-container) into and out of containers with `docker cp`, also while they are stopped. Compare a container with its image with `docker diff` and save its files with `docker export`.
 - Let Docker clients mount a host directory with [`bolt bind allow DIR`](docs/api.md#share-a-host-directory), without a restart of the server. Reaching the socket is still not enough to mount host files.
 - Start the API server on demand with [`bolt socket`](docs/api.md#start-the-server), which prints the socket for Docker clients. Commands such as `bolt inspect` start it too. `bolt serve` no longer needs `--socket`.

@@ -418,7 +418,7 @@ fn docker_client_finds_its_containers_again() {
     server.replace(false, &[]);
     assert_eq!(docker(&server, &["start", "web"]), "web\n");
     assert_eq!(docker(&server, &["wait", "web"]), "0\n");
-    assert_eq!(docker(&server, &["logs", "web"]), "2\n");
+    assert_eq!(docker(&server, &["logs", "web"]), "1\n2\n");
     assert_eq!(
         docker(&server, &["ps", "-a", "--format", "{{.Names}}"]),
         "web\n"

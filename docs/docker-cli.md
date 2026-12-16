@@ -146,18 +146,41 @@ GET /v1.44/containers/report-job/logs?stdout=1&stderr=1&timestamps=1&since=17802
 - Select at least one of `stdout` and `stderr`. With a TTY, select `stdout=1` to read both streams as raw terminal bytes.
 - `timestamps`, `follow`, `stdout` and `stderr` accept `1` or `true` to enable and `0` or `false` to disable. All default to disabled. Without `timestamps`, the payload contains the original output.
 - `since` and `until` accept nonnegative Unix seconds with up to nine fractional digits. Both are optional. A future `since` suppresses earlier output during follow. A past `until` limits the snapshot and ends the stream immediately.
-- `tail` accepts `all` (the default) or a nonnegative integer. It counts lines after stream and time filtering, in daemon read order, before adding prefixes. It applies only to the initial snapshot.
-- Invalid times, a `since` later than `until`, unknown options and repeated options produce HTTP 400. Bolt does not support `details`.
+- `details=1` prints the [labels and variables selected at create](#log-options) before each line.
+- `tail` accepts `all` (the default) or an integer. A negative number means all lines. It counts lines after stream and time filtering, in daemon read order, before adding prefixes. It applies only to the initial snapshot.
+- Invalid times, a `since` later than `until`, unknown options and repeated options produce HTTP 400.
 
 For a live response, decode HTTP chunks first. Without a TTY, decode [Docker’s multiplexed frames](api.md#inspect-jobs-and-retrieve-output) and reassemble each stream separately. A frame can contain several lines or just part of a line. The frame length includes the prefixes. Attach streams do not add timestamps.
 
 ### Retention and delivery
 
-Bolt retains up to 256 KiB of raw output and 1,024 consecutive runs of a single stream per job in memory. Timestamps and time filters cover the most recent 1,024 daemon reads. The encoded history, including prefixes and frame headers, has a separate 264 KiB limit. A timestamped or time-filtered request can therefore return less history than a plain request. Bolt keeps the newest bytes that fit.
+Bolt stores the output of each container in `containers/` in the store and keeps it until you remove the container. It [survives a server restart](api.md#containers-after-a-server-restart) and covers every run of a container that was started again. By default, up to five files of 20 MiB are kept per container, and the oldest one is deleted first. These are the defaults of Docker's `local` driver.
 
-Check `X-Bolt-Logs-Truncated` on the response. It is true if raw history was lost or the timestamp limits omitted requested output. Inspect’s `BoltLogsTruncated` describes raw history only. Choosing a shorter tail by itself does not mark the response truncated.
+- The newest 256 KiB are also in memory. Short jobs whose records are removed at once never write to the disk.
+- Output reaches the disk within a fraction of a second. If the server is killed or the machine loses power, the last lines can be missing.
+- Each follower has its own process and reads from the disk, so that a slow one misses nothing unless the files are rotated past it. Up to 96 can run at the same time. A client that stops reading for 30 seconds is disconnected.
+- `X-Bolt-Logs-Truncated` on the response and `BoltLogsTruncated` in inspect are true once older files were deleted or output could not be written.
+- If the disk is full, the container goes on and the server reports the problem once. New output is missing from the log until there is room.
 
-The header describes the snapshot at subscription time. Each follower has a separate 264 KiB queue in addition to the batch in transit. If encoded output overflows that queue, Bolt closes the response without a final HTTP chunk. One read containing many short lines can overflow the queue once each line has a timestamp, even when the follower reads promptly. Treat an incomplete transfer as a gap in the live stream.
+`docker run --rm` containers use the same limits while they run.
+
+### Log options
+
+```bash
+docker -H "unix://$socket" run -d --name web --network none \
+  --log-opt max-size=10m --log-opt max-file=3 --log-opt labels=team --label team=shop local:demo
+docker -H "unix://$socket" logs --details web
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--log-driver` | `json-file` and `local` both use Bolt's own format. `none` stores nothing, and `docker logs` fails as in Docker. Other drivers are rejected. |
+| `max-size` | Start a new file at this size, for example `10m`. `-1` means no limit. |
+| `max-file` | Keep this many files, at least 1. |
+| `labels`, `env` | Comma-separated names of labels and variables to print with `docker logs --details`. |
+| `mode`, `compress` | Accepted without effect. Output never blocks on the log, and files are not compressed. |
+
+Any other option is an error. Docker's own log files are not read or written, so tools that collect `*-json.log` files do not find the output of Bolt containers.
 
 ## MCP Code Mode
 

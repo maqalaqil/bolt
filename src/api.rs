@@ -11,6 +11,7 @@ mod filters;
 mod images;
 mod info;
 pub(crate) mod labels;
+pub(crate) mod logconfig;
 pub(crate) mod logs;
 mod monitor;
 pub(crate) use monitor::timestamp;
@@ -54,6 +55,7 @@ use std::{
 
 #[derive(Debug, Default)]
 struct CreateOptions {
+    log: logconfig::Config,
     attach: [bool; 2],
     labels: labels::Labels,
     stdio: stdio::Config,
@@ -214,6 +216,7 @@ impl Container {
             self.ports = None;
             self.job.network.deactivate();
             self.logs.drain(None);
+            self.logs.finish();
             let finished = SystemTime::now();
             self.finished = Some(finished);
             self.events.exit(status, finished);
@@ -362,10 +365,12 @@ fn command_array(value: &Value, field: &str) -> Result<Option<Vec<OsString>>> {
 fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     let mut v: Value = serde_json::from_slice(body)?;
     let labels = labels::Labels::parse(body, &v)?;
+    let log = logconfig::Config::take(&mut v)?;
     docker::strip_defaults(&mut v)?;
     let obj = v.as_object().context("expected JSON object")?;
     let mut options = CreateOptions {
         labels,
+        log,
         stdio: stdio::Config::parse(&v)?,
         stop: signals::Config::parse(&v)?,
         ..CreateOptions::default()
@@ -652,7 +657,8 @@ impl State {
             if exit.get().is_none() {
                 return true;
             }
-            if let Some(c) = self.jobs.remove(id) {
+            if let Some(mut c) = self.jobs.remove(id) {
+                c.logs.remove();
                 c.events.record("destroy", SystemTime::now());
                 self.execs.retain(|_, r| r.owner != *id);
                 // It has files of its own if any were copied in beforehand.
@@ -867,6 +873,12 @@ impl State {
         match (method, action) {
             ("GET", "json") => return c.inspect(id, query),
             ("GET", "logs") => {
+                if !c.options.log.stores() {
+                    return Ok(error(
+                        501,
+                        "configured logging driver does not support reading",
+                    ));
+                }
                 let running = c.child.is_some() && c.exit.get().is_none();
                 return c.logs.reply(query, running.then_some(&c.exit));
             }
@@ -1301,6 +1313,7 @@ impl Client {
             404 => "Not Found",
             409 => "Conflict",
             500 => "Internal Server Error",
+            501 => "Not Implemented",
             503 => "Service Unavailable",
             _ => "Bad Request",
         };
@@ -1481,7 +1494,24 @@ impl Client {
                     // switching protocols. Existing controls still work.
                     let path = r.path.strip_prefix("/v1.44").unwrap_or(r.path);
                     let (route, query) = path.split_once('?').unwrap_or((path, ""));
-                    if let Some(target) = files::route(r.method, route) {
+                    let mut target = files::route(r.method, route);
+                    if let Some((id, crate::files::Operation::Logs)) = target {
+                        let served = state
+                            .serve_stored_logs(base, &self.stream, id, query)
+                            .unwrap_or_else(|e| {
+                                files::Logs::Refused(error(400, &format!("{e:#}")))
+                            });
+                        match served {
+                            files::Logs::Helper => return Ok(false),
+                            files::Logs::Server => target = None,
+                            files::Logs::Refused(reply) => {
+                                self.close = true;
+                                self.respond(reply)?;
+                                return Ok(true);
+                            }
+                        }
+                    }
+                    if let Some(target) = target {
                         let uploading = r.upload.is_some();
                         let body = r.upload.take().unwrap_or_default();
                         let reply = state

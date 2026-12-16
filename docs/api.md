@@ -134,7 +134,7 @@ Stop and forced kill return 204 after the job exits and Bolt drains its final ou
 
 ### Restart a container
 
-Use `docker -H "unix://$socket" start ID` after an exit or `docker -H "unix://$socket" restart -t 5 ID` while running. Both keep the container ID, name, creation time, resolved image, configuration, mounted volumes and bounded log history. The container’s files stay in the store until you remove the container. [Try a two-run example](services.md#restart-a-container-through-docker). Use a volume or authorized bind mount for data that must outlive the container.
+Use `docker -H "unix://$socket" start ID` after an exit or `docker -H "unix://$socket" restart -t 5 ID` while running. Both keep the container ID, name, creation time, resolved image, configuration, mounted volumes and log history. The container’s files stay in the store until you remove the container. [Try a two-run example](services.md#restart-a-container-through-docker). Use a volume or authorized bind mount for data that must outlive the container.
 
 - A restart request returns 204 when Bolt launches the next process. Use wait or inspect to check how that process ended. If a required host port is busy, launch fails and the previous exit status and logs remain available. An automatically assigned host port can change.
 - A running restart continues if the requesting client disconnects. Another restart during shutdown returns 409. A later accepted stop, forced kill or removal cancels the queued launch.
@@ -151,7 +151,7 @@ Containers and internal networks belong to the store in `BOLT_HOME`. A new serve
 - Changes reach the store within a fraction of a second, or later if the disk is very busy. If the server is killed or the machine loses power right after a change, that change can be missing. The container then has its state from before the change.
 - When the server exits, everything that the containers wrote is in the store, and every program that reads the store sees it. The system may still be writing it to the disk. Run `sync -f` with the directory of the store to wait for that, for example before you cut the power or take a snapshot of the disk.
 - If the disk is busy, a container that you start again right away can wait for its old files to be released. Other containers do not wait. After two seconds the server writes a line to its standard error that names the container. Stop, kill or remove the container to end the wait at once.
-- Logs, events and exec sessions start empty. `docker run --rm` containers are gone.
+- [Logs](docker-cli.md#retention-and-delivery) stay. Events and exec sessions start empty. `docker run --rm` containers are gone.
 
 ## Names and list filters
 
@@ -404,15 +404,15 @@ With `OpenStdin`, one client at a time can write to the main process. Closing th
 
 A container waits for its attached clients, as in Docker. If a client stops reading, for example in `docker run IMAGE COMMAND | less`, the container pauses at its next write once the pipe is full and continues when the client does. No output is lost, and other containers are not affected. A client that disconnects releases the container.
 
-Log readers never hold up a container. The daemon can hold one batch in transit and up to 264 KiB of additional output per reader. If a reader falls behind, the daemon aborts the chunked response without the final HTTP chunk. A blocked write to a log reader times out after 15 seconds. An idle stream with no pending output has no deadline.
+Log readers never hold up a container, because followers [read from the disk](docker-cli.md#retention-and-delivery). An idle stream with no pending output has no deadline.
 
-The daemon collects output even without a log reader. It keeps the newest 256 KiB per job across both streams in memory, with a second limit of 1,024 consecutive runs of one stream. Earlier bytes may be discarded at either limit. Check `BoltLogsTruncated` in inspect or the `X-Bolt-Logs-Truncated` response header.
+The daemon collects output even without a log reader and [stores it on disk](docker-cli.md#retention-and-delivery).
 
 With a TTY, select `stdout=1` for logs and attach. Both stdout and stderr arrive as a single stream of raw terminal bytes. The content type is `application/vnd.docker.raw-stream`.
 
 Without a TTY, the content type is `application/vnd.docker.multiplexed-stream`. Each frame has a one-byte stream ID (1 for stdout and 2 for stderr), three zero bytes and a four-byte big-endian length followed by the payload. Ordering within each stream is preserved. Interleaving reflects the order in which the daemon read the two pipes.
 
-Removing the record or stopping the daemon discards its logs. Anyone with socket access can read job arguments, image and request environment values, and output. Keep credentials out of all three. Launch the daemon with standard input redirected from `/dev/null` as shown above.
+Removing the record deletes its logs. Anyone with socket access can read job arguments, image and request environment values, and output. Keep credentials out of all three. Launch the daemon with standard input redirected from `/dev/null` as shown above.
 
 ## Scheduling and cleanup
 

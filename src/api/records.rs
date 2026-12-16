@@ -235,6 +235,10 @@ pub(crate) fn owned(store: &Path) -> Result<bool> {
     }
 }
 
+pub(super) fn log_path(base: &Path, id: &str) -> PathBuf {
+    base.join(CONTAINERS).join(format!("{id}.log"))
+}
+
 struct Found<T> {
     id: String,
     files: Files,
@@ -343,6 +347,21 @@ impl State {
             for path in abandoned {
                 self.reclaimer.submit(Discarded { path, root: None });
             }
+            self.sweep_logs(base)?;
+        }
+        Ok(())
+    }
+
+    /// A killed server leaves the logs of containers without a record.
+    fn sweep_logs(&self, base: &Path) -> Result<()> {
+        for entry in fs::read_dir(base.join(CONTAINERS))? {
+            let name = entry?.file_name();
+            let Some((id, number)) = name.to_str().and_then(|n| n.split_once(".log")) else {
+                continue;
+            };
+            if number.is_empty() && !self.jobs.contains_key(id) {
+                crate::logfile::remove(&log_path(base, id));
+            }
         }
         Ok(())
     }
@@ -374,6 +393,7 @@ impl State {
             sequence: record.sequence,
             created: record.created,
             name: record.name,
+            restored: true,
         };
         let (mut container, unavailable) = self.assemble(base, origin, &image, tag, job, options);
         blocked = blocked.or(unavailable);
@@ -411,6 +431,7 @@ impl State {
     /// Write the records that changed a moment ago.
     pub(super) fn save_records(&mut self, now: Instant, timeout: &mut i32) {
         for (id, container) in &mut self.jobs {
+            container.logs.save(now, timeout);
             let Some(due) = container.record.as_ref().and_then(|entry| entry.due) else {
                 continue;
             };
@@ -449,7 +470,8 @@ impl State {
     }
 
     /// Delete what the store still has of a container that was removed.
-    pub(super) fn discard(&mut self, id: &str, container: Container) {
+    pub(super) fn discard(&mut self, id: &str, mut container: Container) {
+        container.logs.remove();
         if let Some(entry) = container.record.as_ref().filter(|entry| entry.stored()) {
             self.records.delete(CONTAINERS, id, entry.files);
         }
@@ -478,6 +500,11 @@ impl State {
                 if let Err(error) = container.reap(true) {
                     eprintln!("bolt: stopping container {id}: {error:#}");
                 }
+            }
+            if container.record.is_some() {
+                container.logs.close();
+            } else {
+                container.logs.remove();
             }
             if container.record.as_ref().is_some_and(|e| e.due.is_some()) {
                 save(&self.records, id, container, now);

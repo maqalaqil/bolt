@@ -128,10 +128,10 @@ impl Container {
                     "Memory":job.limits.memory_mb.unwrap_or_default() << 20,
                     "PidsLimit":job.limits.pids,
                     "NanoCpus":(job.limits.cpus.unwrap_or_default() * 1_000_000_000.0).round() as u64,
-                    "LogConfig":{"Type":"local","Config":{}}
+                    "LogConfig":self.options.log.inspect()
                 },
                 "Mounts":self.mount_points(), "NetworkSettings":{"Ports":self.port_map(),"Networks":self.network_settings(id)},
-                "BoltLogsTruncated":self.logs.truncated
+                "BoltLogsTruncated":self.logs.lost()
             }),
         ))
     }

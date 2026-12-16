@@ -4,7 +4,7 @@ use super::{
     docker, error, logs, parse_create, records, ChildWatch, Container, CreateOptions, Exit, Http,
     Reply, State,
 };
-use crate::{image::Resolved, runtime};
+use crate::{image::Resolved, logfile::Writer, runtime};
 use anyhow::{Error, Result};
 use serde_json::json;
 use std::{path::Path, time::SystemTime};
@@ -15,6 +15,7 @@ pub(super) struct Origin<'a> {
     pub(super) sequence: u64,
     pub(super) created: SystemTime,
     pub(super) name: Option<Box<str>>,
+    pub(super) restored: bool,
 }
 
 impl State {
@@ -53,6 +54,7 @@ impl State {
             sequence: self.next,
             created,
             name,
+            restored: false,
         };
         let (mut container, failure) = self.assemble(base, origin, &image, tag, job, options);
         if let Some(error) = failure {
@@ -90,6 +92,16 @@ impl State {
             info.prepare(base, &job.mounts, |name| self.events.volume(name, "create"))
                 .err()
         });
+        let mut logs = logs::Logs::new(options.stdio);
+        if options.log.stores() {
+            let path = records::log_path(base, origin.id);
+            // Only a container of an earlier server can have a log already.
+            logs.store(if origin.restored {
+                Writer::reopen(path, options.log.limits)
+            } else {
+                Writer::new(path, options.log.limits)
+            });
+        }
         let name = origin.name.as_deref();
         let container = Container {
             events: self
@@ -98,7 +110,7 @@ impl State {
             record: None,
             sequence: origin.sequence,
             custom_name: origin.name,
-            logs: logs::Logs::new(options.stdio),
+            logs,
             options,
             removed: None,
             tag,
