@@ -45,7 +45,9 @@ impl Container {
     }
 
     fn state(&self) -> &'static str {
-        if self.exit.get().is_some() {
+        if self.restarting() {
+            "restarting"
+        } else if self.exit.get().is_some() {
             "exited"
         } else if self.child.is_some() {
             "running"
@@ -57,7 +59,12 @@ impl Container {
     fn status(&self) -> String {
         let elapsed = |t: SystemTime| t.elapsed().unwrap_or_default().as_secs();
         if let (Some(code), Some(finished)) = (self.exit.get(), self.finished) {
-            format!("Exited ({code}) {} seconds ago", elapsed(finished))
+            let state = if self.restarting() {
+                "Restarting"
+            } else {
+                "Exited"
+            };
+            format!("{state} ({code}) {} seconds ago", elapsed(finished))
         } else if let Some(started) = self.started {
             format!("Up {} seconds", elapsed(started))
         } else {
@@ -98,7 +105,7 @@ impl Container {
                 "Id":id, "Name":self.name(id), "Created":timestamp(Some(self.created)),
                 "Image":self.image_id, "Path":argv[0], "Args":&argv[1..],
                 "State":{
-                    "Status":self.state(), "Running":running, "Pid":pid, "ExitCode":self.exit.get().unwrap_or(0),
+                    "Status":self.state(), "Running":running || self.restarting(), "Restarting":self.restarting(), "Pid":pid, "ExitCode":self.exit.get().unwrap_or(0),
                     "StartedAt":timestamp(self.started), "FinishedAt":timestamp(self.finished)
                 },
                 "Config":{
@@ -128,9 +135,11 @@ impl Container {
                     "Memory":job.limits.memory_mb.unwrap_or_default() << 20,
                     "PidsLimit":job.limits.pids,
                     "NanoCpus":(job.limits.cpus.unwrap_or_default() * 1_000_000_000.0).round() as u64,
+                    "RestartPolicy":self.options.restart.inspect(),
                     "LogConfig":self.options.log.inspect()
                 },
                 "Mounts":self.mount_points(), "NetworkSettings":{"Ports":self.port_map(),"Networks":self.network_settings(id)},
+                "RestartCount":self.retry.count,
                 "BoltLogsTruncated":self.logs.lost()
             }),
         ))

@@ -17,6 +17,7 @@ mod monitor;
 pub(crate) use monitor::timestamp;
 mod mounts;
 mod networks;
+mod policy;
 mod ports;
 mod prune;
 pub(crate) mod reclaim;
@@ -55,6 +56,7 @@ use std::{
 
 #[derive(Debug, Default)]
 struct CreateOptions {
+    restart: policy::Rule,
     log: logconfig::Config,
     attach: [bool; 2],
     labels: labels::Labels,
@@ -90,6 +92,7 @@ struct Container {
     ready: bool,
     watch: ChildWatch,
     stopping: Option<signals::Stop>,
+    retry: policy::Retry,
 }
 
 // Built afresh before poll and consumed before dispatching any new requests.
@@ -223,6 +226,8 @@ impl Container {
             self.pidfd = None;
             self.mount_pin = None;
             self.exit.set(code);
+            let uptime = self.started.and_then(|at| finished.duration_since(at).ok());
+            self.plan_restart(status, uptime.unwrap_or_default());
             self.changed();
             if let Some(stop) = self.stopping.take() {
                 if stop.requested {
@@ -366,11 +371,13 @@ fn parse_create(body: &[u8]) -> Result<(String, runtime::Job, CreateOptions)> {
     let mut v: Value = serde_json::from_slice(body)?;
     let labels = labels::Labels::parse(body, &v)?;
     let log = logconfig::Config::take(&mut v)?;
+    let restart = policy::Rule::take(&mut v)?;
     docker::strip_defaults(&mut v)?;
     let obj = v.as_object().context("expected JSON object")?;
     let mut options = CreateOptions {
         labels,
         log,
+        restart,
         stdio: stdio::Config::parse(&v)?,
         stop: signals::Config::parse(&v)?,
         ..CreateOptions::default()
@@ -964,6 +971,12 @@ impl State {
                     ensure!(args.is_empty(), "unsupported delete query");
                     force
                 };
+                if c.restarting() {
+                    if !force {
+                        return Ok(policy::denied(id, "remove"));
+                    }
+                    c.cancel_retry();
+                }
                 if force {
                     exec::stop_for(&mut self.execs, id)?;
                 }
@@ -1666,7 +1679,10 @@ fn run_loop(base: &Path, listener: &UnixListener, state: &mut State) -> Result<(
         let mut timeout = if state.pulls.is_empty() { 500 } else { 20 };
         let now = Instant::now();
         state.retirement.tick(now, &mut timeout);
-        state.save_records(now, &mut timeout);
+        for id in state.save_records(now, &mut timeout) {
+            state.retry(base, &id);
+            timeout = 0;
+        }
         state.settle_records(now, &mut timeout);
         for files in state.standby.discarded.drain(..) {
             state.reclaimer.submit(files);

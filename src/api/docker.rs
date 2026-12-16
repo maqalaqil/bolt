@@ -321,10 +321,6 @@ mod tests {
     fn settings_bolt_cannot_honor_are_named_in_the_error() {
         for base in ["cli", "compose", "python", "go"] {
             for (key, value) in [
-                (
-                    "RestartPolicy",
-                    json!({"Name":"always","MaximumRetryCount":0}),
-                ),
                 ("Devices", json!([{"PathOnHost":"/dev/fuse"}])),
                 ("MemorySwappiness", json!(30)),
                 ("MemorySwappiness", json!(0)),

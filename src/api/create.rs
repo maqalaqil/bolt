@@ -129,6 +129,7 @@ impl State {
             ready: false,
             watch: ChildWatch::default(),
             stopping: None,
+            retry: Default::default(),
         };
         (container, failure)
     }

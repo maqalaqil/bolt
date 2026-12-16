@@ -11,6 +11,7 @@ use anyhow::{ensure, Context, Result};
 pub use earlier::check_earlier;
 pub use logs::compose_logs;
 pub use project::{path_key, project_key, select, vacant, Key};
+pub(crate) use service::backoff;
 pub use service::Restart;
 use service::Service;
 use shutdown::Shutdown;

@@ -26,9 +26,12 @@ impl State {
     /// the slowest one.
     pub(super) fn stop_containers(&mut self) -> Result<()> {
         for (id, container) in self.jobs.iter_mut().filter(|(_, c)| c.running()) {
+            // Nobody stopped this container. It can start with the next server.
+            let manual = container.retry.manual;
             if let Err(error) = container.control(true, "") {
                 eprintln!("bolt: stopping container {id}: {error:#}");
             }
+            container.retry.manual = manual;
         }
         let mut fds = Vec::new();
         loop {
