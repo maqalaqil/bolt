@@ -10,6 +10,7 @@
 - Privileged containers can [manage cgroups below their own](docs/limits.md), so that programs such as systemd run in them, and get every controller that the host delegates. Commands that `exec` starts while such a container divides its cgroup are retried for up to 200 ms.
 - On Btrfs, XFS and other file systems that share blocks, files of images with several layers show one link inside containers, as in Docker. On ext4 they show more, which [tar, rsync, dpkg, apk, pip, npm and git handle as in Docker](docs/registry.md#link-counts-differ-from-docker-on-some-file-systems).
 - Linux [sleeps when nothing uses it](docs/macos.md#sleep-when-unused) and wakes for the next command. Needs macOS 14 or later.
+- Publish [UDP ports, port ranges and addresses other than localhost](docs/api.md#publish-a-port), also with `-P`. **Through the Docker API, `-p 8080:80` now accepts connections from other machines, as with Docker.** Use `bolt serve --publish-ip 127.0.0.1` to keep such ports local. Native `bolt run` and `bolt compose` still publish on localhost unless you name an address.
 
 ## 0.3.0-dev.23 · Prerelease
 

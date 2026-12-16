@@ -4,7 +4,7 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{
     ffi::CString,
     io,
-    net::{Ipv4Addr, SocketAddrV4},
+    net::{Ipv4Addr, SocketAddr},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
 
@@ -372,7 +372,7 @@ pub(super) enum Rule {
     Echo,
     Hold,
     /// Deliver to this local socket and keep both original addresses.
-    Divert(SocketAddrV4),
+    Divert(SocketAddr),
     Accept,
     Drop,
 }
@@ -468,6 +468,9 @@ impl Batch {
                 b.attribute(2, &1u16.to_be_bytes());
             }),
             Rule::Divert(socket) => {
+                let SocketAddr::V4(socket) = socket else {
+                    unreachable!("IPv4 rules divert to IPv4 sockets")
+                };
                 self.load_value(REGISTER, &socket.ip().octets());
                 self.load_value(REGISTER + 1, &socket.port().to_be_bytes());
                 self.expression("tproxy", |b| {

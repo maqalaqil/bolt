@@ -1,11 +1,17 @@
 //! Rootless project networks. The API daemon stays in its original namespaces.
 //! A dedicated helper owns each user/network namespace pair and its DNS.
-use super::{bridge, guard_parent, isolate, Kind, Mode, Session};
+use super::{
+    bridge,
+    control::{self, Order},
+    guard_parent, isolate,
+    ports::Bound,
+    Kind, Mode, Session,
+};
 use anyhow::{ensure, Context, Result};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
-    io::{self, Read, Write},
+    io::{self, Read},
     net::Ipv4Addr,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
@@ -85,24 +91,17 @@ impl Project {
         }))
     }
 
-    fn update(&self, address: Ipv4Addr, names: &[String]) -> Result<()> {
-        ensure!(!self.failed.get(), "bridge DNS is unavailable");
-        let bytes = serde_json::to_vec(&(address, names))?;
-        let len = u16::try_from(bytes.len())?;
+    /// Give the helper one order and wait until it has followed it.
+    fn order(&self, give: impl FnOnce(&mut UnixStream) -> Result<()>) -> Result<()> {
+        ensure!(!self.failed.get(), "the network helper is unavailable");
         let mut stream = self.control.borrow_mut();
-        // A failed acknowledgement makes the DNS state uncertain. Retire
-        // the helper instead of reusing a potentially stale address.
+        // A failed acknowledgement makes the helper's state uncertain.
+        // Retire it instead of reusing a potentially stale address.
         self.failed.set(true);
-        let mut ack = [0];
-        if let Err(e) = stream
-            .write_all(&len.to_be_bytes())
-            .and_then(|_| stream.write_all(&bytes))
-            .and_then(|_| stream.read_exact(&mut ack))
-        {
+        if let Err(e) = give(&mut stream) {
             self.session.take();
-            return Err(e).context("updating private DNS");
+            return Err(e).context("updating a private network");
         }
-        ensure!(ack == *b"R", "invalid DNS acknowledgement");
         self.failed.set(false);
         Ok(())
     }
@@ -124,8 +123,9 @@ struct Binding {
 impl Binding {
     fn deactivate(&self) {
         if self.active.replace(false) && !self.project.failed.get() {
-            if let Err(e) = self.project.update(self.ip, &[]) {
-                eprintln!("bolt: removing private DNS records: {e:#}");
+            let order = Order::Release(self.ip);
+            if let Err(e) = self.project.order(|s| control::give(s, &order, &[])) {
+                eprintln!("bolt: removing a container from its network: {e:#}");
             }
         }
     }
@@ -232,11 +232,22 @@ impl Mode {
         if let Some(b) = self.binding() {
             let names = &self.project.as_ref().unwrap().aliases;
             if !names.is_empty() {
-                b.project.update(b.ip, names)?;
+                let order = Order::Name(b.ip, names.clone());
+                b.project.order(|s| control::give(s, &order, &[]))?;
                 b.active.set(true);
             }
         }
         Ok(())
+    }
+
+    /// Serve host ports for this member. False without a project network.
+    pub(super) fn serve_ports(&self, ports: &[Bound]) -> Result<bool> {
+        let Some(b) = self.binding() else {
+            return Ok(false);
+        };
+        b.active.set(true);
+        b.project.order(|s| control::open(s, b.ip, ports))?;
+        Ok(true)
     }
 
     pub(crate) fn deactivate(&self) {
