@@ -16,6 +16,7 @@
 - `docker exec` works as soon as `docker run -d` or `docker start` returns. It could fail with "still starting".
 - Keep all output of `docker run` and `docker attach` when the client reads slowly. The container waits, as in Docker, instead of losing output.
 - Connect to a running container with [`bolt attach`](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli), with terminal size, signals, detach keys and the container's exit status.
+- Copy files and compare containers with [`bolt cp`, `bolt diff` and `bolt export`](docs/docker-cli.md#copy-files-and-compare-a-container).
 
 ## 0.3.0-dev.20 · Prerelease
 
