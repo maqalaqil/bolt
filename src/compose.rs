@@ -3,8 +3,10 @@
 //! their sequential behavior. Service stacks use the supervisor.
 mod document;
 mod dotenv;
+mod files;
 mod forms;
 mod load;
+mod merge;
 mod plan;
 mod schema;
 mod template;
@@ -23,7 +25,7 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "bolt compose [-f FILE] [-p NAME] [--env-file FILE]... [--profile NAME]... [--project-directory DIR] config [--services | --images | --volumes | --networks | --profiles | --quiet | -q] [--format yaml|json] [--no-interpolate] | build | pull | up [-d] [--build] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] | ps | logs [--tail N] [SERVICE] | port SERVICE CONTAINER_PORT[/tcp] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down [-t|--timeout SECONDS]";
+const USAGE: &str = "bolt compose [-f FILE]... [-p NAME] [--env-file FILE]... [--profile NAME]... [--project-directory DIR] config [--services | --images | --volumes | --networks | --profiles | --quiet | -q] [--format yaml|json] [--no-interpolate] | build | pull | up [-d] [--build] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] | ps | logs [--tail N] [SERVICE] | port SERVICE CONTAINER_PORT[/tcp] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down [-t|--timeout SECONDS]";
 
 fn wait_timeout(seconds: &str) -> Result<Duration> {
     let valid = "expected --wait-timeout in whole seconds from 1 to 3600";
@@ -87,7 +89,10 @@ fn project_options(
         let value = inline.or_else(|| args.next()).context(USAGE)?;
         let text = || value.to_str().map(str::to_owned).context(USAGE);
         let unique = match flag {
-            "-f" | "--file" => options.file.replace(PathBuf::from(&value)).is_none(),
+            "-f" | "--file" => {
+                options.files.push(PathBuf::from(&value));
+                true
+            }
             "-p" | "--project-name" => options.name.replace(text()?).is_none(),
             "--project-directory" => options.directory.replace(PathBuf::from(&value)).is_none(),
             "--env-file" => {
@@ -122,7 +127,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         // Only the project name identifies the target. The file may have
         // changed since startup, so never plan or rebuild it here.
         let name = source.name(&options)?;
-        let key = supervisor::select(base, &name, &source.file, options.name.is_some())?;
+        let key = supervisor::select(base, &name, &source.origin(), options.name.is_some())?;
         return match action.as_str() {
             "exec" => crate::exec::execute(base, Some(&key), args.collect()),
             "port" => supervisor::port(base, Some(&key), args),
@@ -162,7 +167,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
 
     let old_volumes = legacy.used.get();
     let mut lease = match up {
-        Some(_) => supervisor::vacant(base, &loaded.name, &source.file, old_volumes)?,
+        Some(_) => supervisor::vacant(base, &loaded.name, &source.origin(), old_volumes)?,
         None => None,
     };
 
@@ -259,13 +264,14 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
                 },
             )
             .collect();
+        let origin = source.origin();
         // The supervisor takes this lock for as long as it runs.
         drop(lease.take());
         return supervisor::start(
             base,
             supervisor::Key {
                 name: &supervisor::project_key(&loaded.name),
-                file: Some(&source.file),
+                file: Some(&origin),
                 old_volumes,
             },
             tasks,
@@ -291,12 +297,14 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
 /// this before `load`, which makes the chosen name the usual one.
 fn legacy(base: &Path, source: &Source, options: &Options) -> Result<Legacy> {
     let usual = match &options.name {
+        // Earlier versions did not read standard input.
+        _ if source.files[0] == Path::new("-") => false,
         Some(name) => source.usual_name().is_ok_and(|usual| *name == usual),
         None => true,
     };
     Ok(Legacy {
         volumes: base.join("volumes"),
-        prefix: usual.then(|| supervisor::path_key(&source.file)),
+        prefix: usual.then(|| supervisor::path_key(&source.origin())),
         used: Cell::new(false),
     })
 }

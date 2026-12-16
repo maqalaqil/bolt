@@ -3,7 +3,8 @@
 //! the plan, so a valid file never looks invalid.
 use super::{
     document,
-    dotenv::{self, Variables},
+    dotenv::Variables,
+    files::{with_env_files, Opened, Reader},
     forms,
     schema::{self, Scope},
     template::Missing,
@@ -19,13 +20,19 @@ use yaml_serde::{Mapping, Value};
 const FILES: [&str; 4] = [
     "compose.yaml",
     "compose.yml",
-    "docker-compose.yaml",
     "docker-compose.yml",
+    "docker-compose.yaml",
+];
+const OVERRIDES: [&str; 4] = [
+    "compose.override.yml",
+    "compose.override.yaml",
+    "docker-compose.override.yml",
+    "docker-compose.override.yaml",
 ];
 
 #[derive(Default)]
 pub(super) struct Options {
-    pub file: Option<PathBuf>,
+    pub files: Vec<PathBuf>,
     pub directory: Option<PathBuf>,
     pub name: Option<String>,
     pub env_files: Vec<PathBuf>,
@@ -35,7 +42,7 @@ pub(super) struct Options {
 
 /// Where the project lives and which variables it sees.
 pub(super) struct Source {
-    pub file: PathBuf,
+    pub files: Vec<PathBuf>,
     pub dir: PathBuf,
     pub variables: Variables,
 }
@@ -61,79 +68,120 @@ impl Loaded {
     }
 }
 
-fn find_file() -> Result<PathBuf> {
+/// The nearest Compose file and the override file next to it.
+fn find_files() -> Result<Vec<PathBuf>> {
+    let pick = |dir: &Path, names: &[&str]| {
+        let mut found = names.iter().map(|name| dir.join(name));
+        let mut found = found.by_ref().filter(|path| path.is_file());
+        let first = found.next()?;
+        if let Some(other) = found.next() {
+            eprintln!(
+                "bolt: warning: using {} and ignoring {}",
+                first.display(),
+                other.display()
+            );
+        }
+        Some(first)
+    };
     let start = env::current_dir()?;
-    start
+    let (dir, file) = start
         .ancestors()
-        .flat_map(|dir| FILES.iter().map(move |name| dir.join(name)))
-        .find(|path| path.is_file())
-        .context("no Compose file in this directory or its parents. Specify -f FILE")
+        .find_map(|dir| Some((dir, pick(dir, &FILES)?)))
+        .context("no Compose file in this directory or its parents. Specify -f FILE")?;
+    Ok([Some(file), pick(dir, &OVERRIDES)]
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
+/// The files in `COMPOSE_FILE`, if it is set.
+fn listed_files(variables: &Variables) -> Option<Vec<PathBuf>> {
+    let list = variables
+        .get("COMPOSE_FILE")
+        .filter(|list| !list.is_empty())?;
+    let separator = variables
+        .get("COMPOSE_PATH_SEPARATOR")
+        .filter(|text| !text.is_empty())
+        .map_or(":", String::as_str);
+    Some(list.split(separator).map(PathBuf::from).collect())
 }
 
 /// A stable absolute path makes control commands independent of the cwd.
 fn absolute(path: &Path) -> Result<PathBuf> {
+    if path == Path::new("-") {
+        return Ok(path.into());
+    }
     let name = path.file_name().context("missing Compose filename")?;
     let dir = std::path::absolute(path)?
         .parent()
         .context("missing project directory")?
-        .canonicalize()?;
+        .canonicalize()
+        .with_context(|| format!("opening {}", path.display()))?;
     Ok(dir.join(name))
 }
 
 impl Source {
     pub fn locate(options: &Options) -> Result<Self> {
-        let file = match &options.file {
-            Some(path) => path.clone(),
-            None => find_file()?,
-        };
-        let file = absolute(&file)?;
-        let dir = match &options.directory {
-            Some(dir) => dir
-                .canonicalize()
-                .with_context(|| format!("opening project directory {}", dir.display()))?,
-            None => file.parent().context("missing project directory")?.into(),
-        };
         let mut variables: Variables = env::vars_os()
             .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
             .collect();
-        if !variables.contains_key("PWD") {
-            if let Ok(path) = env::current_dir()?.into_os_string().into_string() {
-                variables.insert("PWD".into(), path);
-            }
+        let cwd = env::current_dir()?;
+        if let Some(path) = cwd.to_str() {
+            variables
+                .entry("PWD".into())
+                .or_insert_with(|| path.to_owned());
         }
-        // Below the project, the nearest .env wins over the project's own.
-        let mut default = vec![dir.join(".env")];
-        if options.file.is_none() && options.directory.is_none() {
-            let nearest = env::current_dir()?.join(".env");
-            if !default.contains(&nearest) {
-                default.push(nearest);
-            }
+        let directory = options.directory.as_ref().map(|dir| {
+            dir.canonicalize()
+                .with_context(|| format!("opening project directory {}", dir.display()))
+        });
+        let directory = directory.transpose()?;
+        let mut env_files = options.env_files.clone();
+        if env_files.is_empty() {
+            let listed = variables.get("COMPOSE_ENV_FILES").map(String::as_str);
+            let listed = listed.unwrap_or_default().split(',');
+            env_files.extend(listed.filter(|f| !f.is_empty()).map(PathBuf::from));
         }
-        let files: &[PathBuf] = if options.env_files.is_empty() {
-            &default
-        } else {
-            &options.env_files
-        };
+        let required = !env_files.is_empty();
         let missing = Missing::default();
-        let mut remaining = dotenv::PROJECT_BYTES;
-        let mut from_files = Variables::new();
-        for path in files {
-            dotenv::load(
-                path,
-                !options.env_files.is_empty(),
-                false,
-                &mut from_files,
-                &mut remaining,
-                &|name| variables.get(name).cloned(),
-                &missing,
-            )?;
+        let mut files = options.files.clone();
+        let mut nearest = None;
+        if files.is_empty() {
+            // An environment file may name the Compose files.
+            let here = directory.as_ref().unwrap_or(&cwd).join(".env");
+            let sources = match required {
+                true => env_files.clone(),
+                false => vec![here.clone()],
+            };
+            files = listed_files(&with_env_files(&variables, &sources, required, &missing)?)
+                .map_or_else(find_files, Ok)?;
+            nearest = Some(here);
         }
+        let files = files
+            .iter()
+            .map(|path| absolute(path))
+            .collect::<Result<Vec<_>>>()?;
+        let dir = match directory {
+            Some(dir) => dir,
+            None if files[0] == Path::new("-") => cwd.canonicalize()?,
+            None => files[0]
+                .parent()
+                .context("missing project directory")?
+                .into(),
+        };
+        if !required {
+            // Below the project, the nearest .env wins over the project's own.
+            let own = dir.join(".env");
+            env_files.extend(
+                [Some(own.clone()), nearest.filter(|path| *path != own)]
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        let variables = with_env_files(&variables, &env_files, required, &missing)?;
         missing.warn();
-        for (key, value) in from_files {
-            variables.entry(key).or_insert(value);
-        }
         Ok(Self {
-            file,
+            files,
             dir,
             variables,
         })
@@ -143,21 +191,29 @@ impl Source {
         self.variables.get(name).cloned()
     }
 
-    fn document(&self) -> Result<Value> {
-        let mut documents = document::read(&self.file)?;
-        ensure!(
-            documents.len() == 1,
-            "several YAML documents in one Compose file are unsupported"
-        );
-        Ok(documents.remove(0))
+    fn open(&self) -> Result<Opened> {
+        self.files
+            .iter()
+            .map(|path| Ok((path.clone(), document::read(path)?)))
+            .collect()
     }
 
     /// The project name decides which running project a command controls.
-    /// Nothing else in the file matters to those commands.
+    /// Nothing else in the files matters to those commands.
     pub fn name(&self, options: &Options) -> Result<String> {
         match self.chosen_name(options)? {
             Some(name) => Ok(name),
-            None => self.declared_name(&self.document()?),
+            None => self.declared_name(&self.open()?),
+        }
+    }
+
+    /// The path that identifies a running project's file. Standard input has
+    /// none, so its directory has to do.
+    pub fn origin(&self) -> PathBuf {
+        if self.files[0] == Path::new("-") {
+            self.dir.join("-")
+        } else {
+            self.files[0].clone()
         }
     }
 
@@ -182,9 +238,14 @@ impl Source {
         Ok(Some(name))
     }
 
-    fn declared_name(&self, document: &Value) -> Result<String> {
-        let name = match document.get("name") {
-            None | Some(Value::Null) => {
+    fn declared_name(&self, files: &Opened) -> Result<String> {
+        let declared = files
+            .iter()
+            .flat_map(|(_, layers)| layers)
+            .filter_map(|layer| layer.value.get("name"))
+            .rfind(|name| !name.is_null());
+        let name = match declared {
+            None => {
                 let dir = self.dir.file_name().unwrap_or_default();
                 dir.to_string_lossy().into_owned()
             }
@@ -204,48 +265,35 @@ impl Source {
     }
 
     pub fn load(&mut self, options: &Options) -> Result<Loaded> {
-        let document = self.document()?;
+        let files = self.open()?;
         let name = match self.chosen_name(options)? {
             Some(name) => name,
-            None => self.declared_name(&document)?,
+            None => self.declared_name(&files)?,
         };
         self.variables
             .insert("COMPOSE_PROJECT_NAME".into(), name.clone());
         let missing = Missing::default();
-        let document = if options.literal {
-            document
-        } else {
-            document::interpolate(document, "", &|name| self.lookup(name), &missing)?
-        };
-        let explicit_start = starts_explicitly(&document);
-        let scope = Scope {
+        let mut scope = Scope {
             dir: self.dir.clone(),
             home: self.lookup("HOME").map(PathBuf::from),
             warnings: Default::default(),
+            partial: true,
         };
+        let reader = Reader::new(&scope, &missing, options.literal);
+        let root = reader.project(files, &self.dir, &self.variables, &[])?;
+        let explicit_start = reader.explicit_start.get();
+        // Everything is merged, so defaults can go.
+        scope.partial = false;
         let Some(Value::Mapping(mut root)) =
-            schema::normalize(&schema::PROJECT, document, "", &scope)?
+            schema::normalize(&schema::PROJECT, Value::Mapping(root), "", &scope)?
         else {
-            anyhow::bail!("expected a mapping at the top of the Compose file");
+            anyhow::bail!("the project is empty");
         };
         ensure!(
             root.contains_key("services"),
             "services: expected a mapping"
         );
-        if root.remove("version").is_some() {
-            scope.warn("the version field is obsolete and has no effect".into());
-        }
-        ensure!(
-            root.get("include")
-                .and_then(Value::as_sequence)
-                .is_none_or(Vec::is_empty),
-            "include is unsupported"
-        );
-        root.remove("include");
         root.insert("name".into(), name.as_str().into());
-        for service in entries(&mut root, "services").values_mut() {
-            resolve_paths(service, &scope)?;
-        }
         let declared = entries(&mut root, "services")
             .values()
             .filter_map(|service| service.get("profiles")?.as_sequence())
@@ -276,16 +324,6 @@ impl Source {
     }
 }
 
-fn starts_explicitly(document: &Value) -> bool {
-    let services = document.get("services").and_then(Value::as_mapping);
-    services
-        .into_iter()
-        .flat_map(Mapping::values)
-        .filter_map(|service| service.get("depends_on")?.as_mapping())
-        .flat_map(Mapping::values)
-        .any(|peer| peer.get("condition").and_then(Value::as_str) == Some("service_started"))
-}
-
 /// Reduce a name to the characters Docker allows in project names.
 fn clean_name(name: &str) -> String {
     let name: String = name
@@ -297,7 +335,7 @@ fn clean_name(name: &str) -> String {
 }
 
 /// Borrow a section as a mapping, creating it if it is absent.
-fn entries<'a>(parent: &'a mut Mapping, key: &str) -> &'a mut Mapping {
+pub(super) fn entries<'a>(parent: &'a mut Mapping, key: &str) -> &'a mut Mapping {
     let value = parent
         .entry(key.into())
         .or_insert_with(|| Value::Mapping(Mapping::new()));
@@ -308,7 +346,7 @@ fn entries<'a>(parent: &'a mut Mapping, key: &str) -> &'a mut Mapping {
 }
 
 /// Fields whose meaning as a host path depends on a neighboring value.
-fn resolve_paths(service: &mut Value, scope: &Scope) -> Result<()> {
+pub(super) fn resolve_paths(service: &mut Value, scope: &Scope) -> Result<()> {
     if let Some(mounts) = service.get_mut("volumes").and_then(Value::as_sequence_mut) {
         for mount in mounts {
             if let Some(target) = mount.get_mut("target") {
@@ -349,7 +387,7 @@ struct Project<'a> {
     scope: &'a Scope,
 }
 
-fn text<'a>(value: &'a Mapping, key: &str) -> Option<&'a str> {
+pub(super) fn text<'a>(value: &'a Mapping, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
@@ -434,7 +472,6 @@ impl Project<'_> {
             !(service.contains_key("network_mode") && service.contains_key("networks")),
             "network_mode and networks exclude each other"
         );
-        ensure!(!service.contains_key("extends"), "extends is unsupported");
         for field in ["command", "entrypoint"] {
             if service.get(field).is_some_and(Value::is_null) {
                 service.remove(field);
@@ -465,13 +502,17 @@ impl Project<'_> {
                 port.entry("protocol".into())
                     .or_insert_with(|| "tcp".into());
             }
-            let mut seen = Vec::new();
-            ports.retain(|port| {
-                let fresh = !seen.contains(port);
-                if fresh {
-                    seen.push(port.clone());
-                }
-                fresh
+            unique(ports, |port| {
+                let part = |key: &str| port.get(key).map(schema::scalar);
+                Some(format!(
+                    "{:?}",
+                    ["host_ip", "published", "target", "protocol"].map(part)
+                ))
+            });
+        }
+        if let Some(devices) = service.get_mut("devices").and_then(Value::as_sequence_mut) {
+            unique(devices, |device| {
+                device.get("target")?.as_str().map(str::to_owned)
             });
         }
         for (kind, prefix) in [("secrets", "/run/secrets/"), ("configs", "/")] {
@@ -485,6 +526,11 @@ impl Project<'_> {
                     None => format!("{prefix}{source}"),
                 };
                 file.insert("target".into(), target.into());
+            }
+            if let Some(files) = service.get_mut(kind).and_then(Value::as_sequence_mut) {
+                unique(files, |file| {
+                    file.get("target")?.as_str().map(str::to_owned)
+                });
             }
         }
         self.deploy(name, service)
@@ -660,7 +706,7 @@ impl Project<'_> {
 }
 
 /// Give null entries the caller's value, if it has one.
-fn fill(section: Option<&mut Value>, lookup: impl Fn(&str) -> Option<String>) {
+pub(super) fn fill(section: Option<&mut Value>, lookup: impl Fn(&str) -> Option<String>) {
     for (name, value) in section
         .and_then(Value::as_mapping_mut)
         .into_iter()
