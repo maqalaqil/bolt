@@ -1,6 +1,6 @@
 //! Holding a finished network namespace briefly must never make it available
 //! to another job, delay a waiter or leave the namespace pinned indefinitely.
-use super::{demux, read_chunk, Server, TIMEOUT};
+use super::{demux, limits::session, read_chunk, Server, TIMEOUT};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -252,6 +252,10 @@ fn sustained_offline_starts_keep_job_inputs_separate_and_release_idle_resources(
     "#;
 
     // The close-delimited response fences the fixture's startup connection.
+    if session() {
+        // The few cgroups that the server keeps ready are part of its baseline.
+        server.settle();
+    }
     server.call("GET", "/version", 200);
     let pid = server.process.id();
     let fds = || fs::read_dir(format!("/proc/{pid}/fd")).unwrap().count();

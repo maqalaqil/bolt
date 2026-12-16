@@ -12,7 +12,7 @@ use std::{
 };
 
 /// For the whole exchange, from the connection to the finished move.
-const TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REPLY: usize = 1 << 20;
 
 fn runtime_dir() -> PathBuf {
@@ -97,17 +97,7 @@ impl Message {
     }
 }
 
-fn request(unit: &str, pid: u32) -> Vec<u8> {
-    let mut body = Message::default();
-    body.string(unit);
-    body.string("fail");
-    body.array(8, |m| {
-        m.property("Description", "s", |m| m.string("Bolt containers"));
-        m.property("Delegate", "b", |m| m.u32(1));
-        m.property("PIDs", "au", |m| m.array(4, |m| m.u32(pid)));
-        m.property("CollectMode", "s", |m| m.string("inactive-or-failed"));
-    });
-    body.array(8, |_| {});
+fn request(method: &str, signature: &str, body: &Message) -> Vec<u8> {
     let mut message = Message(vec![b'l', 1, 0, 1]);
     message.u32(body.0.len() as u32);
     message.u32(1);
@@ -115,9 +105,9 @@ fn request(unit: &str, pid: u32) -> Vec<u8> {
         for (code, kind, value) in [
             (1, "o", "/org/freedesktop/systemd1"),
             (2, "s", "org.freedesktop.systemd1.Manager"),
-            (3, "s", "StartTransientUnit"),
+            (3, "s", method),
             (6, "s", "org.freedesktop.systemd1"),
-            (8, "g", "ssa(sv)a(sa(sv))"),
+            (8, "g", signature),
         ] {
             m.align(8);
             m.0.push(code);
@@ -130,8 +120,22 @@ fn request(unit: &str, pid: u32) -> Vec<u8> {
         }
     });
     message.align(8);
-    message.0.extend(body.0);
+    message.0.extend(&body.0);
     message.0
+}
+
+fn start_scope(unit: &str, pid: u32) -> Vec<u8> {
+    let mut body = Message::default();
+    body.string(unit);
+    body.string("fail");
+    body.array(8, |m| {
+        m.property("Description", "s", |m| m.string("Bolt containers"));
+        m.property("Delegate", "b", |m| m.u32(1));
+        m.property("PIDs", "au", |m| m.array(4, |m| m.u32(pid)));
+        m.property("CollectMode", "s", |m| m.string("inactive-or-failed"));
+    });
+    body.array(8, |_| {});
+    request("StartTransientUnit", "ssa(sv)a(sa(sv))", &body)
 }
 
 /// Total size of the first message and its type, once the header arrived.
@@ -224,6 +228,21 @@ impl Call {
         }
     }
 
+    /// Sleep until systemd may have answered, at most 20 ms.
+    fn wait(&self) {
+        let Some(stream) = &self.stream else {
+            return std::thread::sleep(Duration::from_micros(100));
+        };
+        let mut event = libc::pollfd {
+            fd: stream.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: the stream stays open and event is the only entry. An
+        // error or a signal only means an earlier look.
+        unsafe { libc::poll(&mut event, 1, 20) };
+    }
+
     /// Go on as far as possible. Returns true once systemd accepted.
     fn advance(&mut self) -> Result<bool> {
         if self.stream.is_none() {
@@ -290,6 +309,34 @@ fn accepted(data: &mut Vec<u8>, greeted: &mut bool) -> Result<bool> {
     Ok(false)
 }
 
+/// Move other processes of this account into a directory of our unit. This
+/// waits for systemd, so a server calls it in a process of its own.
+pub(super) fn attach(directory: &Path, pids: &[libc::pid_t]) -> Result<()> {
+    let name = |path: &Path| path.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+    let unit = directory.parent().and_then(name);
+    let (Some(unit), Some(child)) = (unit.filter(|u| u.ends_with(".scope")), name(directory))
+    else {
+        bail!(
+            "no permission to move the container into {}",
+            directory.display()
+        );
+    };
+    let mut body = Message::default();
+    body.string(&unit);
+    body.string(&format!("/{child}"));
+    body.array(4, |m| pids.iter().for_each(|pid| m.u32(*pid as u32)));
+    let mut call = Call::new(&request("AttachProcessesToUnit", "ssau", &body));
+    let since = Instant::now();
+    while !call.advance()? {
+        ensure!(
+            since.elapsed() < TIMEOUT,
+            "the systemd user manager did not answer"
+        );
+        call.wait();
+    }
+    Ok(())
+}
+
 const LOOK: Duration = Duration::from_micros(100);
 
 /// A new unit for this process that its account may subdivide.
@@ -305,7 +352,7 @@ pub(super) struct Scope {
 impl Scope {
     pub(super) fn new(unit: String) -> Self {
         Self {
-            call: Call::new(&request(&unit, std::process::id())),
+            call: Call::new(&start_scope(&unit, std::process::id())),
             accepted: false,
             unit,
             since: Instant::now(),
@@ -340,19 +387,11 @@ impl Scope {
     /// For a command that has nothing else to do.
     pub(super) fn finish(mut self) -> Result<()> {
         while !self.advance()? {
-            let stream = self.call.stream.as_ref().filter(|_| !self.accepted);
-            let Some(stream) = stream else {
+            if self.accepted {
                 std::thread::sleep(LOOK);
-                continue;
-            };
-            let mut event = libc::pollfd {
-                fd: stream.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: the stream stays open and event is the only entry. An
-            // error or a signal only means an earlier look.
-            unsafe { libc::poll(&mut event, 1, 20) };
+            } else {
+                self.call.wait();
+            }
         }
         Ok(())
     }
@@ -375,7 +414,7 @@ mod tests {
 
     #[test]
     fn requests_are_aligned_and_sized() {
-        let message = request("bolt-1.scope", 4242);
+        let message = start_scope("bolt-1.scope", 4242);
         // The header describes this one message exactly.
         assert_eq!(frame(&message).unwrap(), Some((message.len(), 1)));
         assert!(message.windows(4).any(|w| w == 4242u32.to_le_bytes()));

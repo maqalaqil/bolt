@@ -16,6 +16,10 @@ const LAUNCHER: &str = "launcher";
 const CONTROLLERS: [&str; 5] = ["cpu", "cpuset", "io", "memory", "pids"];
 pub(super) const OVERRIDE: &str = "BOLT_CGROUP_PARENT";
 
+pub(super) fn root() -> &'static Path {
+    Path::new(ROOT)
+}
+
 /// This process's cgroup v2 path, relative to the mounted hierarchy.
 pub(super) fn own_cgroup() -> Result<String> {
     let text = fs::read_to_string("/proc/self/cgroup").context("reading /proc/self/cgroup")?;
@@ -172,6 +176,10 @@ pub(super) fn path() -> Result<&'static Path> {
         Found::Ask(scope) => explained(scope.finish().and_then(|()| enter()))?,
     };
     Ok(PARENT.get_or_init(|| path))
+}
+
+pub(super) fn ready() -> bool {
+    PARENT.get().is_some()
 }
 
 /// Requests that waited together all get the same answer. Anything later

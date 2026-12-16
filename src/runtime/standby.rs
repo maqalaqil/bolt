@@ -85,8 +85,12 @@ impl Worker {
         channel.set_nonblocking(true)?;
         // SAFETY: these are the same real IDs used by the regular launcher.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-        let (pid, handle) =
-            super::clone_job(super::identity::namespace_flag() | INITIAL, true, None);
+        let flags = super::identity::namespace_flag() | INITIAL;
+        let mut group = crate::limits::spare::take();
+        let (mut pid, mut handle) = super::clone_job(flags, true, group.as_ref());
+        if pid < 0 && group.take().is_some() {
+            (pid, handle) = super::clone_job(flags, true, None);
+        }
         check(pid).context("creating standby worker")?;
         if pid == 0 {
             drop(channel);
@@ -101,7 +105,7 @@ impl Worker {
                 handle,
                 pid,
                 code: None,
-                group: None,
+                group,
                 volumes: Vec::new(),
                 scratch,
                 out_of_memory: false,

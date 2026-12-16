@@ -47,6 +47,8 @@ impl Container {
     fn state(&self) -> &'static str {
         if self.exit.get().is_some() {
             "exited"
+        } else if self.paused {
+            "paused"
         } else if self.child.is_some() {
             "running"
         } else {
@@ -59,7 +61,9 @@ impl Container {
         if let (Some(code), Some(finished)) = (self.exit.get(), self.finished) {
             format!("Exited ({code}) {} seconds ago", elapsed(finished))
         } else if let Some(started) = self.started {
-            format!("Up {} seconds{}", elapsed(started), self.health_note())
+            // Docker leaves out the health of a paused container.
+            let suffix = if self.paused { " (Paused)".into() } else { self.health_note() };
+            format!("Up {} seconds{suffix}", elapsed(started))
         } else {
             "Created".into()
         }
@@ -78,7 +82,7 @@ impl Container {
             "unsupported inspect query"
         );
         let job = &self.job;
-        let running = self.state() == "running";
+        let running = self.running();
         let pid = self
             .child
             .as_ref()
@@ -96,7 +100,7 @@ impl Container {
             "Id":id, "Name":self.name(id), "Created":timestamp(Some(self.created)),
             "Image":self.image_id, "Path":argv[0], "Args":&argv[1..],
             "State":{
-                "Status":self.state(), "Running":running, "Pid":pid, "ExitCode":self.exit.get().unwrap_or(0),
+                "Status":self.state(), "Running":running, "Paused":self.paused, "Pid":pid, "ExitCode":self.exit.get().unwrap_or(0),
                 "OOMKilled":self.child.as_ref().is_some_and(|c| c.out_of_memory()),
                 "StartedAt":timestamp(self.started), "FinishedAt":timestamp(self.finished)
             },

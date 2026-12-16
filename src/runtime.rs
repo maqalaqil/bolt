@@ -367,7 +367,7 @@ fn close_unrelated(gate: Option<&crate::pool::Gate>, archive: Option<&fs::File>)
 }
 
 /// Keep standard I/O and the supplied descriptors in ascending order.
-fn close_except(keep: impl IntoIterator<Item = u32>) -> Result<()> {
+pub(crate) fn close_except(keep: impl IntoIterator<Item = u32>) -> Result<()> {
     // SAFETY: the cloned child has a private file descriptor table.
     unsafe {
         let mut first = 3u32;
@@ -443,7 +443,7 @@ fn child(
     if job.network.owns_namespace() || !job.user.is_root() {
         crate::network::allow_low_ports()?;
     }
-    if let Some(group) = group {
+    if let Some(group) = group.filter(|g| g.private_view()) {
         group.settle()?;
     }
     if job.trace {
@@ -728,6 +728,9 @@ fn clone_job(
             };
             return (pid, handle);
         }
+        if group.is_some_and(|g| !g.private_view()) {
+            return (pid, None);
+        }
         // Older kernels and some host policies expose only clone. Preserve
         // exactly the same namespaces. Don't retry allocation/limit errors.
         if !matches!(
@@ -866,7 +869,10 @@ fn launch(
         );
         crate::mounts::hold_volumes(store(image)?, &job.mounts)?
     };
-    let group = job.limits.prepare().context(crate::limits::Refused)?;
+    let mut group = job.limits.prepare().context(crate::limits::Refused)?;
+    if group.is_none() && monitored {
+        group = crate::limits::spare::take();
+    }
     let start = std::time::Instant::now();
     let account = prepare_identity(image, job)?;
     let scratch = writable_layer(image, job)?;
@@ -925,7 +931,13 @@ fn launch(
             None,
         )
     } else {
-        clone_job(flags, monitored, group.as_ref())
+        let mut cloned = clone_job(flags, monitored, group.as_ref());
+        if cloned.0 < 0 && group.as_ref().is_some_and(|g| !g.private_view()) {
+            // Nobody asked for this cgroup, so it must not prevent the start.
+            group = None;
+            cloned = clone_job(flags, monitored, None);
+        }
+        cloned
     };
     // The nested child maps the bridge owner's namespace-local identity.
     let (uid, gid) = if owner.is_some() { (0, 0) } else { (uid, gid) };
@@ -982,6 +994,15 @@ pub struct Child {
     out_of_memory: bool,
 }
 impl Child {
+    pub(crate) fn group(&self) -> Option<&crate::limits::Group> {
+        self.group.as_ref()
+    }
+
+    /// The container was moved into this cgroup after its start.
+    pub(crate) fn set_group(&mut self, group: crate::limits::Group) {
+        self.group = Some(group);
+    }
+
     /// The kernel killed part of this finished job at its memory limit.
     pub(crate) fn out_of_memory(&self) -> bool {
         self.out_of_memory
@@ -1030,6 +1051,7 @@ impl Child {
         }
         if let Some(group) = self.group.take() {
             self.out_of_memory = group.out_of_memory();
+            group.release();
         }
         self.volumes.clear();
         self.code = Some(if libc::WIFEXITED(status) {

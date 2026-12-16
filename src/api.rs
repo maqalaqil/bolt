@@ -20,12 +20,15 @@ mod ports;
 mod prune;
 mod purge;
 mod refusal;
+mod resources;
 mod restart;
 mod retirement;
 mod shutdown;
 pub(crate) mod signals;
 mod standby;
+mod stats;
 mod stdio;
+mod top;
 pub(crate) mod transfer;
 mod volumes;
 use crate::{image::Resolved, job_from, registry, runtime};
@@ -91,6 +94,12 @@ struct Container {
     ready: bool,
     watch: ChildWatch,
     stopping: Option<signals::Stop>,
+    paused: bool,
+    pausing: Option<resources::Pausing>,
+    /// Declared after the child, whose processes must leave it first.
+    adoption: Option<crate::limits::Adoption>,
+    /// What a container that moved had used when it got its first limit.
+    unlimited: Option<Rc<stats::Before>>,
 }
 
 // Built afresh before poll and consumed before dispatching any new requests.
@@ -216,6 +225,10 @@ impl Container {
             }
             self.pidfd = None;
             self.mount_pin = None;
+            self.paused = false;
+            self.pausing = None;
+            self.adoption = None;
+            self.unlimited = None;
             self.exit.set(code);
             if let Some(stop) = self.stopping.take() {
                 if stop.requested {
@@ -235,6 +248,7 @@ type PullStatus = Rc<Cell<Option<bool>>>;
 enum Pending {
     Job(Exit),
     NextExit(Exit),
+    /// A stop or pause in progress.
     Stopped(Rc<Cell<Option<bool>>>),
     Restarted(restart::Completion),
     /// Handle the retained request again once this has a value.
@@ -244,6 +258,7 @@ enum Pending {
     Later(Instant),
     Logs(logs::Follower),
     Events(Box<events::Stream>),
+    Stats(Box<stats::Stream>),
 }
 
 impl Pending {
@@ -266,6 +281,7 @@ impl Pending {
                 *timeout = (*timeout).min(ms);
                 return;
             }
+            Self::Stats(stream) => return stream.wake(timeout),
         };
         if ready {
             *timeout = 0;
@@ -636,6 +652,8 @@ struct State {
     auto_remove: Vec<(String, Exit)>,
     restarts: Vec<restart::Request>,
     cgroups: crate::limits::Setup,
+    /// The server has asked for cgroups, or found out that there are none.
+    claimed: bool,
     pulls: HashMap<String, Pull>,
     transfers: transfer::Transfers,
     purges: purge::Purges,
@@ -808,7 +826,9 @@ impl State {
         ensure!(
             body.is_empty()
                 || (method == "POST"
-                    && (path == "containers/create" || docker::repeats_query(body, query)?)),
+                    && (path == "containers/create"
+                        || (path.starts_with("containers/") && path.ends_with("/update"))
+                        || docker::repeats_query(body, query)?)),
             "unexpected request body for this operation"
         );
         match (method, path) {
@@ -940,6 +960,10 @@ impl State {
                     watch: ChildWatch::default(),
                     stopping: None,
                     health,
+                    paused: false,
+                    pausing: None,
+                    adoption: None,
+                    unlimited: None,
                 };
                 if c.options.auto_remove {
                     self.auto_remove.push((id.clone(), c.exit.clone()));
@@ -965,6 +989,9 @@ impl State {
             }
             ("POST", "restart") => return self.restart(id, query),
             _ => {}
+        }
+        if let Some(reply) = self.resource_request(id, method, action, query, body) {
+            return reply;
         }
         let Some(c) = self.jobs.get_mut(id) else {
             return Ok(error(404, "unknown or ambiguous container"));
@@ -1332,6 +1359,14 @@ impl Client {
                 self.waiting = Some(Pending::Events(stream));
                 return Ok(());
             }
+            Reply::Wait(Pending::Stats(stream)) => {
+                if !stream.once() {
+                    self.close = true;
+                    self.output.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+                }
+                self.waiting = Some(Pending::Stats(stream));
+                return Ok(());
+            }
             Reply::Wait(Pending::Logs(mut stream)) => {
                 self.close = true;
                 stream.start(&mut self.output)?;
@@ -1433,6 +1468,15 @@ impl Client {
             self.buffered = true;
             self.deadline = Instant::now() + IO_TIMEOUT;
         }
+        if let Some(Pending::Stats(stream)) = &mut self.waiting {
+            if stream.once() {
+                let Some(reply) = stream.single() else {
+                    return Ok(true);
+                };
+                self.waiting = None;
+                self.respond(reply)?;
+            }
+        }
         if let Some(Pending::Logs(follower)) = &mut self.waiting {
             if !follower.forward_input(&mut self.stream, &mut self.input, events)? {
                 return Ok(false);
@@ -1453,12 +1497,23 @@ impl Client {
                 return Ok(true);
             }
         } else if let Some(
-            pending @ (Pending::NextExit(_) | Pending::Logs(_) | Pending::Events(_)),
+            pending @ (Pending::NextExit(_)
+            | Pending::Logs(_)
+            | Pending::Events(_)
+            | Pending::Stats(_)),
         ) = &mut self.waiting
         {
             if self.output.is_empty() {
                 match pending {
                     Pending::Events(stream) => {
+                        if !stream.advance(&mut self.output)? {
+                            self.waiting = None;
+                        }
+                        if self.output.is_empty() {
+                            return Ok(self.waiting.is_some());
+                        }
+                    }
+                    Pending::Stats(stream) => {
                         if !stream.advance(&mut self.output)? {
                             self.waiting = None;
                         }
@@ -1709,6 +1764,7 @@ fn run_loop(
     };
     state.standby.disabled = !standby;
     state.purges.recover(base);
+    let mut refill = None;
     let mut clients: Vec<Client> = Vec::new();
     let mut fds = Vec::with_capacity(MAX_CLIENTS + 4 * 64 + 1);
     while !STOP.load(Ordering::Relaxed) {
@@ -1720,6 +1776,7 @@ fn run_loop(
         };
         let now = Instant::now();
         state.retirement.tick(now, &mut timeout);
+        state.claim_cgroups(&mut timeout);
         state.standby.tick(
             now,
             clients.iter().filter_map(|c| c.ticket.as_ref()),
@@ -1766,6 +1823,7 @@ fn run_loop(
                 if c.stopping.is_some() {
                     c.check_stop(&mut timeout);
                 }
+                c.check_pause(&mut timeout);
                 c.watch = ChildWatch::register(
                     &mut fds,
                     c.startup.as_ref(),
@@ -1786,20 +1844,23 @@ fn run_loop(
                 wait = wait.min(when.saturating_duration_since(Instant::now()));
             }
         }
+        if let Some(next) = refill {
+            wait = wait.min(next);
+        }
         let interval = libc::timespec {
             tv_sec: wait.as_secs() as _,
             tv_nsec: wait.subsec_nanos() as _,
         };
         // SAFETY: the single owner keeps the interval and descriptors live.
-        if unsafe {
+        let happened = unsafe {
             libc::ppoll(
                 fds.as_mut_ptr(),
                 fds.len() as _,
                 &interval,
                 std::ptr::null(),
             )
-        } < 0
-        {
+        };
+        if happened < 0 {
             let e = io::Error::last_os_error();
             if retry(&e) {
                 continue;
@@ -1886,6 +1947,7 @@ fn run_loop(
         state.purges.start_queued(base);
         // Dispatch and write replies before optional speculative clones.
         state.standby.refill(state.jobs.values());
+        refill = crate::limits::spare::refill(happened == 0);
     }
     shutdown::refuse(listener);
     // Nobody can hold up a container by not reading its output.
@@ -1926,8 +1988,10 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
     let (listener, bound) = crate::supervisor::private_listener(socket)?;
     let result = (|| {
         listener.set_nonblocking(true)?;
+        crate::limits::spare::enable();
         run_loop(base, &listener, shares, standby)
     })();
+    crate::limits::spare::discard();
     // Do not remove a replacement socket if the original was moved or unlinked.
     if fs::symlink_metadata(socket).is_ok_and(|m| (m.dev(), m.ino()) == (bound.dev(), bound.ino()))
     {

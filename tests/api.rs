@@ -31,6 +31,8 @@ mod limits;
 mod log_timestamps;
 #[path = "api/mounts.rs"]
 mod mounts;
+#[path = "api/moving.rs"]
+mod moving;
 #[path = "api/networks.rs"]
 mod networks;
 #[path = "api/offline.rs"]

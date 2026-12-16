@@ -24,7 +24,7 @@ On a Linux host with systemd, memory, CPU time and process limits need no setup.
 
 Sizes accept `b`, `k`, `m`, `g` and `t`, in powers of 1024. `--ulimit` and `--shm-size` need no cgroup. An account cannot raise its own hard limits, so Bolt refuses a `--ulimit` above the hard limit of the launching shell or service. A parent cgroup can impose stricter limits than the job asks for.
 
-A job without limits gets no cgroup and pays nothing for this feature.
+A command without limits gets no cgroup and pays nothing for this feature. `bolt serve` gives every container a new cgroup, so that it can be paused or limited later. The server makes and removes cgroups while no client waits for it. Under sustained load a small helper process, `bolt-cgroups`, does that work until the load ends.
 
 ### Limit the writable layer
 
@@ -42,6 +42,8 @@ If a limit cannot be enforced, the job does not start. Bolt reads each value bac
 
 A command started by [exec](services.md#run-a-command-inside-a-service) shares the service's budget and `--ulimit` values. If the service already fills its `--pids-limit`, exec fails. Leave room for diagnostic commands.
 
+To change limits while an API container runs, use [`docker update`](api.md#change-limits-while-a-container-runs).
+
 When the kernel stops a job for lack of memory, API inspect reports `State.OOMKilled`.
 
 ## Set up a host
@@ -50,9 +52,9 @@ Bolt looks for a place to create cgroups when the first limited job starts, in t
 
 1. The directory in `BOLT_CGROUP_PARENT`.
 2. The cgroup of its own service, if the service manager delegated it. For systemd, set `Delegate=yes` in the unit.
-3. A new scope from the account's systemd user session. The Bolt process moves into that scope, which systemd removes when Bolt exits. If you run `bolt serve` from a unit of your own, prefer `Delegate=yes` so that it stays in its unit.
+3. A new scope from the account's systemd user session. The Bolt process moves into that scope, which systemd removes when Bolt exits. `bolt serve` does this when it starts, other commands only for a limited job. If you run `bolt serve` from a unit of your own, prefer `Delegate=yes` so that it stays in its unit.
 
-Bolt asks for that scope when the first container needs it. If systemd does not finish within five seconds, that container fails to start with an error that says so. Containers without limits, and all other requests to `bolt serve` or a Compose project, never wait for systemd. A later start asks again.
+A command asks for that scope when its container needs it, and `bolt serve` asks when it starts. If systemd does not finish within five seconds, a container with limits fails to start with an error that says so. Containers without limits, and all other requests to `bolt serve` or a Compose project, never wait for systemd. A later start asks again.
 
 Logged-in users on systemd distributions have a user session. For an account that runs without a login, enable one:
 
