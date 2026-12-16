@@ -51,7 +51,10 @@ for round in 1 2 3; do
     now=$(d "${run[@]}" --rm alpine:demo date +%s)
     drift=$((now - $(date +%s)))
     ((drift >= -2 && drift <= 2)) || fail "the clock is $drift s off after waking"
-    echo "wake $round: $(field wakeMilliseconds) ms"
+    wake=$(field wakeMilliseconds)
+    # macOS does not load saved memory while the screen is locked.
+    if [[ $wake == 0 ]]; then echo "wake $round: started again in $(field bootMilliseconds) ms"
+    else echo "wake $round: continued from memory in $wake ms"; fi
 done
 [[ $(d volume ls -q) == kept ]] || fail 'the volume is gone after waking'
 # Many clients that arrive during sleep are all served.

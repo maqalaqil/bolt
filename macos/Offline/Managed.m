@@ -314,6 +314,13 @@ static void sleepNow(void) {
     }
 }
 
+// macOS encrypts saved memory and cannot read it while the screen is locked.
+static BOOL refused(NSError *error) {
+    for (; error; error = error.userInfo[NSUnderlyingErrorKey])
+        if ([error.domain isEqual:NSPOSIXErrorDomain] && (error.code == EPERM || error.code == EACCES)) return YES;
+    return NO;
+}
+
 static void restore(CFAbsoluteTime start) {
     if (@available(macOS 14.0, *)) {
         vm = [[VZVirtualMachine alloc] initWithConfiguration:vmConfiguration];
@@ -322,7 +329,7 @@ static void restore(CFAbsoluteTime start) {
         awaitBoot();
         [vm restoreMachineStateFromURL:[NSURL fileURLWithPath:@(memoryName)] completionHandler:^(NSError *error) {
             // The process of the former VM may still hold the disk for a moment.
-            if (error && CFAbsoluteTimeGetCurrent() - start < wakeLimit) {
+            if (error && !refused(error) && CFAbsoluteTimeGetCurrent() - start < wakeLimit) {
                 vm.delegate = nil;
                 device = nil;
                 vm = nil;
@@ -434,6 +441,8 @@ static void listenForClients(void) {
     (void)socket; (void)connection; (void)source;
     if (!ready && !stopping) listenForClients();
     else if (rest == waking) {
+        lastWake = 0;
+        bootTime = CFAbsoluteTimeGetCurrent();
         sendChanges();
         awakeAgain();
     }
