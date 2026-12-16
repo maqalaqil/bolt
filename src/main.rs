@@ -78,7 +78,7 @@ Import options
   --if-absent           Keep existing tags and pending pulls, skipping the archive
 
 Stop and down options
-  -t, --timeout SECONDS  Time after SIGTERM before forcing exit (0–600, default 1)
+  -t, --timeout SECONDS  Time after SIGTERM before forcing exit (0–600, default 10)
 
 Run options (before tag)
   -d, --detach          Run under a local supervisor, optionally --name NAME
