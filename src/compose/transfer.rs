@@ -198,11 +198,14 @@ fn fetch(
         io::copy(&mut body, &mut io::stdout().lock())?;
         return Ok(());
     }
-    let name = Path::new(&path).file_name();
+    // Asked for `dir/.`, the engine sends names that start with `./`.
+    let name = Path::new(&path)
+        .file_name()
+        .filter(|_| !content_only(&path));
     extract(
         body,
         name.map(Path::new),
-        content_only(&path) || name.is_none(),
+        name.is_none(),
         Path::new(destination),
     )
     .with_context(|| format!("copying to {destination}"))
@@ -428,6 +431,8 @@ fn store(
     };
     send(engine, &to, &mut |out| {
         let mut builder = tar::Builder::new(out);
+        // Docker cannot unpack the entries that tar uses for files with holes.
+        builder.sparse(false);
         builder.follow_symlinks(false);
         if info.is_dir() {
             builder.append_dir_all(&name, local)?;
@@ -488,6 +493,16 @@ mod tests {
     const DIR: tar::EntryType = tar::EntryType::Directory;
     const LINK: tar::EntryType = tar::EntryType::Symlink;
     const HARD: tar::EntryType = tar::EntryType::Link;
+
+    #[test]
+    fn the_content_of_a_directory_has_names_without_it() {
+        let dir = Dir::new("content");
+        let tree = pack(&[("./", DIR, ""), ("./d/", DIR, ""), ("./d/a", FILE, "x")]);
+        for place in [dir.0.clone(), dir.0.join("new")] {
+            extract(&tree[..], None, true, &place).unwrap();
+            assert_eq!(fs::read(place.join("d/a")).unwrap(), b"x");
+        }
+    }
 
     #[test]
     fn copies_land_where_docker_puts_them() {
