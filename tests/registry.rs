@@ -237,7 +237,7 @@ fn reject_invalid_jobs_before_a_cold_pull() {
         &["pool", "--memory-mb", "8796093022208", "test", "/bin/true"],
         &["run", "--pids-limit", "2147483648", "test", "/bin/true"],
         &["snapshot", "--read-only", "target", "test", "/bin/true"],
-        &["clone", "test", &"a".repeat(128), "--count", "2"],
+        &["clone", "test", &"a".repeat(254), "--count", "2"],
         &["run", "test", ""],
     ] {
         let out = store.cli().args(args).output().unwrap();
