@@ -38,7 +38,11 @@ limits() {
 }
 mkdir -p /mnt/wsl/bolt && chmod 700 /mnt/wsl/bolt && chown bolt:bolt /mnt/wsl/bolt
 users "$1" >&2 || echo 'bolt-engine: containers can only use the root user' >&2
-limits >&2 || echo 'bolt-engine: containers run without resource limits' >&2
+if limits >&2; then
+    export BOLT_CGROUP_PARENT=/sys/fs/cgroup/bolt
+else
+    echo 'bolt-engine: containers run without resource limits' >&2
+fi
 "#;
 
 pub struct Guest {

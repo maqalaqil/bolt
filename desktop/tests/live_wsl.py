@@ -118,6 +118,7 @@ def docker_endpoint(tool: Path):
         return subprocess.run([tool, *args], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               text=True, timeout=150).stdout
 
+    log = Path(os.environ["LOCALAPPDATA"]) / "Bolt/Runtime/engine.log"
     with tempfile.TemporaryDirectory(prefix="Bolt docker ") as config:
         env = {k: v for k, v in os.environ.items() if k not in ("DOCKER_HOST", "DOCKER_CONTEXT")}
         env["DOCKER_CONFIG"] = config
@@ -130,7 +131,8 @@ def docker_endpoint(tool: Path):
         def expect(wanted, *args, **options):
             result = docker(*args, **options)
             if result.returncode or result.stdout.strip() != wanted:
-                raise RuntimeError(f"docker {args}: {result.returncode} {result.stdout[:300]} {result.stderr[:600]}")
+                raise RuntimeError(f"docker {args}: {result.returncode} {result.stdout[:300]} {result.stderr[:600]}"
+                                   f"\nEngine log:\n{log.read_text()[-3000:]}")
 
         if json.loads(engine("status", "--json")) != {"state": "stopped"}:
             raise RuntimeError("The engine ran before anybody started it.")
@@ -144,7 +146,7 @@ def docker_endpoint(tool: Path):
             raise RuntimeError("Creating the context selected it.")
         run = ["run", "--rm", "--pull", "never", "--network", "none"]
         expect(b"x86_64", *run, "alpine:demo", "uname", "-m")
-        print((Path(os.environ["LOCALAPPDATA"]) / "Bolt/Runtime/engine.log").read_text(), flush=True)
+        print(log.read_text(), flush=True)
         expect(b"1234", *run, "--user", "1234", "alpine:demo", "id", "-u")
         # 150 MB fit into the first limit and not into the second.
         big = ["alpine:demo", "sh", "-c", "head -c 150000000 /dev/zero | tail | wc -c"]
