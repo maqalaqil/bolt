@@ -126,6 +126,20 @@ bash macos/dmg.sh "$PWD/target/Bolt.app" "$PWD/target/Bolt-macOS-arm64.dmg"
 
 To reuse downloaded guest media, cache the Rust dependencies first. The MCP packaging step also needs access to the pinned runtime and npm packages. Set `BOLT_FIXTURE` to a local copy of `alpine-minirootfs-3.22.8-aarch64.tar.gz`, `BOLT_ALPINE_ISO` to `alpine-virt-3.22.8-aarch64.iso` and `BOLT_SQUASHFS_WHEEL` to `PySquashfsImage-0.9.0-py2.py3-none-any.whl`. The wheel is used only during packaging to extract matching virtual socket drivers from the ISO. The packaging script verifies all three SHA-256 digests and builds the boot files, Linux executable, SwiftUI application and virtualization helper. It signs the local build ad hoc by default. The preview uses this local signature. A standard Mac release requires Developer ID signing and notarization.
 
+### Build only the engine
+
+`bash macos/engine.sh "$PWD/target/Engine.app/Contents"` builds the VM, its boot files and the signed helper without the desktop app. `test-managed.sh` accepts the result.
+
+### Measure cold starts
+
+`bench-boot.py` alternates cold starts of several builds and keeps every sample. Each build gets its own temporary data folder.
+
+```sh
+python3 macos/bench-boot.py 40 before=/path/to/old/Bolt.app after="$PWD/target/Bolt.app"
+```
+
+Set `BOLT_GUEST_DEBUG=1` to print the kernel log when you run `BoltGuest managed FOLDER` yourself. The console makes that start slower.
+
 ## Optional external Lima instance
 
 Choose **Runtime** and select **Lima** to work in your own VM. The SwiftUI companion connects to a running Linux VM through [Lima](https://lima-vm.io/docs/reference/limactl_shell/). It checks the Bolt version, lists local images, launches a short shell job with isolated networking, and displays its output and exit status. It uses no TCP endpoint and never starts, stops or replaces the VM.
