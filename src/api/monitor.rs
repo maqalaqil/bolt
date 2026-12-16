@@ -110,6 +110,7 @@ impl Container {
                     "StopTimeout":self.options.stop.timeout,
                     "Entrypoint":(!entrypoint.is_empty()).then_some(entrypoint),
                     "Cmd":(!cmd.is_empty()).then_some(cmd),
+                    "Volumes":self.options.mounts.as_ref().filter(|info| !info.volumes.is_empty()).map(|info| &info.volumes),
                     "WorkingDir":job.cwd.to_string_lossy(), "Tty":self.options.stdio.terminal.is_some(),
                     "Labels":self.options.labels.map()
                 },

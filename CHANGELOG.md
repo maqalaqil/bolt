@@ -11,6 +11,7 @@
 - Accept the [unset options](docs/api.md#unset-fields) that the Docker CLI, Compose and the Docker SDKs send with every container, also from a terminal and with `--platform` for the host's architecture. Options that Bolt lacks return an error with their name.
 - Mount [single files and sockets](docs/mounts.md#mount-a-single-file), place mounts inside other mounts and mount through image links such as `/var/run`. Paths may contain `.`, `..` and trailing slashes.
 - Empty volumes [start with the image's files](docs/mounts.md#start-a-volume-with-files-from-the-image), including owners and modes, so database images can use new volumes as their own user. Use `nocopy` to prevent it.
+- Give a container its own [anonymous volume](docs/mounts.md#let-a-container-have-its-own-volume) with `-v /data`. `--rm` and `docker rm -v` delete it, `docker volume prune` finds forgotten ones.
 - **Removing or pruning a volume now deletes its data**, as in Docker. Before, only empty volumes could be removed. Volumes in use stay protected.
 
 ## 0.3.0-dev.20 · Prerelease

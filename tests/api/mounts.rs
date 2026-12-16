@@ -98,7 +98,7 @@ fn unsafe_and_unsupported_mounts_fail_before_lookup_or_creation() {
         json!({"Mounts":[{"Type":"bind","Source":work,"Target":"/data","ReadOnly":true}]}),
     );
     for host in [
-        json!({"Binds":["/data"]}),
+        json!({"Binds":["/proc/data"]}),
         json!({"Binds":["cache:/data:delegated"]}),
         json!({"Binds":["cache:/data:ro,rw"]}),
         json!({"Binds":["cache:/proc/private"]}),
@@ -106,18 +106,25 @@ fn unsafe_and_unsupported_mounts_fail_before_lookup_or_creation() {
         json!({"Binds":["cache:/data/../proc/private"]}),
         json!({"Binds":["cache:/data"],"Mounts":[{"Type":"volume","Source":"other","Target":"/data"}]}),
         json!({"Mounts":[{"Type":"tmpfs","Target":"/data"}]}),
-        json!({"Mounts":[{"Type":"volume","Target":"/data"}]}),
+        json!({"Mounts":[{"Type":"bind","Target":"/data"}]}),
         json!({"Mounts":[{"Type":"volume","Source":"/tmp","Target":"/data"}]}),
         json!({"Mounts":[{"Type":"volume","Source":"cache","Target":"/data","ReadOnly":"false"}]}),
         json!({"Mounts":[{"Type":"volume","Source":"cache","Target":"/data","VolumeOptions":{"DriverConfig":{"Name":"remote"}}}]}),
     ] {
         reject(&server, host);
     }
-    let anonymous = json!({"Image":"demo","Cmd":["true"],"Volumes":{"/data":{}},"HostConfig":{"NetworkMode":"none"}});
-    read_reply(
-        server.request("POST", "/containers/create", &anonymous.to_string()),
-        400,
-    );
+    for volumes in [
+        json!(["/data"]),
+        json!({"data":{}}),
+        json!({"/dev/x":{}}),
+        json!({"/data":1}),
+    ] {
+        let body = json!({"Image":"demo","Cmd":["true"],"Volumes":volumes,"HostConfig":{"NetworkMode":"none"}});
+        read_reply(
+            server.request("POST", "/containers/create", &body.to_string()),
+            400,
+        );
+    }
     assert!(!server.base.join("volumes/cache").exists());
     server.shutdown();
 
@@ -401,5 +408,74 @@ fn docker_volumes_start_with_image_content_only_when_created() {
         script,
     );
     assert_eq!(bare.trim(), "0");
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires Docker CLI, BOLT_TEST_ROOTFS, Linux user namespaces and mount_setattr"]
+fn docker_removes_anonymous_volumes_only_on_request() {
+    if env::var_os("BOLT_TEST_DOCKER_CLI").is_none() {
+        return;
+    }
+    let mut server = Server::with_demo_options("anonymous", &[]);
+    let run = |options: &[&str], script: &str| {
+        let common = ["run", "--network", "none", "--pull", "never"];
+        let rest = ["demo", "sh", "-ec", script];
+        docker(&server, &[&common[..], options, &rest].concat())
+    };
+    let volumes = || docker(&server, &["volume", "ls", "-q"]);
+    // A container started with --rm takes its volumes along, with their data.
+    let write = "echo x >/one/data; echo x >/two/data; cat /etc/apk/arch >/dev/null";
+    let mounts = [
+        "-v",
+        "/one",
+        "--mount",
+        "type=volume,dst=/two",
+        "-v",
+        "/etc/apk",
+    ];
+    run(&[&["--rm"][..], &mounts].concat(), write);
+    assert_eq!(volumes(), "");
+    // Without it they stay, also across a restart of the same container.
+    run(
+        &["--name", "kept", "-v", "/one", "-v", "named:/two"],
+        "echo x >>/one/data",
+    );
+    docker(&server, &["start", "kept"]);
+    docker(&server, &["wait", "kept"]);
+    let list = volumes();
+    assert_eq!(list.lines().count(), 2, "{list}");
+    let name = list
+        .lines()
+        .find(|name| *name != "named")
+        .unwrap()
+        .to_owned();
+    let data = server.base.join("volumes").join(&name).join("data");
+    assert_eq!(fs::read(&data).unwrap(), b"x\nx\n");
+    let labels = docker(
+        &server,
+        &["volume", "inspect", "-f", "{{json .Labels}}", &name],
+    );
+    assert_eq!(labels, "{\"com.docker.volume.anonymous\":\"\"}\n");
+    let shown = docker(
+        &server,
+        &["inspect", "-f", "{{json .Config.Volumes}}", "kept"],
+    );
+    assert_eq!(shown, "{\"/one\":{}}\n");
+    docker(&server, &["rm", "kept"]);
+    assert_eq!(volumes(), list);
+    // Another container can use it, and then protects it.
+    let reuse = format!("{name}:/old");
+    run(
+        &["--name", "second", "-v", &reuse, "-v", "/one"],
+        "cat /old/data",
+    );
+    docker(&server, &["volume", "prune", "--force"]);
+    assert!(data.exists());
+    docker(&server, &["rm", "-v", "second"]);
+    assert_eq!(volumes(), list);
+    let report = docker(&server, &["volume", "prune", "--force"]);
+    assert!(report.contains(&name) && report.contains("4B"), "{report}");
+    assert_eq!(volumes(), "named\n");
     server.shutdown();
 }

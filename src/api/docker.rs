@@ -349,7 +349,6 @@ mod tests {
             }
             for (key, value) in [
                 ("Domainname", json!("example.test")),
-                ("Volumes", json!({"/state":{}})),
                 ("Healthcheck", json!({"Test":["CMD","true"]})),
                 ("NetworkDisabled", json!(true)),
                 ("MacAddress", json!("02:42:ac:11:00:02")),
@@ -381,6 +380,7 @@ mod tests {
             assert!(parse(&bad).is_err(), "{key}");
         }
         for (key, value) in [
+            ("Volumes", json!({"state":{}})),
             ("AttachStdin", json!(true)),
             ("AttachStdout", json!(1)),
             ("AttachStderr", json!("true")),

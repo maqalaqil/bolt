@@ -602,3 +602,31 @@ fn sockets_and_replaced_files_follow_the_inode() {
     // Docker behaves the same way: the container keeps the old file.
     assert_eq!(rest, "from the host\n");
 }
+
+#[test]
+#[ignore = "BOLT_TEST_ROOTFS=/absolute/path/alpine.tgz on Linux with mount_setattr"]
+fn anonymous_volumes_last_as_long_as_their_job() {
+    let (s, _) = files("anonymous");
+    let script = "echo x >/data/file; echo x >/more/file; test -s /etc/apk/arch";
+    for (command, code) in [(script, 0), ("echo x >/data/file; exit 7", 7)] {
+        let options = &["run", "-v", "/data", "--mount", "dst=/more"][..];
+        let rest = ["-v", "/etc/apk", "local", "/bin/sh", "-ec", command];
+        s.call(&[options, &rest].concat(), code);
+        assert!(s.call(&["volume", "ls"], 0).is_empty());
+    }
+    let pool = [
+        "pool",
+        "--size",
+        "1",
+        "--runs",
+        "1",
+        "-v",
+        "/data",
+        "local",
+        "/bin/true",
+    ];
+    s.call(&pool, 125);
+    assert!(s.call(&["volume", "ls"], 0).is_empty());
+    let trash = s.0.join("store/volume-trash");
+    assert_eq!(fs::read_dir(trash).unwrap().count(), 0);
+}

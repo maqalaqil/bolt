@@ -428,7 +428,7 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
         assert!(out.stdout.is_empty());
     }
     for refused in [
-        "volumes: [/data]",
+        "volumes: [{type: volume, target: /data, volume: {subpath: a}}]",
         "volumes: ['T:/dir:/data:ro']",
         "volumes: [{type: tmpfs, target: /data}]",
         "volumes: [{type: bind, source: ., target: /data, tmpfs: {size: 1m}}]",

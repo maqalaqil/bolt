@@ -73,17 +73,21 @@ fn volume_prune_validates_every_filter_before_removing_anything() {
     ] {
         server.call("POST", &format!("/volumes/prune?{query}"), 400);
     }
-    for path in [
-        "/volumes/prune",
-        r#"/volumes/prune?filters={"label":["project"]}"#,
-        r#"/volumes/prune?filters={"all":["false"]}"#,
+    // Without `all`, only the volume that nobody named is selected.
+    for (path, selected) in [
+        (r#"/volumes/prune?filters={"label":["project"]}"#, json!([])),
+        (
+            r#"/volumes/prune?filters={"all":["false"]}"#,
+            json!([generated["Name"]]),
+        ),
+        ("/volumes/prune", json!([])),
     ] {
         assert_eq!(
             server.call("POST", path, 200),
-            json!({"VolumesDeleted":[],"SpaceReclaimed":0})
+            json!({"VolumesDeleted":selected,"SpaceReclaimed":0})
         );
     }
-    assert_eq!(names(&server, json!({})), before);
+    assert_eq!(names(&server, json!({})).len(), before.len() - 1);
     let filtered = r#"/volumes/prune?filters={"all":["1"],"label":["project=ci","cache="],"label!":{"keep=yes":true}}"#;
     assert_eq!(
         server.call("POST", filtered, 200),
@@ -94,8 +98,7 @@ fn volume_prune_validates_every_filter_before_removing_anything() {
     server.call("GET", "/volumes/other", 200);
     let deleted = server.call("POST", PRUNE_ALL, 200);
     let removed = deleted["VolumesDeleted"].as_array().unwrap();
-    assert_eq!(removed.len(), 3, "{removed:?}");
-    assert!(removed.contains(&generated["Name"]));
+    assert_eq!(removed, &["kept", "other"]);
     assert!(names(&server, json!({})).is_empty());
     assert_eq!(
         server.call("POST", PRUNE_ALL, 200)["VolumesDeleted"],
