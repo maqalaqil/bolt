@@ -148,7 +148,6 @@ type Connection = BufReader<Box<dyn Stream>>;
 pub(crate) enum Body<'a> {
     None,
     Bytes(&'a [u8]),
-    #[cfg_attr(not(test), allow(dead_code))] // Uploads follow with push.
     Stream(&'a mut dyn Read, u64),
 }
 

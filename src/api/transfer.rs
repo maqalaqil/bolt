@@ -1,6 +1,7 @@
 //! Image transfers last for minutes and need blocking network access. The API
 //! process only recognizes such a request and passes its connection to a
 //! child, which answers the client directly. Other clients never wait.
+mod routes;
 use super::{filters::decode_query_value, query_args, refusal};
 use crate::{
     image::{name::Remote, store::Platform},
@@ -21,6 +22,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use routes::Route;
+
 pub(super) const COMMAND: &str = "__transfer";
 const MAX_TRANSFERS: usize = 16;
 // Terminals show no more than this anyway.
@@ -32,32 +35,40 @@ struct Head {
     path: String,
     query: String,
     auth: Option<String>,
+    body: Vec<u8>,
 }
 
 impl Head {
+    /// None while any part of the request is missing.
     fn parse(input: &[u8]) -> Option<Self> {
         let mut fields = [httparse::EMPTY_HEADER; 48];
         let mut request = httparse::Request::new(&mut fields);
-        if !request.parse(input).ok()?.is_complete() {
+        let httparse::Status::Complete(start) = request.parse(input).ok()? else {
             return None;
-        }
+        };
         let url = request.path?;
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
-        let auth = request
-            .headers
-            .iter()
-            .find(|h| h.name.eq_ignore_ascii_case("x-registry-auth"))
-            .and_then(|h| std::str::from_utf8(h.value).ok());
+        let field = |name: &str| {
+            let header = request
+                .headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case(name))?;
+            std::str::from_utf8(header.value).ok()
+        };
+        let auth = field("x-registry-auth");
+        let size = field("content-length").map_or(Some(0), |size| size.trim().parse().ok())?;
+        let body = input[start..].get(..size)?.to_vec();
         Some(Self {
             method: request.method?.to_owned(),
             path: path.strip_prefix("/v1.44").unwrap_or(path).to_owned(),
             query: query.to_owned(),
             auth: auth.map(str::to_owned),
+            body,
         })
     }
 
-    fn is_transfer(&self) -> bool {
-        self.method == "POST" && self.path == "/images/create"
+    fn route(&self) -> Option<Route> {
+        Route::find(&self.method, &self.path)
     }
 }
 
@@ -71,10 +82,13 @@ impl Transfers {
     pub(super) fn take(&mut self, base: &Path, input: &[u8], stream: &UnixStream) -> Result<bool> {
         // Nearly every request stops here, without parsing it twice.
         let start = &input[..input.len().min(32)];
-        if !start.starts_with(b"POST /") || !start.windows(8).any(|w| w == b"/images/") {
-            return Ok(false);
-        }
-        if !Head::parse(input).is_some_and(|head| head.is_transfer()) {
+        let has = |text: &[u8]| start.windows(text.len()).any(|w| w == text);
+        let possible = if start.starts_with(b"POST /") {
+            has(b"/images/") || has(b"/auth")
+        } else {
+            has(b"/images/search") || has(b"/distribution/")
+        };
+        if !possible || !Head::parse(input).is_some_and(|head| head.route().is_some()) {
             return Ok(false);
         }
         self.reap();
@@ -146,32 +160,59 @@ impl Reply {
         }))
     }
 
-    fn finish(&self, result: Result<()>) {
+    fn value(&self, message: &Value) {
         let mut output = self.0.lock().unwrap();
+        output.start();
+        output.send(message);
+    }
+
+    /// A single JSON answer instead of a stream.
+    /// Answer with one document. The error is for the log.
+    fn document(&self, result: Result<Value>) -> Result<()> {
         match result {
+            Ok(value) => {
+                respond(&mut self.0.lock().unwrap().stream, "200 OK", &value);
+                Ok(())
+            }
+            Err(e) => self.finish(Err(e)),
+        }
+    }
+
+    /// End the stream of messages, or answer with the error.
+    fn finish(&self, result: Result<()>) -> Result<()> {
+        let mut output = self.0.lock().unwrap();
+        match &result {
             Ok(()) => output.start(),
             Err(e) if output.started => {
                 let message = format!("{e:#}");
                 output.send(&json!({"errorDetail": {"message": message}, "error": message}));
             }
             Err(e) => {
-                let missing = e.is::<client::NotFound>() || e.is::<client::Denied>();
-                let status = match missing {
-                    true => "404 Not Found",
-                    false if e.is::<Invalid>() => "400 Bad Request",
-                    false => "500 Internal Server Error",
+                let status = if e.is::<client::NotFound>() || e.is::<client::Denied>() {
+                    "404 Not Found"
+                } else if e.is::<Invalid>() {
+                    "400 Bad Request"
+                } else {
+                    "500 Internal Server Error"
                 };
-                let body = json!({"message": format!("{e:#}")}).to_string();
-                let _ = write!(
-                    output.stream,
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                return;
+                let body = json!({"message": format!("{e:#}")});
+                respond(&mut output.stream, status, &body);
+                return result;
             }
         }
         let _ = output.stream.write_all(b"0\r\n\r\n");
+        result
     }
+}
+
+fn respond(stream: &mut UnixStream, status: &str, body: &Value) {
+    let body = body.to_string();
+    // The client may be gone. Nobody else wants the answer.
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
 }
 
 impl Output {
@@ -216,14 +257,14 @@ impl pull::Progress for Reply {
         output.send(&json!({"status": state, "progressDetail": {}, "id": id}));
     }
 
-    fn bytes(&self, id: &str, done: u64, total: u64) {
+    fn bytes(&self, id: &str, state: &str, done: u64, total: u64) {
         let mut output = self.0.lock().unwrap();
         if output.last.elapsed() < INTERVAL {
             return;
         }
         output.last = Instant::now();
         output.send(&json!({
-            "status": "Downloading",
+            "status": state,
             "progressDetail": {"current": done, "total": total},
             "id": id,
         }));
@@ -318,17 +359,19 @@ pub(crate) fn run(base: &Path) -> Result<i32> {
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
     let head = Head::parse(&input).context("invalid transfer request")?;
     let reply = Reply::new(stream);
-    let result = create(base, &head, &reply);
+    let result = match head.route().context("invalid transfer request")? {
+        Route::Create => reply.finish(create(base, &head, &reply)),
+        Route::Push(name) => reply.finish(routes::push(base, &head, &name, &reply)),
+        Route::Auth => reply.document(routes::auth(&head.body)),
+        Route::Search => reply.document(routes::search(&head)),
+        Route::Distribution(name) => reply.document(routes::distribution(&head, &name, &reply)),
+    };
     if let Err(e) = &result {
-        eprintln!("bolt: image pull: {e:#}");
-    }
-    let failed = result.is_err();
-    reply.finish(result);
-    if failed {
+        eprintln!("bolt: registry request: {e:#}");
         // docker import sends a whole archive. The client may be gone.
         let _ = refusal::close(&reply.0.lock().unwrap().stream);
     }
-    Ok(i32::from(failed))
+    Ok(i32::from(result.is_err()))
 }
 
 #[cfg(test)]
@@ -344,7 +387,7 @@ mod tests {
     fn pulls_accept_docker_queries_and_explain_the_rest() {
         let parse = |query: &str| {
             let head = head(&format!("/v1.44/images/create?{query}"), "");
-            assert!(head.is_transfer());
+            assert_eq!(head.route(), Some(Route::Create));
             Create::parse(&head)
         };
         let request = parse("fromImage=docker.io%2Flibrary%2Falpine&tag=3.22").unwrap();
@@ -364,7 +407,11 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
-        assert!(!head("/images/a/b/tag?repo=c", "").is_transfer());
+        assert_eq!(head("/images/a/b/tag?repo=c", "").route(), None);
+        // A login waits for its whole body.
+        let login = b"POST /v1.44/auth HTTP/1.1\r\nContent-Length: 4\r\n\r\n{\"a\"";
+        assert_eq!(Head::parse(login).unwrap().body, b"{\"a\"");
+        assert!(Head::parse(&login[..login.len() - 1]).is_none());
     }
 
     #[test]
@@ -376,7 +423,7 @@ mod tests {
             if late {
                 reply.layer("abc", "Pulling fs layer");
             }
-            reply.finish(Err(error));
+            let _ = reply.finish(Err(error));
             drop(reply);
             let mut text = String::new();
             client.read_to_string(&mut text).unwrap();

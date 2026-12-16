@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0-dev.24 · Unreleased
+
+- Push images with `bolt push`, save credentials with `bolt login` and find images with `bolt search`. Docker clients can [do the same](docs/registry.md#push-an-image) through the API.
+
 ## 0.3.0-dev.23 · Prerelease
 
 **Security release. Upgrade from 0.3.0-dev.21 and 0.3.0-dev.22.** A malicious image that those versions pulled or loaded could change the permissions of files that the user owns. See the [security advisory](https://github.com/maqalaqil/bolt/security/advisories/GHSA-24rv-jprh-pp9g).

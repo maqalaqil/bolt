@@ -5,8 +5,11 @@ mod base64;
 pub(crate) use auth::Credentials;
 pub(crate) mod client;
 mod http;
+pub(crate) mod login;
 pub(crate) mod patience;
 pub(crate) mod pull;
+pub(crate) mod push;
+pub(crate) mod search;
 mod settings;
 mod tls;
 use crate::image::{self, name::Remote, store::Platform};
@@ -119,7 +122,7 @@ impl pull::Progress for Terminal {
             eprintln!("{id}: {state}");
         }
     }
-    fn bytes(&self, _: &str, _: u64, _: u64) {}
+    fn bytes(&self, _: &str, _: &str, _: u64, _: u64) {}
 }
 
 /// Saved credentials. A broken helper must not stop a pull of a public image.
@@ -128,6 +131,11 @@ fn credentials(remote: &Remote) -> Option<auth::Credentials> {
         eprintln!("bolt: continuing without saved credentials: {e:#}");
         None
     })
+}
+
+/// A client with the user's settings.
+pub(crate) fn client() -> Result<http::Client> {
+    Ok(http::Client::new(settings::Settings::load()?))
 }
 
 /// Pull under the image's own name, with the caller's credentials only.
@@ -140,7 +148,7 @@ pub(crate) fn pull_remote(
 ) -> Result<pull::Pulled> {
     let tag = &remote.local();
     let _lock = lock(base, tag)?;
-    let client = http::Client::new(settings::Settings::load()?);
+    let client = client()?;
     let request = pull::Request {
         remote,
         platform,
@@ -163,7 +171,7 @@ fn fetch(
         return Ok(image::load::load_as(base, archive, tag)?.id);
     }
     let remote = Remote::parse(source)?;
-    let client = http::Client::new(settings::Settings::load()?);
+    let client = client()?;
     let request = pull::Request {
         platform,
         tag,
@@ -351,6 +359,39 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         println!("{tag} sha256:{digest}");
     }
     Ok(0)
+}
+
+/// `bolt push IMAGE`
+pub fn push(base: &Path, args: Vec<OsString>) -> Result<i32> {
+    const USAGE: &str = "usage: bolt push IMAGE";
+    let [name] = args.as_slice() else {
+        bail!("{USAGE}")
+    };
+    let name = name.to_str().context(USAGE)?;
+    ensure!(!name.starts_with('-'), "{USAGE}");
+    let remote = Remote::parse(name)?;
+    let pushed = push_remote(base, &remote, credentials(&remote), &Terminal)?;
+    println!("{} {}", remote.local(), pushed.digest);
+    Ok(0)
+}
+
+/// Push the local image of this name.
+pub(crate) fn push_remote(
+    base: &Path,
+    remote: &Remote,
+    credentials: Option<Credentials>,
+    progress: &dyn pull::Progress,
+) -> Result<push::Pushed> {
+    let name = remote.local();
+    if !image::present(base, "tags", &image::stored_name(base, &name)?)? {
+        return Err(client::NotFound(format!(
+            "An image does not exist locally with the tag: {name}"
+        ))
+        .into());
+    }
+    let image = image::resolve(base, &name)?;
+    let client = client()?;
+    push::push(base, &client, &image, remote, credentials, progress)
 }
 
 /// `bolt load [-i FILE]`, with the archive on standard input by default.
