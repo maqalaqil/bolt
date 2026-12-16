@@ -105,9 +105,9 @@ fn containers_reach_neither_host_loopback_nor_helper_sockets() {
         // On its own loopback a container can only meet itself, where the
         // kernel may connect a closed port to itself. The token decides.
         let script = format!(
-            "for t in {gateway} 10.0.2.1 0.0.0.0 127.0.0.1; do \
+            "for t in {gateway} 10.0.2.1 192.0.0.53 0.0.0.0 127.0.0.1; do \
                echo hello | nc -w 2 $t {port} && netstat -tn && \
-                 case $t in 10.*) echo \"ANSWERED tcp $t\";; esac; \
+                 case $t in 0.*|127.*) ;; *) echo \"ANSWERED tcp $t\";; esac; \
                echo hello | nc -u -w 1 $t {port}; done; netstat -rn"
         );
         let (_, output) = run(&server, None, &script);

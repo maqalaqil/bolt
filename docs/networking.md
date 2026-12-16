@@ -28,7 +28,7 @@ docker network inspect bridge
 - Members can open IPv4 TCP and UDP connections and can use `ping`. The host and other machines cannot connect to a member unless it [publishes a port](api.md#publish-a-port).
 - **A member can reach what the host can reach**, apart from the host’s own loopback. Read [what outbound access allows](#enable-outbound-access). Select `--network none` for a job that needs no network.
 - The bridge starts with the first container that uses it and then serves all of them. Offline containers never start it.
-- Members can reach each other by IP address. As with Docker, the default bridge does not resolve container names and rejects aliases. [Create a network](#share-an-internal-bridge-with-docker) for names.
+- Members can reach each other by IP address, usually in `172.17.0.0/16`. `docker network inspect bridge` shows the range. As with Docker, the default bridge does not resolve container names and rejects aliases. [Create a network](#share-an-internal-bridge-with-docker) for names.
 - The network cannot be removed. If its helper process stops, Bolt stops the running members. The next container starts a new bridge.
 
 ### Speed of outbound connections
@@ -88,12 +88,33 @@ For Docker Compose, set `internal: true` on the project’s default network. The
 
 Both requests print `hello Bolt`. The host port can change after restart. For bridge traffic and published ports, listen on `0.0.0.0` or the container’s private address. A listener bound only to `127.0.0.1` remains private to that container.
 
-With the Docker CLI alone, use `docker network create --internal NAME`, or omit `--internal` for outbound access. Then select that name with `docker run --network NAME` on the same Bolt socket. Add up to 32 aliases per container with `--network-alias`. Bolt registers explicit container names and aliases while their jobs run. Each address and its case-insensitive names stay reserved until the container record is removed. Remove every container on a bridge, including stopped and never-started containers, before `docker network rm NAME`.
+With the Docker CLI alone, use `docker network create --internal NAME`, or omit `--internal` for outbound access. Then select that name with `docker run --network NAME` on the same Bolt socket. Add up to 32 aliases per container with `--network-alias`. Bolt registers explicit container names and aliases while their jobs run. A container keeps its address until its record is removed. Several containers can share an alias, for example the copies of one Compose service. Lookups then return all running ones in turn. Remove every container on a bridge, including stopped and never-started containers, before `docker network rm NAME`.
 
-- A daemon can own up to 16 networks besides the default bridge. Each uses a separate `10.0.2.0/24` network with DNS at `10.0.2.1`. An internal network has no default route or upstream DNS. Definitions and DNS records disappear when the server stops.
+- A daemon can own up to 16 networks besides the default bridge. Each gets its own subnet from Docker’s ranges, `172.17.0.0/16` to `172.31.0.0/16` and then `192.168.0.0/20` onwards. Bolt skips ranges that the host has a route for when the network is created. DNS listens on `192.0.0.53` in every network. An internal network has no default route or upstream DNS. Definitions and DNS records disappear when the server stops.
+- A network holds up to 1023 containers, the limit of a Linux bridge.
 - For [non-root services](registry.md#run-as-a-non-root-user), configure subordinate UID and GID mappings before starting the server. Restart it to pick up a new range.
 - `POST /networks/create` accepts the local bridge driver. Docker Compose’s implicit network has outbound access. Declare an internal network, choose [offline services](compatibility.md#run-a-docker-compose-project-offline) or use [private loopback](compatibility.md#publish-a-web-service-with-docker-compose) for services that do not need it.
-- One named network per container is supported. Bolt rejects static addresses, custom IPAM, IPv6, driver options and renaming a container on a named network. Live connect, disconnect and network pruning are unavailable. If setup fails, check the server logs and the prerequisites above. Bolt never retries on the host network.
+- Bolt rejects static addresses, custom IPAM, IPv6, and driver options. Network pruning is unavailable. If setup fails, check the server logs and the prerequisites above. Bolt never retries on the host network.
+
+### Join several networks
+
+A container can be on up to 32 networks. Name them all at creation, or change them later while the container runs.
+
+```sh
+docker network create --internal back
+docker network create front
+docker run -d --name api --network back --network front local:demo sleep 600
+docker run -d --name db --network back local:demo sleep 600
+docker network connect --alias cache front db
+docker network disconnect back db
+```
+
+- The container has one device per network, `eth0`, `eth1` and so on. It resolves the names of all its networks. Other members see only the names of their own.
+- Outside traffic leaves through the first network that is not internal. Published ports arrive there as well. If a change moves that network, Bolt moves the ports with it. Open connections to them end.
+- Networks stay separate. Being on two of them does not let a container’s peers reach each other.
+- The resolver file never changes, so programs need no restart after a change.
+- `--network none` and `bolt-loopback` containers cannot join other networks, as with Docker’s `none`.
+- Containers without any network keep only their loopback device.
 
 If a bridge helper exits unexpectedly, Bolt stops the running containers on that bridge. Other projects keep running. Check the server log, save any needed container logs and remove the affected containers before recreating the network. For the example, use `docker compose down` and `up` with the same socket, project name and file. Removing containers discards their writable layers. Keep persistent data in [volumes](mounts.md#manage-local-volumes).
 
