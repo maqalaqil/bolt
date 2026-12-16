@@ -89,6 +89,14 @@ fn change(base: &Path, project: &str, edit: impl FnOnce(&mut Variables)) -> Resu
     fs::rename(&draft, &path).context("storing the project variables")
 }
 
+/// Forget the variables of a removed project.
+pub(super) fn clear(base: &Path, project: &str) -> Result<()> {
+    if directory(base).join(project).try_exists()? {
+        change(base, project, Variables::clear)?;
+    }
+    Ok(())
+}
+
 /// A name alone takes the value from the environment of this command, which
 /// keeps a secret out of the process list and the shell history.
 fn assignment(text: &str) -> Result<(String, String)> {

@@ -3,6 +3,7 @@ use super::{
     commands::{say, seconds, Target},
     engine::{encode, status, Engine},
     state::{self, Container},
+    variables,
 };
 use crate::cli::args::{Args, Opt};
 use anyhow::{ensure, Result};
@@ -61,6 +62,7 @@ impl Target<'_> {
                     engine.call("DELETE", &format!("/volumes/{}", encode(name)), None)?;
                     eprintln!(" Volume {name}  Removed");
                 }
+                variables::clear(self.base, self.project)?;
             }
         }
         if let Some(scope) = rmi {

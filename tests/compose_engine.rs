@@ -807,3 +807,16 @@ fn every_command_explains_itself_without_a_file() {
         );
     }
 }
+
+#[test]
+fn kept_variables_go_with_the_volumes() {
+    let engine = Engine::new("services: {a: {image: i, environment: {V: \"${V:-none}\"}}}\n");
+    let kept = || String::from_utf8(engine.run(&["env"]).stdout).unwrap();
+    engine.requests(&["env", "set", "V=kept"]);
+    let body = engine.created(&["up", "-d"], "p-a-1");
+    assert_eq!(body["Env"], json!(["V=kept"]));
+    engine.requests(&["down"]);
+    assert_eq!(kept(), "V\n");
+    engine.requests(&["down", "-v"]);
+    assert_eq!(kept(), "");
+}

@@ -68,7 +68,7 @@ Use the same options and `BOLT_HOME` for subsequent control commands.
 | `create [SERVICE...]` | Create the containers without starting them. |
 | `run SERVICE [COMMAND...]` | Run a one-off command in a new container of a service. Add `--rm` to remove it afterwards and `--service-ports` to publish the service's ports. |
 | `start`, `stop`, `restart`, `kill`, `pause`, `unpause` | Control existing containers of all or the named services. `stop` and `restart` accept `-t SECONDS`, and `kill` accepts `-s SIGNAL`. |
-| `down [SERVICE...]` | Stop and remove the containers and networks. Named volumes and images stay. `-v` also removes the volumes that the project declares, and `--rmi local` or `--rmi all` its images. |
+| `down [SERVICE...]` | Stop and remove the containers and networks. Named volumes and images stay. `-v` also removes the volumes that the project declares and its [kept variables](#variables), and `--rmi local` or `--rmi all` its images. |
 | `rm [SERVICE...]` | Remove stopped containers. `-s` stops them first, `-f` skips the question and `-v` removes their anonymous volumes. |
 | `scale SERVICE=N...` | Change the number of containers. |
 | `ps`, `images`, `volumes`, `top`, `stats` | List containers, their images, volumes, processes and resource use. `--format json` suits scripts. |
@@ -207,7 +207,7 @@ bolt compose env               # prints the names
 bolt compose env rm TAG
 ```
 
-`bolt compose env ls --json` also prints the values. They are plain text in a file under `BOLT_HOME` that only your account can read, so use another place for secrets that need encryption. They stay after `down`. `bolt compose env rm --all` removes them. They cannot change the project name or set `COMPOSE_` variables. Running services keep their values until you start the project again.
+`bolt compose env ls --json` also prints the values. They are plain text in a file under `BOLT_HOME` that only your account can read, so use another place for secrets that need encryption. They stay after `down`. `down -v` and `bolt compose env rm --all` remove them. They cannot change the project name or set `COMPOSE_` variables. Running services keep their values until you start the project again.
 
 ### Several files
 
