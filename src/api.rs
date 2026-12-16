@@ -6,6 +6,7 @@ mod create;
 mod docker;
 mod events;
 mod exec;
+mod files;
 mod filters;
 mod images;
 mod info;
@@ -606,6 +607,7 @@ impl Drop for Pull {
 struct State {
     records: records::Records,
     reclaimer: reclaim::Reclaimer,
+    files: files::Helpers,
     bridges: networks::Bridges,
     // Drop order matters. Reap every exec before waiting on namespace PID 1.
     execs: HashMap<String, exec::Record>,
@@ -645,6 +647,7 @@ impl State {
         if self.auto_remove.is_empty() {
             return;
         }
+        let mut copied = Vec::new();
         self.auto_remove.retain(|(id, exit)| {
             if exit.get().is_none() {
                 return true;
@@ -652,9 +655,16 @@ impl State {
             if let Some(c) = self.jobs.remove(id) {
                 c.events.record("destroy", SystemTime::now());
                 self.execs.retain(|_, r| r.owner != *id);
+                // It has files of its own if any were copied in beforehand.
+                if c.job.restart_layer.is_some() {
+                    copied.push((id.clone(), c));
+                }
             }
             false
         });
+        for (id, container) in copied {
+            self.discard(&id, container);
+        }
     }
 
     fn name_taken(&self, name: &str) -> bool {
@@ -957,6 +967,7 @@ impl State {
                 self.execs.retain(|_, r| r.owner != id);
                 c.events.record("destroy", SystemTime::now());
                 self.cancel_restart(id);
+                self.files.cancel(id);
                 if let Some(container) = self.jobs.remove(id) {
                     self.discard(id, container);
                 }
@@ -1007,6 +1018,8 @@ struct Request<'a> {
     consumed: usize,
     close: bool,
     upgrade: bool,
+    /// A body that does not have to fit into memory.
+    upload: Option<files::Body<'a>>,
 }
 
 // Only consume complete, unambiguous frames. Leave pipelined bytes for the
@@ -1029,7 +1042,31 @@ fn parse(input: &[u8]) -> Result<Option<Request<'_>>> {
     let mut close = req.version != Some(1);
     let mut upgrade = false;
     let mut conn_upgrade = false;
+    let route = path.strip_prefix("/v1.44").unwrap_or(path);
+    let route = route.split('?').next().unwrap_or(route);
+    let upload = matches!(
+        files::route(req.method.unwrap_or_default(), route),
+        Some((_, crate::files::Operation::Write))
+    );
+    let mut chunked = false;
+    let mut expect = false;
     for item in req.headers.iter() {
+        if upload && item.name.eq_ignore_ascii_case("transfer-encoding") {
+            ensure!(
+                !chunked && item.value.eq_ignore_ascii_case(b"chunked"),
+                "unsupported HTTP framing"
+            );
+            chunked = true;
+            continue;
+        }
+        if upload && item.name.eq_ignore_ascii_case("expect") {
+            ensure!(
+                item.value.eq_ignore_ascii_case(b"100-continue"),
+                "unsupported HTTP framing"
+            );
+            expect = true;
+            continue;
+        }
         ensure!(
             !item.name.eq_ignore_ascii_case("transfer-encoding")
                 && !item.name.eq_ignore_ascii_case("expect"),
@@ -1072,6 +1109,27 @@ fn parse(input: &[u8]) -> Result<Option<Request<'_>>> {
             "only exec start and container attach support HTTP Upgrade"
         );
     }
+    if upload {
+        ensure!(!(chunked && length.is_some()), "ambiguous HTTP framing");
+        let framing = if chunked {
+            crate::files::http::Framing::Chunked
+        } else {
+            crate::files::http::Framing::Length(length.unwrap_or(0) as u64)
+        };
+        return Ok(Some(Request {
+            method: req.method.context("method")?,
+            path,
+            body: &[],
+            consumed: input.len(),
+            close: true,
+            upgrade: false,
+            upload: Some(files::Body {
+                received: &input[header..],
+                framing,
+                expect,
+            }),
+        }));
+    }
     let n = length.unwrap_or(0);
     ensure!(n <= MAX_BODY, "request too large");
     let consumed = header + n;
@@ -1085,6 +1143,7 @@ fn parse(input: &[u8]) -> Result<Option<Request<'_>>> {
         consumed,
         close,
         upgrade,
+        upload: None,
     }))
 }
 
@@ -1096,6 +1155,10 @@ struct Client {
     output: Vec<u8>,
     written: usize,
     close: bool,
+    /// An upload was refused before its end. Closing a connection with unread
+    /// input resets it, and the client may not see the reason. So the rest is
+    /// read and thrown away until the client is done or the deadline passes.
+    refused: bool,
     waiting: Option<Pending>,
     attached: Option<exec::Attached>,
     buffered: bool,
@@ -1113,6 +1176,7 @@ impl Client {
             output: Vec::with_capacity(512),
             written: 0,
             close: false,
+            refused: false,
             waiting: None,
             attached: None,
             buffered: false,
@@ -1258,7 +1322,12 @@ impl Client {
         waiters: usize,
     ) -> io::Result<bool> {
         let allow_stream = waiters < MAX_WAITERS;
-        if events & (libc::POLLERR | libc::POLLNVAL | libc::POLLHUP) != 0 {
+        let mut gone = libc::POLLERR | libc::POLLNVAL | libc::POLLHUP;
+        if self.refused && self.output.is_empty() {
+            // Both sides have finished sending, but there is still input.
+            gone &= !libc::POLLHUP;
+        }
+        if events & gone != 0 {
             return Ok(false);
         }
         if let Some(ticket) = &self.ticket {
@@ -1370,6 +1439,13 @@ impl Client {
             self.respond(exited(code))?;
         } else if Instant::now() >= self.deadline {
             return Ok(false);
+        } else if self.output.is_empty() && self.refused {
+            let mut ignored = [0; 8192];
+            return match self.stream.read(&mut ignored) {
+                Ok(count) => Ok(count > 0),
+                Err(e) if retry(&e) => Ok(true),
+                Err(e) => Err(e),
+            };
         } else if self.output.is_empty() {
             if !std::mem::take(&mut self.buffered) {
                 if events & libc::POLLIN == 0 {
@@ -1400,11 +1476,25 @@ impl Client {
             }
             let reply = match parse(&self.input) {
                 Ok(None) => return Ok(true),
-                Ok(Some(r)) => {
+                Ok(Some(mut r)) => {
                     // Reject overload before starting any exec process or
                     // switching protocols. Existing controls still work.
                     let path = r.path.strip_prefix("/v1.44").unwrap_or(r.path);
-                    let route = path.split('?').next().unwrap_or(path);
+                    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+                    if let Some(target) = files::route(r.method, route) {
+                        let uploading = r.upload.is_some();
+                        let body = r.upload.take().unwrap_or_default();
+                        let reply = state
+                            .serve_files(base, &self.stream, target, query, body)
+                            .unwrap_or_else(|e| Some(error(400, &format!("{e:#}"))));
+                        let Some(reply) = reply else {
+                            return Ok(false);
+                        };
+                        self.close = true;
+                        self.refused = uploading && !matches!(reply, Reply::Wait(_));
+                        self.respond(reply)?;
+                        return Ok(true);
+                    }
                     if waiters >= MAX_WITH_STOPS
                         && r.method == "POST"
                         && (route.ends_with("/stop")
@@ -1504,6 +1594,10 @@ impl Client {
             self.output.clear();
             self.written = 0;
             self.deadline = Instant::now() + IO_TIMEOUT;
+            if self.refused {
+                self.stream.shutdown(std::net::Shutdown::Write)?;
+                return Ok(true);
+            }
             return Ok(!self.close || self.pending());
         }
         Ok(true)
@@ -1548,6 +1642,7 @@ fn run_loop(base: &Path, listener: &UnixListener, state: &mut State) -> Result<(
             state.reclaimer.submit(files);
         }
         state.reclaimer.tick(now, &mut timeout);
+        state.files.tick(&mut timeout);
         state.standby.tick(
             now,
             clients.iter().filter_map(|c| c.ticket.as_ref()),

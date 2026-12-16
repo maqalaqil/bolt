@@ -384,6 +384,9 @@ The daemon permits 32 simultaneous exec commands and retains up to 128 exec reco
 | `GET /containers/json` | Running jobs, newest first. Set `all=1` for all records and `limit=N` for the newest N. |
 | `GET /containers/{id}/json` | Effective entrypoint, command, environment, labels, working directory, image ID, limits, state, timestamps, running PID, exit code and log truncation flag. |
 | `GET /containers/{id}/logs?stdout=1&stderr=1` | Snapshot of the retained output. Select at least one stream. Use `tail=N` for the last N lines of selected output, or `tail=all` for all retained bytes. Use [`since` and `until`](docker-cli.md#container-log-timestamps) in Unix seconds to select reads before applying `tail`. Set `follow=1` to continue until exit or the requested deadline. |
+| `HEAD`, `GET` or `PUT /containers/{id}/archive?path=/srv` | [Describe, read or write files](docker-cli.md#copy-files-and-compare-a-container) as a tar stream. `PUT` accepts plain or gzip-compressed archives of any size, `noOverwriteDirNonDir` and `copyUIDGID`. |
+| `GET /containers/{id}/changes` | Files that differ from the image. `Kind` is 0 for changed, 1 for added and 2 for deleted. |
+| `GET /containers/{id}/export` | The container’s filesystem as a tar stream. |
 | `POST /containers/{id}/attach?stream=1&stdout=1&stderr=1` | Subscribe before start or while running. Select at least one of `stdin`, `stdout` and `stderr`. Use `stdin=1` only if created with `OpenStdin`. |
 | `POST /containers/{id}/resize?h=42&w=113` | Resize the main terminal and update `HostConfig.ConsoleSize` in inspect. Returns 200 on success, 400 without a TTY or 409 if the terminal job is inactive. |
 

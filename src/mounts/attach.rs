@@ -1,6 +1,7 @@
 //! Attach directories and single files inside the job's private mount
 //! namespace. Every path is pinned by a descriptor before it is used.
 use super::{overlap, Mount};
+use crate::handover::Identity;
 use anyhow::{ensure, Context, Result};
 use std::{
     ffi::{CStr, CString, OsStr},
@@ -112,6 +113,23 @@ pub(crate) fn bind_source(path: &Path, store: &Path) -> Result<File> {
         );
     }
     Ok(source)
+}
+
+/// Open what a container mounts, a named volume or a path of the host. Refuse
+/// a path that no longer leads to what was shared.
+pub(crate) fn open_source(source: &str, expected: Option<Identity>, store: &Path) -> Result<File> {
+    if !source.starts_with('/') {
+        let volume = Path::new("/volumes").join(source);
+        return walk(File::open(store)?, &volume, false);
+    }
+    let file = bind_source(Path::new(source), store)?;
+    if let Some(expected) = expected {
+        ensure!(
+            Identity::of(&file)? == expected,
+            "{source:?} was replaced since the container was created. Create the container again, or allow the directory with: bolt bind allow DIR"
+        );
+    }
+    Ok(file)
 }
 
 /// O_PATH neither reads a file nor connects to a socket or a FIFO.
@@ -261,12 +279,7 @@ pub fn install(store: &Path, mounts: &[Mount]) -> Result<()> {
     let mut ordered: Vec<&Mount> = mounts.iter().collect();
     ordered.sort_by_key(|m| m.target.components().count());
     for m in ordered {
-        let source = if m.source.starts_with('/') {
-            m.open_bind(&store)?
-        } else {
-            let volume = Path::new("/volumes").join(&m.source);
-            walk(File::open(&store)?, &volume, false)?
-        };
+        let source = m.open(&store)?;
         let directory = source.metadata()?.is_dir();
         // Reopen the root each time to see the mounts already in place.
         let target = open_target(&File::open(".")?, &m.target, directory).with_context(|| {

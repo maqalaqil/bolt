@@ -43,6 +43,26 @@ Both `GET /info` and `GET /v1.44/info` accept no query parameters or request bod
 
 Bolt uses overlay filesystems for writable jobs and reports Swarm as inactive. The API omits the hostname, daemon ID, storage path, registry configuration and image settings. Docker clients may render empty or zero defaults for omitted fields. Use the raw response above to see exactly which fields Bolt supplied.
 
+## Copy files and compare a container
+
+`docker cp`, `docker diff` and `docker export` work on created, running and stopped containers of a [running Bolt API server](api.md#run-a-job). Replace `web` with a container name or ID.
+
+```bash
+socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+docker -H "unix://$socket" cp ./site web:/srv
+docker -H "unix://$socket" cp web:/var/log/app.log .
+docker -H "unix://$socket" diff web
+docker -H "unix://$socket" export -o web.tar web
+```
+
+- Copies see the container’s volumes and shared directories, and follow links only inside the container. `diff` and `export` leave the content of volumes out, as in Docker.
+- A copy keeps the numeric owner from the archive. `docker cp -a` uses your own user and group IDs. If the container has no mapping for an owner, the copy fails with an error.
+- Copying into a read-only root or a read-only mount fails.
+- A container cannot start while files are being copied into it. The request returns 409.
+- A container with a [writable layer limit](limits.md#limit-the-writable-layer) keeps its files in memory. Start it before you copy files into it.
+- Sockets are left out of copies and exports. File capabilities are included. Other extended attributes are applied when you copy into a container, but left out when you copy out of it or export it.
+- At most 32 of these requests run at the same time. Each one runs in its own process, so that a large copy does not delay other requests. A client that stops reading or sending for 30 seconds is disconnected.
+
 ## List and tag local images through the Docker CLI
 
 With [Bolt serving a private socket](api.md#use-the-docker-cli), list downloaded and imported tags without pulling anything.

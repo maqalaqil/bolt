@@ -5,7 +5,7 @@ use super::*;
 impl Server {
     /// Start another server on the same store. Forced means that the old one
     /// gets no chance to write anything, as after a crash.
-    fn replace(&mut self, forced: bool, options: &[&str]) {
+    pub(super) fn replace(&mut self, forced: bool, options: &[&str]) {
         if forced {
             self.process.kill().unwrap();
             self.process.wait().unwrap();
@@ -17,12 +17,12 @@ impl Server {
         self.await_socket();
     }
 
-    fn finish(&self, job: &str) -> Value {
+    pub(super) fn finish(&self, job: &str) -> Value {
         self.call("POST", &format!("{job}/wait"), 200)["StatusCode"].clone()
     }
 
     /// Records reach the store shortly after the change that they describe.
-    fn settle(&self) {
+    pub(super) fn settle(&self) {
         thread::sleep(Duration::from_millis(300));
     }
 
@@ -36,7 +36,7 @@ impl Server {
             .collect()
     }
 
-    fn eventually_empty(&self, directory: &str) {
+    pub(super) fn eventually_empty(&self, directory: &str) {
         let deadline = Instant::now() + TIMEOUT;
         while !self.entries(directory).is_empty() {
             assert!(
@@ -149,7 +149,7 @@ fn running_containers_stop_with_the_server_and_keep_their_files() {
 
 /// Keep the mount of a running container, as the helper of a stopped server
 /// does for as long as the disk is busy.
-fn hold_files(server: &Server, job: &str) -> fs::File {
+pub(super) fn hold_files(server: &Server, job: &str) -> fs::File {
     let pid = server.call("GET", &format!("{job}/json"), 200)["State"]["Pid"].clone();
     fs::File::open(format!("/proc/{pid}/root")).unwrap()
 }
