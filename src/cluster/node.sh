@@ -1,8 +1,9 @@
 # First process of the Kubernetes node. It prepares what k3s expects from a
 # machine and that a container does not have, then becomes k3s.
 set -eu
+# `bolt k8s start` shows this text, because the output ends with the node.
 fail() {
-  echo "bolt k8s: $1" >&2
+  echo "$1" | tee /etc/rancher/bolt-failure >&2
   exit 1
 }
 
@@ -44,4 +45,5 @@ exec k3s server \
   --kube-proxy-arg conntrack-max-per-core=0 \
   --kube-proxy-arg conntrack-tcp-timeout-established=0s \
   --kube-proxy-arg conntrack-tcp-timeout-close-wait=0s \
-  --kube-proxy-arg masquerade-all=true
+  --kube-proxy-arg masquerade-all=true \
+  "$@"
