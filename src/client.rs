@@ -5,7 +5,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, BufWriter, Read, Write},
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     time::Duration,
@@ -117,13 +117,15 @@ impl Client {
             false => handover::send(stream.get_ref(), &message, &files)?,
         };
         stream.get_mut().write_all(&message[sent..])?;
-        let (status, framing, reusable) = read_head(&mut stream, method)?;
+        self.reply(stream, method)
+    }
+
+    fn reply(&mut self, mut stream: BufReader<UnixStream>, method: &str) -> Result<Reply<'_>> {
+        let head = read_head(&mut stream, method)?;
         Ok(Reply {
             client: self,
             stream: Some(stream),
-            status,
-            framing,
-            reusable,
+            head,
         })
     }
 
@@ -142,14 +144,13 @@ impl Client {
             body.len()
         );
         stream.get_mut().write_all(head.as_bytes())?;
-        let (status, framing, reusable) = read_head(&mut stream, "POST")?;
+        let head = read_head(&mut stream, "POST")?;
+        let status = head.status;
         if status != 101 {
             let reply = Reply {
                 client: self,
                 stream: Some(stream),
-                status,
-                framing,
-                reusable,
+                head,
             };
             reply.success()?;
             bail!("the engine did not open a stream (HTTP {status})");
@@ -159,6 +160,45 @@ impl Client {
         stream.set_read_timeout(None)?;
         stream.set_write_timeout(None)?;
         Ok((stream, early))
+    }
+
+    /// Send a body of unknown length while `write` produces it.
+    pub(crate) fn send_stream(
+        &mut self,
+        method: &str,
+        target: &str,
+        kind: &str,
+        write: impl FnOnce(&mut dyn Write) -> Result<()>,
+    ) -> Result<Reply<'_>> {
+        let mut stream = self.connect()?;
+        let head = format!(
+            "{method} {target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: {kind}\r\n\
+             Transfer-Encoding: chunked\r\n\r\n"
+        );
+        stream.get_mut().write_all(head.as_bytes())?;
+        let mut body = BufWriter::with_capacity(64 << 10, Chunks(stream.get_ref()));
+        let written = write(&mut body).and_then(|()| Ok(body.flush()?));
+        // Dropped without another attempt to write what is left.
+        let _ = body.into_parts();
+        let complete = written.and_then(|()| Ok(stream.get_mut().write_all(b"0\r\n\r\n")?));
+        if let Err(error) = complete {
+            // An engine that refuses the body says why and stops reading.
+            // After a local failure it still waits for the rest.
+            stream.get_ref().shutdown(std::net::Shutdown::Write).ok();
+            let refused = error.downcast_ref::<io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                )
+            });
+            if refused {
+                if let Ok(reply) = self.reply(stream, method) {
+                    reply.success()?;
+                }
+            }
+            return Err(error);
+        }
+        self.reply(stream, method)
     }
 
     /// Send a request and read its JSON reply. An empty reply is null.
@@ -193,15 +233,29 @@ enum Framing {
 pub(crate) struct Reply<'a> {
     client: &'a mut Client,
     stream: Option<BufReader<UnixStream>>,
+    head: Head,
+}
+
+struct Head {
     status: u16,
     framing: Framing,
     reusable: bool,
+    /// Docker's description of a copied file.
+    described: Option<String>,
 }
 
 impl Reply<'_> {
+    pub(crate) fn status(&self) -> u16 {
+        self.head.status
+    }
+
+    pub(crate) fn described(&self) -> Option<&str> {
+        self.head.described.as_deref()
+    }
+
     /// Turn an error status into the message that the engine sent with it.
     pub(crate) fn success(mut self) -> Result<Self> {
-        if (200..400).contains(&self.status) {
+        if (200..400).contains(&self.head.status) {
             return Ok(self);
         }
         let mut text = Vec::new();
@@ -210,34 +264,34 @@ impl Reply<'_> {
             .ok()
             .and_then(|v| v["message"].as_str().map(str::to_owned))
             .unwrap_or_else(|| String::from_utf8_lossy(&text).trim().to_owned());
-        bail!("{message} (HTTP {})", self.status)
+        bail!("{message} (HTTP {})", self.head.status)
     }
 
     fn step(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let stream = self.stream.as_mut().expect("stream until drop");
         loop {
-            match self.framing {
+            match self.head.framing {
                 Framing::Done => return Ok(0),
                 Framing::Close => {
                     let n = stream.read(buf)?;
                     if n == 0 {
-                        self.framing = Framing::Done;
+                        self.head.framing = Framing::Done;
                     }
                     return Ok(n);
                 }
-                Framing::Length(0) => self.framing = Framing::Done,
+                Framing::Length(0) => self.head.framing = Framing::Done,
                 Framing::Chunk(0) => {
                     ensure_crlf(stream)?;
-                    self.framing = Framing::Size;
+                    self.head.framing = Framing::Size;
                 }
                 Framing::Size => {
                     let size = chunk_size(stream)?;
                     if size == 0 {
                         // Bolt, Docker and Kiri send no trailers.
                         ensure_crlf(stream)?;
-                        self.framing = Framing::Done;
+                        self.head.framing = Framing::Done;
                     } else {
-                        self.framing = Framing::Chunk(size);
+                        self.head.framing = Framing::Chunk(size);
                     }
                 }
                 Framing::Length(ref mut left) | Framing::Chunk(ref mut left) => {
@@ -265,10 +319,28 @@ impl Read for Reply<'_> {
 
 impl Drop for Reply<'_> {
     fn drop(&mut self) {
-        let finished = matches!(self.framing, Framing::Done | Framing::Length(0));
-        if self.reusable && finished {
+        let finished = matches!(self.head.framing, Framing::Done | Framing::Length(0));
+        if self.head.reusable && finished {
             self.client.stream = self.stream.take();
         }
+    }
+}
+
+/// The frames of a chunked request body.
+struct Chunks<'a>(&'a UnixStream);
+
+impl Write for Chunks<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if !data.is_empty() {
+            write!(self.0, "{:x}\r\n", data.len())?;
+            self.0.write_all(data)?;
+            self.0.write_all(b"\r\n")?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -300,7 +372,7 @@ fn chunk_size(stream: &mut impl BufRead) -> io::Result<u64> {
     }
 }
 
-fn read_head(stream: &mut impl BufRead, method: &str) -> Result<(u16, Framing, bool)> {
+fn read_head(stream: &mut impl BufRead, method: &str) -> Result<Head> {
     let mut head = Vec::new();
     loop {
         let line = line(stream, MAX_HEAD).context("the engine closed the connection")?;
@@ -332,7 +404,12 @@ fn read_head(stream: &mut impl BufRead, method: &str) -> Result<(u16, Framing, b
     };
     let reusable = framing != Framing::Close
         && !find("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
-    Ok((status, framing, reusable))
+    Ok(Head {
+        described: find("x-docker-container-path-stat").map(str::to_owned),
+        status,
+        framing,
+        reusable,
+    })
 }
 
 #[cfg(test)]

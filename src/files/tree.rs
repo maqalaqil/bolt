@@ -26,6 +26,8 @@ pub(super) struct Tree {
     /// The filesystems of the root and the mounts. Directories of any other
     /// one, such as /proc, count as empty.
     devices: Vec<u64>,
+    /// Outside a container, other filesystems are nothing special.
+    all_devices: bool,
 }
 
 /// A file or directory mounted over the root, at exactly this path.
@@ -50,6 +52,16 @@ impl Tree {
             root: Rc::new(root),
             read_only,
             mounts: Vec::new(),
+            all_devices: false,
+        })
+    }
+
+    /// A directory of the user who runs this command.
+    pub(super) fn host(root: File) -> io::Result<Self> {
+        let tree = Self::new(root, false)?;
+        Ok(Self {
+            all_devices: true,
+            ..tree
         })
     }
 
@@ -79,7 +91,7 @@ impl Tree {
 
     /// The names in a directory that belong to the container.
     pub(super) fn list(&self, dir: &File) -> io::Result<Vec<OsString>> {
-        if self.devices.contains(&dir.metadata()?.dev()) {
+        if self.all_devices || self.devices.contains(&dir.metadata()?.dev()) {
             names(dir)
         } else {
             Ok(Vec::new())

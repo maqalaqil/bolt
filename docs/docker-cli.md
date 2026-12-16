@@ -13,6 +13,8 @@ These `bolt` commands send the same requests as their Docker counterparts to the
 | `bolt attach [--no-stdin] [--sig-proxy=false] [--detach-keys KEYS] NAME` | Connects this terminal or pipe to a running container and exits with its status. Ctrl-P Ctrl-Q leaves a container with a terminal running. |
 | `bolt kill [-s SIGNAL] NAME...` | Sends SIGKILL unless you name another signal. |
 | `bolt wait NAME...` | Prints each exit code once the container has stopped. |
+| `bolt cp [-L] NAME:PATH PATH`, `bolt cp [-a] [-L] PATH NAME:PATH` | Copies [files and directories](#copy-files-and-compare-a-container) with Docker's rules for names. `-` reads or writes a tar stream. Files in the container belong to its root user, or keep their user IDs with `-a`. |
+| `bolt diff NAME`, `bolt export [-o FILE] NAME` | Lists changed files, or writes all files as a tar archive. |
 | `bolt rename NAME NEW_NAME`, `bolt rm [-f] [-v] NAME...` | `-f` also stops a running container. |
 | `bolt container prune -f [--filter KEY=VALUE]...` | Accepts the [prune filters](api.md#remove-completed-containers). Without `-f` it does nothing and exits with status 125. |
 | `bolt network create`, `ls`, `inspect`, `rm` | Subject to the [network limits](networking.md#share-an-internal-bridge-with-docker) of the API. |

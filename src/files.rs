@@ -2,6 +2,7 @@
 //! Each request gets its own short-lived process, which takes over the
 //! client's connection. The API server never waits for a disk or a client.
 mod changes;
+mod host;
 pub(crate) mod http;
 mod pack;
 mod tree;
@@ -9,6 +10,7 @@ mod unpack;
 
 use crate::{exec, handover::Identity, mounts, runtime};
 use anyhow::{ensure, Context, Result};
+pub(crate) use host::{pack_host, unpack_host};
 use http::{Client, Framing};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -269,6 +271,7 @@ fn serve(client: &Client, request: &Request, view: &mut View, received: Vec<u8>)
             let options = unpack::Options {
                 keep_kinds: request.keep_kinds,
                 owner,
+                ..unpack::Options::default()
             };
             if request.expect {
                 client.proceed()?;

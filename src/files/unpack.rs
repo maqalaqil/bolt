@@ -2,7 +2,7 @@
 use super::tree::{self, Tree};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
-    ffi::{CStr, CString, OsStr},
+    ffi::{CStr, CString, OsStr, OsString},
     fs::File,
     io::{self, BufRead, BufReader, Read},
     os::{
@@ -22,6 +22,11 @@ pub(super) struct Options {
     pub(super) keep_kinds: bool,
     /// Give every file to this user instead of the one in the archive.
     pub(super) owner: Option<(u32, u32)>,
+    /// Unpack outside a container, without rights over other users' files or
+    /// extended attributes.
+    pub(super) host: bool,
+    /// Use this name in place of the first part of every name.
+    pub(super) rename: Option<OsString>,
 }
 
 pub(super) fn unpack(
@@ -44,14 +49,32 @@ pub(super) fn unpack(
     let mut state = Progress::default();
     for entry in archive.entries()? {
         let mut entry = entry.context("invalid archive")?;
-        let name = entry.path().context("invalid archive")?.into_owned();
+        let name = entry.path().context("invalid archive")?;
+        let name = renamed(&name, options);
         extract(&mut entry, &name, tree, destination, options, &mut state)
             .with_context(|| format!("extracting {name:?}"))?;
     }
-    while let Some((dir, times)) = state.directories.pop() {
+    while let Some((dir, times, mode)) = state.directories.pop() {
+        if let Some(mode) = mode {
+            set_mode(&dir, mode)?;
+        }
         set_times(&dir, &times)?;
     }
     Ok(())
+}
+
+fn renamed(name: &Path, options: &Options) -> PathBuf {
+    let Some(first) = &options.rename else {
+        return name.to_owned();
+    };
+    let mut parts = name.components();
+    parts.next();
+    let rest = parts.as_path();
+    if rest.as_os_str().is_empty() {
+        first.into()
+    } else {
+        Path::new(first).join(rest)
+    }
 }
 
 type Times = [libc::timespec; 2];
@@ -61,8 +84,9 @@ type Directory = (Rc<File>, PathBuf);
 
 #[derive(Default)]
 struct Progress {
-    /// Every extracted entry changes the time of its directory again.
-    directories: Vec<(Rc<File>, Times)>,
+    /// Every extracted entry changes the time of its directory again, and a
+    /// read-only one accepts entries only before it gets its final mode.
+    directories: Vec<(Rc<File>, Times, Option<u32>)>,
     /// Most entries lie next to the one before them.
     parent: Option<(PathBuf, Directory)>,
 }
@@ -159,7 +183,7 @@ fn extract(
                 Rc::new(output)
             }
             EntryType::Link => {
-                let source = inside(destination, &link()?)?;
+                let source = inside(destination, &renamed(&link()?, options))?;
                 let place = tree.find(&source, false)?;
                 let from = place.parent.context("invalid link target")?;
                 let name = tree::c_name(source.file_name().context("invalid link target")?)?;
@@ -196,9 +220,11 @@ fn extract(
             other => bail!("unsupported entry type {other:?}"),
         }
     };
-    attributes(entry, &file, owner, mode, kind)?;
+    let late = options.host && kind.is_dir();
+    let first = if late { mode | 0o700 } else { mode };
+    attributes(entry, &file, owner, first, kind, !options.host)?;
     if kind.is_dir() {
-        state.directories.push((file, times));
+        state.directories.push((file, times, late.then_some(mode)));
     } else {
         set_times(&file, &times)?;
     }
@@ -211,6 +237,7 @@ fn attributes(
     (uid, gid): (u32, u32),
     mode: u32,
     kind: EntryType,
+    extended: bool,
 ) -> Result<()> {
     let fd = file.as_raw_fd();
     // SAFETY: a live descriptor. An empty name selects exactly this file.
@@ -227,10 +254,12 @@ fn attributes(
     if matches!(kind, EntryType::Symlink) {
         return Ok(());
     }
+    // After chown, which clears the set-user-ID bit.
+    set_mode(file, mode)?;
+    if !extended {
+        return Ok(());
+    }
     let path = CString::new(tree::handle(file).as_os_str().as_bytes())?;
-    // SAFETY: the kernel's own name for this open file. After chown, which
-    // clears the set-user-ID bit.
-    check(unsafe { libc::chmod(path.as_ptr(), mode) })?;
     let Some(extensions) = entry.pax_extensions()? else {
         return Ok(());
     };
@@ -262,6 +291,12 @@ fn attributes(
         check(code).with_context(|| format!("setting {name:?}"))?;
     }
     Ok(())
+}
+
+fn set_mode(file: &File, mode: u32) -> Result<()> {
+    let path = CString::new(tree::handle(file).as_os_str().as_bytes())?;
+    // SAFETY: the kernel's own name for this open file.
+    check(unsafe { libc::chmod(path.as_ptr(), mode) })
 }
 
 /// The absolute path of an entry. It may not name anything above the target.
@@ -380,4 +415,29 @@ fn check(code: i32) -> Result<()> {
         return Err(io::Error::last_os_error().into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renaming_replaces_only_the_first_part() {
+        let options = Options {
+            rename: Some("new".into()),
+            ..Options::default()
+        };
+        for (name, expected) in [
+            ("a", "new"),
+            ("a/", "new"),
+            ("./b/c", "new/b/c"),
+            (".", "new"),
+        ] {
+            assert_eq!(renamed(Path::new(name), &options), Path::new(expected));
+        }
+        assert_eq!(
+            renamed(Path::new("a/b"), &Options::default()),
+            Path::new("a/b")
+        );
+    }
 }

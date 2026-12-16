@@ -307,3 +307,92 @@ fn attach_uses_the_terminal_and_detaches() {
 
     server.ok(&["rm", "shell"]);
 }
+
+#[test]
+#[ignore = "set BOLT_TEST_ROOTFS"]
+fn copies_files_both_ways() {
+    let server = Server::start("cli-copy");
+    let script = "mkdir -p /data/sub; echo one >/data/a; echo two >/data/sub/b; \
+                  ln -s a /data/link; chmod 555 /data/sub; echo ready; exec sleep 300";
+    server.create("box", &["/bin/sh", "-ec", script]);
+    server.ok(&["start", "box"]);
+    for _ in 0..500 {
+        if server.ok(&["diff", "box"]).contains("A /data/sub/b") {
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    let changes = server.ok(&["diff", "box"]);
+    assert!(changes.contains("A /data/link\n"), "{changes}");
+
+    let local = server.base.join("local");
+    fs::create_dir(&local).unwrap();
+    let at = |name: &str| local.join(name).to_str().unwrap().to_owned();
+    let read = |name: &str| fs::read_to_string(local.join(name)).unwrap();
+    // Into a directory, to a new name, and only the content.
+    server.ok(&["cp", "box:/data/a", &at("")]);
+    server.ok(&["cp", "box:data", &at("new")]);
+    fs::create_dir(local.join("flat")).unwrap();
+    server.ok(&["cp", "box:/data/.", &at("flat")]);
+    server.ok(&["cp", "-L", "box:/data/link", &at("followed")]);
+    assert_eq!(read("a"), "one\n");
+    assert_eq!(read("new/sub/b"), "two\n");
+    assert_eq!(read("flat/sub/b"), "two\n");
+    assert_eq!(read("followed"), "one\n");
+    let link = fs::read_link(local.join("flat/link")).unwrap();
+    assert_eq!(link.to_str(), Some("a"));
+    let mode = std::os::unix::fs::PermissionsExt::mode;
+    let meta = fs::metadata(local.join("new/sub")).unwrap();
+    assert_eq!(mode(&meta.permissions()) & 0o777, 0o555);
+
+    let out = server.bolt(&["cp", "box:/data", &at("a")]);
+    assert_eq!(out.status.code(), Some(125), "{out:?}");
+    assert_eq!(read("a"), "one\n", "a refused copy changes nothing");
+    let out = server.bolt(&["cp", "box:/missing", &at("")]);
+    assert_eq!(out.status.code(), Some(125), "{out:?}");
+
+    // Back under a new name, over a file, and into a directory.
+    server.ok(&["cp", &at("new"), "box:/srv/back"]);
+    fs::write(local.join("a"), vec![b'x'; 3_000_000]).unwrap();
+    server.ok(&["cp", &at("a"), "box:/data/a"]);
+    server.ok(&["cp", &at("a"), "box:/srv"]);
+    for (path, size) in [
+        ("/data/a", 3_000_000),
+        ("/srv/a", 3_000_000),
+        ("/srv/back/sub/b", 4),
+    ] {
+        let data = server.bolt(&["cp", &format!("box:{path}"), "-"]);
+        assert!(data.status.success(), "{:?}", data.stderr);
+        let mut archive = tar::Archive::new(&data.stdout[..]);
+        let entry = archive.entries().unwrap().next().unwrap().unwrap();
+        assert_eq!(entry.size(), size, "{path}");
+        assert_eq!(entry.header().uid().unwrap(), 0, "{path}");
+    }
+    let out = server.bolt(&["cp", &at("a"), "box:/none/there"]);
+    assert_eq!(out.status.code(), Some(125), "{out:?}");
+    let out = server.bolt(&["cp", &at("new"), "box:/data/a"]);
+    assert_eq!(out.status.code(), Some(125), "{out:?}");
+
+    // An archive from one copy is the input of another.
+    let saved = server.bolt(&["cp", "box:/data/sub", "-"]).stdout;
+    let mut command = server.command(&["cp", "-", "box:/srv"]);
+    let mut client = command.stdin(Stdio::piped()).spawn().unwrap();
+    client.stdin.take().unwrap().write_all(&saved).unwrap();
+    assert!(client.wait().unwrap().success());
+    server.ok(&["cp", "box:/srv/sub/b", &at("again")]);
+    assert_eq!(read("again"), "two\n");
+
+    server.ok(&["export", "-o", &at("all.tar"), "box"]);
+    let mut archive = tar::Archive::new(fs::File::open(local.join("all.tar")).unwrap());
+    let found = archive.entries().unwrap().any(|entry| {
+        let entry = entry.unwrap();
+        let path = entry.path().unwrap().into_owned();
+        path.ends_with("data/sub/b")
+    });
+    assert!(found);
+    // Let the cleanup remove the read-only directories.
+    for name in ["new/sub", "flat/sub"] {
+        let writable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(local.join(name), writable).unwrap();
+    }
+}

@@ -22,6 +22,8 @@ pub(super) struct Packer<W: Write> {
     out: Builder<W>,
     /// The first name of every file that has several.
     linked: HashMap<(u64, u64), PathBuf>,
+    /// Record this user instead of the real one.
+    owner: Option<(u32, u32)>,
 }
 
 impl<W: Write> Packer<W> {
@@ -29,7 +31,12 @@ impl<W: Write> Packer<W> {
         Self {
             out: Builder::new(out),
             linked: HashMap::new(),
+            owner: None,
         }
+    }
+
+    pub(super) fn owned_by(self, owner: Option<(u32, u32)>) -> Self {
+        Self { owner, ..self }
     }
 
     pub(super) fn finish(self) -> Result<W> {
@@ -81,8 +88,9 @@ impl<W: Write> Packer<W> {
         let meta = file.metadata()?;
         let mut header = Header::new_gnu();
         header.set_mode(meta.mode() & 0o7777);
-        header.set_uid(meta.uid().into());
-        header.set_gid(meta.gid().into());
+        let (uid, gid) = self.owner.unwrap_or((meta.uid(), meta.gid()));
+        header.set_uid(uid.into());
+        header.set_gid(gid.into());
         header.set_mtime(meta.mtime().max(0) as u64);
         header.set_size(0);
         let kind = meta.mode() & libc::S_IFMT;

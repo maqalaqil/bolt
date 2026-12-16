@@ -4,6 +4,7 @@
 mod args;
 mod attach;
 mod events;
+mod files;
 mod format;
 mod networks;
 mod session;
@@ -30,6 +31,9 @@ pub fn handles(command: &str) -> bool {
             | "wait"
             | "rename"
             | "rm"
+            | "cp"
+            | "diff"
+            | "export"
             | "container"
             | "network"
             | "events"
@@ -57,18 +61,20 @@ fn run(server: &mut Server, command: &str, args: Vec<String>) -> Result<i32> {
         "wait" => wait(server, args),
         "rename" => rename(server, args),
         "rm" => remove(server, args),
+        "cp" => files::copy(server, args),
+        "diff" => files::diff(server, args),
+        "export" => files::export(server, args),
         "info" => info(server, args),
         "events" => events::execute(server, args),
         "network" => networks::execute(server, args),
         "container" => {
-            let usage =
-                "usage: bolt container attach|inspect|kill|prune|rename|restart|rm|start|wait ...";
+            let usage = "usage: bolt container attach|cp|diff|export|inspect|kill|prune|rename|\
+                         restart|rm|start|wait ...";
             let (command, rest) = split(args, usage)?;
             match command.as_str() {
                 "prune" => prune(server, rest),
-                "attach" | "inspect" | "kill" | "rename" | "restart" | "rm" | "start" | "wait" => {
-                    run(server, &command, rest)
-                }
+                "attach" | "cp" | "diff" | "export" | "inspect" | "kill" | "rename" | "restart"
+                | "rm" | "start" | "wait" => run(server, &command, rest),
                 _ => bail!(usage),
             }
         }
