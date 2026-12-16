@@ -324,11 +324,14 @@ pub(crate) mod tests {
     fn readiness_requires_a_complete_setup() -> Result<()> {
         let (mut worker, peer, _) = fixture()?;
         assert!(!worker.ready()?);
-        drop(peer);
+        // Another test can fork right now, and its child then has a copy.
+        let inherited = peer.try_clone()?;
+        peer.shutdown(std::net::Shutdown::Both)?;
         assert_eq!(
             worker.ready().unwrap_err().kind(),
             io::ErrorKind::UnexpectedEof
         );
+        drop(inherited);
         let (mut worker, mut peer, _) = fixture()?;
         peer.write_all(b"X")?;
         assert_eq!(
