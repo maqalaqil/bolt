@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.3.0-dev.21 · Unreleased
+
 ## 0.3.0-dev.20 · Prerelease
 
 - Write as much as the machine allows instead of 128 MiB per container. Set a limit with [`--scratch-mb`](docs/limits.md#limit-the-writable-layer).
