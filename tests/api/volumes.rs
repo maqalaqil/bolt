@@ -798,8 +798,10 @@ fn a_removed_volume_is_gone_before_the_answer_and_after_a_crash() {
     let blocked = block_deletion(&server);
     server.call("DELETE", "/volumes/data", 204);
     assert_eq!(names(&server, json!({})), ["other"]);
-    server.call("GET", "/volumes/data", 404);
-    server.call("DELETE", "/volumes/data", 404);
+    for method in ["GET", "DELETE"] {
+        let reply = server.call(method, "/volumes/data", 404);
+        assert_eq!(reply["message"], "get data: no such volume");
+    }
     // A new volume by this name has neither the files nor the labels.
     let new = create(&server, json!({"Name":"data"}), 201);
     assert!(new["Labels"].as_object().is_none_or(|map| map.is_empty()));

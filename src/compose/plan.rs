@@ -4,7 +4,7 @@
 use super::{
     dotenv::{self, Variables},
     load::{Loaded, Source},
-    storage::Mount,
+    storage::{self, Mount},
     template::Missing,
     units,
 };
@@ -604,7 +604,10 @@ impl Project {
                 !unsupported,
                 "volumes.{key}: Bolt supports the local driver only"
             );
-            Notes::default().check(&format!("volumes.{key}"), &volume.rest, &["labels"])?;
+            let mut rest = volume.rest.clone();
+            let declared = storage::declared(&mut rest, &loaded.dir)
+                .with_context(|| format!("volumes.{key}"))?;
+            Notes::default().check(&format!("volumes.{key}"), &rest, &[])?;
             let mut actual = volume.name.clone();
             if !volume.external && actual == format!("{}_{key}", loaded.name) {
                 actual = legacy.volume(key, actual);
@@ -614,8 +617,8 @@ impl Project {
             // volume before the service that requires its existing data.
             ensure!(
                 external
-                    .insert(actual.clone(), volume.external)
-                    .is_none_or(|policy| policy == volume.external),
+                    .insert(actual.clone(), (volume.external, declared))
+                    .is_none_or(|(policy, _)| policy == volume.external),
                 "volume {actual:?} cannot be both external and project-managed"
             );
             names.insert(key.as_str(), actual);
@@ -691,8 +694,11 @@ impl Project {
                 .with_context(|| format!("service {name}"))?;
             for mount in &mut step.job.mounts {
                 if let Some(name) = mount.volume_name().filter(|_| !mount.anonymous()) {
-                    if *external.get(name).context("undeclared named volume")? {
+                    let stored = external.get(name).context("undeclared named volume")?;
+                    if stored.0 {
                         mount.require_existing();
+                    } else {
+                        *mount = mount.clone().with_declared(&stored.1)?;
                     }
                 }
             }
@@ -755,7 +761,10 @@ impl Project {
     }
 }
 
-type Volumes<'a> = (BTreeMap<&'a str, String>, BTreeMap<String, bool>);
+type Volumes<'a> = (
+    BTreeMap<&'a str, String>,
+    BTreeMap<String, (bool, mounts::Declared)>,
+);
 
 /// Older versions named project volumes after a hash of the
 /// Compose file path. Keep using such a volume instead of starting empty.

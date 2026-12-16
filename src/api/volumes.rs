@@ -22,12 +22,12 @@ const MAX_RESPONSE: usize = 1024 * 1024;
 struct Create {
     name: String,
     driver: String,
-    driver_opts: Option<BTreeMap<String, String>>,
+    driver_opts: Option<UniqueMap<String>>,
     labels: Option<UniqueMap<String>>,
 }
 
 impl Create {
-    fn parse(body: &[u8]) -> Result<(String, labels::Labels)> {
+    fn parse(body: &[u8]) -> Result<(String, mounts::Declared)> {
         ensure!(
             body.trim_ascii_start().starts_with(b"{"),
             "expected volume options object"
@@ -37,10 +37,9 @@ impl Create {
             matches!(request.driver.as_str(), "" | "local"),
             "only the local volume driver is supported"
         );
-        ensure!(
-            request.driver_opts.is_none_or(|opts| opts.is_empty()),
-            "volume driver options are unsupported"
-        );
+        let options = request.driver_opts.map(|opts| opts.0).unwrap_or_default();
+        labels::validate(&options).context("invalid volume options")?;
+        mounts::driver::validate(&options)?;
         let generated = request.name.is_empty();
         let mut map = request.labels;
         if generated {
@@ -48,12 +47,13 @@ impl Create {
                 .0
                 .insert(mounts::ANONYMOUS.into(), String::new());
         }
-        let labels = labels::Labels::from_map(map)?;
+        let labels = labels::Labels::from_map(map)?.map().clone();
+        let declared = mounts::Declared { labels, options };
         if generated {
-            return Ok((mounts::generated_name()?, labels));
+            return Ok((mounts::generated_name()?, declared));
         }
         mounts::validate_name(&request.name)?;
-        Ok((request.name, labels))
+        Ok((request.name, declared))
     }
 }
 
@@ -162,6 +162,14 @@ fn failure(e: &anyhow::Error) -> Reply {
     }
 }
 
+/// The message of Docker for a volume that the client named.
+fn named_failure(name: &str, e: &anyhow::Error) -> Reply {
+    match kind(e) {
+        Some(io::ErrorKind::NotFound) => error(404, &format!("get {name}: no such volume")),
+        _ => failure(e),
+    }
+}
+
 impl State {
     /// The record is gone and with it the leases of its volumes.
     pub(super) fn remove_anonymous(&mut self, base: &Path, entries: &[mounts::Mount]) {
@@ -235,8 +243,8 @@ impl State {
     ) -> Result<Reply> {
         if (method, path) == ("POST", "volumes/create") {
             ensure!(query.is_empty(), "unsupported volume create option");
-            let (name, labels) = Create::parse(body)?;
-            return Ok(match mounts::volume_info(base, &name, Some(labels.map())) {
+            let (name, declared) = Create::parse(body)?;
+            return Ok(match mounts::volume_info(base, &name, Some(&declared)) {
                 Ok((info, created)) => {
                     if created {
                         self.events.volume(&name, "create");
@@ -262,7 +270,7 @@ impl State {
                 ensure!(query.is_empty(), "unsupported volume inspect option");
                 Ok(match mounts::volume_info(base, name, None) {
                     Ok((info, _)) => Http(200, json!(info)),
-                    Err(e) => failure(&e),
+                    Err(e) => named_failure(name, &e),
                 })
             }
             "DELETE" => {
@@ -280,7 +288,7 @@ impl State {
                     Err(e) if force && kind(&e) == Some(io::ErrorKind::NotFound) => {
                         Http(204, Value::Null)
                     }
-                    Err(e) => failure(&e),
+                    Err(e) => named_failure(name, &e),
                 })
             }
             _ => Ok(error(404, "unsupported volume operation")),

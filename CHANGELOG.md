@@ -28,6 +28,9 @@
 - [Limit memory, swap, CPU and processes](docs/limits.md) without host setup on systemd distributions. Docker's options also cover CPU sets, weights, `--ulimit` and `--shm-size`. Jobs see their own limits in `/sys/fs/cgroup`, and API inspect reports `OOMKilled`.
 - Empty volumes [start with the image's files](docs/mounts.md#start-a-volume-with-files-from-the-image), including owners and modes, so database images can use new volumes as their own user. Use `nocopy` to prevent it.
 - Give a container its own [anonymous volume](docs/mounts.md#let-a-container-have-its-own-volume) with `-v /data`. `--rm` and `docker rm -v` delete it, `docker volume prune` finds forgotten ones.
+- Delete unused volumes without a server with [`bolt volume prune`](docs/mounts.md#manage-local-volumes).
+- Create volumes that show [a host folder or a mounted NFS export](docs/mounts.md#show-a-host-folder-as-a-volume) with Docker's `type`, `o` and `device` options.
+- Give a trusted container the API socket with [`bolt serve --allow-api-socket`](docs/api.md#let-a-container-control-the-engine).
 - Use all forms of `--mount` and `-v`: relative and symlinked sources, missing directories, [mounts of the host inside a source](docs/mounts.md#host-mounts-inside-a-source), `rslave`, volume subpaths and labels, and `--volumes-from` through the API.
 - Keep files in memory with [`--tmpfs`](docs/mounts.md#keep-files-in-memory) or `--mount type=tmpfs`. Containers with a read-only root no longer need their mount targets in the image.
 - **Removing or pruning a volume now deletes its data**, as in Docker. Before, only empty volumes could be removed. Volumes in use stay protected.

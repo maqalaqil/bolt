@@ -10,7 +10,14 @@ use std::{
 };
 
 #[derive(Default)]
-pub(super) struct Shares(Vec<(PathBuf, bool)>);
+pub(super) struct Shares {
+    folders: Vec<(PathBuf, bool)>,
+    /// This server's socket, if containers may have it.
+    engine: Option<PathBuf>,
+}
+
+/// Where Docker's clients expect the socket inside and outside a container.
+const USUAL_SOCKETS: [&str; 2] = ["/var/run/docker.sock", "/run/docker.sock"];
 
 impl Shares {
     pub(super) fn parse(
@@ -27,11 +34,19 @@ impl Shares {
                     standby = false;
                     continue;
                 }
+                Some("--allow-api-socket") => {
+                    ensure!(
+                        shares.engine.is_none(),
+                        "duplicate --allow-api-socket option"
+                    );
+                    shares.engine = Some(socket.to_owned());
+                    continue;
+                }
                 Some("--allow-bind") => false,
                 Some("--allow-bind-ro") => true,
-                _ => bail!("expected --no-standby, --allow-bind DIR or --allow-bind-ro DIR"),
+                _ => bail!("expected --no-standby, --allow-api-socket, --allow-bind DIR or --allow-bind-ro DIR"),
             };
-            ensure!(shares.0.len() < 64, "at most 64 shared directories");
+            ensure!(shares.folders.len() < 64, "at most 64 shared directories");
             let path = args.next().context("missing shared directory")?;
             let name = path.to_str().context("expected a UTF-8 shared directory")?;
             ensure!(
@@ -42,21 +57,21 @@ impl Shares {
             let path = PathBuf::from(mounts::new(name, "/share", read_only)?.source());
             ensure!(
                 shares
-                    .0
+                    .folders
                     .iter()
                     .all(|(p, _)| !path.starts_with(p) && !p.starts_with(&path)),
                 "shared directories must not overlap"
             );
-            shares.0.push((path, read_only));
+            shares.folders.push((path, read_only));
         }
-        if !shares.0.is_empty() {
+        if !shares.folders.is_empty() {
             fs::create_dir_all(base)?;
             let store = base.canonicalize()?;
             let parent = socket
                 .parent()
                 .context("missing socket directory")?
                 .canonicalize()?;
-            for (root, _) in &shares.0 {
+            for (root, _) in &shares.folders {
                 ensure!(
                     !parent.starts_with(root),
                     "a shared directory would expose the API socket"
@@ -71,15 +86,47 @@ impl Shares {
         Ok((shares, standby))
     }
 
+    /// The server's own socket, if the source names it and it is granted. The
+    /// usual path of Docker's socket means it too, unless something is there.
+    fn engine_at(&self, source: &Path) -> Result<Option<PathBuf>> {
+        let Some(socket) = &self.engine else {
+            return Ok(None);
+        };
+        let socket = socket.canonicalize().context("finding the API socket")?;
+        let found = match source.canonicalize() {
+            Ok(path) => path == socket,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                USUAL_SOCKETS.iter().any(|usual| Path::new(usual) == source)
+            }
+            Err(_) => false,
+        };
+        Ok(found.then_some(socket))
+    }
+
     /// Replace each source by its real path and check that one.
     pub(super) fn authorize(&self, store: &Path, entries: &mut [Mount]) -> Result<()> {
         for entry in entries {
+            if entry.volume_name().is_some() {
+                // A volume can show a folder, which needs a grant as well.
+                let mut folder = mounts::driver::describe(store, entry)?;
+                if let Some(folder) = &mut folder {
+                    self.authorize(store, std::slice::from_mut(folder))
+                        .with_context(|| format!("using volume {:?}", entry.source()))?;
+                }
+                entry.approve(store, folder)?;
+                continue;
+            }
             let Some(written) = entry.bind() else {
                 continue;
             };
+            if let Some(socket) = self.engine_at(written)? {
+                let socket = socket.to_str().context("expected a UTF-8 socket path")?;
+                entry.pin_engine(socket.to_owned());
+                continue;
+            }
             let (path, exists) = mounts::locate(written)?;
             let (_, read_only) = self
-                .0
+                .folders
                 .iter()
                 .find(|(root, _)| path.starts_with(root))
                 .context(
@@ -106,15 +153,20 @@ impl Shares {
     }
 }
 
-fn local_driver(value: &Value) -> Result<()> {
+fn local_driver(value: &Value) -> Result<mounts::VolumeLabels> {
+    let mut options = mounts::VolumeLabels::new();
     for (key, value) in value.as_object().context("expected DriverConfig object")? {
         match key.as_str() {
             "Name" if value == "local" || value == "" => {}
-            "Options" if value.as_object().is_some_and(|v| v.is_empty()) => {}
+            "Options" if value.is_null() => {}
+            "Options" => {
+                options = serde_json::from_value(value.clone())
+                    .context("expected string volume options")?;
+            }
             _ => bail!("unsupported volume driver option {key:?}"),
         }
     }
-    Ok(())
+    Ok(options)
 }
 
 fn structured(value: &Value) -> Result<Mount> {
@@ -136,6 +188,7 @@ fn structured(value: &Value) -> Result<Mount> {
     let (mut size, mut mode) = (None, None);
     let (mut bind, mut recursion, mut readonly_forced) = (BindOptions::default(), "enabled", false);
     let (mut labels, mut subpath) = (mounts::VolumeLabels::new(), None);
+    let mut options = mounts::VolumeLabels::new();
     for (key, value) in object {
         match key.as_str() {
             "Type" | "Source" | "Target" => {}
@@ -170,7 +223,7 @@ fn structured(value: &Value) -> Result<Mount> {
                         "NoCopy" => {
                             nocopy = value.as_bool().context("NoCopy must be boolean")?;
                         }
-                        "DriverConfig" => local_driver(value)?,
+                        "DriverConfig" => options = local_driver(value)?,
                         "Subpath" if value == "" => {}
                         "Subpath" => {
                             subpath = Some(value.as_str().context("Subpath must be a string")?);
@@ -215,7 +268,7 @@ fn structured(value: &Value) -> Result<Mount> {
         bind.recursion(recursion, read_only)?;
         return Ok(mount.with_bind(bind));
     }
-    let mount = mount.with_labels(labels)?;
+    let mount = mount.with_labels(labels)?.with_options(options)?;
     let mount = match subpath {
         Some(path) => mount.with_subpath(path)?,
         None => mount,

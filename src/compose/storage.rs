@@ -1,8 +1,14 @@
 //! Mounts of a Compose service as options of `bolt run`.
 use super::plan::{Notes, Rest};
+use crate::mounts::Declared;
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
-use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
+use yaml_serde::Value;
 
 #[derive(Deserialize)]
 pub(super) struct Mount {
@@ -96,6 +102,33 @@ impl Memory {
         }
         Ok(())
     }
+}
+
+/// Take the labels and driver options of a top-level volume out of `rest`.
+pub(super) fn declared(rest: &mut Rest, folder: &Path) -> Result<Declared> {
+    let mut take = |key: &str| -> Result<BTreeMap<String, String>> {
+        match rest.remove(key) {
+            None | Some(Value::Null) => Ok(BTreeMap::new()),
+            Some(value) => yaml_serde::from_value(value).with_context(|| format!("invalid {key}")),
+        }
+    };
+    let mut declared = Declared {
+        labels: take("labels")?,
+        options: take("driver_opts")?,
+    };
+    // A relative folder belongs to the project, like a bind source.
+    let binds = |list: &String| list.split(',').any(|word| matches!(word, "bind" | "rbind"));
+    if declared.options.get("o").is_some_and(binds) {
+        if let Some(device) = declared.options.get_mut("device") {
+            // Without the dot of `./data`.
+            let path: PathBuf = folder.join(&*device).components().collect();
+            *device = path
+                .to_str()
+                .context("expected a UTF-8 directory")?
+                .to_owned();
+        }
+    }
+    Ok(declared)
 }
 
 impl Mount {

@@ -38,6 +38,8 @@ pub(crate) struct Options {
     pub(crate) create: bool,
     /// The source is a checked path without symlinks. Never resolve it again.
     pub(crate) pinned: bool,
+    /// The source may be a socket of the Bolt API, which lies in the store.
+    pub(crate) engine: bool,
 }
 
 impl Options {
@@ -139,6 +141,15 @@ pub(super) fn open(m: &Mount, store: &Path) -> Result<(File, PathBuf)> {
         resolve(Path::new(&m.source))
             .with_context(|| format!("opening bind source {:?}", m.source))?
     };
+    // Whoever starts a native job owns the store and needs no grant.
+    if m.bind.engine || (!m.bind.pinned && path.starts_with(store.join("run"))) {
+        let socket = pin(&path)?;
+        ensure!(
+            socket.metadata()?.file_type().is_socket(),
+            "bind source overlaps the Bolt store"
+        );
+        return Ok((socket, path));
+    }
     Ok((source(&path, store)?, path))
 }
 
@@ -221,7 +232,7 @@ pub(super) fn attach(
     move_tree(&tree, target)
 }
 
-fn mount_table() -> Result<String> {
+pub(super) fn mount_table() -> Result<String> {
     fs::read_to_string("/proc/self/mountinfo").context("reading the mount table")
 }
 
@@ -237,6 +248,30 @@ fn mounts(table: &str) -> impl Iterator<Item = (&str, &str, PathBuf, PathBuf)> {
             unescape(fields.next()?),
             unescape(fields.next()?),
         ))
+    })
+}
+
+/// A mount with the details of its filesystem.
+pub(super) struct Filesystem<'a> {
+    pub(super) root: PathBuf,
+    pub(super) place: PathBuf,
+    pub(super) kind: &'a str,
+    pub(super) device: PathBuf,
+    pub(super) options: &'a str,
+}
+
+pub(super) fn filesystems(table: &str) -> impl Iterator<Item = Filesystem<'_>> {
+    table.lines().filter_map(|line| {
+        let (place, filesystem) = line.split_once(" - ")?;
+        let mut place = place.split(' ').skip(3);
+        let mut filesystem = filesystem.split(' ');
+        Some(Filesystem {
+            root: unescape(place.next()?),
+            place: unescape(place.next()?),
+            kind: filesystem.next()?,
+            device: unescape(filesystem.next()?),
+            options: filesystem.next()?,
+        })
     })
 }
 

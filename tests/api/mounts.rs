@@ -649,3 +649,49 @@ fn docker_shares_the_volumes_of_another_container() {
     assert_eq!(docker(&server, &["volume", "ls", "-q"]), "named\nother\n");
     server.shutdown();
 }
+
+#[test]
+#[ignore = "requires Docker CLI, BOLT_TEST_ROOTFS, Linux user namespaces and mount_setattr"]
+fn the_api_socket_reaches_a_container_only_with_a_grant() {
+    let project = Project::new("engine");
+    let folder = project.path("work-other");
+    for granted in [false, true] {
+        let options: &[&str] = if granted {
+            &["--allow-api-socket"]
+        } else {
+            &[]
+        };
+        let mut server = Server::with_demo_options("engine", options);
+        let socket = server.base.join("api.sock");
+        let bind = format!("{}:/var/run/docker.sock", socket.display());
+        let beside = format!("{}:/w", server.base.display());
+        for source in [beside, format!("{folder}:/w")] {
+            reject(&server, json!({"Binds":[source]}));
+        }
+        if !granted {
+            reject(&server, json!({"Binds":[bind]}));
+            server.shutdown();
+            continue;
+        }
+        let request = "printf 'GET /v1.44/containers/json HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n'";
+        let script =
+            format!("test -S /var/run/docker.sock; {request} | nc -w 5 local:/var/run/docker.sock");
+        let job = server.create(
+            &["sh", "-ec", &script],
+            json!({"NetworkMode":"none","Binds":[bind]}),
+        );
+        server.call("POST", &format!("{job}/start"), 204);
+        assert_eq!(
+            server.call("POST", &format!("{job}/wait"), 200)["StatusCode"],
+            0
+        );
+        let id = job.rsplit('/').next().unwrap();
+        // Log frames have binary headers.
+        let mut logs = server.request("GET", &format!("{job}/logs?stdout=1"), "");
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut logs, &mut bytes).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("200 OK") && text.contains(id), "{text}");
+        server.shutdown();
+    }
+}
