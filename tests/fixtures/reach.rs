@@ -36,6 +36,8 @@ fn main() {
     }
     if keyctl(8, number, SESSION, 0) == 0 && readable(number) {
         println!("linked key");
+    } else {
+        eprintln!("link: {}", std::io::Error::last_os_error());
     }
     // SAFETY: plain calls without pointers.
     if unsafe { socket(40, 1, 0) } >= 0 {

@@ -104,8 +104,9 @@ fn containers_do_not_reach_keys_vsock_or_the_terminal() {
     let probe = ["/probe/reach", &key];
     // The probe does find both keys when nothing isolates it.
     let host = place.command("./reach").arg(&key).output().unwrap();
+    let errors = String::from_utf8_lossy(&host.stderr).into_owned();
     let host = String::from_utf8(host.stdout).unwrap();
-    assert!(host.starts_with("key\nlinked key\n"), "{host:?}");
+    assert!(host.starts_with("key\nlinked key\n"), "{host:?} {errors:?}");
     eprintln!("without a container: {host:?}");
 
     let modes = [
