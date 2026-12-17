@@ -258,8 +258,7 @@ impl Tree {
                     // SAFETY: as above.
                     check(unsafe { libc::mkdirat(parent, target.as_ptr(), early) })?;
                 } else {
-                    // SAFETY: as above. The entry is a directory, not a link.
-                    check(unsafe { libc::fchmodat(parent, target.as_ptr(), early, 0) })?;
+                    chmod_directory(parent, &target, early)?;
                 }
             }
             self.directories.insert(
@@ -428,8 +427,13 @@ impl Tree {
                 ))
                 .with_context(|| format!("setting times of {}", path.display()))?;
                 if directory.mode & 0o700 != 0o700 {
-                    // The entry is a directory created above, never a link.
-                    check(libc::fchmodat(parent, name.as_ptr(), directory.mode, 0))?;
+                    // A later entry may have put something else under this name.
+                    match chmod_directory(parent, &name, directory.mode) {
+                        Err(e) if is(&e, libc::ENOTDIR) || is(&e, libc::ENOENT) => {}
+                        result => {
+                            result.with_context(|| format!("setting mode of {}", path.display()))?
+                        }
+                    }
                 }
             }
         }
@@ -463,6 +467,25 @@ fn lstat(parent: i32, name: &CString) -> io::Result<u32> {
         ))?;
         Ok(stat.st_mode)
     }
+}
+
+/// Change the mode of a directory. Never follows a link, so the change stays in the tree.
+fn chmod_directory(parent: i32, name: &CString, mode: u32) -> io::Result<()> {
+    // SAFETY: a live directory and a terminated name.
+    let fd = unsafe {
+        libc::openat(
+            parent,
+            name.as_ptr(),
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    check(fd)?;
+    // SAFETY: a descriptor just opened and owned by nobody else.
+    let directory = unsafe { OwnedFd::from_raw_fd(fd) };
+    // An O_PATH descriptor refuses fchmod; its /proc entry names exactly this directory.
+    let path = CString::new(format!("/proc/self/fd/{}", directory.as_raw_fd()))?;
+    // SAFETY: a terminated name.
+    check(unsafe { libc::fchmodat(libc::AT_FDCWD, path.as_ptr(), mode, 0) })
 }
 
 fn names(directory: i32) -> io::Result<Vec<CString>> {
@@ -591,6 +614,27 @@ mod tests {
             tar.append(&header, data.as_bytes()).unwrap();
         }
         tar.into_inner().unwrap()
+    }
+
+    #[test]
+    fn directory_modes_stay_in_the_tree() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Scratch::new("modes");
+        let outside = dir.0.join("outside");
+        fs::write(&outside, "")?;
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o600))?;
+        // The same directory under two names, then replaced by a link.
+        dir.apply(&[layer(&[
+            ("c/", Dir(0o755)),
+            ("a", Link("c")),
+            ("a/b/", Dir(0o666)),
+            ("c/b", Link("../../outside")),
+        ])])?;
+        assert_eq!(fs::metadata(&outside)?.mode() & 0o7777, 0o600);
+        assert!(fs::symlink_metadata(dir.root("c/b"))?
+            .file_type()
+            .is_symlink());
+        Ok(())
     }
 
     #[test]
