@@ -88,7 +88,7 @@ pub(super) fn copy(store: &Path, source: &mut Source, name: &str) -> Result<()> 
 }
 
 /// Create the volume and fill it. A copy that fails leaves no volume.
-fn receive(store: &Path, name: &str, archive: impl Read) -> Result<()> {
+pub(super) fn receive(store: &Path, name: &str, archive: impl Read) -> Result<()> {
     volume(store, "create", name)?;
     let path = store.join("volumes").join(name);
     // The lock keeps containers away from a half filled volume.
@@ -100,7 +100,13 @@ fn receive(store: &Path, name: &str, archive: impl Read) -> Result<()> {
     let locked = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     ensure!(locked == 0, "volume {name} is busy");
     let mut archive = archive;
-    let result = in_child(store, || unpack(&path, &mut archive));
+    // The rest of the stream (padding after the end of the archive) is read
+    // too: the caller may answer on the same connection.
+    let result = in_child(store, || {
+        unpack(&path, &mut archive)?;
+        io::copy(&mut archive, &mut io::sink())?;
+        Ok(())
+    });
     if result.is_err() {
         in_child(store, || clear(&path))?;
         drop(lock);

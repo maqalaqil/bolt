@@ -331,6 +331,21 @@ client inspect -f '{{json .State.Health}}' web
 - `health_status: healthy` and `health_status: unhealthy` appear in `docker events`. An unhealthy container keeps running. A stopped one counts as unhealthy until it starts again, as in Docker.
 - Containers without a check do no extra work. Unlike Docker, Bolt does not report the checks as exec events.
 
+## Import images and volumes
+
+`bolt import` on a Mac reads Docker Desktop, OrbStack or Kiri on the Mac and sends each image and volume to the Linux engine through these Bolt routes. Docker clients do not use them.
+
+| Request | Body | Answer |
+|---|---|---|
+| `POST /bolt/import/space` | none | `{"Free": BYTES, "Total": BYTES}` of the store |
+| `POST /bolt/import/image?name=NAME[&replace=1]` | what `docker save` writes | `{"Name": NAME, "Id": "sha256:..."}` |
+| `POST /bolt/import/volume?name=NAME` | a tar archive of the files | `{"Name": NAME}` |
+
+- The body may use `Content-Length` or chunked transfer encoding, and has no size limit.
+- An existing image name is kept (409) unless `replace=1` is given. An existing volume is never filled again (409).
+- A volume archive is checked like any upload: a path that leaves the volume, or any other failure, removes the new volume. Device files are skipped.
+- An upload runs in its own short-lived process, so other clients never wait for it.
+
 ## Publish a port
 
 Use `--network bolt-loopback` for a service that needs a private loopback interface. Each job gets its own network namespace. Jobs can listen on the same internal port without seeing one another. This mode does not add a route to the host or the internet.

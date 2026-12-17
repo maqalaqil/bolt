@@ -190,6 +190,11 @@ fn copy_volumes(
     Ok(failed)
 }
 
+/// Create a volume from a tar archive. A copy that fails leaves no volume.
+pub(crate) fn receive_volume(store: &Path, name: &str, archive: impl std::io::Read) -> Result<()> {
+    volumes::receive(store, name, archive)
+}
+
 fn copy(store: &Path, source: &mut Source, name: &str) -> Result<String> {
     let archive = source.stream(&format!("/images/{}/get", escape(name)))?;
     let loaded = image::load::load(store, archive, Some(name))?;

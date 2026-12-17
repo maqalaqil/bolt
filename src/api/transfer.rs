@@ -57,7 +57,8 @@ impl Head {
     }
 
     fn is_transfer(&self) -> bool {
-        self.method == "POST" && self.path == "/images/create"
+        self.method == "POST"
+            && (self.path == "/images/create" || self.path.starts_with(super::import::PREFIX))
     }
 }
 
@@ -71,7 +72,8 @@ impl Transfers {
     pub(super) fn take(&mut self, base: &Path, input: &[u8], stream: &UnixStream) -> Result<bool> {
         // Nearly every request stops here, without parsing it twice.
         let start = &input[..input.len().min(32)];
-        if !start.starts_with(b"POST /") || !start.windows(8).any(|w| w == b"/images/") {
+        let routes = |w: &[u8]| w == b"/images/" || w == b"/import/";
+        if !start.starts_with(b"POST /") || !start.windows(8).any(routes) {
             return Ok(false);
         }
         if !Head::parse(input).is_some_and(|head| head.is_transfer()) {
@@ -317,6 +319,9 @@ pub(crate) fn run(base: &Path) -> Result<i32> {
     stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
     let head = Head::parse(&input).context("invalid transfer request")?;
+    if head.path.starts_with(super::import::PREFIX) {
+        return super::import::run(base, &input, stream);
+    }
     let reply = Reply::new(stream);
     let result = create(base, &head, &reply);
     if let Err(e) = &result {
