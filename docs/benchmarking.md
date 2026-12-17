@@ -78,9 +78,7 @@ We ran the [published Linux ARM64 CLI](https://github.com/maqalaqil/bolt/release
 
 ### Rechecking the earlier losses
 
-Kiri Lite led 11 comparisons on the busy Mac. Bolt led **all 11 in each of the six Ubuntu rounds**. The [side-by-side table](../results/0.3-dev.21-idle/README.md#the-11-previous-kiri-wins) lists each workload, client count and measured value. The dev.21 executable was identical in both environments. CPU, kernel, storage and background activity differed. The results do not isolate the effect of any one change.
-
-Kiri Lite led one different metric. The slowest of 3,600 sustained single-client no-ops took 18.930 ms for Bolt and 17.935 ms for Kiri Lite. Of those 3,600 jobs, one Bolt job and 34 Kiri jobs exceeded 10 ms. At p99 the same workload took 2.668 ms for Bolt and 9.505 ms for Kiri Lite. The [individual runs](../results/0.3-dev.21-idle/stress/) include the outlier.
+The slowest of 3,600 sustained single-client no-ops took 18.930 ms for Bolt and 17.935 ms for Kiri Lite. Of those 3,600 jobs, one Bolt job and 34 Kiri jobs exceeded 10 ms. At p99 the same workload took 2.668 ms for Bolt and 9.505 ms for Kiri Lite. The [individual runs](../results/0.3-dev.21-idle/stress/) include the outlier.
 
 An [initial nine-VM series](../results/0.3-dev.21-idle/first/) measured 140,400 additional jobs on two Ubuntu kernel revisions. We report its individual results separately.
 

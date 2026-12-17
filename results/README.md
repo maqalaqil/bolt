@@ -14,7 +14,7 @@ The [dev.22 Linux ARM64 release](https://github.com/maqalaqil/bolt/releases/tag/
 
 | Bolt dev.21 series | Timed jobs | What to compare |
 | --- | ---: | --- |
-| [Ubuntu ARM64, fixed image](0.3-dev.21-idle/) | 140,400 | Pooled scores, three rounds, leave-one-out checks and the [11 Kiri retests](0.3-dev.21-idle/README.md#the-11-previous-kiri-wins) |
+| [Ubuntu ARM64, fixed image](0.3-dev.21-idle/) | 140,400 | Pooled scores, individual rounds and leave-one-out checks |
 | [Ubuntu ARM64, two kernels](0.3-dev.21-idle/first/) | 140,400 | Individual trials from the initial hosted run |
 | [LinuxKit on a busy Mac](0.3-dev.21/) | 140,400 | Earlier dev.21 results, [host load readings](0.3-dev.21/host-load.csv) and [offline charts](0.3-dev.21/index.html) |
 

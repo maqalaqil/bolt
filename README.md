@@ -2,14 +2,15 @@
   <a href="https://boltrun.dev/"><img src="assets/bolt-banner.svg" width="100%" alt="Bolt"></a>
 </p>
 
-<h1 align="center">Rootless Linux containers for services and CI</h1>
+<h1 align="center">Bolt · Rootless Linux containers for services and CI</h1>
 
 <p align="center">
   <a href="#desktop-apps"><strong>Download</strong></a> ·
   <a href="#linux-quick-start">Linux CLI</a> ·
   <a href="https://boltrun.dev/docs/start/">Docs</a> ·
   <a href="#docker-compatibility">Docker compatibility</a> ·
-  <a href="https://boltrun.dev/benchmarks/">Benchmarks</a>
+  <a href="https://boltrun.dev/benchmarks/">Benchmarks</a> ·
+  <a href="https://boltrun.dev/engineering/">Engineering</a>
 </p>
 
 <!-- guide:start -->
@@ -132,6 +133,12 @@ The [released dev.22 Linux ARM64 CLI](https://github.com/maqalaqil/bolt/releases
 In the fixed-image comparison with Kiri Lite, the slowest sustained single-client no-op took **14.734 ms** for Bolt and **21.075 ms** for Kiri Lite. Latency spikes still occur. [See all six rounds and the paired comparison with dev.21](results/0.3-dev.22/).
 
 [Explore the results](https://boltrun.dev/benchmarks/) · [Reproduce the tests](docs/benchmarking.md) · [Raw data](results/)
+
+## Engineering notes
+
+- [Why a warm container start went cold](https://boltrun.dev/engineering/container-startup-latency/) follows a missing worker refill from the API trace to a fix in Rust.
+- [What survives a container restart?](https://boltrun.dev/engineering/container-restarts/) compares a fresh job, a named volume and a Docker API restart with a two-line counter.
+- [Read-only container checks with MCP Code Mode](https://boltrun.dev/engineering/mcp-code-mode/) returns a short health report without reading logs.
 
 ## Documentation
 

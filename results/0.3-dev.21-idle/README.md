@@ -6,25 +6,7 @@ We ran the [published Linux ARM64 CLI](https://github.com/maqalaqil/bolt/release
 
 [Interactive charts](https://boltrun.dev/#benchmarks) · [Short jobs](stock/) · [Sustained vs. Kiri](stress/) · [Sustained vs. Docker](docker-stress/) · [First series](first/)
 
-## The 11 previous Kiri wins
-
-Kiri Lite led 11 comparisons on the busy Mac. Bolt led **all 11 in each of the six Ubuntu rounds**. The dev.21 executable was identical in both environments. CPU, kernel, storage and background activity differed. The results do not isolate the effect of any one change. Compare the [original LinuxKit series](../0.3-dev.21/).
-
-| Test | Bolt LinuxKit | Kiri LinuxKit | Bolt Ubuntu | Kiri Ubuntu | Ubuntu rounds Bolt led |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Short · No-op API × 1 p95 (ms) | 14.218 | 13.951 | 2.679 | 6.027 | 3/3 |
-| Short · No-op API × 1 p99 (ms) | 33.483 | 23.967 | 2.960 | 6.268 | 3/3 |
-| Short · Shell check API serial p99 (ms) | 22.000 | 21.712 | 3.653 | 7.909 | 3/3 |
-| Short · Shell check API × 1 p95 (ms) | 17.405 | 13.980 | 3.011 | 6.911 | 3/3 |
-| Short · Shell check API × 1 p99 (ms) | 43.999 | 18.067 | 3.141 | 7.346 | 3/3 |
-| Short · Shell check API × 1 (jobs/s) | 158.650 | 166.961 | 391.955 | 175.369 | 3/3 |
-| Sustained · No-op API × 4 max (ms) | 125.673 | 121.133 | 9.605 | 77.507 | 3/3 |
-| Sustained · No-op API × 8 p95 (ms) | 58.082 | 31.220 | 12.283 | 85.321 | 3/3 |
-| Sustained · No-op API × 8 p99 (ms) | 120.152 | 57.309 | 14.239 | 97.899 | 3/3 |
-| Sustained · No-op API × 8 max (ms) | 265.867 | 109.126 | 17.359 | 118.657 | 3/3 |
-| Sustained · Shell check API × 4 max (ms) | 131.365 | 64.626 | 9.082 | 71.546 | 3/3 |
-
-A maximum is the slowest observation in a workload. Each sustained row covers 3,600 timed jobs per engine. Higher throughput and lower latency win. Scores use the full precision of the raw observations.
+The [LinuxKit series](../0.3-dev.21/) used the same executable on a different CPU, kernel and storage configuration under background load. These measurements cannot isolate the effect of any one difference.
 
 ## Repeatability
 
