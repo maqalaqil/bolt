@@ -90,14 +90,14 @@ fn attempt(result: io::Result<usize>) -> io::Result<Option<usize>> {
 /// Bytes read from one side that wait for the other. The storage is zeroed
 /// once, not before every read: a connection tries many reads that find
 /// nothing.
-struct Buffer {
+pub(super) struct Buffer {
     data: Box<[u8]>,
     start: usize,
     end: usize,
 }
 
 impl Buffer {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             data: vec![0; BUFFER].into_boxed_slice(),
             start: 0,
@@ -241,7 +241,15 @@ fn connect(backends: &dyn Backends, name: &str) -> Result<TcpStream> {
     Ok(socket)
 }
 
-pub(super) fn serve(mut client: Client, backends: &dyn Backends) -> Result<()> {
+/// Serve one connection. A thread passes the same two buffers to each of its
+/// connections, so they are zeroed once per thread, not per connection.
+pub(super) fn serve(
+    mut client: Client,
+    backends: &dyn Backends,
+    [input, downstream]: &mut [Buffer; 2],
+) -> Result<()> {
+    input.clear();
+    downstream.clear();
     client.socket().set_nodelay(true)?;
     // A plain request has mostly arrived with the connection. A blocking read
     // takes it in one call instead of a failed read, a poll and a read.
@@ -251,8 +259,7 @@ pub(super) fn serve(mut client: Client, backends: &dyn Backends) -> Result<()> {
     }
     let mut requests = Requests::new(client.scheme());
     let mut upstream = Vec::new();
-    let mut input = Buffer::new();
-    let head = first(&mut client, &mut requests, &mut input, &mut upstream);
+    let head = first(&mut client, &mut requests, input, &mut upstream);
     client.socket().set_nonblocking(true)?;
     match head {
         Ok(true) => {}
@@ -270,7 +277,7 @@ pub(super) fn serve(mut client: Client, backends: &dyn Backends) -> Result<()> {
         );
     };
     match connect(backends, name) {
-        Ok(socket) => relay(client, socket, requests, input, upstream),
+        Ok(socket) => relay(client, socket, requests, [input, downstream], upstream),
         Err(e) if e.is::<Missing>() => refuse(&mut client, 404, &format!("{e:#}")),
         Err(e) => refuse(&mut client, 502, &format!("{name}: {e:#}")),
     }
@@ -316,12 +323,11 @@ fn relay(
     mut client: Client,
     mut container: TcpStream,
     mut requests: Requests,
-    mut input: Buffer,
+    [input, downstream]: [&mut Buffer; 2],
     mut upstream: Vec<u8>,
 ) -> Result<()> {
     container.set_nonblocking(true)?;
     container.set_nodelay(true)?;
-    let mut downstream = Buffer::new();
     let (mut sending, mut receiving) = (true, true);
     // Read a side again only after poll says it has something: a read that
     // finds nothing costs as much as a short one.

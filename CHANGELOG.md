@@ -6,6 +6,7 @@
 - Use the [SSH agent of the Mac](docs/macos.md#use-the-ssh-agent-of-the-mac) in containers that mount its socket.
 - Connect a container to [several networks](docs/networking.md#join-several-networks), also while it runs, with `docker network connect` and `disconnect`. Each API network now has its own subnet, and containers can share an alias.
 - `bolt scan` reads every layer again, and builds use every layer of their base images. In 0.3.0-dev.23 both could see an image with several layers as one layer, once the tree that starts use was ready: a scan then missed removed files, and a build could fail with "the image config does not match its layers".
+- `bolt domains serve` opens containers at [`http://NAME.bolt.localhost`](docs/networking.md#open-containers-by-name-in-a-browser) and over HTTPS, with no change to the system. `bolt domains certificate` prints the certificate to trust.
 
 ## 0.3.0-dev.24 · Prerelease
 
@@ -42,7 +43,6 @@
 
 - Bring images and volumes from Docker Desktop, OrbStack or Kiri with [`bolt import`](docs/registry.md#copy-images-from-docker-orbstack-or-kiri). The other engine keeps its copy.
 - Images share [equal layers](docs/registry.md#check-image-compatibility-offline) on disk, and their layers extract in parallel. Images from earlier versions keep working unchanged. **If you go back to an earlier version**, it still runs its own images, but you must [load or pull again](docs/operations.md#images-after-a-rollback) what this version stored.
-- `bolt domains serve` opens containers at [`http://NAME.bolt.localhost`](docs/networking.md#open-containers-by-name-in-a-browser) and over HTTPS, with no change to the system. `bolt domains certificate` prints the certificate to trust.
 
 ## 0.3.0-dev.22 · Prerelease
 

@@ -204,6 +204,7 @@ impl Router {
         waiting: &Arc<AtomicUsize>,
         first: bool,
     ) -> Result<()> {
+        let mut buffers = [proxy::Buffer::new(), proxy::Buffer::new()];
         loop {
             waiting.fetch_add(1, Ordering::Relaxed);
             let accepted = listener.accept();
@@ -232,7 +233,7 @@ impl Router {
                 _ => Client::Plain(socket),
             };
             // A client that leaves early is normal. There is no one to tell.
-            let _ = proxy::serve(client, &*self.backends);
+            let _ = proxy::serve(client, &*self.backends, &mut buffers);
             drop(slot);
             if !first && waiting.load(Ordering::Relaxed) >= SPARE_THREADS {
                 return Ok(());
