@@ -34,7 +34,9 @@ users:
   user:
     token: secret
 YAML
-(sleep 1; touch /tmp/kubelet) &
+printf '#!/bin/sh\nprintf "HTTP/1.0 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok"\n' >/tmp/ok
+chmod +x /tmp/ok
+(sleep 1; touch /tmp/kubelet; exec nc -lk -p 10248 -e /tmp/ok) &
 exec nc -lk -p 6443 -e echo hello
 "#;
 const KUBECTL: &str = r#"#!/bin/sh
