@@ -13,13 +13,14 @@ impl Place {
     /// A store with a test image that holds the probe.
     fn new() -> Self {
         let place = Self(env::temp_dir().join(format!("bolt-reach-{}", std::process::id())));
-        fs::create_dir(&place.0).unwrap();
+        // The probe lives apart from the store, which a bind may not overlap.
+        fs::create_dir_all(place.0.join("probe")).unwrap();
         let target = format!("{}-unknown-linux-musl", env::consts::ARCH);
         let source = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/reach.rs");
         let build = Command::new("rustc")
             .args(["--edition", "2021", "--target", &target])
             .args(["-C", "linker=rust-lld", "-o"])
-            .arg(place.0.join("reach"))
+            .arg(place.0.join("probe/reach"))
             .arg(source)
             .output()
             .unwrap();
@@ -88,7 +89,7 @@ fn add_key() -> io::Result<libc::c_long> {
 /// Runs `$BOLT run OPTIONS` in a shell on a terminal and reports whether the
 /// shell finds typed input afterwards.
 const SHELL: &str = r#"
-    "$BOLT" run -v "$PWD:/probe:ro" $OPTIONS demo /probe/reach 1
+    "$BOLT" run -v "$PWD/probe:/probe:ro" $OPTIONS demo /probe/reach 1
     read -r -t 1 -n 1 typed && echo "typed $typed"
     exit 0
 "#;
@@ -97,13 +98,13 @@ const SHELL: &str = r#"
 #[ignore = "requires BOLT_TEST_ROOTFS and the native musl target"]
 fn containers_do_not_reach_keys_vsock_or_the_terminal() {
     let place = Place::new();
-    let bind = format!("{}:/probe:ro", place.0.display());
+    let bind = format!("{}:/probe:ro", place.0.join("probe").display());
     // A key of the account that the container could link by its number.
     // SAFETY: the test thread gets a session keyring of its own.
     let key = add_key().unwrap().to_string();
     let probe = ["/probe/reach", &key];
     // The probe does find both keys when nothing isolates it.
-    let host = place.command("./reach").arg(&key).output().unwrap();
+    let host = place.command("./probe/reach").arg(&key).output().unwrap();
     let errors = String::from_utf8_lossy(&host.stderr).into_owned();
     let host = String::from_utf8(host.stdout).unwrap();
     // Some kernels refuse the link even outside a container (GitHub's runners
