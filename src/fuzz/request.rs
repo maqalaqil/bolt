@@ -6,14 +6,26 @@ use std::fs;
 /// Requests as the Docker CLI and Compose send them, and some that use more
 /// options.
 fn bodies() -> Vec<Value> {
-    let cli: Value = serde_json::from_str(include_str!("../api/detached-defaults.json")).unwrap();
+    let cli: Value =
+        serde_json::from_str(include_str!("../../tests/api/clients/docker-cli.json")).unwrap();
     let mut full = cli.clone();
     full["Image"] = json!("demo:1");
     full["Cmd"] = json!(["sleep", "60"]);
     for stream in ["AttachStdin", "AttachStdout", "AttachStderr", "Tty"] {
         full[stream] = json!(false);
     }
-    vec![
+    let mut bodies: Vec<Value> = [
+        include_str!("../../tests/api/clients/docker-cli-terminal.json"),
+        include_str!("../../tests/api/clients/docker-compose.json"),
+        include_str!("../../tests/api/clients/docker-go.json"),
+        include_str!("../../tests/api/clients/docker-py.json"),
+        include_str!("../../tests/api/clients/dockerode.json"),
+        include_str!("../../tests/api/clients/testcontainers-node.json"),
+    ]
+    .iter()
+    .map(|text| serde_json::from_str(text).unwrap())
+    .collect();
+    bodies.extend([
         full,
         json!({
             "Image": "demo", "Cmd": ["sh", "-c", "true"], "Entrypoint": ["/bin/sh"],
@@ -37,7 +49,8 @@ fn bodies() -> Vec<Value> {
         ]}, "Image": "demo"}),
         json!({"Name": "data", "Driver": "local", "DriverOpts": {}, "Labels": {"a": "b"}}),
         json!({"Cmd": ["true"], "AttachStdout": true, "Env": ["A=1"], "User": "1"}),
-    ]
+    ]);
+    bodies
 }
 
 const PATHS: [&str; 32] = [

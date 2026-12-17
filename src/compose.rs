@@ -441,10 +441,10 @@ fn print_project(loaded: &Loaded, literal: bool, json: bool) -> Result<()> {
 #[cfg(test)]
 pub(crate) fn fuzz(base: &Path, file: &Path) -> Result<()> {
     let options = Options {
-        file: Some(file.into()),
+        files: vec![file.into()],
         ..Options::default()
     };
-    let mut source = Source::locate(&options)?;
+    let mut source = Source::locate(base, &options)?;
     let legacy = legacy(base, &source, &options)?;
     let loaded = source.load(&options)?;
     let project = Project::new(&loaded.root)?;
