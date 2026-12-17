@@ -903,8 +903,8 @@ fn launch(
         crate::mounts::hold_volumes(store(image)?, &job.mounts)?
     };
     let mut group = match job.limits.prepare().context(crate::limits::Refused)? {
-        // Nobody asked for a limit, so run without a cgroup on other hosts.
-        None if job.privileges.privileged => crate::limits::Group::create().ok(),
+        // Without a limit, run without a cgroup on hosts that offer none.
+        group if job.privileges.privileged => crate::limits::Group::privileged(group),
         None if monitored => crate::limits::spare::take(),
         group => group,
     };

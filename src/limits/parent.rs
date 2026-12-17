@@ -212,6 +212,18 @@ pub(super) fn enable(name: &str) -> bool {
     fs::write(path.join("cgroup.subtree_control"), format!("+{name}")).is_ok()
 }
 
+/// Privileged containers manage cgroups below their own, and the software in
+/// them expects every controller that the host delegates.
+pub(super) fn enable_all() {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if !DONE.load(Ordering::Relaxed) && PARENT.get().is_some() {
+        for name in CONTROLLERS {
+            enable(name);
+        }
+        DONE.store(true, Ordering::Relaxed);
+    }
+}
+
 pub(super) fn ready() -> bool {
     PARENT.get().is_some()
 }

@@ -277,6 +277,15 @@ impl Group {
         })
     }
 
+    /// One for a privileged container, which may divide it further.
+    pub(crate) fn privileged(limits: Option<Self>) -> Option<Self> {
+        let group = limits.or_else(|| Self::create().ok());
+        if group.is_some() {
+            parent::enable_all();
+        }
+        group
+    }
+
     /// One for a container without limits.
     pub(crate) fn shared() -> Result<Self> {
         let mut group = Self::create()?;
