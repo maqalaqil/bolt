@@ -8,6 +8,7 @@ mod containers;
 mod proxy;
 mod request;
 mod routes;
+mod workers;
 use anyhow::{Context, Result};
 use certificate::{Authority, ZONE};
 pub(crate) use command::execute;
@@ -161,6 +162,7 @@ struct Router {
     backends: Arc<dyn Backends>,
     tls: Option<Arc<ServerConfig>>,
     connections: Arc<AtomicUsize>,
+    workers: workers::Workers,
 }
 
 struct Slot(Arc<AtomicUsize>);
@@ -183,10 +185,12 @@ impl Router {
             backends,
             tls,
             connections: Arc::default(),
+            workers: workers::Workers::default(),
         })
     }
 
-    /// Serve one listener until it fails. Connections run on own threads.
+    /// Serve one listener until it fails. Each connection has a thread to itself
+    /// while it lasts.
     fn listen(&self, listener: &TcpListener, tls: bool) -> Result<()> {
         loop {
             let socket = match listener.accept() {
@@ -215,7 +219,7 @@ impl Router {
                 // A client that leaves early is normal. There is no one to tell.
                 let _ = proxy::serve(client, &*backends);
             };
-            if let Err(e) = thread::Builder::new().stack_size(512 * 1024).spawn(run) {
+            if let Err(e) = self.workers.run(run) {
                 eprintln!("bolt domains: starting a connection: {e}");
             }
         }

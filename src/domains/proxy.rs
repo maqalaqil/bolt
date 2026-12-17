@@ -85,13 +85,70 @@ fn attempt(result: io::Result<usize>) -> io::Result<Option<usize>> {
     }
 }
 
-fn fill(source: &mut impl Read, buffer: &mut Vec<u8>) -> io::Result<Option<usize>> {
-    let start = buffer.len();
-    buffer.resize(BUFFER, 0);
-    let result = attempt(source.read(&mut buffer[start..]));
-    let n = result.as_ref().ok().copied().flatten().unwrap_or(0);
-    buffer.truncate(start + n);
-    result
+/// Bytes read from one side that wait for the other. The storage is zeroed
+/// once, not before every read: a connection tries many reads that find
+/// nothing.
+struct Buffer {
+    data: Box<[u8]>,
+    start: usize,
+    end: usize,
+}
+
+impl Buffer {
+    fn new() -> Self {
+        Self {
+            data: vec![0; BUFFER].into_boxed_slice(),
+            start: 0,
+            end: 0,
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &self.data[self.start..self.end]
+    }
+
+    fn len(&self) -> usize {
+        self.end - self.start
+    }
+
+    fn is_empty(&self) -> bool {
+        self.start == self.end
+    }
+
+    fn clear(&mut self) {
+        (self.start, self.end) = (0, 0);
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.start += n;
+        if self.start == self.end {
+            self.clear();
+        }
+    }
+
+    /// Read once into the free space after the waiting bytes.
+    fn fill(&mut self, source: &mut impl Read) -> io::Result<Option<usize>> {
+        if self.end == self.data.len() && self.start > 0 {
+            self.data.copy_within(self.start..self.end, 0);
+            (self.start, self.end) = (0, self.end - self.start);
+        }
+        let result = attempt(source.read(&mut self.data[self.end..]));
+        if let Ok(Some(n)) = result {
+            self.end += n;
+        }
+        result
+    }
+
+    fn drain(&mut self, target: &mut impl Write) -> io::Result<()> {
+        while !self.is_empty() {
+            match attempt(target.write(self.bytes()))? {
+                Some(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Some(n) => self.consume(n),
+                None => break,
+            }
+        }
+        Ok(())
+    }
 }
 
 fn drain(buffer: &mut Vec<u8>, target: &mut impl Write) -> io::Result<()> {
@@ -134,14 +191,18 @@ fn watch(socket: &TcpStream, read: bool, write: bool) -> libc::pollfd {
 
 /// Read until the first request names its host. The head for the container is
 /// then in `out`.
-fn first(client: &mut Client, requests: &mut Requests, out: &mut Vec<u8>) -> Result<bool> {
+fn first(
+    client: &mut Client,
+    requests: &mut Requests,
+    input: &mut Buffer,
+    out: &mut Vec<u8>,
+) -> Result<bool> {
     let deadline = Instant::now() + HEAD_TIME;
-    let mut input = Vec::new();
     while requests.host().is_none() {
-        match fill(client, &mut input)? {
+        match input.fill(client)? {
             Some(0) => return Ok(false),
             Some(_) => {
-                requests.pass(&input, out)?;
+                requests.pass(input.bytes(), out)?;
                 input.clear();
             }
             None => {
@@ -179,7 +240,8 @@ pub(super) fn serve(mut client: Client, backends: &dyn Backends) -> Result<()> {
     client.socket().set_nodelay(true)?;
     let mut requests = Requests::new(client.scheme());
     let mut upstream = Vec::new();
-    match first(&mut client, &mut requests, &mut upstream) {
+    let mut input = Buffer::new();
+    match first(&mut client, &mut requests, &mut input, &mut upstream) {
         Ok(true) => {}
         Ok(false) => return Ok(()),
         Err(e) => return refuse(&mut client, 400, &format!("{e:#}")),
@@ -195,7 +257,7 @@ pub(super) fn serve(mut client: Client, backends: &dyn Backends) -> Result<()> {
         );
     };
     match connect(backends, name) {
-        Ok(socket) => relay(client, socket, requests, upstream),
+        Ok(socket) => relay(client, socket, requests, input, upstream),
         Err(e) if e.is::<Missing>() => refuse(&mut client, 404, &format!("{e:#}")),
         Err(e) => refuse(&mut client, 502, &format!("{name}: {e:#}")),
     }
@@ -227,8 +289,8 @@ fn refuse(client: &mut Client, status: u16, message: &str) -> Result<()> {
     client.close();
     // Unread input would turn the close into a reset that can destroy the
     // reply before the client has read it.
-    let mut rest = Vec::new();
-    while !matches!(fill(client, &mut rest), Ok(Some(0)) | Err(_)) {
+    let mut rest = Buffer::new();
+    while !matches!(rest.fill(client), Ok(Some(0)) | Err(_)) {
         rest.clear();
         if !wait(&mut [watch(client.socket(), true, false)], Some(deadline))? {
             break;
@@ -241,22 +303,22 @@ fn relay(
     mut client: Client,
     mut container: TcpStream,
     mut requests: Requests,
+    mut input: Buffer,
     mut upstream: Vec<u8>,
 ) -> Result<()> {
     container.set_nonblocking(true)?;
     container.set_nodelay(true)?;
-    let mut input = Vec::new();
-    let mut downstream = Vec::new();
+    let mut downstream = Buffer::new();
     let (mut sending, mut receiving) = (true, true);
     while receiving || !downstream.is_empty() || client.unsent() {
         let mut moved = false;
         if sending && upstream.len() < BUFFER {
-            match fill(&mut client, &mut input)? {
+            match input.fill(&mut client)? {
                 Some(0) => sending = false,
                 Some(_) => {
                     // A bad later request ends the connection. Its client can
                     // repeat it on a new one and then gets the reason.
-                    if requests.pass(&input, &mut upstream).is_err() {
+                    if requests.pass(input.bytes(), &mut upstream).is_err() {
                         sending = false;
                     }
                     input.clear();
@@ -273,14 +335,14 @@ fn relay(
             let _ = container.shutdown(Shutdown::Write);
         }
         if receiving && downstream.len() < BUFFER {
-            match fill(&mut container, &mut downstream)? {
+            match downstream.fill(&mut container)? {
                 Some(0) => receiving = false,
                 Some(_) => moved = true,
                 None => {}
             }
         }
         let waiting = downstream.len();
-        drain(&mut downstream, &mut client)?;
+        downstream.drain(&mut client)?;
         attempt(client.flush().map(|()| 0))?;
         moved |= downstream.len() != waiting;
         if !moved && (receiving || !downstream.is_empty() || client.unsent()) {
