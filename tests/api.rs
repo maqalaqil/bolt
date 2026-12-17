@@ -66,7 +66,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     os::fd::AsRawFd,
     os::unix::{fs::DirBuilderExt, fs::PermissionsExt, net::UnixStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -135,6 +135,8 @@ impl Server {
         Self::start_with(name, options, &[])
     }
     fn start_with(name: &str, options: &[&str], environment: &[(&str, &str)]) -> Self {
+        static SWEEP: std::sync::Once = std::sync::Once::new();
+        SWEEP.call_once(remove_abandoned_stores);
         let base = env::temp_dir().join(format!("bolt-api-{name}-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
         let socket = base.join("api.sock");
@@ -244,7 +246,64 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.process.kill();
         let _ = self.process.wait();
-        let _ = fs::remove_dir_all(&self.base);
+        remove_store(&self.base);
+    }
+}
+
+/// Delete a test store, also the parts that only the kernel can read, such
+/// as the `work/work` folder of an overlay. Each store holds about 27 MB.
+fn remove_store(base: &Path) {
+    for attempt in 0..3 {
+        match fs::remove_dir_all(base) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) if attempt == 2 => eprintln!("cannot delete {base:?}: {e}"),
+            // A helper of the server can still be creating files there.
+            Err(_) => {
+                open_folders(base);
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+fn open_folders(path: &Path) {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if !metadata.is_dir() {
+        return;
+    }
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+        open_folders(&entry.path());
+    }
+}
+
+/// Stores of earlier test runs whose process was killed before it could
+/// delete them. The process ID is the last part of the name.
+fn remove_abandoned_stores() {
+    let Ok(entries) = fs::read_dir(env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .filter(|name| name.starts_with("bolt-api-"))
+            .and_then(|name| name.rsplit('-').next())
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let ours = entry.metadata().is_ok_and(|m| {
+            use std::os::unix::fs::MetadataExt;
+            // SAFETY: getuid has no preconditions.
+            m.uid() == unsafe { libc::getuid() }
+        });
+        if ours && !Path::new(&format!("/proc/{pid}")).exists() {
+            remove_store(&entry.path());
+        }
     }
 }
 
