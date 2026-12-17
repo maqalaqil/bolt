@@ -68,8 +68,23 @@ fn a_container_that_does_not_end_holds_up_nobody() {
     let first = server.request("DELETE", &format!("{job}?force=1"), "");
     let second = server.request("DELETE", &format!("{job}?force=1"), "");
     assert!(slowest(&server) < Duration::from_millis(200));
-    // It still exists, and nothing new can start in it.
-    server.call("GET", &format!("{job}/json"), 200);
+    // It still exists, and nothing new can start in it. Only while the
+    // debugger holds it: say so if that one has gone.
+    let mut reply = String::new();
+    let mut held = server.request("GET", &format!("{job}/json"), "");
+    held.read_to_string(&mut reply).unwrap();
+    if !reply.starts_with("HTTP/1.1 200") {
+        let mut debugger = debugger;
+        let traced = pid(&state["State"]["Pid"]);
+        let status = fs::read_to_string(format!("/proc/{traced}/status")).map(|s| {
+            let wanted = |l: &&str| l.starts_with("TracerPid") || l.starts_with("State");
+            s.lines().filter(wanted).collect::<Vec<_>>().join(", ")
+        });
+        panic!(
+            "container gone: {reply}\ndebugger ended: {:?}, process {traced}: {status:?}",
+            debugger.0.try_wait()
+        );
+    }
     server.call("POST", &format!("{job}/start"), 409);
 
     drop(debugger);
