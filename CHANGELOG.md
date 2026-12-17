@@ -23,6 +23,7 @@
 - Services of `bolt run -d` and `bolt compose` run the [health check and use the stop signal](docs/services.md#health-checks-and-restarts) of their image. `--no-healthcheck`, `--stop-signal` and `stop_signal` change that.
 - Containers use the [volumes, health check, stop signal, labels and ports](docs/registry.md#volumes-ports-labels-and-checks-of-an-image) that their image declares. Pull or build images again to add them. Redis or PostgreSQL then keep their data in a volume of their own, also with a read-only root.
 - [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits. Each API container gets a cgroup of its own with the memory and io controllers, which costs 5.3 to 13.4 percent of `bolt serve`'s container starts per second ([why](docs/limits.md)).
+- Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`. Commands in a privileged container that divides its own cgroup no longer fail with "Device or resource busy".
 
 ## 0.3.0-dev.22 · Prerelease
 
