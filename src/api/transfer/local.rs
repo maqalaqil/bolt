@@ -120,11 +120,12 @@ fn receive(
     head: &Head,
     route: &Local,
     reply: &Reply,
-    mut stream: &UnixStream,
+    stream: &UnixStream,
 ) -> Result<()> {
-    if head.waits {
-        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
-    }
+    let stream = Continue {
+        stream,
+        waits: head.waits,
+    };
     let framing = if head.chunked {
         Framing::Chunked
     } else {
@@ -149,6 +150,24 @@ fn receive(
         }
     }
     Ok(())
+}
+
+/// A client that sent `Expect: 100-continue` gets the go-ahead only when the
+/// body is read, after its options were accepted. A refusal comes first.
+struct Continue<'a> {
+    stream: &'a UnixStream,
+    waits: bool,
+}
+
+impl Read for Continue<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if std::mem::take(&mut self.waits) {
+            let mut stream = self.stream;
+            stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        }
+        let mut stream = self.stream;
+        stream.read(buffer)
+    }
 }
 
 /// `docker import` with an archive from the client.

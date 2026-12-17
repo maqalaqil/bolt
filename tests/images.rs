@@ -11,7 +11,26 @@ fn pulled(store: &Store, registry: &Registry, name: &str, data: &[u8]) -> String
     registry.image(name, "1", &[base, tar(&[("own", data)])]);
     let name = format!("{}/{name}:1", registry.host);
     store.ok(&["pull", &name]);
+    flat_trees(store);
     name
+}
+
+/// Wait until every image with several layers has its flat tree, which a
+/// detached process makes after the pull.
+fn flat_trees(store: &Store) {
+    let images = store.0.join("store/images");
+    for _ in 0..300 {
+        let lists = fs::read_dir(&images).unwrap().map(|e| e.unwrap().path());
+        let mut lists = lists.filter(|p| p.extension().is_some_and(|e| e == "stack"));
+        if lists.all(|list| fs::read_to_string(list).unwrap().starts_with("view ")) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!(
+        "no flat trees: {:?}",
+        fs::read_to_string(store.0.join("store/run/views.log"))
+    );
 }
 
 /// Every file name below the store, without locks and empty directories.
