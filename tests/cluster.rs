@@ -113,7 +113,10 @@ fn session() -> bool {
     let uid = fs::metadata("/proc/self").unwrap().uid();
     let base = env::var_os("XDG_RUNTIME_DIR")
         .map_or_else(|| PathBuf::from(format!("/run/user/{uid}")), PathBuf::from);
-    base.join("systemd/private").exists()
+    let found = base.join("systemd/private").exists();
+    // A skip passes like a test that ran, so CI must have the session.
+    assert!(found || env::var_os("CI").is_none(), "CI has no systemd user session");
+    found
 }
 
 fn free_port() -> u16 {
