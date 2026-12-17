@@ -15,6 +15,8 @@
 - Publish [UDP ports, port ranges and addresses other than localhost](docs/api.md#publish-a-port), also with `-P`. **Through the Docker API, `-p 8080:80` now accepts connections from other machines, as with Docker.** Use `bolt serve --publish-ip 127.0.0.1` to keep such ports local. Native `bolt run` and `bolt compose` still publish on localhost unless you name an address.
 - Long command lines in Docker’s process list now show the beginning of the command. Linux guest ID mapping helpers match the distribution’s behavior.
 - Pausing a container with hundreds of processes no longer holds up other API clients. The kernel's work moves to a short-lived helper process.
+- The API server keeps answering while the kernel holds a killed process, for example because of a dead network mount. It used to wait for that process.
+- `docker start` succeeds for a container that already runs, as in Docker. It failed with "already started".
 
 ## 0.3.0-dev.23 · Prerelease
 
@@ -35,8 +37,6 @@
 
 - Bring images and volumes from Docker Desktop, OrbStack or Kiri with [`bolt import`](docs/registry.md#copy-images-from-docker-orbstack-or-kiri). The other engine keeps its copy.
 - Images share [equal layers](docs/registry.md#check-image-compatibility-offline) on disk, and their layers extract in parallel. Images from earlier versions keep working unchanged. **If you go back to an earlier version**, it still runs its own images, but you must [load or pull again](docs/operations.md#images-after-a-rollback) what this version stored.
-- The API server keeps answering while the kernel holds a killed process, for example because of a dead network mount. It used to wait for that process.
-- `docker start` succeeds for a container that already runs, as in Docker. It failed with "already started".
 
 ## 0.3.0-dev.22 · Prerelease
 

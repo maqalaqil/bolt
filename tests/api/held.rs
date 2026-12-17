@@ -9,9 +9,11 @@ struct Debugger(Child);
 impl Debugger {
     /// None if this machine does not let the tests attach to a container.
     fn attach(pid: i32) -> Option<Self> {
-        let mut command = Command::new("sh");
-        command.args(["-c", "echo; exec sleep 60"]);
-        command.stdout(Stdio::piped());
+        // The debugger must never wait for children: a shell can collect a
+        // killed process that it traces, and the server could then too.
+        // spawn() returns after the exec, so the process is traced by then.
+        let mut command = Command::new("sleep");
+        command.arg("60");
         // SAFETY: one system call with plain arguments before exec.
         unsafe {
             command.pre_exec(move || match libc::ptrace(libc::PTRACE_SEIZE, pid, 0, 0) {
@@ -19,15 +21,13 @@ impl Debugger {
                 _ => Err(std::io::Error::last_os_error()),
             });
         }
-        let mut debugger = command
+        let debugger = command
             .spawn()
             .map_err(|error| {
                 eprintln!("SKIPPED: cannot attach to process {pid}: {error}");
                 assert!(env::var_os("CI").is_none(), "this test must not be skipped");
             })
             .ok()?;
-        let output = debugger.stdout.as_mut().unwrap();
-        output.read_exact(&mut [0]).unwrap();
         Some(Self(debugger))
     }
 }
