@@ -8,7 +8,6 @@ mod containers;
 mod proxy;
 mod request;
 mod routes;
-mod workers;
 use anyhow::{Context, Result};
 use certificate::{Authority, ZONE};
 pub(crate) use command::execute;
@@ -40,6 +39,8 @@ use std::{
 };
 
 const MAX_CONNECTIONS: usize = 512;
+/// Threads that wait for connections beyond the one that is always there.
+const SPARE_THREADS: usize = 4;
 const MAX_CERTIFICATES: usize = 256;
 // Certificates last 90 days. Replace them long before that in a router that
 // keeps running.
@@ -158,11 +159,11 @@ fn secure(authority: Authority) -> Result<Arc<ServerConfig>> {
     Ok(Arc::new(config))
 }
 
+#[derive(Clone)]
 struct Router {
     backends: Arc<dyn Backends>,
     tls: Option<Arc<ServerConfig>>,
     connections: Arc<AtomicUsize>,
-    workers: workers::Workers,
 }
 
 struct Slot(Arc<AtomicUsize>);
@@ -185,15 +186,29 @@ impl Router {
             backends,
             tls,
             connections: Arc::default(),
-            workers: workers::Workers::default(),
         })
     }
 
-    /// Serve one listener until it fails. Each connection has a thread to itself
-    /// while it lasts.
+    /// Serve one listener until it fails. Threads wait in `accept` themselves,
+    /// so a new connection is not handed from one thread to another: that cost
+    /// a thread wake-up per request. Another thread starts when the last
+    /// waiting one takes a connection.
     fn listen(&self, listener: &TcpListener, tls: bool) -> Result<()> {
+        self.accept(listener, tls, &Arc::default(), true)
+    }
+
+    fn accept(
+        &self,
+        listener: &TcpListener,
+        tls: bool,
+        waiting: &Arc<AtomicUsize>,
+        first: bool,
+    ) -> Result<()> {
         loop {
-            let socket = match listener.accept() {
+            waiting.fetch_add(1, Ordering::Relaxed);
+            let accepted = listener.accept();
+            let others = waiting.fetch_sub(1, Ordering::Relaxed) - 1;
+            let socket = match accepted {
                 Ok((socket, _)) => socket,
                 Err(e) => {
                     // Out of descriptors, or a client that left again.
@@ -202,6 +217,9 @@ impl Router {
                     continue;
                 }
             };
+            if others == 0 {
+                self.another(listener, tls, waiting);
+            }
             let slot = Slot(self.connections.clone());
             if self.connections.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
                 continue; // dropping the socket and the slot ends it
@@ -213,15 +231,24 @@ impl Router {
                 }
                 _ => Client::Plain(socket),
             };
-            let backends = self.backends.clone();
-            let run = move || {
-                let _slot = slot;
-                // A client that leaves early is normal. There is no one to tell.
-                let _ = proxy::serve(client, &*backends);
-            };
-            if let Err(e) = self.workers.run(run) {
-                eprintln!("bolt domains: starting a connection: {e}");
+            // A client that leaves early is normal. There is no one to tell.
+            let _ = proxy::serve(client, &*self.backends);
+            drop(slot);
+            if !first && waiting.load(Ordering::Relaxed) >= SPARE_THREADS {
+                return Ok(());
             }
+        }
+    }
+
+    fn another(&self, listener: &TcpListener, tls: bool, waiting: &Arc<AtomicUsize>) {
+        let started = listener.try_clone().and_then(|listener| {
+            let (router, waiting) = (self.clone(), waiting.clone());
+            thread::Builder::new()
+                .stack_size(512 * 1024)
+                .spawn(move || router.accept(&listener, tls, &waiting, false))
+        });
+        if let Err(e) = started {
+            eprintln!("bolt domains: starting a thread: {e}");
         }
     }
 }
