@@ -97,7 +97,8 @@ class Engine:
         """Start a container. Returns its name, host port and both times."""
         self.count += 1
         name = f"n{self.index}x{self.count}"
-        port = 28100 + 100 * self.index + self.count % 100
+        # Slot 0 belongs to the first (live) container, which runs for the whole measurement.
+        port = 28100 + 100 * self.index + (0 if self.count == 1 else 1 + (self.count - 2) % 99)
         host = f"{name}.{self.zone}"
         begin = clock()
         api(self.path, "POST", f"/containers/create?name={name}", {
