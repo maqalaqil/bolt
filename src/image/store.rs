@@ -1,7 +1,9 @@
 //! Store complete images with their original configuration and manifest, as
 //! pulled from a registry or loaded from an archive.
 use super::{
-    digest, name, owners, stream,
+    digest,
+    layers::{self, Layer},
+    name, owners, stacked, stream,
     unpack::{Tree, Umask},
     Reference, Stage,
 };
@@ -148,15 +150,31 @@ impl Config {
     /// Names the tree made of all layers. The prefix keeps it apart from the
     /// archive digests that name imported trees.
     fn key(&self) -> String {
-        digest::of(format!("bolt-tree-1\n{}", self.layers.join("\n")).as_bytes())
+        tree_key(&self.layers)
     }
 
-    /// The tree is complete and needs no layer content.
-    pub fn stored(&self, base: &Path) -> Result<bool> {
+    /// The root of this image, if it is complete and needs no layer content.
+    fn root(&self, base: &Path) -> Result<Option<String>> {
+        // Earlier versions stored every image as one tree. It starts faster
+        // than layers, so keep using it.
         let key = self.key();
-        Ok(base.join("images").join(&key).try_exists()?
-            && owners::current(&base.join("owners").join(key)))
+        if base.join("images").join(&key).try_exists()?
+            && owners::current(&base.join("owners").join(&key))
+        {
+            return Ok(Some(key));
+        }
+        stacked::find(base, &self.layers)?
+            .map(|keys| stack(base, &keys))
+            .transpose()
     }
+
+    pub fn stored(&self, base: &Path) -> Result<bool> {
+        Ok(self.root(base)?.is_some())
+    }
+}
+
+pub(super) fn tree_key(layers: &[String]) -> String {
+    digest::of(format!("bolt-tree-1\n{}", layers.join("\n")).as_bytes())
 }
 
 /// Where a pulled image came from.
@@ -168,47 +186,85 @@ pub(crate) struct Origin {
     pub digest: Option<String>,
 }
 
-/// Build the tree unless the store has it. Layers are asked for in order,
-/// lowest first, and only if needed.
+fn stack(base: &Path, keys: &[String]) -> Result<String> {
+    let layers = keys
+        .iter()
+        .map(|key| Layer::from_key(base, key)?.context("an image layer disappeared"))
+        .collect::<Result<Vec<_>>>()?;
+    let root = layers::stack(base, &layers)?;
+    let name = root.file_name().and_then(|name| name.to_str());
+    Ok(name.context("invalid image root")?.to_owned())
+}
+
+/// Store the content of an image unless it is there. Only missing layers are
+/// asked for, possibly several at once and more than one time.
 pub(crate) fn add<R: Read + Send>(
     base: &Path,
     stage: &Path,
     config: &Config,
     origin: Origin,
-    mut layer: impl FnMut(usize) -> Result<R>,
+    layer: impl Fn(usize) -> Result<R> + Sync,
 ) -> Result<Reference> {
-    let key = config.key();
-    if !config.stored(base)? {
-        let directory = stage.join("tree");
-        DirBuilder::new().mode(0o755).create(&directory)?;
-        let mut tree = Tree::new(&directory)?;
-        let umask = Umask::clear();
-        for (index, expected) in config.layers.iter().enumerate() {
-            let number = index + 1;
-            let (_, found) = stream::digested(layer(index)?, |reader| tree.apply(reader))
-                .with_context(|| format!("extracting layer {number}"))?;
-            ensure!(
-                found == *expected,
-                "layer {number} does not match the image configuration"
-            );
-        }
-        tree.complete()?;
-        let index = stage.join("index");
-        tree.finish(&index)?;
-        drop(umask);
-        publish_tree(base, stage, &key, &directory, &index)?;
-    }
+    let root = match config.root(base)? {
+        Some(root) => root,
+        None => match stacked::add(base, stage, &config.layers, &layer)? {
+            Some(keys) => stack(base, &keys)?,
+            None => flatten(base, stage, config, layer)?,
+        },
+    };
     Ok(Reference {
         version: 2,
         id: Some(write_blob(base, stage, &config.bytes)?),
         manifest: origin.manifest,
         digest: origin.digest,
-        rootfs: key,
+        rootfs: root,
         config: Some(config.defaults.clone()),
     })
 }
 
-fn publish_tree(base: &Path, stage: &Path, key: &str, tree: &Path, index: &Path) -> Result<()> {
+/// Extract all layers into one tree.
+fn flatten<R: Read + Send>(
+    base: &Path,
+    stage: &Path,
+    config: &Config,
+    layer: impl Fn(usize) -> Result<R>,
+) -> Result<String> {
+    let key = config.key();
+    let directory = stage.join("tree");
+    DirBuilder::new().mode(0o755).create(&directory)?;
+    let mut tree = Tree::new(&directory)?;
+    let umask = Umask::clear();
+    for (index, expected) in config.layers.iter().enumerate() {
+        let number = index + 1;
+        let (_, found) = stream::digested(layer(index)?, |reader| tree.apply(reader))
+            .with_context(|| format!("extracting layer {number}"))?;
+        ensure!(
+            found == *expected,
+            "layer {number} does not match the image configuration"
+        );
+    }
+    tree.complete()?;
+    let index = stage.join("index");
+    let _ = tree.finish(&index)?;
+    drop(umask);
+    let content = match &config.layers[..] {
+        [only] => only,
+        _ => &key,
+    };
+    publish_tree(base, stage, &key, content, &directory, &index)?;
+    Ok(key)
+}
+
+/// `content` is the digest of the tar stream that the tree stands for, or the
+/// key itself if there is no single one.
+pub(super) fn publish_tree(
+    base: &Path,
+    stage: &Path,
+    key: &str,
+    content: &str,
+    tree: &Path,
+    index: &Path,
+) -> Result<()> {
     let images = File::open(base.join("images"))?;
     // SAFETY: the file owns the descriptor until this function returns.
     if unsafe { libc::flock(images.as_raw_fd(), libc::LOCK_EX) } != 0 {
@@ -222,7 +278,7 @@ fn publish_tree(base: &Path, stage: &Path, key: &str, tree: &Path, index: &Path)
         return Ok(());
     }
     let layer = stage.join("layer");
-    fs::write(&layer, key)?;
+    fs::write(&layer, content)?;
     fs::rename(layer, base.join("layers").join(key))?;
     fs::rename(index, record)?;
     // Apply a rebuilt record on the next launch, even to an older tree.

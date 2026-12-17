@@ -21,7 +21,7 @@ use std::{
 
 /// Held by every process handle and retained root that uses the directory.
 /// The lock tells later launches that an interrupted one left it behind.
-pub(super) struct Directory {
+pub(crate) struct Directory {
     path: PathBuf,
     _lock: File,
 }
@@ -38,7 +38,7 @@ impl Directory {
             .map(Some)
     }
 
-    fn create(parent: &Path) -> Result<Self> {
+    pub(crate) fn create(parent: &Path) -> Result<Self> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         match DirBuilder::new().mode(0o700).create(parent) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
@@ -66,6 +66,11 @@ impl Directory {
             fs::set_permissions(upper, fs::Permissions::from_mode(0o755))?;
             return Ok(directory);
         }
+    }
+
+    #[allow(dead_code)] // For the build engine.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Launches work inside the store, where no path needs any quoting.

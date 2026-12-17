@@ -14,7 +14,7 @@ pub(crate) mod paths;
 mod privileges;
 mod probe;
 mod resolver;
-mod scratch;
+pub(crate) mod scratch;
 pub(crate) mod seccomp;
 pub(crate) mod standby;
 mod terminal;
@@ -59,6 +59,8 @@ pub struct Job {
     /// Without a limit the writable layer can use half of the memory, or the
     /// store's disk on kernels before 6.6.
     pub scratch_mb: Option<u32>,
+    /// Write into this directory, which outlives the container.
+    pub disk: Option<Rc<scratch::Directory>>,
     pub read_only: bool,
     /// Run a small init process as PID 1, above the command.
     pub init: bool,
@@ -177,7 +179,8 @@ fn setup_root(
         .context("invalid image path")?;
     std::env::set_current_dir(store)?;
     let sha = image.file_name().context("missing digest")?.as_bytes();
-    if sha.len() != 64 || !sha.iter().all(u8::is_ascii_hexdigit) {
+    let stacked = crate::image::layers::is_stack(image);
+    if !stacked && (sha.len() != 64 || !sha.iter().all(u8::is_ascii_hexdigit)) {
         bail!("invalid image digest");
     }
     let digest = std::str::from_utf8(sha)?;
@@ -196,6 +199,7 @@ fn setup_root(
     // A missing mount target needs a layer of the job's own to be created in.
     // Never create it in the shared image.
     let shared = job.read_only
+        && !stacked
         && nameserver.is_none()
         && (address.is_none() || hosts::targets_exist(&tree))
         && (job.mounts.is_empty() || crate::mounts::present(&tree, &job.mounts));
@@ -224,7 +228,16 @@ fn setup_root(
             .map(layer::Layer::restore)
             .transpose()?
             .unwrap_or(false);
-        if !restored {
+        if !restored && stacked {
+            let lowers = crate::image::layers::lowers(&Path::new("images").join(digest))?;
+            let mode = fs::metadata(&lowers[0])?.mode() & 0o777;
+            fs::set_permissions(format!("{layer}/upper"), fs::Permissions::from_mode(mode))?;
+            let target = Path::new("launch/root");
+            // A build syncs its layers itself, after the last step.
+            let extra = if job.disk.is_some() { "volatile" } else { "" };
+            let writable = Some((Path::new(layer), extra));
+            crate::image::layers::mount(&lowers, writable, target, image_flags)?;
+        } else if !restored {
             let overlay = CString::new(format!(
                 "lowerdir=images/{digest},upperdir={layer}/upper,workdir={layer}/work,userxattr"
             ))?;
@@ -791,6 +804,9 @@ const PRIVATE_NAMESPACES: i32 =
 
 /// A restarted container continues with the layer it already has.
 fn writable_layer(image: &Path, job: &Job) -> Result<Option<Rc<scratch::Directory>>> {
+    if job.disk.is_some() {
+        return Ok(job.disk.clone());
+    }
     let retained = job.restart_layer.as_ref();
     if retained.is_some_and(layer::Layer::saved) {
         return Ok(retained.and_then(layer::Layer::held));
@@ -809,6 +825,14 @@ fn prepare_identity(image: &Path, job: &Job) -> Result<Option<Account>> {
     if !identity::mapped() {
         if !root_only {
             identity::require()?;
+        }
+        return Ok(None);
+    }
+    if crate::image::layers::is_stack(image) {
+        for layer in crate::image::layers::lowers(image)? {
+            let key = layer.file_name().and_then(std::ffi::OsStr::to_str);
+            let key = key.context("invalid layer name")?;
+            crate::image::claim_owners(store(image)?, key, root_only)?;
         }
         return Ok(None);
     }
