@@ -108,3 +108,9 @@ jobs:
             python3 bench/unique.py 127.0.0.1:21050 "images/$i" "cold/$i" "$COLD"
           done
           python3 bench/pull.py cold/alpine:3.22 cold/redis:7-alpine cold/python:3.12-slim
+      - name: Push, save, load and remove
+        if: always()
+        run: |
+          python3 bench/unique.py 127.0.0.1:21050 images/redis:7-alpine pushsrc/redis:7 1
+          "$HOME/bin/crane" pull --insecure 127.0.0.1:21050/pushsrc/redis:7-0 "$RUNNER_TEMP/push.tar"
+          CRANE=$HOME/bin/crane ARCHIVE=$RUNNER_TEMP/push.tar IMAGE=127.0.0.1:21050/pushsrc/redis:7-0 BOLT=$HOME/bin/bolt-BRANCH KIRI_SOCKET=$KIRI RUNS=10 RESULT=$RUNNER_TEMP/push.json python3 bench/push.py
