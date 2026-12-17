@@ -82,13 +82,32 @@ pub(crate) fn schedule(base: &Path, list: &Path) {
     }
 }
 
+/// Use only CPU time and disk access that nothing else wants, so pulls and
+/// starts running at the same time do not slow down.
+fn idle() {
+    const IOPRIO_WHO_PROCESS: libc::c_long = 1;
+    const IOPRIO_CLASS_IDLE: libc::c_long = 3;
+    // SAFETY: both calls change only this process's own scheduling and take
+    // plain values. A refusal leaves the normal priority, which still works.
+    unsafe {
+        // Priority 0, the only one this policy takes. musl has more fields.
+        let parameters: libc::sched_param = std::mem::zeroed();
+        libc::sched_setscheduler(0, libc::SCHED_IDLE, &parameters);
+        libc::syscall(
+            libc::SYS_ioprio_set,
+            IOPRIO_WHO_PROCESS,
+            0,
+            IOPRIO_CLASS_IDLE << 13,
+        );
+    }
+}
+
 /// Entry point of `bolt __view STORE LIST`. Errors go to run/views.log.
 pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<i32> {
     let (Some(base), Some(list), None) = (args.next(), args.next(), args.next()) else {
         bail!("usage: bolt __view STORE LIST");
     };
-    // SAFETY: lowers only this process's own priority.
-    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
+    idle();
     let base = PathBuf::from(base);
     let result =
         crate::runtime::identity::enter(&base).and_then(|()| build(&base, Path::new(&list)));
