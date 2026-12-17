@@ -36,13 +36,27 @@ def run(e,k,what):
     a=time.perf_counter(); sh(*E[e]["cmd"],*what,env=E[e]["env"]); add(e,k,time.perf_counter()-a); return a
 def points(e,k,a,names):
     for n in names: until(lambda:POINTS[n](e),f"{e} {k} {n}"); add(e,f"{k} {n}",time.perf_counter()-a)
+MARKS=("Started kubelet","Successfully registered node","Starting to listen on","Serving securely","containerd successfully booted","Starting k3s")
+def timeline(e,t0):
+    if e=="kiri":
+        names=sh("docker","-H",KS,"ps","--format","{{.Names}}").split(); n=[x for x in names if "k8s" in x or "k3s" in x]
+        if not n: print("  timeline kiri: no container",names); return
+        r=subprocess.run(["docker","-H",KS,"logs","--since","60s",n[0]],capture_output=True,text=True)
+    else: r=subprocess.run([E[e]["cmd"][0],"logs","--tail","3000","bolt-k8s"],env=E[e]["env"],capture_output=True,text=True)
+    import re,datetime
+    day=datetime.datetime.utcfromtimestamp(t0)
+    for line in (r.stdout+r.stderr).split("\n"):
+        m=re.match(r"[IWE](\d\d)(\d\d) (\d\d):(\d\d):(\d\d\.\d+)",line)
+        if not m or not any(k in line for k in MARKS): continue
+        t=day.replace(hour=int(m[3]),minute=int(m[4]),second=0,microsecond=0).timestamp()+float(m[5])
+        if t>=t0-1: print(f"  timeline {e} {t-t0:+.3f} {line[line.find(']')+1:][:70]}",flush=True)
 def one(e):
     a=run(e,"first returns",E[e]["start"]); E[e]["node"]=kubectl(e,"get","node","-o","jsonpath={.items[0].metadata.name}").stdout
     points(e,"first",a,["kubelet","dns"])
     b=time.perf_counter(); r=kubectl(e,"create","deployment","web","--image="+WEB); r2=kubectl(e,"expose","deployment","web","--port","80")
     if r.returncode or r2.returncode: raise SystemExit(r.stderr+r2.stderr)
     points(e,"deploy to",b,["web"]); run(e,"stop",["stop"])
-    a=run(e,"again returns",E[e]["start"]); points(e,"again",a,["kubelet","dns","web"]); run(e,"delete",E[e]["delete"])
+    t0=time.time(); a=run(e,"again returns",E[e]["start"]); points(e,"again",a,["kubelet","dns","web"]); timeline(e,t0); run(e,"delete",E[e]["delete"])
 try:
     for e in ("bolt","copy"): sh(E[e]["cmd"][0],"pull",IMG,env=E[e]["env"])
     if "kiri" in E:
