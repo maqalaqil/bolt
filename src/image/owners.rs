@@ -152,6 +152,35 @@ pub(super) fn write(index: &Path, root_mode: u32, owners: &BTreeMap<PathBuf, Own
     Ok(())
 }
 
+/// The root mode and owners of a current record, by path.
+pub(super) fn read_index(index: &Path) -> Result<(u32, BTreeMap<PathBuf, Owner>)> {
+    let mut file = BufReader::new(File::open(index)?);
+    ensure!(&read::<8>(&mut file)? == MAGIC, "outdated ownership record");
+    let root_mode = u32::from_le_bytes(read(&mut file)?);
+    let count = u64::from_le_bytes(read(&mut file)?);
+    let mut owners = BTreeMap::new();
+    for _ in 0..count {
+        let len = u32::from_le_bytes(read(&mut file)?) as usize;
+        let uid = u64::from_le_bytes(read(&mut file)?);
+        let gid = u64::from_le_bytes(read(&mut file)?);
+        let mode = u32::from_le_bytes(read(&mut file)?);
+        let extra = (mode >> 16) as usize;
+        ensure!((1..4096).contains(&len), "invalid image owner path");
+        ensure!(extra <= MAX_CAPABILITY, "invalid image file capability");
+        let mut path = vec![0; len];
+        file.read_exact(&mut path)?;
+        let mut capability = vec![0; extra];
+        file.read_exact(&mut capability)?;
+        let path = PathBuf::from(std::ffi::OsStr::from_bytes(&path));
+        owners.insert(path, Owner(uid, gid, mode & 0xffff, capability));
+    }
+    ensure!(
+        file.fill_buf()?.is_empty(),
+        "unexpected bytes in image ownership index"
+    );
+    Ok((root_mode, owners))
+}
+
 fn read<const N: usize>(file: &mut impl Read) -> Result<[u8; N]> {
     let mut bytes = [0; N];
     file.read_exact(&mut bytes)

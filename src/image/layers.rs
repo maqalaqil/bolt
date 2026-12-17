@@ -1,7 +1,7 @@
 //! Images as stacks of immutable layers. Builds add layers by writing into an
 //! overlay's upper directory and renaming it into the store, so a layer is
 //! never packed, unpacked or copied to become part of an image.
-use super::{diff, digest, store, valid_digest, Reference};
+use super::{diff, digest, store, valid_digest, view, Reference};
 use crate::runtime::scratch::Directory;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -367,7 +367,19 @@ pub fn stack(base: &Path, layers: &[Layer]) -> Result<PathBuf> {
             let names: String = layers.iter().rev().map(|l| l.key.clone() + "\n").collect();
             let name = format!("{}{STACK}", digest::of(names.as_bytes()));
             let path = images.join(name);
-            if !path.try_exists()? {
+            let existing = match fs::read_to_string(&path) {
+                Ok(text) => Some(text),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            };
+            if existing
+                .as_deref()
+                .is_some_and(|text| view::named(text).is_none())
+            {
+                // An earlier attempt did not finish.
+                view::schedule(base, &path);
+            }
+            if existing.is_none() {
                 // Find this out once, not at every start.
                 let needed = needed(base, layers)?;
                 let lines = layers.iter().zip(needed).rev();
@@ -378,6 +390,7 @@ pub fn stack(base: &Path, layers: &[Layer]) -> Result<PathBuf> {
                     })
                     .collect();
                 record(&path, text.as_bytes())?;
+                view::schedule(base, &path);
             }
             Ok(path)
         }
@@ -405,7 +418,7 @@ pub(crate) fn lowers(root: &Path) -> Result<Vec<PathBuf>> {
     }
     let images = root.parent().context("invalid image path")?;
     let text = list(root)?;
-    let mounted = text.lines().filter(|line| !line.ends_with(UNMOUNTED));
+    let mounted = layer_lines(&text).filter(|line| !line.ends_with(UNMOUNTED));
     let lowers = mounted
         .map(|key| {
             ensure!(valid_digest(key), "invalid layer list");
@@ -419,11 +432,23 @@ pub(crate) fn lowers(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(lowers)
 }
 
+/// The lines of a layer list that name layers, top layer first.
+fn layer_lines(text: &str) -> impl DoubleEndedIterator<Item = &str> {
+    text.lines().filter(|line| !line.starts_with(view::PREFIX))
+}
+
+/// The flat tree of a layer list, once it exists.
+pub(crate) fn view(root: &Path) -> Result<Option<PathBuf>> {
+    let text = list(root)?;
+    let images = root.parent().context("invalid image path")?;
+    Ok(view::named(&text).map(|key| images.join(key)))
+}
+
 fn list(root: &Path) -> Result<String> {
     // One read is enough for most images.
     let mut text = String::with_capacity(2048);
     File::open(root)?
-        .take((MAX_LAYERS * 67 + 1) as u64)
+        .take((MAX_LAYERS * 67 + 71) as u64)
         .read_to_string(&mut text)?;
     Ok(text)
 }
@@ -435,7 +460,7 @@ pub fn of_root(root: &Path) -> Result<Vec<Layer>> {
         true => list(root)?,
         false => name.context("invalid layer name")?.to_owned(),
     };
-    let layers = text.lines().rev().map(|line| {
+    let layers = layer_lines(&text).rev().map(|line| {
         let key = line.strip_suffix(UNMOUNTED).unwrap_or(line);
         ensure!(valid_digest(key), "invalid layer list");
         Ok(Layer { key: key.into() })

@@ -75,7 +75,11 @@ impl Store {
         let key = key.strip_prefix("sha256:").unwrap();
         let images = self.0.join("store/images");
         match fs::read_to_string(images.join(format!("{key}.stack"))) {
-            Ok(keys) => keys.lines().map(|key| images.join(&key[..64])).collect(),
+            Ok(keys) => keys
+                .lines()
+                .filter(|line| !line.starts_with("view "))
+                .map(|key| images.join(&key[..64]))
+                .collect(),
             Err(_) => vec![images.join(key)],
         }
     }

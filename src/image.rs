@@ -12,6 +12,7 @@ mod stacked;
 pub(crate) mod store;
 pub(crate) mod stream;
 mod unpack;
+pub(crate) mod view;
 use crate::config::Defaults;
 use anyhow::{ensure, Context, Result};
 use flate2::read::MultiGzDecoder;
@@ -132,11 +133,20 @@ impl Reference {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Resolved {
+    /// What a container mounts: one tree, or a list of layers.
     pub root: PathBuf,
+    /// The list of layers, where `root` is its flat tree.
+    stack: Option<PathBuf>,
     reference: Reference,
 }
 
 impl Resolved {
+    /// All layers of the image, bottom layer first.
+    #[allow(dead_code)] // For push, save and the build engine.
+    pub fn layers(&self) -> Result<Vec<layers::Layer>> {
+        layers::of_root(self.stack.as_deref().unwrap_or(&self.root))
+    }
+
     pub fn id(&self) -> String {
         self.reference.id()
     }
@@ -205,7 +215,8 @@ impl Resolved {
             return self.inspect_original(base, id, tag);
         }
         let digest = &self.reference.rootfs;
-        let diffs = layers::of_root(&self.root)?
+        let diffs = self
+            .layers()?
             .iter()
             .map(|layer| Ok(format!("sha256:{}", layer.diff_id(base)?)))
             .collect::<Result<Vec<_>>>()
@@ -262,12 +273,27 @@ pub fn resolve(base: &Path, tag: &str) -> Result<Resolved> {
         exact => exact?,
     };
     let root = absolute(base)?.join("images").join(&reference.rootfs);
-    let kind = root.symlink_metadata()?;
-    ensure!(
-        kind.is_dir() || (kind.is_file() && layers::is_stack(&root)),
-        "invalid image directory"
-    );
-    Ok(Resolved { root, reference })
+    if layers::is_stack(&root) {
+        // One read finds the layers and, once it exists, their flat tree.
+        return Ok(match layers::view(&root)? {
+            Some(view) => Resolved {
+                root: view,
+                stack: Some(root),
+                reference,
+            },
+            None => Resolved {
+                root,
+                stack: None,
+                reference,
+            },
+        });
+    }
+    ensure!(root.symlink_metadata()?.is_dir(), "invalid image directory");
+    Ok(Resolved {
+        root,
+        stack: None,
+        reference,
+    })
 }
 
 fn missing(e: &anyhow::Error) -> bool {

@@ -427,6 +427,9 @@ fn execute() -> Result<i32> {
         Some("unshare") => return runtime::identity::unshare(&store()?, args),
         Some("__transfer") if args.next().is_none() => return api::transfer::run(&store()?),
         Some("__mount-cleanup") if args.next().is_none() => return api::cleanup::run(),
+        Some("__view") => {
+            return image::view::run(args.map(|a| a.into_string().unwrap_or_default()))
+        }
         Some("__purge-volumes") => return mounts::trash::run(&store()?, args.collect()),
         Some("--resolve-pending") => {
             let tag = args

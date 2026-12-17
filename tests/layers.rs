@@ -39,6 +39,47 @@ impl Store {
     }
 }
 
+impl Store {
+    /// The only layer list in the store.
+    fn list(&self) -> PathBuf {
+        let mut lists = fs::read_dir(self.0.join("store/images"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|e| e == "stack"));
+        let list = lists.next().expect("a layer list");
+        assert!(lists.next().is_none(), "several layer lists");
+        list
+    }
+
+    /// Wait until a detached process has linked the layers into one tree.
+    fn flat(&self) -> PathBuf {
+        let list = self.list();
+        for _ in 0..300 {
+            let text = fs::read_to_string(&list).unwrap();
+            if let Some(key) = text.lines().next().unwrap().strip_prefix("view ") {
+                let tree = self.0.join("store/images").join(key);
+                assert!(tree.join("proc").is_dir());
+                return tree;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let log = fs::read_to_string(self.0.join("store/run/views.log"));
+        panic!("no flat tree for {list:?}: {log:?}");
+    }
+
+    /// Make containers mount the layers again.
+    fn layered(&self) {
+        let list = self.list();
+        let text = fs::read_to_string(&list).unwrap();
+        let rest: String = text
+            .lines()
+            .filter(|l| !l.starts_with("view "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        fs::write(&list, rest).unwrap();
+    }
+}
+
 impl Drop for Store {
     fn drop(&mut self) {
         let path = self.0.to_str().unwrap().to_owned();
@@ -186,8 +227,15 @@ fn containers_see_all_layers_as_one_tree() {
             name.to_str().unwrap().ends_with(".stack")
         });
     assert_eq!(stacks.count(), 1);
-    for options in [&[][..], &["--read-only"], &["--network", "none"]] {
-        store.ok(&[&["run"], options, &["app:1", "sh", "-c", CHECK]].concat());
+    // The same with the layers and with their flat tree.
+    store.flat();
+    for flat in [true, false] {
+        for options in [&[][..], &["--read-only"], &["--network", "none"]] {
+            store.ok(&[&["run"], options, &["app:1", "sh", "-c", CHECK]].concat());
+        }
+        if flat {
+            store.layered();
+        }
     }
     // Every container starts from the image again.
     store.ok(&[
@@ -285,10 +333,16 @@ fn owners_of_every_layer_are_restored() {
         ],
     );
     let script = "stat -c '%u:%g %a' /data /data/file /data/new";
-    assert_eq!(
-        store.ok(&["run", "app:1", "sh", "-c", script]),
-        "44:44 700\n33:33 4755\n55:55 644\n"
-    );
+    store.flat();
+    for flat in [true, false] {
+        assert_eq!(
+            store.ok(&["run", "app:1", "sh", "-c", script]),
+            "44:44 700\n33:33 4755\n55:55 644\n"
+        );
+        if flat {
+            store.layered();
+        }
+    }
 }
 
 const GRYPE: &str = r#"#!/bin/sh
