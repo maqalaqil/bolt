@@ -115,7 +115,10 @@ fn session() -> bool {
         .map_or_else(|| PathBuf::from(format!("/run/user/{uid}")), PathBuf::from);
     let found = base.join("systemd/private").exists();
     // A skip passes like a test that ran, so CI must have the session.
-    assert!(found || env::var_os("CI").is_none(), "CI has no systemd user session");
+    assert!(
+        found || env::var_os("CI").is_none(),
+        "CI has no systemd user session"
+    );
     found
 }
 
