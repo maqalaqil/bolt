@@ -50,6 +50,14 @@ impl Cleanup {
         })
     }
 
+    // A removed container's detached root can also be the final
+    // reference to an overlay. Use the same bounded, nonblocking handoff.
+    pub(super) fn release(&self, root: File) {
+        if let Some(worker) = &self.worker {
+            let _ = crate::exec::send_fds_raw(&worker.sender, [root.as_raw_fd()]);
+        }
+    }
+
     pub(super) fn idle(&mut self) {
         if let Some(Worker { mut child, .. }) = self.worker.take() {
             // Drop the sender now, invalidating all outstanding weak pins.
@@ -214,6 +222,24 @@ mod tests {
         }
         assert!(cleanup.retired.is_none());
         drop(receiver);
+        Ok(())
+    }
+
+    #[test]
+    fn detached_roots_use_the_existing_helper_or_close_locally() -> Result<()> {
+        let mut cleanup = Cleanup::default();
+        let (root, peer) = UnixStream::pair()?;
+        cleanup.release(File::from(OwnedFd::from(root)));
+        assert_closed(peer);
+        let (sender, receiver) = channel()?;
+        receiver.set_nonblocking(true)?;
+        let child = Command::new("sleep").arg("60").spawn()?;
+        cleanup.worker = Some(Worker { sender, child });
+        let (root, peer) = UnixStream::pair()?;
+        cleanup.release(File::from(OwnedFd::from(root)));
+        let [held] = crate::exec::receive_fds::<1>(&receiver)?;
+        drop(held);
+        assert_closed(peer);
         Ok(())
     }
 

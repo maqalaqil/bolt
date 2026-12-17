@@ -41,6 +41,7 @@ use std::{
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 compile_error!("This prototype only supports Linux x86-64 and aarch64");
 
+#[derive(Default)]
 pub struct Job {
     pub user: crate::config::User,
     pub groups: Vec<String>,

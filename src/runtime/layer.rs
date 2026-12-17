@@ -64,6 +64,14 @@ impl Layer {
         self.root.replace(Some(root));
     }
 
+    /// Detach a deleted container's in-memory root for asynchronous close.
+    pub(crate) fn take_memory_root(&mut self) -> Option<File> {
+        if self.scratch.get_mut().is_some() {
+            return None;
+        }
+        self.root.get_mut().take()
+    }
+
     pub(crate) fn saved(&self) -> bool {
         self.root.borrow().is_some()
     }

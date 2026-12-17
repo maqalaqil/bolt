@@ -413,21 +413,24 @@ On some kernels, every fresh network namespace contains several dormant tunnel d
 
 ### Standby workers for sustained offline jobs
 
-Starting with `0.3.0-dev.12`, `bolt serve` can prepare a reserve of single-use workers while a stream of offline jobs is running. This is enabled by default on kernels where Bolt detects fallback tunnels. Preparation can begin after at least 64 offline starts in the current burst, once the daemon has started draining retained network handles and the last offline start was less than 32 ms ago. It also needs [enough spare resources](operations.md#budget-for-standby-workers).
+In the current source build, `bolt serve` can prepare single-use workers after eight offline starts in a burst. The last start must be less than 32 ms old. Bolt checks [available resources](operations.md#budget-for-standby-workers) before preparing workers. The policy depends on the interfaces detected in a fresh offline network namespace.
 
-Starting in `0.3.0-dev.16`, Bolt measures foreground launch time for eligible jobs. If two of the last eight launches take at least 760 microseconds each, Bolt can begin draining early. This requires 64 offline starts and a large enough retention budget for at least eight workers. Isolated slow launches keep the ordinary deadline. The daemon checks resource limits again before preparing workers.
+| Interfaces | When preparation can start | Maximum unused workers |
+| --- | --- | ---: |
+| Loopback only | At least two of the last eight eligible foreground launches took 160 microseconds or more | 8 |
+| Fallback tunnels | Network cleanup has started. Two of the last eight eligible foreground launches taking at least 350 microseconds each can start cleanup early. | 12 |
 
-Starting in dev.22, Bolt also supports kernels where the only interface in the fresh offline namespace is loopback. After 64 offline starts, two eligible foreground launches of at least 250 microseconds among the last eight can trigger a smaller reserve of up to four workers. This path keeps no network handles for deferred cleanup and adds no admission pacing. It requires the same resource headroom and stops preparing after a gap of 32 ms. A failed interface probe cannot enable it. The dev.21 download still uses only the fallback tunnel policy.
+Loopback-only jobs have no admission pacing or deferred network cleanup. A failed probe cannot enable that policy. The published dev.22 binary waits for at least 64 starts and uses thresholds of 250 and 760 microseconds, with up to four and 32 workers respectively.
 
-The daemon prepares workers for one resolved image, read-only setting and scratch size at a time. A job must use namespace root and `NetworkMode: "none"` with no mounts, per-job resource limits, init process, open stdin or terminal. Restoring a writable layer uses the ordinary launch path. Other jobs follow the ordinary launch path with their requested settings.
+The daemon prepares workers for one resolved image, read-only setting and scratch size at a time. A job must use namespace root and `NetworkMode: "none"` with no mounts, per-job resource limits, init process, open stdin or terminal. After a writable job starts, Bolt can still prepare replacements using just the image and filesystem settings. These workers never inherit that job’s saved files. Restarts that restore a layer and other ineligible jobs use the ordinary launcher.
 
 Each worker creates its own namespaces and root filesystem before accepting a command. It runs at most one job as PID 1. Bolt supplies that job’s arguments, environment, working directory, hostname and output pipes at dispatch. If no worker is ready or the encoded command exceeds the internal 32 KiB limit, Bolt can launch the job directly. The API body limit remains 64 KiB. Once Bolt hands off the pipes, it never retries the command. Check the exit status and logs for setup failures.
 
-In `0.3.0-dev.17`, Bolt processes ready clients before preparing at most one replacement worker per event loop iteration. A matching start can schedule up to two workers within the reserve limits. If preparation fails, Bolt pauses refills and leaves the dispatched job running.
+Bolt processes ready clients before preparing at most one replacement worker per event loop iteration. A matching start can schedule up to two workers within the reserve limits. If preparation fails, Bolt pauses refills and leaves the dispatched job running.
 
 When the reserve expires, Bolt signals unused workers and the cleanup helper, closes their control sockets and checks for their exit on later iterations. The daemon serves ordinary launches while it waits to start a new reserve. Workers already assigned to jobs keep running.
 
-While a fallback tunnel reserve is active, matching start requests can queue in arrival order. The daemon targets one admission every 760 microseconds and allows up to two close together after a gap. A queued start stays tied to the original container ID through a rename. If another client removes the container before dispatch, the queued start returns HTTP 404. Pacing can add queue time and reduce peak throughput. Use [`--no-standby`](operations.md#budget-for-standby-workers) to disable preparation and pacing. The separate [offline network cleanup](#offline-network-cleanup) policy still applies.
+While a fallback tunnel reserve is active, matching start requests can queue in arrival order. The daemon targets one admission per millisecond (every 760 microseconds in dev.22) and allows up to two close together after a gap. A queued start stays tied to the original container ID through a rename. If another client removes the container before dispatch, the queued start returns HTTP 404. Pacing can add queue time and reduce peak throughput. Use [`--no-standby`](operations.md#budget-for-standby-workers) to disable preparation and pacing. The separate [offline network cleanup](#offline-network-cleanup) policy still applies.
 
 ## Create options
 

@@ -15,7 +15,7 @@ use std::{
 // Leave enough time between launches for setup and the kernel's teardown
 // work. Allow a second launch after an idle tick but never accumulate credit
 // for a large burst. Only matching jobs in a sustained stream are paced.
-pub(super) const STEP: Duration = Duration::from_micros(760);
+const STEP: Duration = Duration::from_millis(1);
 const IDLE: Duration = Duration::from_millis(40);
 const REFRESH: Duration = Duration::from_millis(250);
 const BACKOFF: Duration = Duration::from_secs(1);
@@ -104,14 +104,21 @@ impl Batch {
             return Ok(());
         }
         // Never retain a client command or mount lease for future refills.
-        let Some(c) = records.find(|c| {
-            c.started.is_some() && eligible(&c.job) && self.template.matches(&c.image, &c.job)
-        }) else {
+        // A successful handoff saves a writable root immediately. That
+        // prevents dispatching a restart to a spare, but the image is
+        // still valid for preparing unrelated, fresh containers.
+        if !records.any(|c| {
+            c.started.is_some() && compatible(&c.job) && self.template.matches(&c.image, &c.job)
+        }) {
             self.pending = 0;
             return Ok(());
-        };
+        }
         self.pending -= 1;
-        self.preparing.push_back(Worker::prepare(&c.image, &c.job)?);
+        self.preparing.push_back(Worker::prepare(
+            &self.template.image,
+            self.template.read_only,
+            self.template.scratch_mb,
+        )?);
         Ok(())
     }
 }
@@ -243,6 +250,20 @@ impl Reserve {
         self.retry = Some(Instant::now() + BACKOFF);
     }
 
+    // Only after removal. Leave disk roots and their scratch leases
+    // together and let the normal drop order handle them.
+    pub(super) fn release_layer(&self, job: &mut Job) {
+        if self.active() && compatible(job) {
+            if let Some(root) = job
+                .restart_layer
+                .as_mut()
+                .and_then(|l| l.take_memory_root())
+            {
+                self.cleanup.release(root);
+            }
+        }
+    }
+
     pub(super) fn active(&self) -> bool {
         self.batch.is_some()
     }
@@ -354,13 +375,17 @@ impl Reserve {
 }
 
 pub(super) fn eligible(job: &Job) -> bool {
-    job.user.is_root()
-        && job.groups.is_empty()
-        && job.privileges.is_default()
+    compatible(job)
         && !job
             .restart_layer
             .as_ref()
             .is_some_and(|layer| layer.saved())
+}
+
+fn compatible(job: &Job) -> bool {
+    job.user.is_root()
+        && job.groups.is_empty()
+        && job.privileges.is_default()
         && !job.network.enabled()
         && job.mounts.is_empty()
         && job.snapshot.is_none()

@@ -1049,9 +1049,11 @@ impl State {
                 self.execs.retain(|_, r| r.owner != id);
                 c.events.record("destroy", SystemTime::now());
                 self.cancel_restart(id);
-                let container = self.jobs.remove(id);
-                if let Some(container) = container.filter(|_| volumes) {
-                    self.forget(base, container);
+                if let Some(mut container) = self.jobs.remove(id) {
+                    self.standby.release_layer(&mut container.job);
+                    if volumes {
+                        self.forget(base, container);
+                    }
                 }
             }
             _ => return Ok(error(404, "unsupported operation")),

@@ -48,12 +48,30 @@ fn validate(job: &Job) -> Result<()> {
         !job.args.is_empty() && !job.cwd.is_empty(),
         "unresolved job"
     );
+    ensure!(
+        !job.restart_layer
+            .as_ref()
+            .is_some_and(|layer| layer.saved()),
+        "standby cannot restore an existing layer"
+    );
     Ok(())
 }
 
 impl Worker {
-    pub(crate) fn prepare(image: &Path, job: &Job) -> Result<Self> {
-        validate(job)?;
+    // A refill may be triggered by a container with a saved root. Only
+    // copy the image and filesystem options. A blank layer also prevents
+    // the disk fallback from using a volatile overlay for a future restart.
+    fn blank_root(read_only: bool, scratch_mb: Option<u32>) -> Job {
+        Job {
+            read_only,
+            scratch_mb,
+            restart_layer: (!read_only).then(Default::default),
+            ..Job::default()
+        }
+    }
+
+    pub(crate) fn prepare(image: &Path, read_only: bool, scratch_mb: Option<u32>) -> Result<Self> {
+        let job = &Self::blank_root(read_only, scratch_mb);
         let account = super::prepare_identity(image, job)?;
         // The template belongs to another container. Its own layer must never
         // be replaced by, or shared with, the one prepared here.
@@ -318,6 +336,26 @@ pub(crate) mod tests {
             expect_layer: false,
         };
         Ok((worker, peer, job))
+    }
+
+    #[test]
+    fn refill_roots_are_independent_and_cannot_receive_a_restart() -> Result<()> {
+        let mut first = Worker::blank_root(false, Some(16));
+        let second = Worker::blank_root(false, Some(16));
+        assert!(first.args.is_empty() && first.env.is_empty() && first.cwd.is_empty());
+        first.args.push("/bin/true".into());
+        first.cwd = "/".into();
+        validate(&first)?;
+        first
+            .restart_layer
+            .as_ref()
+            .unwrap()
+            .save(File::open("/dev/null")?);
+        assert!(validate(&first).is_err());
+        assert!(!second.restart_layer.unwrap().saved());
+        assert_eq!(second.scratch_mb, Some(16));
+        assert!(Worker::blank_root(true, None).restart_layer.is_none());
+        Ok(())
     }
 
     #[test]

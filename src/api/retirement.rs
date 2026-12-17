@@ -17,13 +17,17 @@ const REARM: Duration = Duration::from_millis(100);
 const WINDOW: Duration = Duration::from_millis(200);
 const STEP: Duration = Duration::from_millis(5);
 const DROP_COUNT: usize = 8;
-const MIN_STARTS: u8 = 64;
+// Require a full rolling sample of offline starts before speculating.
+const MIN_STARTS: u8 = 8;
 const MIN_STANDBY: usize = 8;
-const MAX_STANDBY: usize = 32;
+// Leave a small queue of ready roots beyond the eight in-flight
+// preparations. Large batches also cause a burst of teardown on expiry.
+const MAX_STANDBY: usize = 12;
 // Without tunnel teardown, only overlap foreground namespace creation.
 // Still require the full minimum safety budget before doing any work.
-const LOOKAHEAD: usize = 4;
-const SETUP_COST: Duration = Duration::from_micros(250);
+const LOOKAHEAD: usize = 8;
+const SETUP_COST: Duration = Duration::from_micros(160);
+const TUNNEL_SETUP_COST: Duration = Duration::from_micros(350);
 
 #[derive(Default)]
 pub(super) struct Retirement {
@@ -299,7 +303,7 @@ impl Retirement {
         self.last = Some(now);
     }
 
-    // Two foreground launches over the pacing interval in the last eight
+    // Two expensive foreground launches in the last eight
     // eligible jobs are an early sign that setup is blocking the API loop.
     // Move to the existing gradual drain, without waiting out the full
     // retention window. No background work for short bursts or quiet hosts.
@@ -320,7 +324,7 @@ impl Retirement {
         {
             return;
         }
-        self.slow_launches = (self.slow_launches << 1) | u8::from(elapsed >= super::standby::STEP);
+        self.slow_launches = (self.slow_launches << 1) | u8::from(elapsed >= TUNNEL_SETUP_COST);
         if self.starts >= MIN_STARTS && self.slow_launches.count_ones() >= 2 {
             self.draining = true;
             self.next = self.next.min(self.last);
@@ -490,7 +494,7 @@ mod tests {
         let now = Instant::now();
         let (mut queue, mut peers) = pending(now, 3);
         queue.budget = Some(Budget::from_limits(1024, 65536, 65536));
-        let slow = super::super::standby::STEP;
+        let slow = TUNNEL_SETUP_COST;
         let fast = slow - Duration::from_nanos(1);
         for _ in 1..MIN_STARTS {
             queue.record_start(now);
@@ -517,7 +521,7 @@ mod tests {
     #[test]
     fn isolated_slow_launches_and_small_hosts_keep_the_normal_window() {
         let now = Instant::now();
-        let slow = super::super::standby::STEP;
+        let slow = TUNNEL_SETUP_COST;
         let (mut queue, _peers) = pending(now, 3);
         queue.starts = MIN_STARTS;
         queue.budget = Some(Budget::from_limits(128, 65536, 65536));
@@ -668,7 +672,7 @@ mod tests {
             queue.record_start(now);
         }
         assert_eq!(queue.standby_capacity(now), MAX_STANDBY);
-        for (count, expected) in [(64, 16), (32, 8), (31, 0), (0, 0)] {
+        for (count, expected) in [(64, MAX_STANDBY), (40, 10), (32, 8), (31, 0), (0, 0)] {
             queue.budget = Some(Budget {
                 loopback_only: false,
                 count,
@@ -716,16 +720,22 @@ mod tests {
         };
         // Make each resource the tightest bound in turn.
         assert_eq!(limits.capacity(), MAX_STANDBY);
-        limits.free_mib = 256 + 24 * 24;
-        assert_eq!(limits.capacity(), 24);
-        limits.namespaces = 64 * 20;
-        assert_eq!(limits.capacity(), 20);
-        limits.nproc = 8 * 16;
-        assert_eq!(limits.capacity(), 16);
-        limits.free_pids = 4 * 12;
-        assert_eq!(limits.capacity(), 12);
-        limits.files = 320;
+        limits.free_mib = 256 + 24 * 11;
+        assert_eq!(limits.capacity(), 11);
+        limits.namespaces = 64 * 10;
         assert_eq!(limits.capacity(), 10);
+        limits.nproc = 8 * 9;
+        assert_eq!(limits.capacity(), 9);
+        limits.free_pids = 4 * 8;
+        assert_eq!(limits.capacity(), MIN_STANDBY);
+        limits.free_pids -= 1;
+        assert_eq!(limits.capacity(), 0);
+        limits.free_pids = usize::MAX;
+        limits.files = 8 * 32;
+        assert_eq!(limits.capacity(), MIN_STANDBY);
+        limits.files -= 1;
+        assert_eq!(limits.capacity(), 0);
+        limits.files = 320;
         limits.open = 224;
         assert_eq!(limits.capacity(), MIN_STANDBY);
         limits.open += 1;
