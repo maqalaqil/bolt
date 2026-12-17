@@ -120,15 +120,15 @@ impl Cluster<'_> {
         } else if let Ok(reason) = fs::read_to_string(&failure) {
             bail!("{}", reason.trim());
         }
-        started?;
+        let access = kubeconfig::rewrite(&started?, settings.port)?;
         // The cluster works without this, for example through `k8s kubectl`.
-        if let Err(error) = kubeconfig::install(&self.kubeconfig()?, args.has("--use")) {
+        if let Err(error) = kubeconfig::install(&access, args.has("--use")) {
             eprintln!("bolt: warning: {error:#}");
         }
         Ok(())
     }
 
-    fn launch(&self, settings: &Settings, timeout: Duration) -> Result<()> {
+    fn launch(&self, settings: &Settings, timeout: Duration) -> Result<String> {
         let publish = format!("127.0.0.1:{}:{API_PORT}", settings.port);
         let mut run = vec!["run", "-d", "--name", NAME, "--hostname", "bolt"];
         run.extend(["--privileged", "--pids-limit", TASKS, "--network", "slirp"]);
@@ -151,28 +151,36 @@ impl Cluster<'_> {
 
     /// After a restart the API still has the state from before the stop, so a
     /// ready node counts only once its kubelet answers. The node itself asks
-    /// until then or for `seconds`, which saves a command per attempt.
-    fn ready(&self, seconds: u64) -> Result<bool> {
+    /// until then or for `seconds`, both questions at once, and then prints
+    /// its access file. That saves a command per attempt.
+    fn ready(&self, seconds: u64) -> Result<Option<String>> {
         let script = format!(
             "end=$(($(date +%s) + {seconds}))\n\
-             until {} >/dev/null 2>&1 && {} --timeout=2s >/dev/null 2>&1; do\n\
+             until {} >/dev/null 2>&1 & h=$!\n\
+             {} --timeout=2s >/dev/null 2>&1 && wait $h; do\n\
+             wait $h\n\
              [ $(date +%s) -lt $end ] || exit 1\n\
              sleep 0.05\n\
-             done",
+             done\n\
+             exec cat {KUBECONFIG}",
             HEALTH.join(" "),
             READY.join(" "),
         );
-        let command = ["exec", NAME, "sh", "-c", &script];
-        Ok(self.output(&command)?.status.success())
+        let out = self.output(&["exec", NAME, "sh", "-c", &script])?;
+        Ok(out
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned()))
     }
 
-    fn wait(&self, timeout: Duration) -> Result<()> {
+    /// Returns the node's access file.
+    fn wait(&self, timeout: Duration) -> Result<String> {
         let deadline = Instant::now() + timeout;
         // The output ends with the node, so keep the last of it.
         let mut last = String::new();
         loop {
-            if self.ready(5)? {
-                return Ok(());
+            if let Some(access) = self.ready(5)? {
+                return Ok(access);
             }
             if !self.running()? {
                 bail!("the node stopped. Its last output was:\n{}", last.trim());
@@ -199,7 +207,7 @@ impl Cluster<'_> {
 
     fn status(&self, json: bool) -> Result<i32> {
         let running = self.running()?;
-        let ready = running && self.ready(0)?;
+        let ready = running && self.ready(0)?.is_some();
         let port = if running { Some(self.port()?) } else { None };
         if json {
             let state = serde_json::json!({"running": running, "ready": ready, "port": port});
@@ -229,7 +237,10 @@ impl Cluster<'_> {
         }
         if !files.is_empty() {
             let mut purge = self.bolt(&["__purge-volumes"])?;
-            purge.args(&files).stdin(Stdio::null()).stdout(Stdio::null());
+            purge
+                .args(&files)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null());
             // It outlives this command on purpose, so nobody waits for it.
             #[allow(clippy::zombie_processes)]
             purge.stderr(Stdio::null()).spawn()?;
