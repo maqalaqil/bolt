@@ -13,6 +13,8 @@ use std::{
 const BUFFER: usize = 64 * 1024;
 const HEAD_TIME: Duration = Duration::from_secs(30);
 const CONNECT_TIME: Duration = Duration::from_secs(10);
+/// Poll results after which a read returns data, the end or an error.
+const READY: libc::c_short = libc::POLLIN | libc::POLLHUP | libc::POLLERR;
 
 pub(super) enum Client {
     Plain(TcpStream),
@@ -199,6 +201,10 @@ fn first(
 ) -> Result<bool> {
     let deadline = Instant::now() + HEAD_TIME;
     while requests.host().is_none() {
+        // A client that sends a byte now and then must not stay forever.
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
         match input.fill(client)? {
             Some(0) => return Ok(false),
             Some(_) => {
@@ -236,12 +242,19 @@ fn connect(backends: &dyn Backends, name: &str) -> Result<TcpStream> {
 }
 
 pub(super) fn serve(mut client: Client, backends: &dyn Backends) -> Result<()> {
-    client.socket().set_nonblocking(true)?;
     client.socket().set_nodelay(true)?;
+    // A plain request has mostly arrived with the connection. A blocking read
+    // takes it in one call instead of a failed read, a poll and a read.
+    match client {
+        Client::Plain(ref socket) => socket.set_read_timeout(Some(HEAD_TIME))?,
+        Client::Secure(_) => client.socket().set_nonblocking(true)?,
+    }
     let mut requests = Requests::new(client.scheme());
     let mut upstream = Vec::new();
     let mut input = Buffer::new();
-    match first(&mut client, &mut requests, &mut input, &mut upstream) {
+    let head = first(&mut client, &mut requests, &mut input, &mut upstream);
+    client.socket().set_nonblocking(true)?;
+    match head {
         Ok(true) => {}
         Ok(false) => return Ok(()),
         Err(e) => return refuse(&mut client, 400, &format!("{e:#}")),
@@ -310,9 +323,12 @@ fn relay(
     container.set_nodelay(true)?;
     let mut downstream = Buffer::new();
     let (mut sending, mut receiving) = (true, true);
+    // Read a side again only after poll says it has something: a read that
+    // finds nothing costs as much as a short one.
+    let (mut client_ready, mut container_ready) = (true, true);
     while receiving || !downstream.is_empty() || client.unsent() {
         let mut moved = false;
-        if sending && upstream.len() < BUFFER {
+        if sending && upstream.len() < BUFFER && client_ready {
             match input.fill(&mut client)? {
                 Some(0) => sending = false,
                 Some(_) => {
@@ -324,7 +340,7 @@ fn relay(
                     input.clear();
                     moved = true;
                 }
-                None => {}
+                None => client_ready = false,
             }
         }
         let waiting = upstream.len();
@@ -334,11 +350,11 @@ fn relay(
             // Repeated calls are harmless and fail once the peer is gone.
             let _ = container.shutdown(Shutdown::Write);
         }
-        if receiving && downstream.len() < BUFFER {
+        if receiving && downstream.len() < BUFFER && container_ready {
             match downstream.fill(&mut container)? {
                 Some(0) => receiving = false,
                 Some(_) => moved = true,
-                None => {}
+                None => container_ready = false,
             }
         }
         let waiting = downstream.len();
@@ -356,6 +372,9 @@ fn relay(
                 ),
             ];
             wait(&mut fds, None)?;
+            let has_input = |fd: &libc::pollfd| fd.revents & READY != 0;
+            client_ready |= has_input(&fds[0]);
+            container_ready |= has_input(&fds[1]);
         }
     }
     client.close();
