@@ -219,8 +219,20 @@ impl Cluster<'_> {
             // Its data goes, so the node need not stop in order.
             self.checked(&["stop", "-t", "0", NAME])?;
         }
+        // The names are free at once. The files go in the background, as the
+        // server deletes them. A running `bolt serve` retries what remains.
+        let mut files = Vec::new();
         for volume in self.volumes()? {
-            self.checked(&["volume", "rm", volume])?;
+            if let mounts::Removed::Files(item) = mounts::remove_volume(self.store, volume)? {
+                files.push(item);
+            }
+        }
+        if !files.is_empty() {
+            let mut purge = self.bolt(&["__purge-volumes"])?;
+            purge.args(&files).stdin(Stdio::null()).stdout(Stdio::null());
+            // It outlives this command on purpose, so nobody waits for it.
+            #[allow(clippy::zombie_processes)]
+            purge.stderr(Stdio::null()).spawn()?;
         }
         Settings::forget(self.store)?;
         kubeconfig::uninstall()
