@@ -137,7 +137,8 @@ fn containers_do_not_reach_keys_vsock_or_the_terminal() {
         fs::write(place.0.join("shell.sh"), SHELL).unwrap();
         let output = shell.env("OPTIONS", options.join(" ")).output().unwrap();
         let text = String::from_utf8_lossy(&output.stdout).replace('\r', "");
-        let typed = text.contains("typed");
+        // Only the probe's character counts; the terminal may pass on an end of input.
+        let typed = text.contains("typed #");
         assert!(text.contains("done\n") && !typed, "{options:?}: {text:?}");
     }
 }
