@@ -13,14 +13,15 @@ quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 loud = dict(stdout=subprocess.DEVNULL, check=True)  # A failed pull must say why.
 engines = {}
 for name in ("BASE", "COPY", "GROUPED", "BRANCH"):
-    store = work + ("/layers" if name == "BRANCH" else "/tree")
+    store = work + "/" + ("BASE" if name == "COPY" else name)
     engines[name] = ([f"{BIN}/bolt-{name}", "run", "--rm", "--pull", "never"], {**os.environ, "BOLT_HOME": store}, BLOCK)
 for image in IMAGES:
-    for name in ("BASE", "BRANCH"):
+    for name in ("BASE", "GROUPED", "BRANCH"):
         subprocess.run([f"{BIN}/bolt-{name}", "pull", image], env=engines[name][1], **loud)
-# BRANCH links each image's layers into one tree in the background; measure that state.
+# Layered stores link each image's layers into one tree in the background; measure that state.
+lists = []
 for _ in range(600):
-    lists = [os.path.join(work, "layers/images", f) for f in os.listdir(work + "/layers/images") if f.endswith(".stack")]
+    lists = [os.path.join(work, n, "images", f) for n in ("BASE", "GROUPED", "BRANCH") if os.path.isdir(os.path.join(work, n, "images")) for f in os.listdir(os.path.join(work, n, "images")) if f.endswith(".stack")]
     if all(open(f).readline().startswith("view ") for f in lists):
         break
     time.sleep(0.1)
