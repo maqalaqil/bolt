@@ -150,13 +150,20 @@ impl Cluster<'_> {
     }
 
     /// After a restart the API still has the state from before the stop, so a
-    /// ready node counts only once its kubelet answers.
-    fn ready(&self, timeout: &str) -> Result<bool> {
-        let passes = |command: &[&str]| -> Result<bool> {
-            let command = [&["exec", NAME], command].concat();
-            Ok(self.output(&command)?.status.success())
-        };
-        Ok(passes(&HEALTH)? && passes(&[&READY[..], &[timeout]].concat())?)
+    /// ready node counts only once its kubelet answers. The node itself asks
+    /// until then or for `seconds`, which saves a command per attempt.
+    fn ready(&self, seconds: u64) -> Result<bool> {
+        let script = format!(
+            "end=$(($(date +%s) + {seconds}))\n\
+             until {} >/dev/null 2>&1 && {} --timeout=2s >/dev/null 2>&1; do\n\
+             [ $(date +%s) -lt $end ] || exit 1\n\
+             sleep 0.05\n\
+             done",
+            HEALTH.join(" "),
+            READY.join(" "),
+        );
+        let command = ["exec", NAME, "sh", "-c", &script];
+        Ok(self.output(&command)?.status.success())
     }
 
     fn wait(&self, timeout: Duration) -> Result<()> {
@@ -164,7 +171,7 @@ impl Cluster<'_> {
         // The output ends with the node, so keep the last of it.
         let mut last = String::new();
         loop {
-            if self.ready("--timeout=2s")? {
+            if self.ready(5)? {
                 return Ok(());
             }
             if !self.running()? {
@@ -192,7 +199,7 @@ impl Cluster<'_> {
 
     fn status(&self, json: bool) -> Result<i32> {
         let running = self.running()?;
-        let ready = running && self.ready("--timeout=1s")?;
+        let ready = running && self.ready(0)?;
         let port = if running { Some(self.port()?) } else { None };
         if json {
             let state = serde_json::json!({"running": running, "ready": ready, "port": port});
@@ -209,7 +216,9 @@ impl Cluster<'_> {
 
     fn delete(&self) -> Result<()> {
         if self.running()? {
-            self.checked(&["stop", NAME])?;
+            // Its data goes, so the node need not stop in order.
+            self.checked(&["kill", NAME])?;
+            self.output(&["wait", NAME])?;
         }
         for volume in self.volumes()? {
             self.checked(&["volume", "rm", volume])?;
