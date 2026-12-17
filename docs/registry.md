@@ -215,6 +215,39 @@ docker -H "unix://$socket" run --rm --pull never --network none \
   --user 1001:1002 local:demo id
 ```
 
+## Copy images from Docker, OrbStack or Kiri
+
+`bolt import --from ENGINE` copies every tagged image of another engine on this machine into the Bolt store. With `--volumes` it copies the named volumes too.
+
+```console
+$ bolt import --from docker --dry-run
+app:1  would copy, 152.3 MB
+postgres:17  kept, Bolt already has this name
+$ bolt import --from docker --image app:1
+app:1  copied, sha256:5c1f0e...
+```
+
+- `ENGINE` is `docker`, `orbstack`, `kiri` or the path of a Docker-compatible socket. Your account needs access to that socket. `docker` follows a local `DOCKER_HOST`.
+- The other engine keeps its images, volumes and containers as they are.
+- A name that Bolt already has stays unchanged. `--replace` copies it again.
+- `--image NAME` picks images and can be repeated. One failed image is reported, the others are still copied, and the exit status is 1.
+- The other engine must run on this Linux host. On a Mac, run `docker save app:1 | bolt load` with Bolt's side inside its Linux VM.
+
+Volumes:
+
+```console
+$ bolt import --from docker --volume shop_database
+volume shop_database  copied
+```
+
+- `--volumes` copies all images and all named volumes. `--volume NAME` copies only the volumes you name, and works for an anonymous volume too.
+- Files keep their owner, mode, times and links. Devices and pipes are skipped with a message. Owners other than root need [delegated IDs](#run-as-a-non-root-user).
+- Bolt refuses a volume that a running container uses, because the copy of a database could be damaged. Stop that container first.
+- An engine has no request that reads a volume. Bolt creates a container there that never starts, reads the files through it and removes it. If you kill the import, find that container with `docker ps -a --filter label=bolt.import`.
+- A copy that fails leaves no volume behind. A volume that Bolt already has is never replaced.
+
+Containers are not copied. Start them again from your Compose file or your `run` commands.
+
 ## Scan an image for vulnerabilities
 
 Install [Grype](https://github.com/anchore/grype/releases) on the Linux machine that runs Bolt, then scan a local image.

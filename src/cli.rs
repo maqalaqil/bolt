@@ -1,7 +1,7 @@
 //! Docker-style commands for containers and networks on the Bolt server. Each
 //! one is a single Engine API request, so the server stays the only owner of
 //! container state and both interfaces always agree.
-mod args;
+pub(crate) mod args;
 mod attach;
 mod events;
 mod format;
@@ -134,7 +134,7 @@ fn explain(error: anyhow::Error) -> anyhow::Error {
 }
 
 /// Escape one path segment or query value.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {

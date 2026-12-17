@@ -12,6 +12,7 @@ mod exec;
 mod health;
 mod image;
 mod limits;
+mod migrate;
 mod mounts;
 mod network;
 mod oci;
@@ -34,6 +35,9 @@ use std::{
 
 const HELP: &str = "Bolt — rootless Linux containers for long-running applications and one-off jobs
   bolt import [--if-absent] <tag> <rootfs.tar|rootfs.tar.gz>
+  bolt import --from docker|orbstack|kiri|SOCKET [--image NAME]... [--replace]
+              [--volumes | --volume NAME...] [--dry-run]
+                             Copy images and volumes from another engine
   bolt mcp [options]         Start the bundled Code Mode server over MCP stdio
   bolt mcp --remote PROFILE  Use a dedicated SSH agent profile (read-only by default)
   bolt images | image ls
@@ -461,6 +465,9 @@ fn execute() -> Result<i32> {
         }
         Some("import") => {
             let mut args = args.peekable();
+            if args.peek().is_some_and(migrate::selected) {
+                return migrate::execute(&store()?, args.collect());
+            }
             let if_absent = args.next_if(|arg| arg == "--if-absent").is_some();
             let tag = args
                 .next()
