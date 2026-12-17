@@ -121,7 +121,8 @@ pub(crate) fn build(base: &Path, list: &Path) -> Result<String> {
     if let Some(done) = named(&text) {
         return Ok(done.to_owned());
     }
-    let _lease = super::layers::lease(base)?;
+    // No lease: a prune must not wait for this. If it removes the layers
+    // meanwhile, linking fails, and a tree without a list is pruned later.
     let lowers = super::layers::lowers(list)?;
     let key = key(super::layers::root_digest(name));
     let stage = store::stage(base)?;
