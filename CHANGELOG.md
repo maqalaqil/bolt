@@ -1,13 +1,11 @@
 # Changelog
 
-## 0.3.0-dev.22 · Prerelease
+## 0.3.0-dev.23 · Unreleased
 
+- Bring images and volumes from Docker Desktop, OrbStack or Kiri with [`bolt import`](docs/registry.md#copy-images-from-docker-orbstack-or-kiri). The other engine keeps its copy.
 - Reduce long [offline API starts](docs/api.md#standby-workers-for-sustained-offline-jobs) on kernels where a fresh offline network has only loopback. After sustained demand and repeated costly starts, Bolt can prepare up to four single-use workers without pacing admission. It checks available resources before preparing workers. Use `bolt serve --no-standby` to opt out.
 - See earlier results of an image with [`bolt scan --history`](docs/registry.md#scan-an-image-for-vulnerabilities), without scanning again.
 - [Repeat container benchmarks](docs/benchmarking.md) on fresh Linux ARM64 VMs with CPU idle checks. Measure each API phase separately to investigate slow requests.
-
-## 0.3.0-dev.21 · Prerelease
-
 - The API and Compose keep serving other requests while the systemd user manager sets up [resource limits](docs/limits.md).
 - Open [Mesh](mesh/README.md) in Bolt Desktop on macOS, Windows and Linux to run the bundled story model offline or split compatible models across up to eight devices. Sharing and GPU acceleration are off by default. Each worker must approve its peers and grant permissions.
 - Start services with [Compose profiles](docs/compose.md#profiles) using `bolt compose --profile debug up`.
@@ -50,7 +48,10 @@
 - A container that started on a [project network](docs/networking.md) right after another one had ended, or that restarted, could lose its connections. Other containers got “Connection refused”, or connections timed out, mostly on busy machines. All releases since dev.17 are affected.
 - Run OCI bundles with [`bolt oci`](docs/oci.md), which has the commands `create`, `start`, `state`, `kill`, `delete` and `run` for tools that call runc.
 - Connect to a running container with [`bolt attach`](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli), with terminal size, signals, detach keys and the container's exit status.
-- Bring images and volumes from Docker Desktop, OrbStack or Kiri with [`bolt import`](docs/registry.md#copy-images-from-docker-orbstack-or-kiri). The other engine keeps its copy.
+
+## 0.3.0-dev.22 · Prerelease
+
+## 0.3.0-dev.21 · Prerelease
 
 ## 0.3.0-dev.20 · Prerelease
 
