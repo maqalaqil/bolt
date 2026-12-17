@@ -2,7 +2,7 @@
 """Local cluster in Bolt, a byte copy of Bolt (control) and Kiri. usage: BOLT=/path/bolt bench.py ROUNDS
 One k3s release, its image present before the first round. Engines take turns, the order rotates, nothing else of them
 runs meanwhile. Every point in time is a real answer, never a stored status:
-  kubelet  its healthz, through the API server
+  kubelet  its healthz, through the API server (for "again": polled while the start command runs)
   dns      a page of the CoreDNS pod, through the API server's proxy to the service
   web      the page of an nginx deployment, the same way
 first = a new cluster (Bolt's node downloads CoreDNS and nginx itself; Kiri's engine may have them, see PULLS below),
@@ -56,7 +56,14 @@ def one(e):
     b=time.perf_counter(); r=kubectl(e,"create","deployment","web","--image="+WEB); r2=kubectl(e,"expose","deployment","web","--port","80")
     if r.returncode or r2.returncode: raise SystemExit(r.stderr+r2.stderr)
     points(e,"deploy to",b,["web"]); run(e,"stop",["stop"])
-    t0=time.time(); a=run(e,"again returns",E[e]["start"]); points(e,"again",a,["kubelet","dns","web"]); timeline(e,t0); run(e,"delete",E[e]["delete"])
+    # The kubelet is polled from the moment the command starts, so an engine that returns early gains nothing.
+    import threading
+    t0=time.time(); a=time.perf_counter(); seen={}
+    def watch():
+        until(lambda:POINTS["kubelet"](e),f"{e} again kubelet (live)"); seen["k"]=time.perf_counter()-a
+    w=threading.Thread(target=watch); w.start()
+    sh(*E[e]["cmd"],*E[e]["start"],env=E[e]["env"]); add(e,"again returns",time.perf_counter()-a); w.join()
+    add(e,"again kubelet",seen["k"]); points(e,"again",a,["dns","web"]); timeline(e,t0); run(e,"delete",E[e]["delete"])
 try:
     for e in ("bolt","copy"): sh(E[e]["cmd"][0],"pull",IMG,env=E[e]["env"])
     if "kiri" in E:
