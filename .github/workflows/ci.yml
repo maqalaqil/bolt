@@ -18,8 +18,8 @@ jobs:
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
     timeout-minutes: 75
     env:
-      BASE: bb422d2
-      BRANCH: 4ecc2a5
+      BASE: 04d9157
+      BRANCH: fa4a33e
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,4 +76,4 @@ jobs:
           echo "AUTO-REMOVED"
           AUTO=1 python3 bench/trial/pauses.py "$RUNNER_TEMP/auto" 60 800 40 $engines
           echo "FORCED REMOVAL OF RUNNING CONTAINERS"
-          FORCE=1 python3 bench/trial/pauses.py "$RUNNER_TEMP/force" 60 800 40 $engines docker=@/var/run/docker.sock
+          FORCE=1 python3 bench/trial/pauses.py "$RUNNER_TEMP/force" 60 800 40 $engines docker=@/var/run/docker.sock kiri=@/run/kiri/docker.sock
