@@ -18,8 +18,8 @@ jobs:
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
     timeout-minutes: 75
     env:
-      BASE: 4ecc2a5
-      BRANCH: a2f3207
+      BASE: f1c964d
+      BRANCH: 8532c76
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,7 +67,7 @@ jobs:
           df -hT / /mnt "$RUNNER_TEMP" /tmp /var/lib/docker || true
           grep -E ' / | /mnt ' /proc/mounts
           nproc; free -m; uname -a
-      - name: What the longest ones wait for
+      - name: API starts, base against the import routes
         run: |
           export LAYER=$RUNNER_TEMP/fix/layer.tar
-          TRACE=1 python3 bench/trial/pauses.py "$RUNNER_TEMP/trace" 40 800 40 "branch=$HOME/bin/bolt-BRANCH" "base=$HOME/bin/bolt-BASE"
+          python3 bench/trial/pauses.py "$RUNNER_TEMP/out" 30 400 0 "base=$HOME/bin/bolt-BASE" "copy=$HOME/bin/bolt-COPY" "branch=$HOME/bin/bolt-BRANCH"
