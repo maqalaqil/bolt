@@ -49,6 +49,38 @@ fn a_client_that_sends_everything_first_still_gets_the_reason() {
     server.shutdown();
 }
 
+/// Docker's client reads while it sends. On a busy machine it can have sent
+/// megabytes before it looks. This one never looks before the end.
+#[test]
+fn a_large_upload_that_is_sent_before_the_answer_is_read_still_gets_the_reason() {
+    let mut server = Server::start("refused-large");
+    for (path, reason) in UPLOADS {
+        let mut stream = begin(&server, path);
+        for sent in 0..(12 << 20) / CHUNK {
+            send_chunk(&mut stream).unwrap_or_else(|e| panic!("{path}, chunk {sent}: {e}"));
+        }
+        stream.write_all(b"0\r\n\r\n").unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let text = answer(&mut stream);
+        assert!(text.contains(reason), "{text}");
+    }
+    server.shutdown();
+}
+
+/// Such a client sends nothing until the server agrees.
+#[test]
+fn a_client_that_asks_first_gets_the_reason_before_it_sends() {
+    let mut server = Server::start("refused-expect");
+    for (path, reason) in UPLOADS {
+        let mut stream = server.connect();
+        let head = "Content-Length: 8388608\r\nExpect: 100-continue\r\n\r\n";
+        write!(stream, "POST /v1.44{path} HTTP/1.1\r\n{head}").unwrap();
+        let text = answer(&mut stream);
+        assert!(text.contains(reason), "{text}");
+    }
+    server.shutdown();
+}
+
 #[test]
 fn a_client_that_stops_halfway_holds_up_nobody() {
     let mut server = Server::start("refused-half");
