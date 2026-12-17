@@ -192,7 +192,8 @@ fn assert_fresh(leaf: &Path, processes: u64) {
             assert_eq!(read(file).trim(), wanted, "{name} {file}");
         }
     }
-    assert!(leaf.join("pids.max").exists() && leaf.join("memory.max").exists());
+    // memory and io are on for every container, the others on first use.
+    assert!(leaf.join("memory.max").exists() && leaf.join("io.stat").exists());
     for key in ["low", "high", "max", "oom", "oom_kill", "oom_group_kill"] {
         assert_eq!(counter(leaf, "memory.events", key), 0, "{name} {key}");
     }

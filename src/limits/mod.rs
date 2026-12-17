@@ -316,10 +316,19 @@ impl Group {
             let path = self.path.join(file);
             // No O_CREAT. A missing file means a controller the host did
             // not delegate.
-            let written = OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .and_then(|mut f| f.write_all(setting.value.as_bytes()));
+            let write = || {
+                OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .and_then(|mut f| f.write_all(setting.value.as_bytes()))
+            };
+            let mut written = write();
+            // Controllers other than memory and io are offered on first use.
+            if matches!(&written, Err(e) if e.kind() == io::ErrorKind::NotFound)
+                && parent::enable(file.split('.').next().unwrap_or(file))
+            {
+                written = write();
+            }
             match written {
                 Err(e) if setting.optional && e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {

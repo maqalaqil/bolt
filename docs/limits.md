@@ -26,6 +26,8 @@ Sizes accept `b`, `k`, `m`, `g` and `t`, in powers of 1024. `--ulimit` and `--sh
 
 A command without limits gets no cgroup and pays nothing for this feature. `bolt serve` gives every container a new cgroup, so that it can be paused or limited later. The server makes and removes cgroups while no client waits for it. Under sustained load a small helper process, `bolt-cgroups`, does that work until the load ends.
 
+This has a cost. Each container's cgroup has the `memory` and `io` controllers, which `docker stats` and the OOMKilled state read. The kernel needs time to set up and tear down a memory controller, so on GitHub's hosted runners `bolt serve` creates 5.6 to 9.4 percent fewer containers per second than without per-container cgroups, at 1 to 8 clients on x86-64 and ARM64. A cgroup is never reused, because the kernel cannot reset its OOM counters. The `cpu`, `cpuset` and `pids` controllers are turned on the first time a container asks for one of their limits, and stay on until the server ends. Without the `pids` controller, Bolt counts a container's tasks itself. Bolt still starts containers 2.5 to 3.8 times faster than Kiri and 40 to 60 times faster than Docker at median, measured on the same runners.
+
 ### Limit the writable layer
 
 Files that a container writes outside volumes have no fixed limit. Set one with `--scratch-mb N` for `bolt run`.

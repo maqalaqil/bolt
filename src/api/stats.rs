@@ -172,7 +172,10 @@ impl Source {
                 .into_iter()
                 .map(|(key, value)| (key.to_owned(), value.into()))
                 .collect(),
-            tasks: number("pids.current"),
+            tasks: read("pids.current")
+                .trim()
+                .parse()
+                .unwrap_or_else(|_| threads(group)),
             blocks,
         }
     }
@@ -212,6 +215,15 @@ impl Source {
 }
 
 /// One line of /proc/net/dev. Docker leaves out the loopback device.
+/// Tasks in a cgroup and below it, as pids.current counts them, for
+/// cgroups without the pids controller.
+fn threads(group: &std::path::Path) -> u64 {
+    let own = fs::read_to_string(group.join("cgroup.threads")).map_or(0, |t| t.lines().count());
+    let below = fs::read_dir(group).into_iter().flatten().flatten();
+    let below = below.filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()));
+    own as u64 + below.map(|entry| threads(&entry.path())).sum::<u64>()
+}
+
 fn interface(line: &str) -> Option<(String, Value)> {
     let (name, counters) = line.split_once(':')?;
     let name = name.trim();
@@ -412,6 +424,19 @@ impl Container {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tasks_are_counted_without_the_pids_controller() {
+        let root = std::env::temp_dir().join(format!("bolt-threads-{}", std::process::id()));
+        let inner = root.join("inner");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(root.join("cgroup.threads"), "10\n11\n").unwrap();
+        fs::write(inner.join("cgroup.threads"), "12\n").unwrap();
+        assert_eq!(Source::cgroup(&root).tasks, 3);
+        fs::write(root.join("pids.current"), "7\n").unwrap();
+        assert_eq!(Source::cgroup(&root).tasks, 7);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     fn source() -> Source {
         Source {
