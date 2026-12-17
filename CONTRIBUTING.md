@@ -13,6 +13,12 @@ cargo test --locked
 python3 -B -m unittest discover -s bench -p 'test_*.py'
 ```
 
+`cargo test` also feeds damaged archives, API requests and Compose files to their parsers, always the same ones. Search longer with other inputs after changing a parser. A failure prints the seed that repeats it. Add new requests, archive entries and Compose fields to `src/fuzz/`.
+
+```sh
+BOLT_FUZZ_SEED=1000000 BOLT_FUZZ_ROUNDS=200000 cargo test --release fuzz
+```
+
 For the integration suite, use a disposable x86-64 or ARM64 Linux host that supports rootless user namespaces and OverlayFS. Install the matching Rust musl target, Bash, Python 3, curl, GNU coreutils, tar, gzip, binutils, iproute2 and util-linux. Check for bridge and veth support and unprivileged access to /dev/net/tun. The script downloads SHA-256 pinned Alpine, crane and slirp4netns fixtures into a temporary directory. It also smoke-tests the release binary.
 
 ```sh

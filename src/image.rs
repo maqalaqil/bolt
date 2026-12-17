@@ -340,7 +340,7 @@ impl<R: Read> Read for HashReader<R> {
     }
 }
 
-fn unpack(mut reader: impl Read, root: Option<&Path>, index: &Path) -> Result<()> {
+pub(crate) fn unpack(mut reader: impl Read, root: Option<&Path>, index: &Path) -> Result<()> {
     owners::extract(&mut reader, root, index)?;
     // tar may finish before the gzip checksum and length have been validated.
     io::copy(&mut reader, &mut io::sink())?;
