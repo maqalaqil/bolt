@@ -1,0 +1,239 @@
+//! Docker's health checks for API containers. The event loop starts and reaps
+//! the probes, so a container without a check costs nothing.
+use super::{monitor::timestamp, Container};
+use crate::{
+    exec::Options,
+    health::{Check, Monitor, State},
+};
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::time::{Duration, Instant, SystemTime};
+
+/// `Healthcheck` of a container or an image, with times in nanoseconds. Zero
+/// and an empty test mean that nothing was chosen.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields, rename_all = "PascalCase")]
+pub(crate) struct Config {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    test: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "is_zero")]
+    interval: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    timeout: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    start_period: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    start_interval: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    retries: i64,
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+
+impl Config {
+    pub(super) fn parse(value: &Value) -> Result<Option<Self>> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        ensure!(value.is_object(), "expected Healthcheck object");
+        let config: Self = serde_json::from_value(value.clone()).context("invalid Healthcheck")?;
+        config.check()?;
+        Ok(Some(config))
+    }
+
+    /// The probe to run, or none if the check is off or was never defined.
+    pub(super) fn check(&self) -> Result<Option<Check>> {
+        let time = |name: &str, value: i64, default: u64| match value {
+            0 => Ok(Duration::from_secs(default)),
+            1_000_000.. => Ok(Duration::from_nanos(value.unsigned_abs())),
+            _ => bail!("{name} in Healthcheck cannot be less than 1ms"),
+        };
+        let interval = time("Interval", self.interval, 30)?;
+        let timeout = time("Timeout", self.timeout, 30)?;
+        let start_period = time("StartPeriod", self.start_period, 0)?;
+        let start_interval = time("StartInterval", self.start_interval, 5)?;
+        let retries = u32::try_from(self.retries)
+            .ok()
+            .context("Retries in Healthcheck cannot be negative or exceed 4294967295")?;
+        let argv = match self.test.as_deref().unwrap_or_default() {
+            [] => return Ok(None),
+            [mode] if mode == "NONE" => return Ok(None),
+            [mode, argv @ ..] if mode == "CMD" => argv.to_vec(),
+            [mode, script] if mode == "CMD-SHELL" => {
+                vec!["/bin/sh".into(), "-c".into(), script.clone()]
+            }
+            _ => bail!("expected NONE, CMD or CMD-SHELL in the Test of Healthcheck"),
+        };
+        let command = Options {
+            argv,
+            ..Options::default()
+        };
+        command.validate().context("invalid Healthcheck command")?;
+        Ok(Some(Check {
+            command,
+            interval,
+            timeout,
+            retries: if retries == 0 { 3 } else { retries },
+            start_period,
+            start_interval,
+        }))
+    }
+}
+
+/// State of a container that has a check.
+pub(super) struct Health(Monitor);
+
+impl Health {
+    pub(super) fn new(config: Option<&Config>) -> Result<Option<Box<Self>>> {
+        let check = config.map(Config::check).transpose()?.flatten();
+        Ok(check.map(|check| Box::new(Self(Monitor::recording(check)))))
+    }
+
+    /// The process runs. Its checks and the start period begin now.
+    pub(super) fn begin(&mut self) {
+        self.0.reset(Instant::now());
+    }
+
+    /// Kill and reap the current probe. The kernel keeps PID 1 of a
+    /// container until every process in it has been reaped, and only this
+    /// server can reap a probe. Waiting for PID 1 first would never end.
+    pub(super) fn cancel(&mut self) {
+        self.0.cancel();
+    }
+
+    pub(super) fn end(&mut self) {
+        self.0.end();
+    }
+
+    pub(super) fn status(&self) -> &'static str {
+        self.0.status()
+    }
+
+    pub(super) fn describe(&self) -> Value {
+        let log: Vec<_> = self
+            .0
+            .results()
+            .map(|entry| {
+                json!({
+                    "Start":timestamp(Some(entry.start)), "End":timestamp(Some(entry.end)),
+                    "ExitCode":entry.code, "Output":entry.output
+                })
+            })
+            .collect();
+        json!({"Status":self.status(), "FailingStreak":self.0.failures(), "Log":log})
+    }
+}
+
+impl Container {
+    /// What `docker ps` appends to the time a container is up.
+    pub(super) fn health_note(&self) -> &'static str {
+        match self.health.as_ref().map(|health| health.0.state()) {
+            None => "",
+            Some(State::Starting) => " (health: starting)",
+            Some(State::Healthy) => " (healthy)",
+            Some(State::Unhealthy) => " (unhealthy)",
+        }
+    }
+
+    fn probing(&self) -> bool {
+        self.ready && self.stopping.is_none()
+    }
+
+    /// Wake up in time for the next probe or the end of the current one.
+    pub(super) fn watch_health(&self, fds: &mut Vec<libc::pollfd>, timeout: &mut i32) {
+        let Some(health) = self.health.as_ref().filter(|_| self.probing()) else {
+            return;
+        };
+        let wait = health
+            .0
+            .watch(fds)
+            .saturating_duration_since(Instant::now());
+        // Round up, or the loop would spin through the last millisecond.
+        let wait = wait.as_micros().div_ceil(1000);
+        *timeout = (*timeout).min(i32::try_from(wait).unwrap_or(i32::MAX));
+    }
+
+    pub(super) fn check_health(&mut self) -> Result<()> {
+        let running = self.probing();
+        let (Some(health), Some(child)) = (&mut self.health, &self.child) else {
+            return Ok(());
+        };
+        if !running {
+            health.cancel();
+            return Ok(());
+        }
+        let before = health.0.state();
+        health.0.tick(Instant::now(), child, &self.job)?;
+        if health.0.state() != before {
+            let action = match health.0.state() {
+                State::Healthy => "health_status: healthy",
+                State::Unhealthy => "health_status: unhealthy",
+                State::Starting => return Ok(()),
+            };
+            self.events.record(action, SystemTime::now());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(value: Value) -> Result<Option<Check>> {
+        Config::parse(&value)?.context("no Healthcheck")?.check()
+    }
+
+    #[test]
+    fn docker_checks_have_defaults_and_limits() -> Result<()> {
+        let found = check(json!({"Test":["CMD-SHELL","test -e /ok"]}))?.unwrap();
+        assert_eq!(found.command.argv, ["/bin/sh", "-c", "test -e /ok"]);
+        assert_eq!(
+            (found.interval, found.timeout),
+            (Duration::from_secs(30), Duration::from_secs(30))
+        );
+        assert_eq!((found.retries, found.start_period), (3, Duration::ZERO));
+        assert_eq!(found.start_interval, Duration::from_secs(5));
+        let found = check(json!({
+            "Test":["CMD","/bin/check","two words"], "Interval":1_000_000, "Timeout":2_500_000_000u64,
+            "Retries":1, "StartPeriod":60_000_000_000u64, "StartInterval":7_000_000
+        }))?
+        .unwrap();
+        assert_eq!(found.command.argv, ["/bin/check", "two words"]);
+        assert_eq!(found.interval, Duration::from_millis(1));
+        assert_eq!(found.timeout, Duration::from_millis(2500));
+        assert_eq!(
+            (found.retries, found.start_interval),
+            (1, Duration::from_millis(7))
+        );
+        for value in [
+            json!({"Test":["NONE"]}),
+            json!({"Test":[]}),
+            json!({"Interval":1_000_000_000}),
+        ] {
+            assert!(check(value)?.is_none());
+        }
+        assert!(Config::parse(&Value::Null)?.is_none());
+        for value in [
+            json!([]),
+            json!({"Test":"true"}),
+            json!({"Test":["true"]}),
+            json!({"Test":["CMD"]}),
+            json!({"Test":["CMD",""]}),
+            json!({"Test":["CMD-SHELL"]}),
+            json!({"Test":["CMD-SHELL","a","b"]}),
+            json!({"Test":["CMD","true"],"Interval":999_999}),
+            json!({"Test":["CMD","true"],"Timeout":-1}),
+            json!({"Test":["CMD","true"],"StartPeriod":1}),
+            json!({"Test":["CMD","true"],"StartInterval":10}),
+            json!({"Test":["CMD","true"],"Retries":-1}),
+            json!({"Test":["CMD","true"],"Extra":1}),
+        ] {
+            assert!(Config::parse(&value).is_err(), "{value}");
+        }
+        Ok(())
+    }
+}
