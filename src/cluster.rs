@@ -45,6 +45,8 @@ const HEALTH: [&str; 4] = [
     "--raw",
     "/api/v1/nodes/bolt/proxy/healthz",
 ];
+/// The kubelet's health page on its own port, without authentication.
+const LIVE: &str = "http://127.0.0.1:10248/healthz";
 const STOPPED: &str = "the cluster is not running. Start it with: bolt k8s start";
 // A node runs many small processes. This bounds a runaway pod all the same.
 const TASKS: &str = "16384";
@@ -151,16 +153,17 @@ impl Cluster<'_> {
 
     /// After a restart the API still has the state from before the stop, so a
     /// ready node counts only once its kubelet answers. The node itself asks
-    /// until then or for `seconds`, both questions at once, and then prints
-    /// its access file. That saves a command per attempt.
+    /// until then or for `seconds` and then prints its access file. It asks
+    /// the kubelet's own port first, because that costs almost nothing while
+    /// k3s starts, and then both questions through the API at once.
     fn ready(&self, seconds: u64) -> Result<Option<String>> {
         let script = format!(
             "end=$(($(date +%s) + {seconds}))\n\
+             late() {{ [ $(date +%s) -ge $end ]; }}\n\
+             until wget -q -T 1 -O /dev/null {LIVE}; do late && exit 1; sleep 0.02; done\n\
              until {} >/dev/null 2>&1 & h=$!\n\
              {} --timeout=2s >/dev/null 2>&1 && wait $h; do\n\
-             wait $h\n\
-             [ $(date +%s) -lt $end ] || exit 1\n\
-             sleep 0.05\n\
+             wait $h; late && exit 1; sleep 0.05\n\
              done\n\
              exec cat {KUBECONFIG}",
             HEALTH.join(" "),
