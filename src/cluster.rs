@@ -217,8 +217,7 @@ impl Cluster<'_> {
     fn delete(&self) -> Result<()> {
         if self.running()? {
             // Its data goes, so the node need not stop in order.
-            self.checked(&["kill", NAME])?;
-            self.output(&["wait", NAME])?;
+            self.checked(&["stop", "-t", "0", NAME])?;
         }
         for volume in self.volumes()? {
             self.checked(&["volume", "rm", volume])?;
