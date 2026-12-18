@@ -58,7 +58,7 @@ pub(super) fn record(base: &Path, stage: &Path, key: &str, size: u64) -> Result<
     Ok(fs::rename(temporary, directory.join(key))?)
 }
 
-fn recorded(base: &Path, key: &str) -> Option<u64> {
+pub(super) fn recorded(base: &Path, key: &str) -> Option<u64> {
     fs::read_to_string(base.join("sizes").join(key))
         .ok()?
         .parse()

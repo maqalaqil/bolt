@@ -9,7 +9,10 @@ use std::{
     collections::{BTreeSet, HashSet},
     fs::{self, DirBuilder},
     io,
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
 };
 
@@ -255,7 +258,7 @@ fn collect(base: &Path) -> Result<Option<Removed>> {
         unused.remove(base, &name)?;
     }
     trash.blobs(&needed.blobs, &mut removed)?;
-    trash.empty(&mut removed)?;
+    trash.empty();
     Ok(Some(removed))
 }
 
@@ -283,6 +286,13 @@ impl<'a> Trash<'a> {
         }
         let record = |directory: &str, name: &str| self.base.join(directory).join(name);
         let content = fs::read_to_string(record("layers", name)).unwrap_or_default();
+        // The tree is deleted in the background, so take its size now. A
+        // flat tree shares its files with the layers, which count them.
+        removed.space += match usage::recorded(self.base, name) {
+            Some(size) => size,
+            None if content.is_empty() => 0,
+            None => usage::space(&from)?,
+        };
         if super::valid_digest(&content) {
             let link = record("diffs", &content);
             if fs::read_to_string(&link).is_ok_and(|key| key == name) {
@@ -329,20 +339,34 @@ impl<'a> Trash<'a> {
         Ok(())
     }
 
-    fn empty(&self, removed: &mut Removed) -> Result<()> {
-        for name in entries(&self.path)? {
-            removed.space += delete(&self.path.join(name))?;
+    /// Delete the trees in a detached process: a removal need not wait for
+    /// thousands of files. The next prune finishes what it leaves.
+    fn empty(&self) {
+        if cfg!(test) {
+            let _ = empty_trash(self.base);
+        } else {
+            let base = self.base.as_os_str().as_bytes();
+            if let Ok(base) = std::ffi::CString::new(base) {
+                super::view::detach(&[c"bolt", c"__empty-trash", &base]);
+            }
         }
-        Ok(())
     }
 }
 
 /// Delete a file or tree and return the space that it used. Hard links count
 /// once, with their last name.
 fn delete(path: &Path) -> Result<u64> {
-    let meta = path.symlink_metadata()?;
+    let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+    let meta = match path.symlink_metadata() {
+        Err(e) if gone(&e) => return Ok(0),
+        meta => meta?,
+    };
     if !meta.is_dir() {
-        fs::remove_file(path).with_context(|| format!("removing {path:?}"))?;
+        // Another process that empties the trash may have been first.
+        match fs::remove_file(path) {
+            Err(e) if gone(&e) => return Ok(0),
+            result => result.with_context(|| format!("removing {path:?}"))?,
+        }
         return Ok(if meta.nlink() == 1 {
             meta.blocks() * 512
         } else {
@@ -356,8 +380,31 @@ fn delete(path: &Path) -> Result<u64> {
     for name in entries(path)? {
         space += delete(&path.join(name))?;
     }
-    fs::remove_dir(path).with_context(|| format!("removing {path:?}"))?;
+    match fs::remove_dir(path) {
+        Err(e) if gone(&e) => {}
+        result => result.with_context(|| format!("removing {path:?}"))?,
+    }
     Ok(space)
+}
+
+/// Entry point of `bolt __empty-trash STORE`.
+pub(crate) fn run_empty(mut args: impl Iterator<Item = String>) -> Result<i32> {
+    let (Some(base), None) = (args.next(), args.next()) else {
+        anyhow::bail!("usage: bolt __empty-trash STORE");
+    };
+    super::view::idle();
+    let base = Path::new(&base);
+    // Files in the trash have the owners of the mapped account.
+    crate::runtime::identity::enter(base)?;
+    empty_trash(base)
+}
+
+fn empty_trash(base: &Path) -> Result<i32> {
+    let trash = base.join(TRASH);
+    for name in entries(&trash)? {
+        delete(&trash.join(name))?;
+    }
+    Ok(0)
 }
 
 const USAGE: &str = "usage: bolt rmi [-f] IMAGE..., or bolt image prune [-a]";
