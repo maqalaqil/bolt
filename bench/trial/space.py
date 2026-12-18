@@ -49,14 +49,29 @@ def used():
 
 
 client = Client("x")
+start_used, peak = used(), [0.0]
+
+
+def watch():
+    # The highest use over the start, sampled while everything runs.
+    while not done.is_set():
+        peak[0] = max(peak[0], used() - start_used)
+        time.sleep(0.002)
+
+
+done = threading.Event()
+watcher = threading.Thread(target=watch)
+watcher.start()
 for busy in (False, True):
+    stop.clear()
+    jobs[:] = [0] * 4
     began, threads = time.monotonic(), []
     if busy:
         threads = [threading.Thread(target=load, args=(i,)) for i in range(4)]
         [t.start() for t in threads]
         time.sleep(2)
     times, calls = [], []
-    for _ in range(rounds):
+    for _ in range(rounds if not busy else int(os.environ.get("BUSY_ROUNDS", rounds))):
         before = used()
         name = client.run(["/bin/dd", "if=/dev/zero", "of=/big", "bs=1M", f"count={mib}"])
         full = used()
@@ -71,7 +86,13 @@ for busy in (False, True):
     stop.set()
     [t.join() for t in threads]
     assert not failed, failed
+    assert not busy or sum(jobs) > 0, "the load ran no jobs"
     print(f"load {busy}: {mib} MiB back after p50 {statistics.median(times):.0f} / max {max(times):.0f} ms, DELETE answered in p50 {statistics.median(calls):.1f} / max {max(calls):.1f} ms, n={rounds}, {sum(jobs) / (time.monotonic() - began):.0f} other jobs/s", flush=True)
+done.set()
+watcher.join()
+print(f"disk use above the start: max {peak[0]:.0f} MiB", flush=True)
+assert peak[0] < 2048 + 64, "the disk grew by more than 2 GiB"
+assert all(len(failed) == 0 for _ in [0])
 server.terminate()
 server.wait()
 subprocess.run(["rm", "-rf", home])
