@@ -8,7 +8,7 @@
 - `bolt build` also accepts several tags, `--platform`, `--label`, `--network none`, `--quiet`, `--iidfile`, a Dockerfile on standard input and [a cache directory](docs/build.md#move-the-cache-between-machines) that other machines can use.
 - A refused upload larger than 4 MiB, such as a big `docker import` on a busy machine, could still end with "broken pipe". Clients now get time to read the reason.
 - Privileged containers can [manage cgroups below their own](docs/limits.md), so that programs such as systemd run in them, and get every controller that the host delegates. Commands that `exec` starts while such a container divides its cgroup are retried for up to 200 ms.
-- Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`. Commands in a privileged container that divides its own cgroup no longer fail with "Device or resource busy".
+- Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`.
 - [Limit memory, swap, CPU and processes](docs/limits.md) without host setup on systemd distributions. Docker's options also cover CPU sets, weights, `--ulimit` and `--shm-size`. Jobs see their own limits in `/sys/fs/cgroup`, and API inspect reports `OOMKilled`. Privileged containers can manage cgroups below their own.
 - [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits.
 - Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`.
@@ -27,7 +27,7 @@
 - Services of `bolt run -d` and `bolt compose` run the [health check and use the stop signal](docs/services.md#health-checks-and-restarts) of their image. `--no-healthcheck`, `--stop-signal` and `stop_signal` change that.
 - Containers use the [volumes, health check, stop signal, labels and ports](docs/registry.md#volumes-ports-labels-and-checks-of-an-image) that their image declares. Pull or build images again to add them. Redis or PostgreSQL then keep their data in a volume of their own, also with a read-only root.
 - [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits. Each API container gets a cgroup of its own with the memory and io controllers, which costs 5.3 to 13.4 percent of `bolt serve`'s container starts per second ([why](docs/limits.md)).
-- Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`. Commands in a privileged container that divides its own cgroup no longer fail with "Device or resource busy".
+- Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`.
 
 ## 0.3.0-dev.22 · Prerelease
 
