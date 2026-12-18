@@ -1818,6 +1818,7 @@ fn run_loop(
         for record in state.execs.values_mut() {
             record.watch(&mut fds, &mut timeout);
         }
+        let mut soon = Duration::MAX;
         for c in state.jobs.values_mut() {
             if c.mount_pin.as_ref().is_some_and(cleanup::Pin::stale) {
                 c.mount_pin = None;
@@ -1826,7 +1827,9 @@ fn run_loop(
                 if c.stopping.is_some() {
                     c.check_stop(&mut timeout);
                 }
-                c.check_pause(&mut timeout);
+                if let Some(next) = c.check_pause(&mut fds, &mut timeout) {
+                    soon = soon.min(next);
+                }
                 c.watch = ChildWatch::register(
                     &mut fds,
                     c.startup.as_ref(),
@@ -1840,7 +1843,7 @@ fn run_loop(
         }
         let first_bridge = fds.len();
         state.watch_bridges(&mut fds);
-        let mut wait = state.standby.poll_timeout(timeout);
+        let mut wait = state.standby.poll_timeout(timeout).min(soon);
         for client in &clients {
             // Some of these are due in less than a millisecond.
             if let Some(Pending::Later(when)) = &client.waiting {

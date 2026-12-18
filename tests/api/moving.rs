@@ -652,3 +652,52 @@ fn a_helper_makes_cgroups_only_under_load() {
     server.shutdown();
     assert!(containers_in(&parent).is_empty());
 }
+
+/// Requests that meet a change in progress act after it or get a conflict.
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn requests_for_a_container_that_is_being_paused_stay_in_order() {
+    if !session() {
+        return;
+    }
+    let mut server = Server::with_demo("pause-order");
+    server.settle();
+    let status = |mut stream: UnixStream| {
+        let mut data = String::new();
+        stream.read_to_string(&mut data).unwrap();
+        data[9..12].parse::<u16>().unwrap()
+    };
+    let job = server.crowd(150);
+    let leaf = cgroup(server.first_process(&job)).unwrap();
+    for _ in 0..20 {
+        for (action, paused) in [("pause", true), ("unpause", false)] {
+            let ask = || server.request("POST", &format!("{job}/{action}"), "");
+            let (one, other) = (ask(), ask());
+            let mut answers = [status(one), status(other)];
+            answers.sort_unstable();
+            assert_eq!(answers, [204, 409], "{action}");
+            assert_eq!(server.state(&job)["State"]["Paused"], paused);
+            let value = fs::read_to_string(leaf.join("cgroup.freeze")).unwrap();
+            assert_eq!(value.trim() == "1", paused);
+            assert!(!paused || counter(&leaf, "cgroup.events", "frozen") == 1);
+        }
+    }
+    // A signal continues the container, also right after the pause began.
+    for _ in 0..10 {
+        let pause = server.request("POST", &format!("{job}/pause"), "");
+        let signal = server.request("POST", &format!("{job}/kill?signal=WINCH"), "");
+        assert_eq!(status(signal), 204);
+        assert_eq!(status(pause), 204);
+        // The server can have accepted the two connections in either order.
+        if server.state(&job)["State"]["Paused"] == true {
+            server.call("POST", &format!("{job}/unpause"), 204);
+        }
+        let value = fs::read_to_string(leaf.join("cgroup.freeze")).unwrap();
+        assert_eq!(value.trim(), "0");
+    }
+    server.call("POST", &format!("{job}/pause"), 204);
+    server.call("POST", &format!("{job}/kill"), 204);
+    server.call("POST", &format!("{job}/wait"), 200);
+    server.call("DELETE", &job, 204);
+    server.shutdown();
+}

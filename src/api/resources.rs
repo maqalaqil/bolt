@@ -1,11 +1,10 @@
 //! Change or suspend a running container. Containers without limits have no
 //! cgroup until the first of these requests needs one.
-use super::{docker, error, Container, Http, Pending, Reply, State};
-use crate::limits::{Adoption, Limits, Setup};
+use super::{docker, error, purge::Report, Container, Http, Pending, Reply, State};
+use crate::limits::{Adoption, Freezer, Limits, Setup};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
-    cell::Cell,
     rc::Rc,
     time::{Duration, Instant, SystemTime},
 };
@@ -14,17 +13,39 @@ use std::{
 /// program meanwhile, so answer the pause request after this time anyway.
 const PAUSE_WAIT: Duration = Duration::from_millis(100);
 
-/// A pause that some processes have not followed yet. Dropping it answers the
-/// request, because the pause has taken effect or another request ended it.
+/// Most processes stop within microseconds. Look often at first, so that the
+/// client does not wait for a clock tick.
+const AT_ONCE: Duration = Duration::from_micros(20);
+const OFTEN: Duration = Duration::from_micros(50);
+const EAGER: Duration = Duration::from_millis(1);
+
+/// A change that the kernel has not finished yet. Dropping it answers the
+/// request, because another request or the end of the container replaced it.
 pub(super) struct Pausing {
-    deadline: Instant,
-    done: Rc<Cell<Option<bool>>>,
+    pause: bool,
+    /// Set until the kernel has told every process.
+    helper: Option<Freezer>,
+    since: Instant,
+    done: Report,
+}
+
+impl Pausing {
+    fn answer(&self, code: u16, body: Value) {
+        self.done.replace(Some((code, body)));
+    }
 }
 
 impl Drop for Pausing {
     fn drop(&mut self) {
-        self.done.set(Some(true));
+        if self.done.borrow().is_none() {
+            self.answer(204, Value::Null);
+        }
     }
+}
+
+fn refused(error: &dyn std::fmt::Display) -> (u16, Value) {
+    let message = format!("cannot pause or unpause container: {error:#}");
+    (500, json!({"message":message}))
 }
 
 /// Docker's client sends every field. Zero, null and "" leave it unchanged,
@@ -119,6 +140,10 @@ impl Container {
         if !self.running() {
             return Ok(error(409, "container is not running"));
         }
+        // Wait for the result of an earlier change, which can still fail.
+        if self.pausing.as_ref().is_some_and(|p| p.helper.is_some()) {
+            return Ok(Reply::Wait(Pending::Later(Instant::now() + OFTEN)));
+        }
         if self.paused == pause {
             return Ok(error(
                 409,
@@ -137,51 +162,108 @@ impl Container {
             result => result,
         };
         let group = self.child.as_ref().and_then(|c| c.group());
-        let frozen = confined.and_then(|_| group.context("missing cgroup")?.freeze(pause));
-        let stopped = match frozen {
-            Ok(stopped) => stopped,
-            Err(e) => return Ok(error(500, &format!("cannot pause container: {e:#}"))),
+        let begun = confined.and_then(|_| group.context("missing cgroup")?.freeze(pause));
+        let helper = match begun {
+            Ok(helper) => helper,
+            Err(e) => {
+                let (code, body) = refused(&e);
+                return Ok(Http(code, body));
+            }
         };
+        // A command must not enter from here on.
         self.paused = pause;
-        self.pausing = None;
-        let action = if pause { "pause" } else { "unpause" };
-        self.events.record(action, SystemTime::now());
-        if stopped {
-            return Ok(Http(204, Value::Null));
+        if helper.is_none() {
+            self.record_pause(pause);
         }
-        let done = Rc::default();
+        let done = Report::default();
         self.pausing = Some(Pausing {
-            deadline: Instant::now() + PAUSE_WAIT,
+            pause,
+            helper,
+            since: Instant::now(),
             done: Rc::clone(&done),
         });
-        Ok(Reply::Wait(Pending::Stopped(done)))
+        self.follow_pause(false);
+        let answer = done.take();
+        Ok(match answer {
+            Some((code, body)) => Http(code, body),
+            None => Reply::Wait(Pending::Report(done)),
+        })
     }
 
-    /// Only the pause request waits for a process that is slow to stop. The
-    /// event loop looks at it between other requests.
-    pub(super) fn check_pause(&mut self, timeout: &mut i32) {
-        let Some(pausing) = &self.pausing else {
+    /// Continue a change in progress. `wait` is for requests that replace it.
+    fn follow_pause(&mut self, wait: bool) {
+        let Some(pausing) = &mut self.pausing else {
+            return;
+        };
+        if let Some(helper) = &mut pausing.helper {
+            let Some(outcome) = helper.outcome(wait) else {
+                return;
+            };
+            pausing.helper = None;
+            pausing.since = Instant::now();
+            if let Err(e) = outcome {
+                let (code, body) = refused(&e);
+                pausing.answer(code, body);
+                self.paused = !pausing.pause;
+                self.pausing = None;
+                return;
+            }
+            let pause = pausing.pause;
+            self.record_pause(pause);
+        }
+        let Some(Pausing { pause, since, .. }) = &self.pausing else {
             return;
         };
         let group = self.child.as_ref().and_then(|c| c.group());
         // Without its state there is nothing left to wait for.
-        let stopped = group.is_none_or(|g| g.frozen().unwrap_or(true));
-        if stopped || Instant::now() >= pausing.deadline {
-            self.pausing = None;
-            *timeout = 0;
-        } else {
-            *timeout = (*timeout).min(1);
+        let stopped = || group.is_none_or(|g| g.frozen().unwrap_or(true));
+        // One process stops sooner than the event loop could come back.
+        while *pause && !stopped() && since.elapsed() < PAUSE_WAIT {
+            if since.elapsed() >= AT_ONCE {
+                return;
+            }
         }
+        self.pausing = None;
+    }
+
+    fn record_pause(&mut self, pause: bool) {
+        let action = if pause { "pause" } else { "unpause" };
+        self.events.record(action, SystemTime::now());
+    }
+
+    /// Only the client that pauses waits for this. The event loop looks at it
+    /// between other requests. Returns when to look again.
+    pub(super) fn check_pause(
+        &mut self,
+        fds: &mut Vec<libc::pollfd>,
+        timeout: &mut i32,
+    ) -> Option<Duration> {
+        self.pausing.as_ref()?;
+        self.follow_pause(false);
+        let Some(pausing) = &self.pausing else {
+            *timeout = 0;
+            return None;
+        };
+        if let Some(helper) = &pausing.helper {
+            fds.push(super::pollfd(helper.descriptor(), libc::POLLIN));
+            return None;
+        }
+        let eager = pausing.since.elapsed() < EAGER;
+        Some(if eager { OFTEN } else { EAGER })
     }
 
     /// Let a signalled container act on it, even if it was paused.
     pub(super) fn resume(&mut self) -> Result<()> {
+        // The writes must not overtake each other.
+        self.follow_pause(true);
         self.pausing = None;
         if std::mem::take(&mut self.paused) {
             if let Some(group) = self.child.as_ref().and_then(|c| c.group()) {
-                group.freeze(false)?;
+                if let Some(mut helper) = group.freeze(false)? {
+                    helper.outcome(true).context("missing result")??;
+                }
             }
-            self.events.record("unpause", SystemTime::now());
+            self.record_pause(false);
         }
         Ok(())
     }
