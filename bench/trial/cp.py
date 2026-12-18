@@ -1,4 +1,4 @@
-"""docker cp through the API, like for like: cp.py ROUNDS NAME=BINARY|NAME=@SOCKET...
+"""docker cp through the API (each running container is timed from its start to a first HEAD apart), like for like: cp.py ROUNDS NAME=BINARY|NAME=@SOCKET...
 Per round and engine (order rotates): upload a 4 KiB file (PUT archive), read it
 back (GET archive), stat it (HEAD archive), and copy 64 MiB in and out, into a
 created container and a running one. Every sample is kept."""
@@ -65,7 +65,12 @@ for r in range(rounds):
             cmd = ["/bin/sleep", "1000"]
             cid = json.loads(c.call("POST", "/containers/create", {"Image": "cpdemo:latest", "Cmd": cmd, "HostConfig": {"NetworkMode": "none"}}))["Id"]
             if state == "running":
+                # Bolt's start returns before the program runs; Docker's after.
+                # Count the start up to the first answered copy request, apart.
+                start = time.perf_counter()
                 c.call("POST", f"/containers/{cid}/start")
+                c.call("HEAD", f"/containers/{cid}/archive?path=/", None, json_body=False)
+                samples[name].setdefault("running start+head", []).append((time.perf_counter() - start) * 1e3)
             for op, method, url, body in [
                 ("put 4K", "PUT", f"/containers/{cid}/archive?path=/tmp", SMALL),
                 ("get 4K", "GET", f"/containers/{cid}/archive?path=/tmp/small", None),
