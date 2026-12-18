@@ -134,7 +134,7 @@ client pause report-job
 client unpause report-job
 ```
 
-`POST /containers/{id}/pause` stops every process of a running container, including commands started with exec. `POST /containers/{id}/unpause` continues them. Both return 204, or 409 if the container is not running or already in that state. Docker answers 500 instead of 409 to unpause a container that is not paused. Inspect and list report `paused`. An exec in a paused container returns 409. Stop, kill and signals resume a paused container so that it can act on them. Health checks wait while a container is paused, and its health stays as it was.
+`POST /containers/{id}/pause` stops every process of a running container, including commands started with exec. `POST /containers/{id}/unpause` continues them. Both return 204, or 409 if the container is not running or already in that state. Docker answers 500 instead of 409 to unpause a container that is not paused. Inspect and list report `paused`. An exec in a paused container returns 409. Stop, kill and signals resume a paused container so that it can act on them. Health checks wait while a container is paused, and its health stays as it was. For a container with more than 32 processes, a short-lived helper process asks the kernel to pause or continue them, so that the server answers other clients meanwhile.
 
 ### Change limits while a container runs
 

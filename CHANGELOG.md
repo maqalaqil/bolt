@@ -11,6 +11,7 @@
 - On Btrfs, XFS and other file systems that share blocks, files of images with several layers show one link inside containers, as in Docker. On ext4 they show more, which [tar, rsync, dpkg, apk, pip, npm and git handle as in Docker](docs/registry.md#link-counts-differ-from-docker-on-some-file-systems).
 - Linux [sleeps when nothing uses it](docs/macos.md#sleep-when-unused) and wakes for the next command. Needs macOS 14 or later.
 - Publish [UDP ports, port ranges and addresses other than localhost](docs/api.md#publish-a-port), also with `-P`. **Through the Docker API, `-p 8080:80` now accepts connections from other machines, as with Docker.** Use `bolt serve --publish-ip 127.0.0.1` to keep such ports local. Native `bolt run` and `bolt compose` still publish on localhost unless you name an address.
+- Pausing a container with hundreds of processes no longer holds up other API clients. The kernel's work moves to a short-lived helper process.
 
 ## 0.3.0-dev.23 · Prerelease
 
@@ -82,11 +83,6 @@
 - A container that started on a [project network](docs/networking.md) right after another one had ended, or that restarted, could lose its connections. Other containers got “Connection refused”, or connections timed out, mostly on busy machines. All releases since dev.17 are affected.
 - Run OCI bundles with [`bolt oci`](docs/oci.md), which has the commands `create`, `start`, `state`, `kill`, `delete` and `run` for tools that call runc.
 - Connect to a running container with [`bolt attach`](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli), with terminal size, signals, detach keys and the container's exit status.
-- Docker clients always see why Bolt refuses an upload such as `docker import`, `docker load` or `docker build`. `docker import` could end with "broken pipe" instead.
-- [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits. Each API container gets a cgroup of its own with the memory and io controllers, which costs 5.3 to 13.4 percent of `bolt serve`'s container starts per second ([why](docs/limits.md)).
-- [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits. Each API container gets a cgroup of its own with the memory and io controllers, which costs 5.6 to 9.4 percent of `bolt serve`'s container starts per second ([why](docs/limits.md)).
-- [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits.
-- Pausing a container with hundreds of processes no longer holds up other API clients.
 
 ## 0.3.0-dev.20 · Prerelease
 
