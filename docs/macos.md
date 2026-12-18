@@ -131,6 +131,12 @@ docker --context bolt run --rm --pull never --network none -v "$PWD:/work" -w /w
 - Anyone who can use the Docker socket can read and change all files in these folders that you can. Links and device files from the Mac folder cannot grant more access than your account has.
 - Put databases and dependency folders with many small files into volumes. They are faster there than in a shared folder.
 
+### Run x86-64 images
+
+On a Mac with Rosetta, containers can run x86-64 Linux programs. `bolt engine status --json` shows whether Linux found it under `rosetta`. Bolt never installs Rosetta. To do that yourself, run `softwareupdate --install-rosetta` and restart the engine. Native ARM64 images start faster, so prefer them where they exist.
+
+Import an x86-64 root filesystem in the app or through the helper. Pulling images for another architecture is not available yet.
+
 ## Run one isolated job per VM
 
 Choose **Isolated Linux** in **Runtime**, then open **Containers** with Command-1. Choose **Run live demo…** and confirm to watch a new line appear every second for 15 seconds. This read-only Alpine job leaves your editor draft untouched and replaces its displayed output. To watch your own script, click **Run script** in **Scripts** and return to **Containers**.

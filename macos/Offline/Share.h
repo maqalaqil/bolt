@@ -3,6 +3,8 @@
 
 // The home folder of the user and the folders for temporary files.
 NSArray<NSString *> *sharedFolders(void);
+// Whether this Mac can run x86-64 Linux programs.
+BOOL rosettaReady(void);
 NSArray<VZDirectorySharingDeviceConfiguration *> *shareDevices(void);
 // Kernel arguments that tell the guest where each share belongs.
 NSString *shareArguments(void);

@@ -5,6 +5,12 @@
 
 enum { batchLimit = 60000 };
 
+// Only an installed Rosetta is used. Installing it needs the user's consent,
+// so without it x86-64 images report that they cannot run.
+BOOL rosettaReady(void) {
+    return VZLinuxRosettaDirectoryShare.availability == VZLinuxRosettaAvailabilityInstalled;
+}
+
 NSArray<NSString *> *sharedFolders(void) {
     NSMutableArray *folders = [NSMutableArray array];
     for (NSString *path in @[NSHomeDirectory(), @"/private/tmp", @"/private/var/folders"]) {
@@ -26,14 +32,20 @@ NSArray<VZDirectorySharingDeviceConfiguration *> *shareDevices(void) {
         device.share = [[VZSingleDirectoryShare alloc] initWithDirectory:folder];
         [devices addObject:device];
     }
+    if (rosettaReady()) {
+        VZVirtioFileSystemDeviceConfiguration *device =
+            [[VZVirtioFileSystemDeviceConfiguration alloc] initWithTag:@"rosetta"];
+        device.share = [[VZLinuxRosettaDirectoryShare alloc] initWithError:nil];
+        if (device.share) [devices addObject:device];
+    }
     return devices;
 }
 
 NSString *shareArguments(void) {
     // The engine runs with the numeric ID of the Mac user, so both sides agree
     // on who owns a shared file.
-    return [NSString stringWithFormat:@" bolt.user=%u:%u bolt.shares=%@", getuid(), getgid(),
-            [sharedFolders() componentsJoinedByString:@","]];
+    return [NSString stringWithFormat:@" bolt.user=%u:%u bolt.shares=%@%@", getuid(), getgid(),
+            [sharedFolders() componentsJoinedByString:@","], rosettaReady() ? @" bolt.rosetta" : @""];
 }
 
 static void (^report)(NSData *);

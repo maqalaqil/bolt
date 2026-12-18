@@ -20,6 +20,8 @@ mod policy;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod pump;
 #[cfg(target_os = "linux")]
+mod rosetta;
+#[cfg(target_os = "linux")]
 mod shares;
 #[cfg(target_os = "linux")]
 mod sys;
