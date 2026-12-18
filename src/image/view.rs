@@ -44,18 +44,21 @@ pub(crate) fn named(text: &str) -> Option<&str> {
 /// the pull nor the next start waits for it. Never fails: without the tree,
 /// starts use the layers.
 pub(crate) fn schedule(base: &Path, list: &Path) {
+    let (Ok(base), Ok(list)) = (
+        CString::new(base.as_os_str().as_bytes()),
+        CString::new(list.as_os_str().as_bytes()),
+    ) else {
+        return;
+    };
+    detach(&[c"bolt", c"__view", &base, &list]);
+}
+
+/// Run this program with these arguments in a detached process that
+/// outlives the caller. Never fails and never waits for it.
+pub(crate) fn detach(arguments: &[&CStr]) {
     if cfg!(test) {
         return;
     }
-    let arguments = [
-        Some(c"bolt".to_owned()),
-        Some(c"__view".to_owned()),
-        CString::new(base.as_os_str().as_bytes()).ok(),
-        CString::new(list.as_os_str().as_bytes()).ok(),
-    ];
-    let Some(arguments) = arguments.into_iter().collect::<Option<Vec<_>>>() else {
-        return;
-    };
     let mut pointers: Vec<_> = arguments.iter().map(|a| a.as_ptr()).collect();
     pointers.push(std::ptr::null());
     // SAFETY: both children use only async-signal-safe calls before exec,
@@ -84,7 +87,7 @@ pub(crate) fn schedule(base: &Path, list: &Path) {
 
 /// Use only CPU time and disk access that nothing else wants, so pulls and
 /// starts running at the same time do not slow down.
-fn idle() {
+pub(crate) fn idle() {
     const IOPRIO_WHO_PROCESS: libc::c_long = 1;
     const IOPRIO_CLASS_IDLE: libc::c_long = 3;
     // SAFETY: both calls change only this process's own scheduling and take

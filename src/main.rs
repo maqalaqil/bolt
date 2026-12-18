@@ -440,6 +440,9 @@ fn execute() -> Result<i32> {
             }
         }
         Some("__mount-cleanup") if args.next().is_none() => return api::cleanup::run(),
+        Some("__empty-trash") => {
+            return image::remove::run_empty(args.map(|a| a.into_string().unwrap_or_default()))
+        }
         Some("__view") => {
             return image::view::run(args.map(|a| a.into_string().unwrap_or_default()))
         }
