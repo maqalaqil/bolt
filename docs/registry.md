@@ -162,6 +162,14 @@ For built, loaded and pulled images, `Id` is the digest of the original image co
 
 Images share equal layers on disk, and a pull downloads only layers that the store does not have. An image that an earlier version stored as one tree stays that way. So does an image whose layers depend on each other's directories, which is rare. Nothing needs a migration.
 
+Containers start from one tree, also for images with several layers. After such an image is stored, a background process with idle priority builds that tree from the layers, without copying file contents. Until it is ready, containers mount the layers themselves, which takes about 0.1 to 0.3 ms longer per start.
+
+### Link counts differ from Docker on some file systems
+
+On Btrfs, XFS and other file systems that can share blocks between files, each file of that tree has its own inode, as in Docker. On ext4 and others, the tree hard-links the regular files of the layers, so inside a container `stat` shows two or more links for files that came from an image with several layers, where Docker shows one. Symbolic links, files that are hard links inside the image, and files the container writes show the same count as in Docker everywhere. The extra links point outside the container's file system, so nothing in the container can reach them, and a change to such a file in a container never reaches the image: OverlayFS copies the file first.
+
+Tools that look for hard links only among the files they handle behave as in Docker. Checked with Docker 29 side by side in Ubuntu 24.04 on ext4, in python:3.12-slim and node:22-alpine: `tar` and `cp -a` write the same files and the same hard links, `rsync -aH` copies the same tree, `dpkg --verify`, `apt-get install`, `apk audit` and `apk add` report the same, and `pip install --upgrade`, `npm install` and `git` work. A program that treats every file with more than one link specially, for example `find -links 1`, sees these files differently than in Docker.
+
 A raw `bolt import` and tags from older Bolt versions have no retained defaults. Their ID remains the archive digest. To recover defaults, [back up the store](operations.md#upgrade-and-rollback) and pull or build the image again.
 
 ### Volumes, ports, labels and checks of an image

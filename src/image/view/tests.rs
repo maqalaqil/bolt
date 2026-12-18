@@ -114,3 +114,48 @@ fn lists_name_their_tree_on_the_first_line() {
     assert_eq!(named(&format!("{}\n", "b".repeat(64))), None);
     assert_eq!(named("view ../x\n"), None);
 }
+
+#[test]
+fn links_inside_a_layer_stay_links_and_contents_are_shared() -> Result<()> {
+    let store = Store::new("links");
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut directory = tar::Header::new_gnu();
+    directory.set_entry_type(tar::EntryType::Directory);
+    directory.set_mode(0o755);
+    directory.set_size(0);
+    tar.append_data(&mut directory, "bin/", &b""[..])?;
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_mode(0o755);
+    header.set_size(4);
+    header.set_mtime(1);
+    tar.append_data(&mut header, "bin/tool", &b"tool"[..])?;
+    let mut link = tar::Header::new_gnu();
+    link.set_entry_type(tar::EntryType::Link);
+    link.set_mode(0o755);
+    link.set_size(0);
+    tar.append_link(&mut link, "bin/alias", "bin/tool")?;
+    let mut symbolic = tar::Header::new_gnu();
+    symbolic.set_entry_type(tar::EntryType::Symlink);
+    symbolic.set_mode(0o777);
+    symbolic.set_size(0);
+    tar.append_link(&mut symbolic, "bin/sh", "tool")?;
+    let bottom = tar.into_inner()?;
+    let list = store.list(&[bottom, self::tar(&[("etc/", "", 0), ("etc/x", "x", 0)])]);
+    let tree = store.0.join("images").join(build(&store.0, &list)?);
+    let (tool, alias) = (
+        tree.join("bin/tool").metadata()?,
+        tree.join("bin/alias").metadata()?,
+    );
+    assert_eq!(tool.ino(), alias.ino());
+    assert_eq!(fs::read(tree.join("bin/alias"))?, b"tool");
+    assert_eq!(tool.mode() & 0o777, 0o755);
+    let layer = &layers::lowers(&list)?[1];
+    let original = layer.join("bin/tool").metadata()?;
+    // A hard link to the layer, or a clone with its own inode.
+    assert!(
+        original.ino() == tool.ino() || original.nlink() == 2,
+        "{original:?}"
+    );
+    Ok(())
+}

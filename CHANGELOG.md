@@ -8,6 +8,7 @@
 - `bolt build` also accepts several tags, `--platform`, `--label`, `--network none`, `--quiet`, `--iidfile`, a Dockerfile on standard input and [a cache directory](docs/build.md#move-the-cache-between-machines) that other machines can use.
 - A refused upload larger than 4 MiB, such as a big `docker import` on a busy machine, could still end with "broken pipe". Clients now get time to read the reason.
 - Privileged containers can [manage cgroups below their own](docs/limits.md), so that programs such as systemd run in them, and get every controller that the host delegates. Commands that `exec` starts while such a container divides its cgroup are retried for up to 200 ms.
+- On Btrfs, XFS and other file systems that share blocks, files of images with several layers show one link inside containers, as in Docker. On ext4 they show more, which [tar, rsync, dpkg, apk, pip, npm and git handle as in Docker](docs/registry.md#link-counts-differ-from-docker-on-some-file-systems).
 
 ## 0.3.0-dev.23 · Prerelease
 
