@@ -1,20 +1,26 @@
 //! Optional per-job resource limits. A cgroup v2 leaf holds the job from its
-//! first instruction until the launcher reaps it. Jobs without limits never
-//! touch any of this.
+//! first instruction until the launcher reaps it. A command without limits
+//! never touches any of this.
+mod kills;
+mod maker;
+mod members;
 mod options;
 mod parent;
+pub(crate) mod spare;
 mod systemd;
 mod ulimit;
+pub(crate) use members::{tree, Adoption, Stat};
 pub(crate) use options::{option, parse_host, HOST_FIELDS};
 pub(crate) use parent::{delegation, Setup};
 pub(crate) use ulimit::Ulimit;
 
 use anyhow::{ensure, Context, Result};
 use std::{
+    cell::Cell,
     fs::{self, File, OpenOptions},
     io::{self, Write},
     os::fd::{AsRawFd, RawFd},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -216,31 +222,92 @@ impl Limits {
     }
 }
 
+fn next_number() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn leaf(parent: &Path, launcher: u32, number: u64) -> PathBuf {
+    parent.join(format!("bolt-{launcher}-{number}"))
+}
+
 /// One job's cgroup. Dropping it removes the directory.
 pub struct Group {
     path: PathBuf,
+    number: u64,
     directory: File,
+    /// Kills in all containers that were known when this cgroup was new.
+    kills: u64,
+    /// The job sees this cgroup as the root of the hierarchy. One that got it
+    /// only to be paused, or to be limited later, keeps the launcher's view.
+    private: bool,
+    /// False while a container that moved in has no limits. The counters in
+    /// here leave out what it used before.
+    counts: Cell<bool>,
+    removed: Cell<bool>,
 }
 
 impl Group {
     pub(crate) fn create() -> Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         let parent = parent::path()?;
         for _ in 0..128 {
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!("bolt-{}-{n}", std::process::id()));
+            let number = next_number();
+            let path = leaf(parent, std::process::id(), number);
             match fs::create_dir(&path) {
-                Ok(()) => {
-                    let directory = File::open(&path).inspect_err(|_| {
-                        let _ = fs::remove_dir(&path);
-                    })?;
-                    return Ok(Self { path, directory });
-                }
+                Ok(()) => return Self::open(path, number),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e).context("creating delegated cgroup v2 leaf"),
             }
         }
         anyhow::bail!("cannot allocate a fresh cgroup name")
+    }
+
+    fn open(path: PathBuf, number: u64) -> Result<Self> {
+        let directory = File::open(&path).inspect_err(|_| {
+            let _ = fs::remove_dir(&path);
+        })?;
+        Ok(Self {
+            path,
+            number,
+            directory,
+            kills: kills::known(),
+            private: true,
+            counts: Cell::new(true),
+            removed: Cell::default(),
+        })
+    }
+
+    /// One for a container without limits.
+    pub(crate) fn shared() -> Result<Self> {
+        let mut group = Self::create()?;
+        group.private = false;
+        Ok(group)
+    }
+
+    /// The same, made by the helper.
+    fn made(number: u64) -> Result<Self> {
+        let path = leaf(parent::path()?, std::process::id(), number);
+        let mut group = Self::open(path, number)?;
+        group.private = false;
+        Ok(group)
+    }
+
+    /// One for a container that started outside.
+    pub(crate) fn adopting() -> Result<Self> {
+        let group = Self::shared()?;
+        group.counts.set(false);
+        Ok(group)
+    }
+
+    /// Somebody else removes the directory.
+    fn forget(self) -> u64 {
+        self.removed.set(true);
+        self.number
+    }
+
+    /// The job has ended.
+    pub(crate) fn release(self) {
+        spare::retire(self);
     }
 
     pub(crate) fn apply(&self, settings: &[Setting]) -> Result<()> {
@@ -249,10 +316,19 @@ impl Group {
             let path = self.path.join(file);
             // No O_CREAT. A missing file means a controller the host did
             // not delegate.
-            let written = OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .and_then(|mut f| f.write_all(setting.value.as_bytes()));
+            let write = || {
+                OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .and_then(|mut f| f.write_all(setting.value.as_bytes()))
+            };
+            let mut written = write();
+            // Controllers other than memory and io are offered on first use.
+            if matches!(&written, Err(e) if e.kind() == io::ErrorKind::NotFound)
+                && parent::enable(file.split('.').next().unwrap_or(file))
+            {
+                written = write();
+            }
             match written {
                 Err(e) if setting.optional && e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -297,17 +373,60 @@ impl Group {
         Ok(())
     }
 
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     pub(crate) fn read(&self, file: &str) -> io::Result<String> {
         fs::read_to_string(self.path.join(file))
     }
 
+    /// Whether /proc/self/cgroup in the container shows this leaf as root.
+    pub(crate) fn private_view(&self) -> bool {
+        self.private
+    }
+
+    /// Whether the counters in here describe the job.
+    pub(crate) fn counts(&self) -> bool {
+        self.counts.get()
+    }
+
+    /// Change the limits of a running container. Settings that are no longer
+    /// wanted return to the kernel's default.
+    pub(crate) fn update(&self, old: &Limits, new: &Limits) -> Result<()> {
+        self.counts.set(true);
+        let settings = new.settings()?;
+        let mut wanted: Vec<_> = old
+            .settings()?
+            .into_iter()
+            .filter(|s| !settings.iter().any(|new| new.file == s.file))
+            .map(|s| Setting {
+                value: default(s.file).into(),
+                ..s
+            })
+            .collect();
+        wanted.extend(settings);
+        self.apply(&wanted)
+    }
+
     /// The kernel killed a process of this job for lack of memory.
     pub(crate) fn out_of_memory(&self) -> bool {
-        self.read("memory.events").is_ok_and(|events| {
-            events
-                .lines()
-                .any(|line| line.strip_prefix("oom_kill ").is_some_and(|n| n != "0"))
-        })
+        // Usually no container has lost any process since this one started.
+        if spare::enabled() && kills::total() == Some(self.kills) {
+            return false;
+        }
+        let events = self.read("memory.events").ok();
+        events.and_then(|text| kills::count(&text)) > Some(0)
+    }
+}
+
+fn default(file: &str) -> &'static str {
+    match file {
+        "memory.low" => "0",
+        "cpu.weight" => "100",
+        "cpu.max" => "max 100000",
+        file if file.starts_with("cpuset.") => "\n",
+        _ => "max",
     }
 }
 
@@ -330,6 +449,9 @@ fn accepted(file: &str, wanted: &str, actual: &str) -> bool {
 
 impl Drop for Group {
     fn drop(&mut self) {
+        if self.removed.get() {
+            return;
+        }
         if let Err(e) = fs::remove_dir(&self.path) {
             eprintln!("bolt: failed to remove cgroup {}: {e}", self.path.display());
         }

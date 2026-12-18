@@ -14,7 +14,15 @@ const ROOT: &str = "/sys/fs/cgroup";
 const LAUNCHER: &str = "launcher";
 /// Every controller that some Docker option uses.
 const CONTROLLERS: [&str; 5] = ["cpu", "cpuset", "io", "memory", "pids"];
+/// Turned on for every container, because `docker stats` and OOM reports
+/// read them. Each costs time whenever a cgroup is made or removed, so the
+/// others wait until a container asks for one of their limits.
+const EAGER: [&str; 2] = ["io", "memory"];
 pub(super) const OVERRIDE: &str = "BOLT_CGROUP_PARENT";
+
+pub(super) fn root() -> &'static Path {
+    Path::new(ROOT)
+}
 
 /// This process's cgroup v2 path, relative to the mounted hierarchy.
 pub(super) fn own_cgroup() -> Result<String> {
@@ -77,7 +85,7 @@ fn subdivide(path: &Path) -> Result<()> {
         if members.trim().is_empty() {
             let offered = fs::read_to_string(path.join("cgroup.controllers"))?;
             for name in offered.split_ascii_whitespace() {
-                if CONTROLLERS.contains(&name) {
+                if EAGER.contains(&name) {
                     fs::write(path.join("cgroup.subtree_control"), format!("+{name}"))
                         .with_context(|| format!("enabling the {name} controller"))?;
                 }
@@ -172,6 +180,23 @@ pub(super) fn path() -> Result<&'static Path> {
         Found::Ask(scope) => explained(scope.finish().and_then(|()| enter()))?,
     };
     Ok(PARENT.get_or_init(|| path))
+}
+
+/// Offers a controller that no container needed so far to all of them.
+/// Returns false if it cannot be offered: a parent named by the
+/// administrator stays as configured, and the host may not delegate it.
+pub(super) fn enable(name: &str) -> bool {
+    let Some(path) = PARENT.get() else {
+        return false;
+    };
+    if env::var_os(OVERRIDE).is_some() || !CONTROLLERS.contains(&name) {
+        return false;
+    }
+    fs::write(path.join("cgroup.subtree_control"), format!("+{name}")).is_ok()
+}
+
+pub(super) fn ready() -> bool {
+    PARENT.get().is_some()
 }
 
 /// Requests that waited together all get the same answer. Anything later

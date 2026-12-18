@@ -9,7 +9,7 @@ use std::{
 };
 
 impl Container {
-    fn running(&self) -> bool {
+    pub(super) fn running(&self) -> bool {
         self.child.is_some() && self.exit.get().is_none()
     }
 }

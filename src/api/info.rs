@@ -37,19 +37,21 @@ impl State {
             ));
         };
         let total = self.jobs.len();
-        let running = self
-            .jobs
-            .values()
-            .filter(|c| c.child.is_some() && c.exit.get().is_none())
-            .count();
+        let count = |paused: bool| {
+            self.jobs
+                .values()
+                .filter(|c| c.running() && c.paused == paused)
+                .count()
+        };
+        let (running, paused) = (count(false), count(true));
         let mut info = json!({
             "ServerVersion": env!("CARGO_PKG_VERSION"),
             "OSType": std::env::consts::OS,
             "Architecture": std::env::consts::ARCH,
             "Containers": total,
             "ContainersRunning": running,
-            "ContainersPaused": 0,
-            "ContainersStopped": total - running,
+            "ContainersPaused": paused,
+            "ContainersStopped": total - running - paused,
             "Images": images,
             "Driver": "overlay",
             "Swarm": {"LocalNodeState": "inactive"},

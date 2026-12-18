@@ -218,6 +218,7 @@ impl Child {
                 Ok(0) => self
                     .group
                     .as_ref()
+                    .filter(|group| group.private_view())
                     .map_or(Ok(()), |_| enter_cgroup_view(&target))
                     .and_then(|()| payload(job, options, &stdio, probe_deadline))
                     .unwrap_or_else(|e| {

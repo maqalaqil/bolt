@@ -142,6 +142,10 @@ impl Record {
         }
     }
 
+    pub(super) fn pid(&self) -> Option<libc::pid_t> {
+        self.process.as_ref().map(runtime::Child::pid)
+    }
+
     pub(super) fn reap_ready(&mut self, fds: &[libc::pollfd]) -> Result<()> {
         if self.process.is_some() && self.watch.should_reap(fds) {
             self.reap(false)?;
@@ -255,6 +259,9 @@ impl State {
         let Some(container) = self.jobs.get_mut(owner.as_ref()) else {
             return Ok(error(404, "unknown or ambiguous container"));
         };
+        if container.paused {
+            return Ok(error(409, "container is paused, unpause it before exec"));
+        }
         if let Some(pending) = container.starting()? {
             return Ok(Reply::Wait(pending));
         }
@@ -360,6 +367,9 @@ impl State {
         let Some(owner) = self.jobs.get_mut(&record.owner) else {
             return Ok(error(404, "unknown container"));
         };
+        if owner.paused {
+            return Ok(error(409, "container is paused, unpause it before exec"));
+        }
         if let Some(pending) = owner.starting()? {
             return Ok(Reply::Wait(pending));
         }
@@ -368,6 +378,9 @@ impl State {
         }
         if running >= MAX_RUNNING {
             return Ok(error(503, "too many running exec commands"));
+        }
+        if let Some(when) = owner.adoption.as_mut().and_then(|a| a.admit()) {
+            return Ok(Reply::Wait(super::Pending::Later(when)));
         }
         if let Some(size) = start.console_size {
             record.options.tty = Some(console_size(Some(size))?);
