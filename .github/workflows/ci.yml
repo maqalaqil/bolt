@@ -122,3 +122,6 @@ jobs:
           sleep 3
           bash bench/start-order/update.sh alpine:3.22 redis:7-alpine > /dev/null 2>&1 || echo "update failed $?"
           echo "START.LD BEGIN"; cat bench/start-order/start.ld; echo "START.LD END"
+      - name: Short image requests
+        if: always()
+        run: KIRI=$KIRI bash bench/trial/diag.sh
