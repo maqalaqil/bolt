@@ -18,8 +18,8 @@ jobs:
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
     timeout-minutes: 75
     env:
-      BASE: e918fb1
-      BRANCH: a8e82a0
+      BASE: 675582e
+      BRANCH: 3c13e72
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,8 +72,8 @@ jobs:
           export LAYER=$RUNNER_TEMP/fix/layer.tar
           engines="branch=$HOME/bin/bolt-BRANCH base=$HOME/bin/bolt-BASE copy=$HOME/bin/bolt-COPY"
           echo "KEPT"
-          python3 bench/trial/pauses.py "$RUNNER_TEMP/kept" 60 800 40 $engines
+          python3 bench/trial/pauses.py "$RUNNER_TEMP/kept" 40 800 40 $engines
           echo "AUTO-REMOVED"
-          AUTO=1 python3 bench/trial/pauses.py "$RUNNER_TEMP/auto" 60 800 40 $engines
-          echo "FORCED REMOVAL OF RUNNING CONTAINERS"
-          FORCE=1 python3 bench/trial/pauses.py "$RUNNER_TEMP/force" 60 800 40 $engines docker=@/var/run/docker.sock kiri=@/run/kiri/docker.sock
+          AUTO=1 python3 bench/trial/pauses.py "$RUNNER_TEMP/auto" 40 800 40 $engines
+          echo "DOCKER CP"
+          python3 bench/trial/cp.py 20 bolt=$HOME/bin/bolt-BRANCH docker=@/var/run/docker.sock kiri=@/run/kiri/docker.sock
