@@ -3,6 +3,7 @@
 ## 0.3.0-dev.23 · Unreleased
 
 - Define [health checks](docs/api.md#check-the-health-of-a-container) with Docker's `--health-*` options and Compose. `docker ps`, its `health` filter, inspect and events report the results.
+- Requests on an open connection to a published port no longer wait 40 ms at random. This affected about one request in 20 to a web server that sends its answer in two parts.
 
 ## 0.3.0-dev.22 · Prerelease
 
