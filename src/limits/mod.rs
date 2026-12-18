@@ -224,6 +224,22 @@ impl Limits {
     }
 }
 
+/// Tasks in a cgroup and below it. Without the pids controller, which is
+/// turned on only for limits, they are counted like pids.current does.
+pub(crate) fn tasks(group: &Path) -> u64 {
+    match fs::read_to_string(group.join("pids.current")) {
+        Ok(text) if text.trim().parse::<u64>().is_ok() => text.trim().parse().unwrap_or(0),
+        _ => threads(group),
+    }
+}
+
+fn threads(group: &Path) -> u64 {
+    let own = fs::read_to_string(group.join("cgroup.threads")).map_or(0, |t| t.lines().count());
+    let below = fs::read_dir(group).into_iter().flatten().flatten();
+    let below = below.filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()));
+    own as u64 + below.map(|entry| threads(&entry.path())).sum::<u64>()
+}
+
 fn next_number() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     NEXT.fetch_add(1, Ordering::Relaxed)

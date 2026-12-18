@@ -6,7 +6,7 @@
 use super::Group;
 use anyhow::{Context, Result};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     io::{self, Write},
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     ptr,
@@ -180,10 +180,7 @@ impl Group {
             .write(true)
             .open(self.path().join("cgroup.freeze"))
             .context("opening cgroup.freeze")?;
-        let few = fs::read_to_string(self.path().join("pids.current"))
-            .ok()
-            .and_then(|text| text.trim().parse().ok())
-            .is_some_and(|count: u64| count <= FEW);
+        let few = super::tasks(self.path()) <= FEW;
         if !few {
             let copy = file.try_clone().context("copying a descriptor")?;
             // Without a helper, for example at a process limit, others wait.
@@ -214,7 +211,10 @@ impl Group {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Seek};
+    use std::{
+        fs,
+        io::{Read, Seek},
+    };
 
     fn file(name: &str) -> (std::path::PathBuf, File) {
         let path = std::env::temp_dir().join(format!("bolt-{name}-{}", std::process::id()));
