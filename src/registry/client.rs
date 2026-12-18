@@ -162,6 +162,12 @@ impl<'a> Repository<'a> {
         })
     }
 
+    /// True before the first answer from a registry that has more than one
+    /// address to try (HTTPS, then plain HTTP for an insecure registry).
+    pub fn unsettled(&self) -> bool {
+        self.active.get().is_none() && self.origins.len() > 1
+    }
+
     fn url(&self, origin: &Origin, tail: &str) -> Url {
         origin.url(&format!("{}/v2/{}/{tail}", self.prefix, self.path))
     }

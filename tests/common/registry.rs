@@ -151,6 +151,8 @@ struct Refuse {
 pub struct Registry {
     pub host: String,
     pub content: Arc<Mutex<Content>>,
+    /// Connections that began with a TLS handshake.
+    pub handshakes: Arc<AtomicUsize>,
 }
 
 impl Registry {
@@ -159,12 +161,19 @@ impl Registry {
         let registry = Self {
             host: listener.local_addr().unwrap().to_string(),
             content: Arc::default(),
+            handshakes: Arc::default(),
         };
         let served = registry.clone();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let registry = served.clone();
-                thread::spawn(move || registry.serve(stream));
+                thread::spawn(move || {
+                    let mut first = [0];
+                    if stream.peek(&mut first).ok() == Some(1) && first[0] == 0x16 {
+                        registry.handshakes.fetch_add(1, Ordering::Relaxed);
+                    }
+                    registry.serve(stream)
+                });
             }
         });
         registry
