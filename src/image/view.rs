@@ -3,7 +3,8 @@
 //! an image with several layers is stored, a detached process links the
 //! layers into one tree, as OverlayFS would show them, and records it in the
 //! layer list. Starts then mount that tree exactly like an image of one layer.
-//! File contents are shared through hard links. Nothing is copied.
+//! File contents are shared through clones where the file system supports
+//! them, or else through hard links (see `share`). Nothing is copied.
 //!
 //! The layers stay as they are: push, save, history and builds use them.
 //! Until the tree is ready, or if it cannot be made, starts use the layers.
@@ -148,6 +149,7 @@ pub(crate) fn build(base: &Path, list: &Path) -> Result<String> {
     let tree = stage.0.join("tree");
     let mut merged = Merge {
         root: tree.clone(),
+        sharing: share::Sharing::default(),
         owners: BTreeMap::new(),
         root_mode: 0o755,
     };
@@ -196,6 +198,7 @@ fn publish(base: &Path, key: &str, tree: &Path, index: &Path) -> Result<()> {
 
 struct Merge {
     root: PathBuf,
+    sharing: share::Sharing,
     owners: BTreeMap<PathBuf, Owner>,
     root_mode: u32,
 }
@@ -262,10 +265,11 @@ impl Merge {
                 }
                 self.owners.remove(&path);
                 self.directory(layer, &path)?;
-                copy_directory_metadata(&entry.path(), &target, &meta)?;
+                copy_metadata(&entry.path(), &target, &meta)?;
             } else {
                 self.remove(&path)?;
-                fs::hard_link(entry.path(), &target)
+                self.sharing
+                    .place(&entry.path(), &meta, &target)
                     .with_context(|| format!("linking {path:?}"))?;
             }
         }
@@ -288,9 +292,9 @@ fn opaque(path: &Path) -> Result<bool> {
     Ok(size == 1 && value[0] == b'y')
 }
 
-/// Mode, extended attributes other than OverlayFS's own, and times. Owners
-/// come from the owner record.
-fn copy_directory_metadata(source: &Path, target: &Path, meta: &fs::Metadata) -> Result<()> {
+/// Mode, user extended attributes other than OverlayFS's own, and times.
+/// Owners, special mode bits and file capabilities come from the owner record.
+pub(super) fn copy_metadata(source: &Path, target: &Path, meta: &fs::Metadata) -> Result<()> {
     let from = CString::new(source.as_os_str().as_bytes())?;
     let to = CString::new(target.as_os_str().as_bytes())?;
     let mut names = vec![0u8; 4096];
@@ -299,7 +303,7 @@ fn copy_directory_metadata(source: &Path, target: &Path, meta: &fs::Metadata) ->
     if size > 0 {
         names.truncate(size as usize);
         for name in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
-            if name.starts_with(b"user.overlay.") || name.starts_with(b"trusted.overlay.") {
+            if !name.starts_with(b"user.") || name.starts_with(b"user.overlay.") {
                 continue;
             }
             let name = CString::new(name)?;
@@ -348,5 +352,6 @@ fn copy_directory_metadata(source: &Path, target: &Path, meta: &fs::Metadata) ->
     Ok(())
 }
 
+mod share;
 #[cfg(test)]
 mod tests;
