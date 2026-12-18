@@ -1,5 +1,5 @@
 //! Stages from the kernel handing over control to the engine accepting work.
-use crate::{account, agent, names, rosetta, shares, sys};
+use crate::{account, agent, names, rosetta, shares, ssh, sys};
 use std::{
     fs, io,
     os::unix::{fs::PermissionsExt, process::CommandExt},
@@ -80,12 +80,14 @@ fn release_ramdisk() {
 fn filesystems() -> io::Result<()> {
     sys::mount("proc", "/proc", "proc", SAFE | libc::MS_NOEXEC, "")?;
     sys::mount("tmpfs", "/run", "tmpfs", SAFE, "mode=755")?;
-    for directory in ["/dev/pts", "/dev/shm", "/run/bolt", GUEST_TMP] {
+    for directory in ["/dev/pts", "/dev/shm", "/run/bolt", ssh::FOLDER, GUEST_TMP] {
         fs::create_dir_all(directory)?;
     }
-    account::own("/run/bolt")?;
     account::register()?;
-    fs::set_permissions("/run/bolt", fs::Permissions::from_mode(0o700))?;
+    for (folder, mode) in [("/run/bolt", 0o700), (ssh::FOLDER, 0o755)] {
+        account::own(folder)?;
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode))?;
+    }
     sys::mount("tmpfs", GUEST_TMP, "tmpfs", SAFE, "mode=1777,size=240m")?;
     sys::mount(
         "devpts",

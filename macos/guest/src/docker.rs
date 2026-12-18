@@ -23,6 +23,7 @@ fn start_server() -> io::Result<Child> {
     for folder in crate::shares::granted() {
         server.args(["--allow-bind", folder]);
     }
+    server.args(["--allow-bind", crate::ssh::FOLDER]);
     server.spawn()
 }
 
