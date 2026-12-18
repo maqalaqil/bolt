@@ -2,6 +2,7 @@
 //! process only recognizes such a request and passes its connection to a
 //! child, which answers the client directly. Other clients never wait.
 mod routes;
+pub(crate) mod warm;
 use super::{filters::decode_query_value, query_args, refusal};
 use crate::{
     image::{name::Remote, store::Platform},
@@ -74,7 +75,11 @@ impl Head {
 
 /// Children that currently own a client connection.
 #[derive(Default)]
-pub(super) struct Transfers(Vec<Child>);
+pub(super) struct Transfers {
+    running: Vec<Child>,
+    /// Started before the next request, which it then takes at once.
+    warm: Option<warm::Warm>,
+}
 
 impl Transfers {
     /// Returns false if the buffered request is something else or incomplete.
@@ -92,28 +97,41 @@ impl Transfers {
             return Ok(false);
         }
         self.reap();
-        ensure!(self.0.len() < MAX_TRANSFERS, "too many image transfers");
-        let child = Command::new("/proc/self/exe")
-            .arg(COMMAND)
-            .env("BOLT_HOME", base)
-            .process_group(0)
-            .stdin(Stdio::from(memory(input)?))
-            .stdout(Stdio::from(stream.as_fd().try_clone_to_owned()?))
-            .spawn()
-            .context("starting an image transfer")?;
-        self.0.push(child);
+        ensure!(
+            self.running.len() < MAX_TRANSFERS,
+            "too many image transfers"
+        );
+        self.launch(base, memory(input)?, stream)?;
         Ok(true)
     }
 
+    fn launch(&mut self, base: &Path, request: File, stream: &UnixStream) -> Result<()> {
+        let child = match self.warm.take().map(|warm| warm.hand(&request, stream)) {
+            Some(Ok(child)) => child,
+            _ => Command::new("/proc/self/exe")
+                .arg(COMMAND)
+                .env("BOLT_HOME", base)
+                .process_group(0)
+                .stdin(Stdio::from(request))
+                .stdout(Stdio::from(stream.as_fd().try_clone_to_owned()?))
+                .spawn()
+                .context("starting an image transfer")?,
+        };
+        self.running.push(child);
+        // The next request finds a process ready. Without one it starts its own.
+        self.warm = warm::Warm::spawn(base).ok();
+        Ok(())
+    }
+
     pub(super) fn reap(&mut self) {
-        self.0
+        self.running
             .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
     }
 }
 
 impl Drop for Transfers {
     fn drop(&mut self) {
-        for child in &mut self.0 {
+        for child in &mut self.running {
             // SAFETY: the unreaped child owns this process group ID.
             unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
             let _ = child.wait();
@@ -350,6 +368,14 @@ fn create(base: &Path, head: &Head, reply: &Reply) -> Result<()> {
 }
 
 /// The child: standard input has the request, standard output is the client.
+/// A process started ahead of its request waits for it first.
+pub(crate) fn run_warm(base: &Path) -> Result<i32> {
+    if !warm::receive()? {
+        return Ok(0);
+    }
+    run(base)
+}
+
 pub(crate) fn run(base: &Path) -> Result<i32> {
     let mut input = Vec::new();
     io::stdin().lock().read_to_end(&mut input)?;
