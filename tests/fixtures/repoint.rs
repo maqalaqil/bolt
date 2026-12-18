@@ -27,6 +27,8 @@ extern "C" {
     fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
     fn poll(fds: *mut [c_int; 2], count: u64, timeout: c_int) -> c_int;
     fn getsockopt(fd: c_int, level: c_int, name: c_int, value: *mut c_void, size: *mut u32) -> c_int;
+    fn bind(fd: c_int, address: *const c_void, size: u32) -> c_int;
+    fn listen(fd: c_int, backlog: c_int) -> c_int;
 }
 
 const AF_UNSPEC: u16 = 0;
@@ -163,6 +165,40 @@ fn main() {
         &address(host, private),
     );
     println!("host address, loopback-only port: {to_host_loopback_port}");
+
+    // A swapped socket, disconnected, then turned into a server.
+    // SAFETY: socket returns a new descriptor or -1.
+    let server = patient(unsafe { socket(AF_INET as c_int, 1, 0) });
+    println!("connect public again: {}", attempt(server, &address(host, public)));
+    println!("disconnect: {}", attempt(server, &unspec));
+    let any = address(Ipv4Addr::UNSPECIFIED, 0);
+    // SAFETY: a live address of the stated size.
+    let bound = unsafe { bind(server, (&any as *const SockaddrIn).cast(), 16) };
+    println!("bind after disconnect: {}", if bound == 0 { "allowed".into() } else { error() });
+    // SAFETY: plain system call.
+    let listening = unsafe { listen(server, 8) };
+    println!("listen after disconnect: {}", if listening == 0 { "listening".into() } else { error() });
+    let mut own = address(Ipv4Addr::UNSPECIFIED, 0);
+    let mut size = 16u32;
+    // SAFETY: a buffer of the stated size.
+    unsafe { getsockname(server, (&mut own as *mut SockaddrIn).cast(), &mut size) };
+    let reach = soon(
+        // SAFETY: socket returns a new descriptor or -1.
+        patient(unsafe { socket(AF_INET as c_int, 1, 0) }),
+        &address(host, u16::from_be(own.port)),
+    );
+    println!("host address, listening port: {reach}");
+
+    // A caller that does not block gets the connecting socket at once.
+    // SAFETY: socket returns a new descriptor or -1.
+    let quick = unsafe { socket(AF_INET as c_int, 1, 0) };
+    println!("connect public without blocking: {}", soon(quick, &address(host, public)));
+    let mut local = address(Ipv4Addr::UNSPECIFIED, 0);
+    let mut size = 16u32;
+    // SAFETY: a buffer of the stated size.
+    unsafe { getsockname(quick, (&mut local as *mut SockaddrIn).cast(), &mut size) };
+    println!("local address without blocking: {}", Ipv4Addr::from(u32::from_be(local.address)));
+
     let plain = TcpStream::connect((Ipv4Addr::LOCALHOST, private));
     println!("fresh socket to loopback: {}", plain.map_or_else(|e| e.to_string(), |s| format!("connected {}", s.as_raw_fd())));
 }

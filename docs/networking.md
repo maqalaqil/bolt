@@ -61,12 +61,15 @@ bolt serve --socket "$BOLT_HOME/run/bolt.sock" --tcp-bypass
 
 When a container connects a TCP socket, the API server checks the destination. If it may take the fast path, the server connects a socket of the host itself and puts it in place of the container's socket. Data then flows without the helper.
 
-- The replacement socket is tied to the host's outside interface, the one with the default route. Linux allows no unprivileged program to change that tie, and a socket tied to it can never reach the host's loopback addresses. This holds even if a program in the container races the checks or hands the socket to another process.
-- Only IPv4 TCP sockets that have no address of their own yet and do not listen take the fast path. Destinations stay on the usual path if they are loopback, `0.0.0.0/8`, link-local such as cloud metadata, multicast or reserved addresses, on one of the container's own networks, or reached through another interface of the host. UDP, IPv6 and ping always use the helper.
-- `getsockname()` in the container reports the host's address for such a socket, and the destination sees the host's address, as with the helper.
+- The replacement socket is tied to the host's outside interface, the one with the default route, and to a local port of its own. It carries a locked packet filter that keeps only packets from the chosen destination address and port. Linux allows no program to undo any of these, so a program in the container that disconnects the socket and calls `bind()`, `listen()` or `connect()` again gets no other port, no visitor and no other peer. A socket tied to that interface can never reach the host's loopback addresses. This holds even if a program in the container races the checks or hands the socket to another process.
+- Only IPv4 TCP sockets that have no address of their own yet and do not listen take the fast path. Destinations stay on the usual path if they are loopback, `0.0.0.0/8`, link-local such as cloud metadata, multicast or reserved addresses, the shared DNS address `192.0.0.53`, covered by a route of the container (its own networks, also ones it joined while running), or reached through another interface of the host. UDP, IPv6 and ping always use the helper.
+- At most 64 connections per container, and 1024 in all, may wait for a slow destination at the same time. Further ones use the helper. A caller that does not block gets the connecting socket at once, as from its own `connect()`.
+- `getsockname()` and interface queries in the container report the host's address for such a socket, and the destination sees the host's address, as with the helper.
 - Options set before `connect()` are copied for address reuse, keep-alive, buffer sizes, priority, type of service, `TCP_NODELAY`, keep-alive timing and `TCP_USER_TIMEOUT`. Other options are not carried over.
-- `docker exec` processes and processes that do not descend from the container's first program use the helper.
-- It needs Linux 5.9 or newer. If the filter cannot be installed, the container starts and uses the helper.
+- `docker exec` processes, processes that do not descend from the container's first program and 32-bit programs use the helper. Before Linux 6.9, only the first thread of a process takes the fast path; its other threads use the helper.
+- A program in the container that installs its own system call filter with a user-space listener (for example a nested container engine) gets `EBUSY`, because the container already has one.
+- It needs Linux 5.9 or newer. If the filter cannot be installed, the container starts and uses the helper. If the server cannot take the filter over, the container does not start.
+- A small process named `bolt-bypass` keeps a copy of each filter. If the API server ends while containers run, it sends their connections to the usual path. If both end, `connect()` in those containers fails with `ENOSYS` until they restart.
 
 @@BYPASS_NUMBERS@@
 

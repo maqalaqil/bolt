@@ -26,6 +26,15 @@ pub(crate) struct Target<'a> {
 
 /// Run a task in a process of its own and wait for its result.
 fn errand(keep: &[&OwnedFd], task: impl FnOnce() -> Result<()>) -> Result<()> {
+    // The TCP fast path reads the container's routes again after this.
+    struct Change;
+    impl Drop for Change {
+        fn drop(&mut self) {
+            super::bypass::networks_change();
+        }
+    }
+    super::bypass::networks_change();
+    let _change = Change;
     let (mut report, mut sender) = UnixStream::pair()?;
     let parent = std::process::id();
     // SAFETY: the daemon is single threaded. The child never returns.

@@ -28,20 +28,41 @@ use std::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::{fs::MetadataExt, net::UnixStream},
     },
-    sync::{mpsc, Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        mpsc, Arc, Mutex, OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
 
 use super::subnet::Subnet;
 mod sys;
+mod watch;
 use sys::*;
+use watch::Watcher;
+
+/// Connections that wait for the host's answer, per container and in all.
+/// Further ones take the usual path.
+const EACH: usize = 64;
+const MOST: usize = 1024;
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts changes of networks of running containers. A container's routes
+/// are read again after each change.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// Call before and after a running container joins or leaves a network.
+pub(crate) fn networks_change() {
+    CHANGES.fetch_add(1, Ordering::AcqRel);
+}
 
 /// The networks of one container that must stay on their bridges.
 type Own = Vec<Subnet>;
 
 struct Server {
     members: Mutex<mpsc::Sender<(UnixStream, Own)>>,
+    watcher: Watcher,
 }
 
 static SERVER: OnceLock<Server> = OnceLock::new();
@@ -66,6 +87,8 @@ pub(crate) fn options(
 /// every thread it starts stays in that network.
 pub(crate) fn enable() -> Result<()> {
     let host = Interface::find().context("finding the host's outside interface")?;
+    // Forked before any thread of this module starts.
+    let watcher = Watcher::start()?;
     let namespace = fs::metadata("/proc/thread-self/ns/net")?.ino();
     let (sender, receiver) = mpsc::channel::<(UnixStream, Own)>();
     thread::Builder::new()
@@ -84,6 +107,7 @@ pub(crate) fn enable() -> Result<()> {
         .context("starting the tcp bypass thread")?;
     let server = Server {
         members: Mutex::new(sender),
+        watcher,
     };
     if SERVER.set(server).is_err() {
         bail!("repeated --tcp-bypass");
@@ -146,7 +170,7 @@ fn program() -> Vec<libc::sock_filter> {
 
 /// In the container, before its program starts and while it may still
 /// install filters: report connections and hand the report channel over.
-pub(crate) fn install(channel: UnixStream) -> Result<()> {
+pub(crate) fn install(mut channel: UnixStream) -> Result<()> {
     let program = program();
     let fprog = libc::sock_fprog {
         len: program.len() as u16,
@@ -163,12 +187,28 @@ pub(crate) fn install(channel: UnixStream) -> Result<()> {
         )
     };
     if fd < 0 {
-        return Err(io::Error::last_os_error()).context("installing the tcp bypass filter");
+        // Nothing has changed yet: connections take the usual path.
+        let error = io::Error::last_os_error();
+        eprintln!("bolt: tcp bypass unavailable: {error}");
+        return Ok(());
     }
     // SAFETY: the kernel returned a new descriptor.
     let listener = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
-    send_descriptor(&channel, &listener).context("handing over the tcp bypass filter")
+    // From here on every connect() is reported. Without a reader it would
+    // fail, so the container must not start unless the server took over.
+    send_descriptor(&channel, &listener).context("handing over the tcp bypass filter")?;
+    drop(listener);
+    channel.set_read_timeout(Some(HANDOVER))?;
+    let mut answer = [0u8];
+    let taken = std::io::Read::read_exact(&mut channel, &mut answer).is_ok() && answer == *b"A";
+    anyhow::ensure!(
+        taken,
+        "the API server did not take over the tcp bypass filter"
+    );
+    Ok(())
 }
+
+const HANDOVER: Duration = Duration::from_secs(10);
 
 fn send_descriptor(channel: &UnixStream, fd: &OwnedFd) -> io::Result<()> {
     let mut byte = *b"B";
@@ -311,7 +351,50 @@ pub(super) fn eligible(destination: Ipv4Addr, own: &[Subnet]) -> bool {
         || destination.is_link_local()
         || destination.is_multicast()
         || first >= 240
+        || destination == super::bridge::RESOLVER
         || own.iter().any(|subnet| subnet.contains(destination)))
+}
+
+/// The routes of one container's own network, other than its default route.
+/// Destinations they cover stay on the container's networks, including
+/// networks that it joined while it runs and the shared DNS address.
+#[derive(Default)]
+struct Routes {
+    read: Option<u64>,
+    table: Vec<(u32, u32)>,
+}
+
+impl Routes {
+    fn cover(&mut self, pid: libc::pid_t, destination: Ipv4Addr) -> bool {
+        let now = CHANGES.load(Ordering::Acquire);
+        if self.read != Some(now) {
+            match fs::read_to_string(format!("/proc/{pid}/net/route")) {
+                Ok(text) => {
+                    self.table = parse_routes(&text);
+                    self.read = Some(now);
+                }
+                // Unknown routes: keep the usual path.
+                Err(_) => return true,
+            }
+        }
+        let address = u32::from(destination);
+        self.table
+            .iter()
+            .any(|&(network, mask)| address & mask == network)
+    }
+}
+
+/// Destination and mask of every route but the default one, in host order.
+fn parse_routes(text: &str) -> Vec<(u32, u32)> {
+    let hex = |field: &str| u32::from_str_radix(field, 16).ok().map(u32::from_be);
+    text.lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let (network, mask) = (hex(fields.get(1)?)?, hex(fields.get(7)?)?);
+            (mask != 0).then_some((network & mask, mask))
+        })
+        .collect()
 }
 
 fn member(
@@ -324,8 +407,15 @@ fn member(
     let Some(listener) = receive_descriptor(&channel)? else {
         return Ok(());
     };
+    // The container starts its program only after this answer.
+    std::io::Write::write_all(&mut &channel, b"A")?;
     drop(channel);
+    let server = SERVER.get().context("tcp bypass server")?;
+    // A copy outlives this server, so that the container keeps its network.
+    server.watcher.keep(&listener)?;
     let listener = Arc::new(listener);
+    let waiting = Arc::new(AtomicUsize::new(0));
+    let mut routes = Routes::default();
     while reported(&listener) {
         // SAFETY: all-zero is a valid request buffer.
         let mut request: libc::seccomp_notif = unsafe { std::mem::zeroed() };
@@ -345,17 +435,27 @@ fn member(
             listener: Arc::clone(&listener),
             request,
         };
-        match decision.prepare(&own, namespace, host) {
+        match decision.prepare(&own, &mut routes, namespace, host) {
             Ok(Step::Pending(pending)) => {
-                // A host service usually accepts at once. Others wait on a
-                // thread of their own, so that one slow peer delays nobody.
+                // A host service usually accepts at once. A caller that does
+                // not block gets the connecting socket at once, as from its
+                // own connect(). Others wait on a thread of their own, so
+                // that one slow peer delays nobody.
                 if pending.done || outcome(&pending.replacement, 0).is_some() {
                     decision.complete(pending);
-                } else {
-                    let moved = move || decision.complete(pending);
+                } else if !pending.blocking {
+                    decision.in_progress(&pending);
+                } else if let Some(slot) = Slot::take(&waiting) {
+                    let moved = move || {
+                        let _slot = slot;
+                        decision.complete(pending);
+                    };
                     if let Err(error) = thread::Builder::new().spawn(moved) {
                         eprintln!("bolt: tcp bypass: {error}");
                     }
+                } else {
+                    // Too many wait already: the relay takes this one.
+                    decision.answer(0, true);
                 }
             }
             Ok(Step::Failed(error)) => decision.answer(error, false),
@@ -363,6 +463,46 @@ fn member(
         }
     }
     Ok(())
+}
+
+/// One connection that waits on a thread of its own.
+struct Slot {
+    container: Arc<AtomicUsize>,
+    all: &'static AtomicUsize,
+}
+
+impl Slot {
+    fn take(container: &Arc<AtomicUsize>) -> Option<Self> {
+        Self::take_from(container, &WAITING, EACH, MOST)
+    }
+
+    fn take_from(
+        container: &Arc<AtomicUsize>,
+        all: &'static AtomicUsize,
+        each: usize,
+        most: usize,
+    ) -> Option<Self> {
+        if container.fetch_add(1, Ordering::AcqRel) >= each {
+            container.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        if all.fetch_add(1, Ordering::AcqRel) >= most {
+            all.fetch_sub(1, Ordering::AcqRel);
+            container.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(Self {
+            container: Arc::clone(container),
+            all,
+        })
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.container.fetch_sub(1, Ordering::AcqRel);
+        self.all.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// What happens with one reported connection.
@@ -376,11 +516,11 @@ enum Step {
 }
 
 struct Pending {
-    /// The container's socket, for its flags.
-    original: OwnedFd,
     replacement: OwnedFd,
     target: RawFd,
     done: bool,
+    /// The caller waits in connect() until the attempt ends.
+    blocking: bool,
 }
 
 struct Decision {
@@ -424,7 +564,13 @@ impl Decision {
         };
     }
 
-    fn prepare(&self, own: &[Subnet], namespace: u64, host: &Mutex<Interface>) -> Result<Step> {
+    fn prepare(
+        &self,
+        own: &[Subnet],
+        routes: &mut Routes,
+        namespace: u64,
+        host: &Mutex<Interface>,
+    ) -> Result<Step> {
         let data = self.request.data;
         let (pid, target) = (self.request.pid as libc::pid_t, data.args[0] as RawFd);
         let process = pidfd_open(pid)?;
@@ -441,7 +587,12 @@ impl Decision {
         let Some(destination) = destination(pid, data.args[1], data.args[2])? else {
             return Ok(Step::Usual);
         };
-        if !eligible(*destination.ip(), own) {
+        if !eligible(*destination.ip(), own) || routes.cover(pid, *destination.ip()) {
+            return Ok(Step::Usual);
+        }
+        // The memory and routes read above belong to the caller only while it
+        // waits.
+        if !self.valid() {
             return Ok(Step::Usual);
         }
         let device = {
@@ -453,16 +604,23 @@ impl Decision {
             host.name.clone()
         };
         let replacement = open_tcp()?;
-        if bind_to_device(&replacement, &device).is_err() {
+        // None of these ties can be undone: the socket stays on the outside
+        // interface and on its own port, and hears only the chosen peer, also
+        // after a disconnect, a new connect() or listen().
+        if bind_to_device(&replacement, &device).is_err()
+            || pin_port(&replacement).is_err()
+            || lock_to_peer(&replacement, destination).is_err()
+        {
             return Ok(Step::Usual);
         }
         copy_options(&original, &replacement);
+        let blocking = flags_of(&original)? & libc::O_NONBLOCK == 0;
         match start_connect(&replacement, destination) {
             Ok(done) => Ok(Step::Pending(Pending {
-                original,
                 replacement,
                 target,
                 done,
+                blocking,
             })),
             // As the container would have seen it.
             Err(error) => Ok(Step::Failed(error.raw_os_error().unwrap_or(libc::EIO))),
@@ -491,9 +649,16 @@ impl Decision {
         }
     }
 
+    /// Hand over a socket that is still connecting, and tell the caller so.
+    fn in_progress(&self, pending: &Pending) {
+        match self.hand_over(pending) {
+            Ok(true) => self.answer(libc::EINPROGRESS, false),
+            Ok(false) | Err(_) => self.answer(0, true),
+        }
+    }
+
     fn hand_over(&self, pending: &Pending) -> io::Result<bool> {
-        let blocking = flags_of(&pending.original)? & libc::O_NONBLOCK == 0;
-        set_blocking(&pending.replacement, blocking)?;
+        set_blocking(&pending.replacement, pending.blocking)?;
         let pid = self.request.pid as libc::pid_t;
         let add = libc::seccomp_notif_addfd {
             id: self.request.id,
@@ -520,99 +685,4 @@ impl Decision {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn subnet(text: &str) -> Subnet {
-        let (gateway, prefix) = text.split_once('/').unwrap();
-        Subnet {
-            gateway: gateway.parse().unwrap(),
-            prefix: prefix.parse().unwrap(),
-        }
-    }
-
-    #[test]
-    fn only_ordinary_outside_addresses_take_the_fast_path() {
-        let own = [subnet("10.0.2.1/24"), subnet("172.18.0.1/16")];
-        for refused in [
-            "127.0.0.1",
-            "127.1.2.3",
-            "0.0.0.0",
-            "0.1.2.3",
-            "169.254.169.254",
-            "224.0.0.1",
-            "239.255.255.250",
-            "240.0.0.1",
-            "255.255.255.255",
-            "10.0.2.5",
-            "172.18.3.4",
-        ] {
-            assert!(!eligible(refused.parse().unwrap(), &own), "{refused}");
-        }
-        for allowed in ["1.1.1.1", "192.168.5.15", "10.0.3.1", "172.19.0.1"] {
-            assert!(eligible(allowed.parse().unwrap(), &own), "{allowed}");
-        }
-    }
-
-    #[test]
-    fn the_filter_reports_only_native_connect() {
-        let program = program();
-        assert_eq!(program.len(), 6);
-        assert_eq!(program[1].k, AUDIT_ARCH);
-        assert_eq!(program[3].k, libc::SYS_connect as u32);
-        assert_eq!(program[4].k, libc::SECCOMP_RET_USER_NOTIF);
-        assert_eq!(program[5].k, libc::SECCOMP_RET_ALLOW);
-    }
-
-    #[test]
-    fn options_take_out_only_the_bypass_flag() {
-        let all = ["--tcp-bypass", "--no-standby"].map(std::ffi::OsString::from);
-        let (wanted, rest) = options(all.into_iter());
-        assert!(wanted);
-        assert_eq!(rest.collect::<Vec<_>>(), ["--no-standby"]);
-    }
-
-    /// A socket tied to the outside interface reaches the host's address but
-    /// never its loopback, and the binding cannot be changed without
-    /// privileges. The fast path relies on this.
-    #[test]
-    fn a_socket_bound_to_the_outside_interface_never_reaches_loopback() {
-        let skip = |why: &str| {
-            assert!(std::env::var_os("CI").is_none(), "must run on CI: {why}");
-            eprintln!("skipped: {why}");
-        };
-        let Ok(host) = Interface::find() else {
-            return skip("no default route");
-        };
-        let Some(&address) = host.addresses.iter().next() else {
-            return skip("no outside address");
-        };
-        let local = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let every = std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
-        let attempt = |to: Ipv4Addr, port: u16| {
-            let socket = open_tcp().unwrap();
-            bind_to_device(&socket, &host.name).unwrap();
-            let unbound = set_option(&socket, libc::SOL_SOCKET, libc::SO_BINDTODEVICE, 0);
-            let result = connect_and_wait(&socket, std::net::SocketAddrV4::new(to, port), || false);
-            (result, unbound)
-        };
-        let port = |l: &std::net::TcpListener| l.local_addr().unwrap().port();
-        for (to, listener) in [
-            (Ipv4Addr::LOCALHOST, &local),
-            (Ipv4Addr::new(127, 0, 0, 2), &every),
-            (Ipv4Addr::UNSPECIFIED, &local),
-            (address, &local),
-        ] {
-            let (result, _) = attempt(to, port(listener));
-            assert!(result.is_err(), "{to} reached a loopback service");
-        }
-        let (result, unbound) = attempt(address, port(&every));
-        result.expect("the host's own address");
-        if unsafe { libc::geteuid() } != 0 {
-            assert!(
-                unbound.is_err(),
-                "an unprivileged process removed the binding"
-            );
-        }
-    }
-}
+mod tests;

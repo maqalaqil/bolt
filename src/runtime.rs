@@ -528,10 +528,9 @@ fn child(
     )?;
     drop(publish);
     if let Some(channel) = bypass {
-        // Without the filter, connections take the usual path.
-        if let Err(error) = crate::network::bypass::install(channel) {
-            eprintln!("bolt: {error:#}");
-        }
+        // Without the filter, connections take the usual path. A filter that
+        // nobody serves would fail every connect(): the start fails instead.
+        crate::network::bypass::install(channel)?;
     }
     run_payload(job, account, archive, start, gate, private_session)
 }

@@ -23,9 +23,15 @@ pub(super) fn owned(result: libc::c_long) -> io::Result<OwnedFd> {
     check(result).map(|fd| unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
 }
 
+/// A handle of the calling thread. Linux 6.9 and newer accept any thread;
+/// older ones only the first thread of a process, so other threads of a
+/// container keep the usual path there.
 pub(super) fn pidfd_open(pid: libc::pid_t) -> io::Result<OwnedFd> {
+    const PIDFD_THREAD: libc::c_long = libc::O_EXCL as libc::c_long;
     // SAFETY: documented arguments.
-    owned(unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) })
+    owned(unsafe { libc::syscall(libc::SYS_pidfd_open, pid, PIDFD_THREAD) })
+        // SAFETY: documented arguments.
+        .or_else(|_| owned(unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) }))
 }
 
 pub(super) fn pidfd_getfd(process: &OwnedFd, target: RawFd) -> io::Result<OwnedFd> {
@@ -156,6 +162,122 @@ pub(super) fn bind_to_device(socket: &OwnedFd, device: &CString) -> io::Result<(
         )
     };
     check(set.into()).map(drop)
+}
+
+/// Give the socket a local port that it keeps. A port chosen by its owner
+/// stays with a socket after a disconnect, and `bind()` then fails, so the
+/// socket can never take another port of the host, nor join another socket's
+/// group with `SO_REUSEPORT` on a port of the host's choice.
+pub(super) fn pin_port(socket: &OwnedFd) -> io::Result<u16> {
+    let (low, high) = local_ports();
+    let span = u32::from(high.saturating_sub(low)) + 1;
+    let mut last = io::Error::from_raw_os_error(libc::EADDRINUSE);
+    for _ in 0..PIN_TRIES {
+        let port = low + (random() % span) as u16;
+        // SAFETY: all-zero is valid for this plain structure.
+        let mut raw: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+        raw.sin_family = libc::AF_INET as _;
+        raw.sin_port = port.to_be();
+        let size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        // SAFETY: a live address of the stated size.
+        if unsafe { libc::bind(socket.as_raw_fd(), (&raw const raw).cast(), size) } == 0 {
+            return Ok(port);
+        }
+        last = io::Error::last_os_error();
+        if last.raw_os_error() != Some(libc::EADDRINUSE) {
+            break;
+        }
+    }
+    Err(last)
+}
+
+const PIN_TRIES: usize = 8;
+
+/// The host's range of ports for outgoing connections.
+fn local_ports() -> (u16, u16) {
+    static RANGE: std::sync::OnceLock<(u16, u16)> = std::sync::OnceLock::new();
+    *RANGE.get_or_init(|| {
+        let text = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").unwrap_or_default();
+        let mut numbers = text
+            .split_whitespace()
+            .filter_map(|n| n.parse::<u16>().ok());
+        match (numbers.next(), numbers.next()) {
+            (Some(low), Some(high)) if 1024 <= low && low <= high => (low, high),
+            _ => (32768, 60999),
+        }
+    })
+}
+
+fn random() -> u32 {
+    let mut value = 0u32;
+    // SAFETY: a buffer of the stated size.
+    let got = unsafe { libc::getrandom((&raw mut value).cast(), size_of::<u32>(), 0) };
+    if got != size_of::<u32>() as isize {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        value = now.map_or(0, |time| time.subsec_nanos());
+    }
+    value
+}
+
+/// Offsets below this one count from the network header in socket filters.
+const NET_OFFSET: u32 = (-0x10_0000i32) as u32;
+
+fn statement(code: u32, k: u32) -> libc::sock_filter {
+    libc::sock_filter {
+        code: code as u16,
+        jt: 0,
+        jf: 0,
+        k,
+    }
+}
+
+fn equal(k: u32, jt: u8, jf: u8) -> libc::sock_filter {
+    libc::sock_filter {
+        code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
+        jt,
+        jf,
+        k,
+    }
+}
+
+/// A socket filter that keeps only packets from one address and port.
+pub(super) fn peer_program(peer: SocketAddrV4) -> Vec<libc::sock_filter> {
+    let ret = libc::BPF_RET | libc::BPF_K;
+    vec![
+        // Source address of the IPv4 header.
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, NET_OFFSET + 12),
+        equal(u32::from(*peer.ip()), 0, 4),
+        // Length of the IPv4 header, then the source port behind it.
+        statement(libc::BPF_LDX | libc::BPF_B | libc::BPF_MSH, NET_OFFSET),
+        statement(libc::BPF_LD | libc::BPF_H | libc::BPF_IND, NET_OFFSET),
+        equal(u32::from(peer.port()), 0, 1),
+        statement(ret, u32::MAX),
+        statement(ret, 0),
+    ]
+}
+
+/// Let the socket hear only the chosen peer, for good: no process can remove
+/// or replace a locked filter, with or without privileges. After a
+/// disconnect, a listening socket or a connection to anyone else gets no
+/// packet.
+pub(super) fn lock_to_peer(socket: &OwnedFd, peer: SocketAddrV4) -> io::Result<()> {
+    let program = peer_program(peer);
+    let fprog = libc::sock_fprog {
+        len: program.len() as u16,
+        filter: program.as_ptr().cast_mut(),
+    };
+    // SAFETY: a valid program that outlives the call; the kernel copies it.
+    let set = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_ATTACH_FILTER,
+            (&raw const fprog).cast(),
+            size_of::<libc::sock_fprog>() as libc::socklen_t,
+        )
+    };
+    check(set.into())?;
+    set_option(socket, libc::SOL_SOCKET, libc::SO_LOCK_FILTER, 1)
 }
 
 /// Options that programs commonly set before they connect. Only values that

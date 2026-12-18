@@ -144,9 +144,33 @@ fn the_fast_path_reaches_the_host_but_never_its_loopback() {
         "{}",
         report()
     );
-    for label in ["unbind", "bind to lo"] {
+    for label in ["unbind", "bind to lo", "bind after disconnect"] {
         assert_ne!(line(&output, label), "allowed", "{label}: {}", report());
     }
+    assert_eq!(
+        line(&output, "connect public again"),
+        "connected",
+        "{}",
+        report()
+    );
+    assert_ne!(
+        line(&output, "host address, listening port"),
+        "connected",
+        "{}",
+        report()
+    );
+    assert_eq!(
+        line(&output, "connect public without blocking"),
+        "connected",
+        "{}",
+        report()
+    );
+    assert_eq!(
+        line(&output, "local address without blocking"),
+        host.to_string(),
+        "{}",
+        report()
+    );
     for private in [&twin, &lone] {
         assert!(private.visitors.lock().unwrap().is_empty(), "{}", report());
         assert!(!output.contains(&private.token), "{}", report());
