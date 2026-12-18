@@ -5,7 +5,7 @@ use super::*;
 /// The server process refuses the first two, a transfer process the last one.
 const UPLOADS: [(&str, &str); 3] = [
     ("/images/load", "unsupported HTTP framing"),
-    ("/build?t=demo", "unsupported HTTP framing"),
+    ("/containers/create?name=demo", "unsupported HTTP framing"),
     ("/images/create?fromSrc=-&repo=demo", "use bolt import"),
 ];
 const CHUNK: usize = 0x8000;

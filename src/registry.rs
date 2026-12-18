@@ -1,7 +1,7 @@
 //! Fetch a trusted Linux image once, then let the normal image store serve it.
 //! A deferred reference is intentionally separate from a materialized tag.
 mod auth;
-mod base64;
+pub(crate) mod base64;
 pub(crate) use auth::Credentials;
 pub(crate) mod client;
 mod http;
@@ -138,7 +138,19 @@ pub(crate) fn pull_remote(
     credentials: Option<Credentials>,
     progress: &dyn pull::Progress,
 ) -> Result<pull::Pulled> {
-    let tag = &remote.local();
+    let tag = remote.local();
+    pull_as(base, remote, &tag, platform, credentials, progress)
+}
+
+/// Pull an image and store it under a name of the caller's choice.
+pub(crate) fn pull_as(
+    base: &Path,
+    remote: &Remote,
+    tag: &str,
+    platform: Platform,
+    credentials: Option<Credentials>,
+    progress: &dyn pull::Progress,
+) -> Result<pull::Pulled> {
     let _lock = lock(base, tag)?;
     let client = http::Client::new(settings::Settings::load()?);
     let request = pull::Request {

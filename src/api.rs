@@ -1,11 +1,13 @@
 //! Small Unix-only Docker lifecycle API for trusted, local batch clients.
 //! One nonblocking HTTP/1.1 loop owns all child processes, terminal I/O,
 //! local port reservations and the in-memory container table.
+pub(crate) mod build;
 pub(crate) mod cleanup;
 mod docker;
 mod events;
 mod exec;
 mod filters;
+pub(crate) mod grpc;
 pub(crate) mod health;
 mod images;
 mod import;

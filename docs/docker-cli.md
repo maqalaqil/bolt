@@ -44,6 +44,29 @@ Both `GET /info` and `GET /v1.44/info` accept no query parameters or request bod
 
 Bolt uses overlay filesystems for writable jobs and reports Swarm as inactive. The API omits the hostname, daemon ID, storage path, registry configuration and image settings. Docker clients may render empty or zero defaults for omitted fields. Use the raw response above to see exactly which fields Bolt supplied.
 
+## Build an image through the Docker API
+
+`docker build` works with Bolt's socket as it is:
+
+```sh
+socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+docker -H "unix://$socket" build -t app:dev .
+```
+
+Builds run on [Bolt's own build engine](build.md) and share their cache with `bolt build`. No BuildKit container is started. There are two ways in, and both end in the same engine.
+
+### Buildx
+
+The Docker CLI builds through Buildx, which talks to a BuildKit endpoint. Bolt answers the part of that protocol that builds a Dockerfile, with build arguments, labels, `--target`, `--no-cache`, `--pull`, `--secret`, `--network none`, one `--platform`, `.dockerignore`, the client's registry logins and its progress display. The result goes to Bolt's local images, as with Docker's own builder.
+
+Bolt keeps the files of a project for a week after its last build, in `BOLT_HOME/build/contexts`, so that the next build only transfers what has changed. A file counts as unchanged if its path, mode, size and modification time are the same. Files with a modification time in whole seconds, which is typical for unpacked archives, are always sent again.
+
+Bolt refuses the rest by name instead of ignoring it: `--output` to anything but local images, `--push`, `--cache-to`, source policies such as a `Dockerfile.rego`, `--ssh`, `--add-host`, `--build-context`, several platforms at once, and custom `# syntax` frontends. Images get no attestations. For those, create a separate builder with `docker buildx create`, or use BuildKit directly.
+
+### The classic endpoint
+
+SDKs and test tools that build images use `POST /build`, and so does the Docker CLI with `DOCKER_BUILDKIT=0`. The client sends the context as a plain or gzip-compressed tar archive. The endpoint accepts `t`, `dockerfile`, `buildargs`, `labels`, `target`, `platform`, `nocache`, `pull`, `q`, `networkmode` with `default` or `none`, and registry credentials in `X-Registry-Config`. It ignores `rm` and `forcerm`, because there are no intermediate containers, and says so when it does not use a `cachefrom` source. Any other option with a value is an error. A build stops when its client disconnects. There is no fallback to BuildKit here, so a Dockerfile that [needs it](build.md#what-buildkit-is-still-used-for) fails with the reason.
+
 ## List and tag local images through the Docker CLI
 
 With [Bolt serving a private socket](api.md#use-the-docker-cli), list downloaded and imported tags without pulling anything.

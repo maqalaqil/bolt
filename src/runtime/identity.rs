@@ -212,6 +212,44 @@ fn record_path(base: &Path) -> Result<PathBuf> {
     Ok(run.join("identity"))
 }
 
+/// A process that a Bolt server starts is already in the mapped namespace.
+/// Only such processes may call this, before anything else. Others must not
+/// take the namespace of a container that they run in for their own.
+pub(crate) fn inherit() -> Result<()> {
+    // SAFETY: getuid has no arguments or failure mode.
+    if unsafe { libc::getuid() } != 0 {
+        return Ok(());
+    }
+    for map in ["/proc/self/uid_map", "/proc/self/gid_map"] {
+        let text = fs::read_to_string(map).with_context(|| format!("reading {map}"))?;
+        if !delegates(&text) {
+            return Ok(());
+        }
+    }
+    JOINED.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+// Every container ID is mapped, and container root is not the host's root.
+fn delegates(map: &str) -> bool {
+    let mut ranges: Vec<(u32, u32, u32)> = map
+        .lines()
+        .filter_map(|line| {
+            let mut numbers = line.split_whitespace().map(|number| number.parse().ok());
+            Some((numbers.next()??, numbers.next()??, numbers.next()??))
+        })
+        .collect();
+    ranges.sort_unstable();
+    let end = ranges.iter().fold(0, |end, &(inside, _, count)| {
+        if inside == end {
+            end.saturating_add(count)
+        } else {
+            end
+        }
+    });
+    end >= IDS && ranges[0].1 != 0
+}
+
 /// Join the account's mapped namespace before starting any container. The
 /// caller must be single threaded. Missing delegation is not an error here,
 /// because a root-only container can still run with one mapped identity.
@@ -392,6 +430,21 @@ pub(crate) fn unshare(base: &Path, mut args: impl Iterator<Item = OsString>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_complete_map_without_the_hosts_root_is_inherited() {
+        assert!(delegates("0 1000 1\n1 100000 65536\n"));
+        assert!(delegates("1 100000 65535\n0 1000 1\n"));
+        for map in [
+            "",
+            "0 0 4294967295\n",
+            "0 1000 1\n",
+            "0 1000 1\n2 100000 65536\n",
+            "1 100000 65536\n",
+        ] {
+            assert!(!delegates(map), "{map:?}");
+        }
+    }
 
     #[test]
     fn only_usable_ranges_for_the_calling_account_are_selected() {

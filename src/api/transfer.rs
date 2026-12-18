@@ -1,7 +1,7 @@
 //! Image transfers last for minutes and need blocking network access. The API
 //! process only recognizes such a request and passes its connection to a
 //! child, which answers the client directly. Other clients never wait.
-use super::{filters::decode_query_value, query_args, refusal};
+use super::{build, filters::decode_query_value, grpc, query_args, refusal};
 use crate::{
     image::{name::Remote, store::Platform},
     registry::{self, client, pull, Credentials},
@@ -72,17 +72,33 @@ impl Transfers {
     pub(super) fn take(&mut self, base: &Path, input: &[u8], stream: &UnixStream) -> Result<bool> {
         // Nearly every request stops here, without parsing it twice.
         let start = &input[..input.len().min(32)];
-        let routes = |w: &[u8]| w == b"/images/" || w == b"/import/";
-        if !start.starts_with(b"POST /") || !start.windows(8).any(routes) {
+        let known = |name: &[u8]| start.windows(name.len()).any(|w| w == name);
+        if !start.starts_with(b"POST /")
+            || ![
+                &b"/images/"[..],
+                b"/import/",
+                b"/build",
+                b"/grpc",
+                b"/session",
+            ]
+            .into_iter()
+            .any(known)
+        {
             return Ok(false);
         }
-        if !Head::parse(input).is_some_and(|head| head.is_transfer()) {
-            return Ok(false);
-        }
+        let command = match Head::parse(input) {
+            Some(head) if head.is_transfer() => COMMAND,
+            Some(head) if build::accepts(&head.method, &head.path) => build::COMMAND,
+            Some(head) if grpc::accepts(&head.method, &head.path) => grpc::COMMAND,
+            _ => return Ok(false),
+        };
         self.reap();
-        ensure!(self.0.len() < MAX_TRANSFERS, "too many image transfers");
+        ensure!(
+            self.0.len() < MAX_TRANSFERS,
+            "too many image transfers and builds"
+        );
         let child = Command::new("/proc/self/exe")
-            .arg(COMMAND)
+            .arg(command)
             .env("BOLT_HOME", base)
             .process_group(0)
             .stdin(Stdio::from(memory(input)?))
