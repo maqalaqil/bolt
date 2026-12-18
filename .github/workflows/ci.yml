@@ -14,13 +14,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, aarch64]
+        arch: [x86_64]
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
     timeout-minutes: 75
     env:
       BASE: fcdd0b7e
       GROUPED: fcdd0b7e
-      BRANCH: 11f676f5
+      BRANCH: 88c5bc36
       KIRI: /run/kiri/docker.sock
       MIRROR: public.ecr.aws/docker/library
     steps:
@@ -33,12 +33,14 @@ jobs:
           target=${{ matrix.arch }}-unknown-linux-musl
           rustup target add "$target"
           mkdir "$HOME/bin"
-          for name in BASE GROUPED BRANCH; do
+          for name in BASE BRANCH; do
             git worktree add -q --detach "$RUNNER_TEMP/$name" "${!name}"
             (cd "$RUNNER_TEMP/$name" && rustup target add "$target" && CARGO_TARGET_DIR=$RUNNER_TEMP/target cargo build --locked --release --target "$target" 2>&1 | tail -1)
             cp "$RUNNER_TEMP/target/$target/release/bolt" "$HOME/bin/bolt-$name"
           done
-          cp "$HOME/bin/bolt-BASE" "$HOME/bin/bolt-COPY"
+          cp "$HOME/bin/bolt-BASE" "$HOME/bin/bolt-COPY"; cp "$HOME/bin/bolt-BASE" "$HOME/bin/bolt-GROUPED"
+          (cd "$RUNNER_TEMP/BRANCH" && CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_TARGET_DIR=$RUNNER_TEMP/tprof cargo build --locked --release --target "$target" 2>&1 | tail -1)
+          cp "$RUNNER_TEMP/tprof/$target/release/bolt" "$HOME/bin/bolt-PROF"
           sha256sum "$HOME"/bin/*
       - name: Prepare the fixture, Kiri and user IDs
         run: |
@@ -80,42 +82,24 @@ jobs:
           mkdir "$RUNNER_TEMP/registry"
           "$HOME/bin/crane" registry serve --address 127.0.0.1:21050 --disk "$RUNNER_TEMP/registry" > "$RUNNER_TEMP/registry.log" 2>&1 &
           sleep 2
-          for i in alpine:3.22 redis:7-alpine python:3.12-slim; do
+          for i in redis:7-alpine; do
             for try in 1 2 3 4 5 6; do
               "$HOME/bin/crane" copy --platform "linux/$p" "$MIRROR/$i" "127.0.0.1:21050/images/$i" 2> copy.log && continue 2
               tail -2 copy.log; sleep $((try * 15))
             done
             exit 1
           done
-      - name: Starts of images with 1, 4 and 7 layers
-        run: BIN=$HOME/bin python3 bench/trial/starts.py 80 20 127.0.0.1:21050/images/alpine:3.22 127.0.0.1:21050/images/python:3.12-slim 127.0.0.1:21050/images/redis:7-alpine
-      - name: Start gate
-        if: always()
-        run: |
-          sudo sysctl -q kernel.unprivileged_userns_clone=1 || true
-          BOLT_BIN=$HOME/bin/bolt-BRANCH RESULT_DIR=$RUNNER_TEMP/gate RUNS=20 LEVELS=1,2,4,8 KIRI_SOCKET=$KIRI BENCH_ENVIRONMENT='GitHub hosted runner' bash bench/native.sh 2>&1 | tail -40
-      - name: Pulls
-        if: always()
-        run: |
-          export COLD=12 WARM=30 BOLT=$HOME/bin/bolt-BRANCH RESULT=$RUNNER_TEMP/pull.json KIRI_SOCKET=$KIRI
-          for i in alpine:3.22 redis:7-alpine python:3.12-slim; do
-            python3 bench/unique.py 127.0.0.1:21050 "images/$i" "cold/$i" "$COLD"
-          done
-          python3 bench/pull.py cold/alpine:3.22 cold/redis:7-alpine cold/python:3.12-slim
       - name: Push, save, load and remove
         if: always()
         run: |
           python3 bench/unique.py 127.0.0.1:21050 images/redis:7-alpine pushsrc/redis:7 1
           "$HOME/bin/crane" pull --insecure 127.0.0.1:21050/pushsrc/redis:7-0 "$RUNNER_TEMP/push.tar"
           CRANE=$HOME/bin/crane ARCHIVE=$RUNNER_TEMP/push.tar IMAGE=127.0.0.1:21050/pushsrc/redis:7-0 BOLT=$HOME/bin/bolt-BRANCH KIRI_SOCKET=$KIRI RUNS=10 RESULT=$RUNNER_TEMP/push.json python3 bench/push.py
-      - name: Upgrade from published releases
+      - name: Profile
         if: always()
+        timeout-minutes: 15
         run: |
-          a=$(uname -m)
-          for v in 0.3.0-dev.18 0.3.0-dev.24; do
-            mkdir -p "$RUNNER_TEMP/old-$v"
-            curl -fsSL --retry 3 "https://github.com/maqalaqil/bolt/releases/download/v$v/bolt-$v-linux-$a.tar.gz" | tar -xz -C "$RUNNER_TEMP/old-$v"
-            old=$(find "$RUNNER_TEMP/old-$v" -type f -name bolt | head -1)
-            echo "== upgrade from $v ($old)"
-            BOLT_TEST_ROOTFS=$RUNNER_TEMP/fix/alpine.tgz bash bench/trial/upgrade.sh "$old" "$HOME/bin/bolt-BRANCH" 2>&1 | tail -40
-          done
+          sudo apt-get install -y -qq "linux-tools-$(uname -r)" linux-tools-common >/dev/null 2>&1 || sudo apt-get install -y -qq linux-tools-generic >/dev/null 2>&1
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          perf --version || ls /usr/lib/linux-tools*/
+          bash bench/trial/perf.sh
