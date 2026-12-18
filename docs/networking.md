@@ -1,19 +1,53 @@
 # Connect Linux jobs and services
 
-Bolt starts jobs offline. Choose the least access your workload needs. The modes in the table apply to the Linux CLI and [Compose](compose.md#networking). The built-in Mac guest and worker pools stay offline. The [Docker API](api.md#publish-a-local-tcp-port) accepts `none`, `bolt-loopback` or a [named internal bridge](#share-an-internal-bridge-with-docker). Each API job gets its own network namespace, including when it publishes a localhost port.
+The `bolt run` command and [Bolt Compose](compose.md#networking) start jobs offline. Choose the least access your workload needs. The modes in the table apply to them. The built-in Mac guest and worker pools stay offline. A container created through the [Docker API](api.md) joins the [default bridge](#use-the-default-bridge-with-docker) and can reach other machines, as with Docker. It can also use `none`, `bolt-loopback` or a [named network](#share-an-internal-bridge-with-docker). Each API job gets its own network namespace, including when it publishes a localhost port.
 
 | Mode | Service address | Outbound IPv4 | Setup on Linux |
 | --- | --- | --- | --- |
 | `none` (default) | No active interface | No | Standard Bolt requirements |
 | `loopback` | Shared `127.0.0.1` in one project | No | Nested user namespaces |
-| `bridge` | Private address and service DNS | No default route | Nested namespaces, iproute2, bridge and veth support |
-| `slirp` | Private address and service DNS | Yes, through slirp4netns | Bridge requirements plus TUN and slirp4netns |
+| `bridge` | Private address and service DNS | No default route | Nested namespaces, bridge and veth support |
+| `slirp` | Private address and service DNS | Yes | Bridge requirements plus [nf_tables modules](#enable-outbound-access) |
 
 A port mapping without a network selection enables private loopback. It never enables outbound access. Explicit `none` rejects port mappings. Use [localhost TCP publishing](services.md#publish-a-local-tcp-port) to let a Linux host client connect to one service. Avoid publishing ports used only between services.
 
 Set [`user: "1001:1002"`](registry.md#run-as-a-non-root-user) on a service to run it with mapped IDs. For example, add that setting under `web` in the [native bridge example](../examples/bridge.yaml) and set `user: "1003:1004"` under `client`. The services can share DNS and still have different file permissions. Non-root users need the host mapping helpers. A setup failure stops startup before the first service runs.
 
 Every container user can listen on ports below 1024 in a connected container, so `nginx:alpine` keeps serving on port 80 and needs no configuration change. In an offline container this applies to root and to a user selected with `--user`. A user that an entrypoint switches to while offline still needs a port from 1024 up.
+
+## Use the default bridge with Docker
+
+Start [Bolt’s local API server](api.md#run-a-job). A container that does not select a network joins the network `bridge`.
+
+```sh
+export DOCKER_HOST="unix://${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+docker run --rm local:demo wget -qO- http://example.com/
+docker network inspect bridge
+```
+
+- Members can open IPv4 TCP and UDP connections and can use `ping`. The host and other machines cannot connect to a member unless it [publishes a port](api.md#publish-a-local-tcp-port).
+- **A member can reach what the host can reach**, apart from the host’s own loopback. Read [what outbound access allows](#enable-outbound-access). Select `--network none` for a job that needs no network.
+- The bridge starts with the first container that uses it and then serves all of them. Offline containers never start it.
+- Members can reach each other by IP address. As with Docker, the default bridge does not resolve container names and rejects aliases. [Create a network](#share-an-internal-bridge-with-docker) for names.
+- The network cannot be removed. If its helper process stops, Bolt stops the running members. The next container starts a new bridge.
+
+### Speed of outbound connections
+
+Bolt runs without root, so it cannot add NAT rules to the host as Docker does. A helper process joins each outside connection of a container to a socket on the host. This costs time on short exchanges:
+
+Medians on GitHub's hosted Ubuntu 22.04 runners (x86-64, 4 CPUs), with Docker Engine and Kiri Lite 0.3.3 on the same machine:
+
+| Container to the host's own address | Bolt | Docker | Kiri Lite |
+|---|---|---|---|
+| TCP request and reply | 37.7 µs | 23.9 µs | 24.4 µs |
+| UDP request and reply | 37.9 µs | 22.6 µs | 22.9 µs |
+| New TCP connection | 166 µs | 93 µs | 94 µs |
+| One stream | 36.6 Gbit/s | 27.5 Gbit/s | 26.9 Gbit/s |
+| Eight streams | 64.4 Gbit/s | 81.3 Gbit/s | 78.5 Gbit/s |
+
+The same exchanges with a machine 1 ms away took 2–4 % longer than with Docker. On ARM64 runners, requests to the host's address took about 1.4 times as long as with Docker. Under a steady stream of small requests, the helper uses up to about 1.6 times as much CPU as Docker, because it polls briefly instead of sleeping between them.
+
+Container starts on the bridge, traffic between containers and outside DNS lookups are not affected. They are faster than with Docker and Kiri Lite in the same measurement. Bulk transfers of one stream are faster too. Over a real network the extra time is small next to the network's own delay. A host service sees connections from the host's own address, not from the container's.
 
 ## Inspect networks with Docker
 
@@ -26,15 +60,15 @@ docker -H "unix://$socket" network inspect bolt-loopback
 docker -H "unix://$socket" ps --filter network=bolt-loopback
 ```
 
-The two built-in modes have no shared interfaces. `none` uses the `null` driver and `bolt-loopback` enables private loopback. Containers listed under either mode cannot reach one another through loopback.
+The built-in modes `none` and `bolt-loopback` have no shared interfaces. `none` uses the `null` driver and `bolt-loopback` enables private loopback. Containers listed under either mode cannot reach one another through loopback.
 
-`network inspect` accepts a network name, a full ID or at least 12 leading ID characters. The `Containers` map shows active endpoints. Container inspection keeps the configured network ID before start and after exit, with an empty endpoint ID. Built-in modes assign no peer IP, MAC address or gateway.
+`network inspect` accepts a network name, a full ID or at least 12 leading ID characters. The `Containers` map shows active endpoints. Container inspection keeps the configured network ID before start and after exit, with an empty endpoint ID. These two modes assign no peer IP, MAC address or gateway.
 
-`GET /networks` supports filters for `name` (substring with optional `^` and `$` anchors), `id` (prefix), `driver`, `scope`, `type` and `label`. Use `type=custom` to find internal bridges and `type=builtin` for the two built-ins. `GET /networks/{name-or-id}` accepts `scope=local` and `verbose=true`. The API does not expose native Bolt Compose networks or host interfaces.
+`GET /networks` supports filters for `name` (substring with optional `^` and `$` anchors), `id` (prefix), `driver`, `scope`, `type` and `label`. Use `type=custom` to find the networks you created and `type=builtin` for the three built-ins. `GET /networks/{name-or-id}` accepts `scope=local` and `verbose=true`. The API does not expose native Bolt Compose networks or host interfaces.
 
 ## Share an internal bridge with Docker
 
-Use an internal bridge when services should reach one another by name without internet access. It requires nested user and network namespaces, the full iproute2 `ip` command in the server’s PATH, and kernel bridge and veth support. Each bridge has its own Linux network namespace and DNS server. Projects can reuse names, addresses and ports without sharing traffic.
+Use an internal bridge when services should reach one another by name without internet access. Without `--internal`, the same network also has [outbound access](#enable-outbound-access). Both kinds require nested user and network namespaces and kernel bridge and veth support. Each bridge has its own Linux network namespace and DNS server. Projects can reuse names, addresses and ports without sharing traffic.
 
 For Docker Compose, set `internal: true` on the project’s default network. The [two-service example](../examples/docker-bridge.yaml) gives `web` the alias `server` and publishes its HTTP port on the Linux host’s loopback. Start the [API server](api.md#run-a-job) with a local Alpine root filesystem tagged `local:demo`, then run these commands from the repository with the Docker Compose plugin installed.
 
@@ -54,12 +88,12 @@ For Docker Compose, set `internal: true` on the project’s default network. The
 
 Both requests print `hello Bolt`. The host port can change after restart. For bridge traffic and published ports, listen on `0.0.0.0` or the container’s private address. A listener bound only to `127.0.0.1` remains private to that container.
 
-With the Docker CLI alone, use `docker network create --internal NAME`, then select that name with `docker run --network NAME` on the same Bolt socket. Add up to 32 aliases per container with `--network-alias`. Bolt registers explicit container names and aliases while their jobs run. Each address and its case-insensitive names stay reserved until the container record is removed. Remove every container on a bridge, including stopped and never-started containers, before `docker network rm NAME`.
+With the Docker CLI alone, use `docker network create --internal NAME`, or omit `--internal` for outbound access. Then select that name with `docker run --network NAME` on the same Bolt socket. Add up to 32 aliases per container with `--network-alias`. Bolt registers explicit container names and aliases while their jobs run. Each address and its case-insensitive names stay reserved until the container record is removed. Remove every container on a bridge, including stopped and never-started containers, before `docker network rm NAME`.
 
-- A daemon can own up to 16 internal bridges. Each uses a separate `10.0.2.0/24` network with DNS at `10.0.2.1`. There is no default route or upstream DNS. Definitions and DNS records disappear when the server stops.
+- A daemon can own up to 16 networks besides the default bridge. Each uses a separate `10.0.2.0/24` network with DNS at `10.0.2.1`. An internal network has no default route or upstream DNS. Definitions and DNS records disappear when the server stops.
 - For [non-root services](registry.md#run-as-a-non-root-user), configure subordinate UID and GID mappings before starting the server. Restart it to pick up a new range.
-- `POST /networks/create` requires `Internal: true` and the local bridge driver. Docker Compose’s implicit network lacks that setting. Explicitly declare an internal network, choose [offline services](compatibility.md#run-a-docker-compose-project-offline) or use [private loopback](compatibility.md#publish-a-web-service-with-docker-compose). Use [native slirp](#try-the-private-bridge) for outbound access.
-- One named network per container is supported. Bolt rejects static addresses, custom IPAM, IPv6, driver options and renaming a bridged container. Live connect, disconnect and network pruning are unavailable. If setup fails, check the server logs and the prerequisites above. Bolt never retries on the host network.
+- `POST /networks/create` accepts the local bridge driver. Docker Compose’s implicit network has outbound access. Declare an internal network, choose [offline services](compatibility.md#run-a-docker-compose-project-offline) or use [private loopback](compatibility.md#publish-a-web-service-with-docker-compose) for services that do not need it.
+- One named network per container is supported. Bolt rejects static addresses, custom IPAM, IPv6, driver options and renaming a container on a named network. Live connect, disconnect and network pruning are unavailable. If setup fails, check the server logs and the prerequisites above. Bolt never retries on the host network.
 
 If a bridge helper exits unexpectedly, Bolt stops the running containers on that bridge. Other projects keep running. Check the server log, save any needed container logs and remove the affected containers before recreating the network. For the example, use `docker compose down` and `up` with the same socket, project name and file. Removing containers discards their writable layers. Keep persistent data in [volumes](mounts.md#manage-local-volumes).
 
@@ -68,7 +102,6 @@ If a bridge helper exits unexpectedly, Bolt stops the running containers on that
 For the native Bolt CLI, start with a local Alpine minirootfs tagged `alpine:demo`. Run from the repository or an extracted Linux package.
 
 ```sh
-ip -Version
 bolt run --read-only --network bridge alpine:demo ip route
 bolt compose -f examples/bridge.yaml config
 bolt compose -f examples/bridge.yaml up --exit-code-from client
@@ -116,22 +149,27 @@ Names resolve even while a program is starting. Applications should retry until 
 
 ## Enable outbound access
 
-Use a trusted, patched [slirp4netns](https://github.com/rootless-containers/slirp4netns) installation with sandbox and seccomp support. Bolt runs the host's `ip` and `slirp4netns` from the launcher's PATH before the workload starts. Both are separate from the image. The integration suite uses [v1.3.8](https://github.com/rootless-containers/slirp4netns/releases/tag/v1.3.8). Check that your account can access `/dev/net/tun` and that DNS works on the Linux host.
+The native mode keeps its earlier name, `slirp`. It needs no other program. The kernel must provide the modules `nf_tables`, `nft_tproxy`, `nft_queue` and `nfnetlink_queue`. Distribution kernels include them and load them on demand. Some minimal or cloud kernels put them in an extra package. Without them, an outbound network fails to start and names the modules. Offline and internal networks do not use them.
 
 ```sh
-slirp4netns --version
-test -r /dev/net/tun && test -w /dev/net/tun
 bolt run --network slirp alpine:demo nslookup example.com
 bolt run --network slirp alpine:demo wget -qO- https://example.com/
 ```
 
-These commands contact a public site. Substitute an approved endpoint when testing on a restricted network. For Compose, `internal: false` selects the same outbound mode. Bolt starts one helper for the project, requests its sandbox and seccomp filter and disables the helper's host-loopback mapping. Bolt leaves host interfaces, routes and firewall settings alone.
+These commands contact a public site. Substitute an approved endpoint when testing on a restricted network. For Compose, `internal: false` selects the same outbound mode.
 
-**Treat outbound access as permission to reach the host's other networks.** Private LAN addresses, host services on non-loopback interfaces and cloud metadata endpoints may be reachable. DNS requests for names outside the project go through the helper to the host's resolver. Use external network policy when restrictions are required. Run only trusted workloads.
+One Bolt helper process serves each outbound network. It accepts a container’s connections inside the private network and opens matching ones from the host with your account’s permissions. Bolt leaves host interfaces, routes and firewall settings alone.
+
+- A TCP connection opens in the container only after the destination has accepted it. A refused or unreachable destination gives the usual error.
+- The destination sees the host’s address and a new source port.
+- Only IPv4 TCP, UDP and ICMP echo are carried. `ping` also needs the helper’s group in the host’s `net.ipv4.ping_group_range`, which most distributions set. `traceroute` and other IP protocols do not work.
+- Loopback, `0.0.0.0/8`, multicast and broadcast destinations are refused. Services that listen only on the host’s loopback stay private.
+
+**Treat outbound access as permission to reach the host's other networks.** Private LAN addresses, host services on non-loopback interfaces and cloud metadata endpoints may be reachable. DNS requests for names outside the project go to the host's resolvers, including one on the host's loopback. The helper keeps an answer for the time its zone allows, at most five minutes, and forgets all of them when the host's resolver settings change. With systemd-resolved and a single DNS server, queries go to that server directly, as with Docker. They are then not encrypted, even if systemd-resolved uses DNS over TLS. Use external network policy when restrictions are required. Run only trusted workloads.
 
 ## Reuse a network for related commands
 
-When trusted steps share a workspace, start an outbound service once and use `exec` for each step. This avoids creating a new bridge, DNS server and slirp4netns process per command. The service stays online until it exits or you stop it.
+When trusted steps share a workspace, start an outbound service once and use `exec` for each step. This avoids creating a new network per command. The service stays online until it exits or you stop it.
 
 ```sh
 (
@@ -143,17 +181,18 @@ When trusted steps share a workspace, start an outbound service once and use `ex
 )
 ```
 
-The commands share scratch files, namespace state and resource limits. Use separate `bolt run` invocations for independent environments. Each fresh outbound launch starts the network helper alongside bridge and DNS setup and waits for both before starting the job.
+The commands share scratch files, namespace state and resource limits. Use separate `bolt run` invocations for independent environments.
 
 ## Limits and troubleshooting
 
-- Both bridged modes require Linux 5.12 or newer, rootless OverlayFS and the full iproute2 `ip` tool. The BusyBox applet in a job is fine for listing routes. The host tool must support batch mode and veth creation.
+- Both bridged modes require Linux 5.12 or newer and rootless OverlayFS. Bolt configures them itself and runs no network tools from the host.
 - The project has one private IPv4 subnet, `10.0.2.0/24`. Addresses from `.32` through `.254` allow 223 members. Addresses are assigned at startup. Use service names because assignments can change. The same subnet on an outside network is unreachable from the project.
 - Project DNS listens on `10.0.2.1` over UDP and TCP. It answers A queries for declared members and aliases, including services that have yet to start or have finished. Internal mode returns NXDOMAIN for unknown names. Each DNS label must be 1–63 ASCII letters, digits or interior hyphens. Each name must contain a letter. Aliases can contain up to 253 characters including dots. `localhost` and names ending in `.localhost` are reserved.
 - Every connected container gets its own `/etc/hosts`, with `localhost` and its own hostname, and `/etc/hostname`. Changes last until it stops. Offline containers see the image's files. A mount over `/etc` or one of these files replaces them.
+- On outbound networks, the `search` and `options` lines come from the host’s resolver file.
 - Bolt supplies a read-only `/etc/resolv.conf` in a disposable overlay, including for read-only jobs. Use a real `/etc` directory and a regular resolver file or leave them absent. A [file mounted](mounts.md#mount-a-single-file) at that path takes its place. Symlinks, mounts over `/etc` and `--snapshot` are rejected in both bridged modes. The image stays unchanged.
-- If a setup step fails, check `ip -Version`, kernel bridge and veth support, namespace permissions and the helper requirements above. A setup error returns 125. An unexpected helper exit stops the job or project. If internal names work but outside names fail, check the Linux host resolver first. The [helper's sandbox](https://github.com/rootless-containers/slirp4netns/blob/master/slirp4netns.1.md) needs the resolver file under `/etc` or `/run`.
+- If a setup step fails, check kernel bridge and veth support, namespace permissions and the kernel modules above. A setup error returns 125. An unexpected helper exit stops the job or project. If internal names work but outside names fail, check the Linux host resolver first.
 
 ## MCP Code Mode
 
-Use [MCP Code Mode](mcp.md#connect-the-linux-api-and-compose) with a trusted Bolt socket to list networks or manage internal bridges. New MCP jobs start offline.
+Use [MCP Code Mode](mcp.md#connect-the-linux-api-and-compose) with a trusted Bolt socket to list networks or manage them. New MCP jobs start offline.

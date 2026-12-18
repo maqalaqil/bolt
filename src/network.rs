@@ -1,13 +1,21 @@
 //! Host listeners are bound before unshare. The relay and DNS run entirely
-//! inside the private project network. Only explicit slirp uses a host helper.
+//! inside the private project network. Only an outbound network also opens
+//! sockets in the host's namespace.
 mod api;
 mod bridge;
 mod dns;
+mod forward;
+mod host;
 mod netlink;
+mod outbound;
+mod packet;
 mod project;
+mod resolv;
+mod stream;
 use anyhow::{bail, ensure, Context, Result};
 pub(crate) use api::{bind_api_ports, Bindings};
 pub use bridge::Link;
+pub(crate) use bridge::{probe, ADDRESS as GATEWAY};
 pub(crate) use project::Project;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,7 +34,7 @@ enum Kind {
     Loopback,
     ApiLoopback,
     Bridge,
-    Slirp,
+    Outbound,
 }
 
 #[derive(Default)]
@@ -73,7 +81,7 @@ impl Mode {
             "none" => Kind::None,
             "loopback" => Kind::Loopback,
             "bridge" => Kind::Bridge,
-            "slirp" => Kind::Slirp,
+            "slirp" => Kind::Outbound,
             _ => bail!("expected --network none, loopback, bridge or slirp"),
         };
         ensure!(
@@ -106,12 +114,16 @@ impl Mode {
             Kind::None => "none",
             Kind::Loopback | Kind::ApiLoopback => "loopback",
             Kind::Bridge => "bridge",
-            Kind::Slirp => "slirp",
+            Kind::Outbound => "slirp",
         }
     }
 
+    pub(crate) fn outbound(&self) -> bool {
+        self.kind() == Kind::Outbound
+    }
+
     pub fn bridged(&self) -> bool {
-        matches!(self.kind(), Kind::Bridge | Kind::Slirp)
+        matches!(self.kind(), Kind::Bridge | Kind::Outbound)
     }
 
     pub fn service_names(&mut self, name: &str, aliases: &[String]) -> Result<()> {
@@ -136,8 +148,13 @@ impl Mode {
         Ok(())
     }
 
-    pub fn resolver(&self) -> Option<Ipv4Addr> {
-        self.bridged().then_some(bridge::DNS)
+    /// The contents of a connected job's resolver file.
+    pub fn resolver(&self) -> Option<String> {
+        match self.kind() {
+            Kind::Bridge => Some(resolv::Config::default().render(bridge::ADDRESS)),
+            Kind::Outbound => Some(resolv::Config::host().render(bridge::ADDRESS)),
+            _ => None,
+        }
     }
 
     /// The address under which a connected container knows itself.
@@ -145,7 +162,7 @@ impl Mode {
         match self.kind() {
             Kind::None => None,
             Kind::Loopback | Kind::ApiLoopback => Some(Ipv4Addr::LOCALHOST),
-            Kind::Bridge | Kind::Slirp => {
+            Kind::Bridge | Kind::Outbound => {
                 let endpoint = self.api_endpoint().map(|endpoint| endpoint.0);
                 endpoint.or(self.address)
             }
@@ -158,7 +175,7 @@ impl Mode {
         }
         Link::new(
             self.address.context("private network is not initialized")?,
-            self.kind() == Kind::Slirp,
+            self.kind() == Kind::Outbound,
         )
         .map(Some)
     }
@@ -258,7 +275,7 @@ fn layout<'a>(modes: impl IntoIterator<Item = &'a Mode>) -> Result<Layout> {
         );
         let index = plan.addresses.len();
         let addr = if mode.bridged() {
-            // Leave infrastructure and the entire slirp DHCP range free.
+            // Leave low addresses free for infrastructure.
             ensure!(index < 223, "at most 223 bridged services per project");
             let addr = Ipv4Addr::new(10, 0, 2, 32 + index as u8);
             // Aliases share their owner's address. Claim them in the same
@@ -295,22 +312,46 @@ pub fn validate<'a>(modes: impl IntoIterator<Item = &'a Mode>) -> Result<()> {
     layout(modes).map(drop)
 }
 
-fn private_loopback() -> Result<()> {
-    // SAFETY: only the single-threaded, one-shot CLI calls this. All paths
-    // after unshare, including errors, terminate in this private namespace.
+/// Own the private network that is created next. A launcher without
+/// delegated IDs needs its own user namespace and one map for that.
+fn private_identity() -> Result<()> {
+    if crate::runtime::identity::mapped() {
+        return Ok(());
+    }
+    // SAFETY: only single-threaded, disposable processes call this. All
+    // paths after unshare, including errors, terminate in this namespace.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-    let flags = crate::runtime::identity::namespace_flag() | libc::CLONE_NEWNET;
-    if unsafe { libc::unshare(flags) } < 0 {
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER) } < 0 {
         return Err(io::Error::last_os_error()).context("creating private network");
     }
-    // A launcher without delegated IDs needs its own namespace and one map.
-    if flags & libc::CLONE_NEWUSER != 0 {
-        fs::write("/proc/self/uid_map", format!("0 {uid} 1\n"))?;
-        fs::write("/proc/self/setgroups", "deny\n")?;
-        fs::write("/proc/self/gid_map", format!("0 {gid} 1\n"))?;
+    fs::write("/proc/self/uid_map", format!("0 {uid} 1\n"))?;
+    fs::write("/proc/self/setgroups", "deny\n")?;
+    fs::write("/proc/self/gid_map", format!("0 {gid} 1\n"))?;
+    Ok(())
+}
+
+/// Only the calling thread moves. Others stay in the host's network.
+fn private_network() -> Result<()> {
+    // SAFETY: integer arguments only.
+    if unsafe { libc::unshare(libc::CLONE_NEWNET) } < 0 {
+        return Err(io::Error::last_os_error()).context("creating private network");
     }
     allow_low_ports()?;
     bring_up_loopback()
+}
+
+fn private_loopback() -> Result<()> {
+    private_identity()?;
+    private_network()
+}
+
+/// Helper threads that only use open sockets give up namespace privileges.
+fn unprivileged() -> Result<()> {
+    // SAFETY: getuid has no failure mode. Unit tests have no privileges.
+    if unsafe { libc::getuid() } != 0 {
+        return Ok(());
+    }
+    crate::runtime::drop_capabilities()
 }
 
 /// Let every container user listen on ports below 1024, as Docker does. The
@@ -379,14 +420,17 @@ impl Session {
                 }
             }
         }
-        let outbound = if kind == Kind::Slirp {
-            Some(bridge::prepare_slirp(&mut session)?)
+        if kind == Kind::Outbound {
+            // The helper has to exist before this process leaves the host's
+            // network, and can only join the private one afterwards.
+            let ready = bridge::prepare_outbound(&mut session, plan.services)?;
+            private_loopback()?;
+            bridge::start_outbound(ready)?;
         } else {
-            None
-        };
-        private_loopback()?;
-        if matches!(kind, Kind::Bridge | Kind::Slirp) {
-            bridge::start(&mut session, plan.services, outbound)?;
+            private_loopback()?;
+            if kind == Kind::Bridge {
+                bridge::start(&mut session, plan.services)?;
+            }
         }
         if !listeners.is_empty() {
             session.spawn("TCP relay", move |parent| relay(parent, listeners))?;

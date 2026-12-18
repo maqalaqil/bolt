@@ -17,6 +17,8 @@ mod image_list;
 mod info;
 #[path = "api/init.rs"]
 mod init;
+#[path = "api/isolation.rs"]
+mod isolation;
 #[path = "api/labels.rs"]
 mod labels;
 #[path = "api/leftover.rs"]
@@ -31,6 +33,8 @@ mod mounts;
 mod networks;
 #[path = "api/offline.rs"]
 mod offline;
+#[path = "api/outbound.rs"]
+mod outbound;
 #[path = "common/port.rs"]
 mod port;
 #[path = "api/ports.rs"]
