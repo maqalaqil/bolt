@@ -9,7 +9,7 @@ The `bolt run` command and [Bolt Compose](compose.md#networking) start jobs offl
 | `bridge` | Private address and service DNS | No default route | Nested namespaces, bridge and veth support |
 | `slirp` | Private address and service DNS | Yes | Bridge requirements plus [nf_tables modules](#enable-outbound-access) |
 
-A port mapping without a network selection enables private loopback. It never enables outbound access. Explicit `none` rejects port mappings. Use [localhost TCP publishing](services.md#publish-a-local-tcp-port) to let a Linux host client connect to one service. Avoid publishing ports used only between services.
+A port mapping without a network selection enables private loopback. It never enables outbound access. Explicit `none` rejects port mappings. [Publish a port](services.md#publish-a-port) to let the host or other machines connect to one service. Avoid publishing ports used only between services.
 
 Set [`user: "1001:1002"`](registry.md#run-as-a-non-root-user) on a service to run it with mapped IDs. For example, add that setting under `web` in the [native bridge example](../examples/bridge.yaml) and set `user: "1003:1004"` under `client`. The services can share DNS and still have different file permissions. Non-root users need the host mapping helpers. A setup failure stops startup before the first service runs.
 
@@ -25,7 +25,7 @@ docker run --rm local:demo wget -qO- http://example.com/
 docker network inspect bridge
 ```
 
-- Members can open IPv4 TCP and UDP connections and can use `ping`. The host and other machines cannot connect to a member unless it [publishes a port](api.md#publish-a-local-tcp-port).
+- Members can open IPv4 TCP and UDP connections and can use `ping`. The host and other machines cannot connect to a member unless it [publishes a port](api.md#publish-a-port).
 - **A member can reach what the host can reach**, apart from the host’s own loopback. Read [what outbound access allows](#enable-outbound-access). Select `--network none` for a job that needs no network.
 - The bridge starts with the first container that uses it and then serves all of them. Offline containers never start it.
 - Members can reach each other by IP address. As with Docker, the default bridge does not resolve container names and rejects aliases. [Create a network](#share-an-internal-bridge-with-docker) for names.
@@ -46,6 +46,8 @@ Medians on GitHub's hosted Ubuntu 22.04 runners (x86-64, 4 CPUs), with Docker En
 | Eight streams | 64.4 Gbit/s | 81.3 Gbit/s | 78.5 Gbit/s |
 
 The same exchanges with a machine 1 ms away took 2–4 % longer than with Docker. On ARM64 runners, requests to the host's address took about 1.4 times as long as with Docker. Under a steady stream of small requests, the helper uses up to about 1.6 times as much CPU as Docker, because it polls briefly instead of sleeping between them.
+
+[Published ports](api.md#publish-a-port) use the same helper. Clients on the host's loopback reach a published port faster than with Docker or Kiri Lite: a new connection took 226 µs against 348 µs and 443 µs, a request and reply 46 µs against 84 µs and 68 µs. Clients that use one of the host's other addresses, including other machines, take longer than with Docker, which uses NAT rules for them: 235 µs against 146 µs for a new connection, 47 µs against 34 µs for a TCP request and reply, and 64 µs against 30 µs for a UDP request and reply. Bulk transfers run at about the same speed.
 
 Container starts on the bridge, traffic between containers and outside DNS lookups are not affected. They are faster than with Docker and Kiri Lite in the same measurement. Bulk transfers of one stream are faster too. Over a real network the extra time is small next to the network's own delay. A host service sees connections from the host's own address, not from the container's.
 

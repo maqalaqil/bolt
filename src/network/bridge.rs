@@ -6,6 +6,7 @@ use super::{
     isolate,
     netlink::{self, Batch, Route},
     outbound::Gateway,
+    publish::Publisher,
     resolv::Upstream,
     stream::Relay,
     Session,
@@ -56,7 +57,7 @@ fn create(outbound: bool) -> Result<()> {
 }
 
 /// Use every descriptor that the host allows. Connections need two each.
-fn raise_descriptor_limit() {
+pub(super) fn raise_descriptor_limit() {
     // SAFETY: both calls use this live structure. A failure keeps the limit.
     unsafe {
         let mut limit: libc::rlimit = std::mem::zeroed();
@@ -69,7 +70,11 @@ fn raise_descriptor_limit() {
 
 /// Create the network. `enter` moves the calling thread into a private one,
 /// which its process already owns.
-fn prepare(outbound: bool, enter: impl FnOnce() -> Result<()>) -> Result<Option<Upstream>> {
+fn prepare(
+    outbound: bool,
+    relay: &Relay,
+    enter: impl FnOnce() -> Result<()>,
+) -> Result<Option<Upstream>> {
     let host = if outbound {
         raise_descriptor_limit();
         Some(Host::start()?)
@@ -81,11 +86,11 @@ fn prepare(outbound: bool, enter: impl FnOnce() -> Result<()>) -> Result<Option<
     let Some(host) = host else {
         return Ok(None);
     };
-    Gateway::start(ADDRESS, PREFIX, host.clone(), Relay::default())?;
+    Gateway::start(ADDRESS, PREFIX, host.clone(), relay.clone())?;
     Ok(Some(Upstream::new(host)))
 }
 
-/// Run one network in a helper process.
+/// Run one network in a helper process. A dynamic one follows orders.
 pub(super) fn serve(
     outbound: bool,
     enter: impl FnOnce() -> Result<()>,
@@ -93,14 +98,23 @@ pub(super) fn serve(
     ready: UnixStream,
     dynamic: bool,
 ) -> Result<()> {
-    let upstream = prepare(outbound, enter)?;
-    dns::serve(ADDRESS, names, upstream, ready, dynamic)
+    let relay = Relay::default();
+    let upstream = prepare(outbound, &relay, enter)?;
+    // Members of an internal network can only reply to their own bridge.
+    let publisher = dynamic.then(|| Publisher::new(relay, outbound));
+    dns::serve(ADDRESS, names, upstream, ready, publisher)
 }
 
 /// Try the kernel features of a network. Only for a disposable process that
 /// owns a user namespace.
 pub(crate) fn probe(outbound: bool) -> Result<()> {
-    prepare(outbound, super::private_network).map(drop)
+    prepare(outbound, &Relay::default(), super::private_network).map(drop)
+}
+
+/// True for addresses of the bridge and its members.
+pub(super) fn inside(address: Ipv4Addr) -> bool {
+    let network = |ip: Ipv4Addr| u32::from(ip) >> (32 - PREFIX);
+    network(address) == network(ADDRESS)
 }
 
 /// Start a helper that waits in the host's network until the launcher has
@@ -146,7 +160,7 @@ pub(super) fn start(session: &mut Session, names: BTreeMap<String, Ipv4Addr>) ->
     let (monitor, ready) = UnixStream::pair()?;
     session.spawn("project DNS", move |parent| {
         isolate(parent, [ready.as_raw_fd()])?;
-        dns::serve(ADDRESS, names, None, ready, false)
+        dns::serve(ADDRESS, names, None, ready, None)
     })?;
     expect(monitor, b'R').context("starting private DNS")
 }

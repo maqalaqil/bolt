@@ -15,7 +15,7 @@ fn bad_history_selectors_never_widen_a_query() {
         (json!({"ancestor":["demo@sha256:bad"]}), 400),
         (json!({"ancestor":["sha256:bad"]}), 400),
         (json!({"network":["^none"]}), 400),
-        (json!({"publish":["80/udp"]}), 400),
+        (json!({"publish":["80/sctp"]}), 400),
         (json!({"expose":["9000-8000"]}), 400),
     ] {
         server.call(

@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use std::{
     io,
+    net::Ipv4Addr,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -20,6 +21,8 @@ const THREADS: usize = 8;
 /// Waking a sleeping thread takes longer than many replies. While replies
 /// arrive within this time, a worker looks for the next one before it sleeps.
 const PATIENCE: Duration = Duration::from_micros(50);
+/// How long a stopped service's last data may take to reach its clients.
+const LAST_WORDS: Duration = Duration::from_secs(10);
 
 pub(super) fn set(fd: &OwnedFd, level: i32, name: i32, value: i32) -> io::Result<()> {
     set_raw(fd, level, name, &value)
@@ -51,6 +54,16 @@ pub(super) fn reset(fd: &OwnedFd) {
     let _ = set_raw(fd, libc::SOL_SOCKET, libc::SO_LINGER, &linger);
 }
 
+pub(super) fn keep_alive(socket: &OwnedFd) {
+    for (level, name, value) in [
+        (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 120),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 30),
+    ] {
+        let _ = set(socket, level, name, value);
+    }
+}
+
 pub(super) fn watch(poll: &OwnedFd, fd: i32, token: u64, events: i32) -> io::Result<()> {
     let mut event = libc::epoll_event {
         events: events as u32,
@@ -61,6 +74,20 @@ pub(super) fn watch(poll: &OwnedFd, fd: i32, token: u64, events: i32) -> io::Res
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Stop watching a socket that stays open.
+pub(super) fn forget(poll: &OwnedFd, socket: &OwnedFd) -> io::Result<()> {
+    let none = std::ptr::null_mut();
+    // SAFETY: both descriptors are live. Removal needs no event.
+    super::address::check(unsafe {
+        libc::epoll_ctl(
+            poll.as_raw_fd(),
+            libc::EPOLL_CTL_DEL,
+            socket.as_raw_fd(),
+            none,
+        )
+    })
 }
 
 pub(super) fn poller() -> io::Result<OwnedFd> {
@@ -100,23 +127,51 @@ pub(super) fn wait(
 struct Worker {
     poll: OwnedFd,
     wake: OwnedFd,
-    inbox: Mutex<Vec<[OwnedFd; 2]>>,
+    inbox: Mutex<Vec<Order>>,
     load: AtomicUsize,
 }
 
+enum Order {
+    /// The second socket belongs to this service, if any.
+    Join([OwnedFd; 2], Option<Ipv4Addr>),
+    /// The service has stopped. Deliver its last data, then close.
+    Close(Ipv4Addr),
+}
+
+/// A descriptor that wakes a thread from its wait.
+pub(super) fn signal() -> io::Result<OwnedFd> {
+    // SAFETY: eventfd returns a new descriptor on success.
+    let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    super::address::check(fd)?;
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+pub(super) fn raise(signal: &OwnedFd) {
+    let one = 1u64;
+    // SAFETY: an eventfd accepts exactly one live 64-bit counter.
+    unsafe { libc::write(signal.as_raw_fd(), (&raw const one).cast(), 8) };
+}
+
+pub(super) fn lower(signal: &OwnedFd) {
+    let mut counter = 0u64;
+    // SAFETY: an eventfd returns exactly one 64-bit counter.
+    unsafe { libc::read(signal.as_raw_fd(), (&raw mut counter).cast(), 8) };
+}
+
 impl Worker {
+    fn order(&self, order: Order) {
+        self.inbox.lock().unwrap().push(order);
+        raise(&self.wake);
+    }
+
     fn start() -> Result<Arc<Self>> {
-        // SAFETY: eventfd returns a new descriptor on success.
-        let wake = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
-        if wake < 0 {
-            return Err(io::Error::last_os_error()).context("creating a relay signal");
-        }
         let worker = Arc::new(Self {
-            wake: unsafe { OwnedFd::from_raw_fd(wake) },
+            wake: signal().context("creating a relay signal")?,
             poll: poller()?,
             inbox: Mutex::default(),
             load: AtomicUsize::new(0),
         });
+        let wake = worker.wake.as_raw_fd();
         watch(&worker.poll, wake, u64::MAX, libc::EPOLLIN | libc::EPOLLET)?;
         let own = Arc::clone(&worker);
         thread::Builder::new()
@@ -178,7 +233,7 @@ impl Relay {
 
     /// Carry data between two connected, nonblocking sockets until both
     /// directions have ended.
-    pub(super) fn join(&self, pair: [OwnedFd; 2]) {
+    pub(super) fn join(&self, pair: [OwnedFd; 2], service: Option<Ipv4Addr>) {
         let worker = match self.worker() {
             Ok(worker) => worker,
             Err(error) => {
@@ -187,10 +242,15 @@ impl Relay {
             }
         };
         worker.load.fetch_add(1, Ordering::Relaxed);
-        worker.inbox.lock().unwrap().push(pair);
-        let one = 1u64;
-        // SAFETY: an eventfd accepts exactly one live 64-bit counter.
-        unsafe { libc::write(worker.wake.as_raw_fd(), (&raw const one).cast(), 8) };
+        worker.order(Order::Join(pair, service));
+    }
+
+    /// End the connections of a service that has stopped. Connections that
+    /// join later belong to the next service with the same address.
+    pub(super) fn close(&self, service: Ipv4Addr) {
+        for worker in self.workers.lock().unwrap().iter() {
+            worker.order(Order::Close(service));
+        }
     }
 }
 
@@ -386,6 +446,9 @@ impl Lane {
 struct Pair {
     sockets: [OwnedFd; 2],
     lanes: [Lane; 2],
+    service: Option<Ipv4Addr>,
+    /// Set once the service has stopped.
+    deadline: Option<Instant>,
 }
 
 impl Pair {
@@ -420,7 +483,9 @@ impl Pair {
     }
 
     fn finished(&self) -> bool {
-        self.lanes.iter().all(|lane| lane.closed)
+        // Nobody reads what a client still sends to a stopped service.
+        let [to_service, from_service] = &self.lanes;
+        from_service.closed && (to_service.closed || self.deadline.is_some())
     }
 }
 
@@ -457,13 +522,30 @@ impl Worker {
         };
         let mut events = [libc::epoll_event { events: 0, u64: 0 }; 64];
         let mut eager = false;
+        // Connections of stopped services.
+        let mut closing = 0usize;
         loop {
-            let count = if busy.is_empty() {
-                attend(&self.poll, &mut events, &mut eager, -1)?
-            } else {
+            let count = if !busy.is_empty() {
                 wait(&self.poll, &mut events, 0)?
+            } else if closing > 0 {
+                wait(&self.poll, &mut events, 1000)?
+            } else {
+                attend(&self.poll, &mut events, &mut eager, -1)?
             };
             let mut turn = std::mem::take(&mut busy);
+            let mut ended = Vec::new();
+            if closing > 0 {
+                let now = Instant::now();
+                let late = |p: &Pair| p.deadline.is_some_and(|end| end < now);
+                for (index, slot) in pairs.iter_mut().enumerate() {
+                    if let Some(pair) = slot.take_if(|p| late(p)) {
+                        pair.sockets.iter().for_each(reset);
+                        ended.push(index);
+                        closing -= 1;
+                        self.load.fetch_sub(1, Ordering::Relaxed);
+                    }
+                }
+            }
             let mut arrivals = false;
             for event in &events[..count] {
                 let token = event.u64;
@@ -479,7 +561,6 @@ impl Worker {
                     }
                 }
             }
-            let mut ended = Vec::new();
             for index in turn {
                 let Some(pair) = &mut pairs[index] else {
                     continue;
@@ -494,6 +575,7 @@ impl Worker {
                     Ok(_) => (),
                     Err(_) => pair.sockets.iter().for_each(reset),
                 }
+                closing -= usize::from(pair.deadline.is_some());
                 pairs[index] = None;
                 ended.push(index);
                 self.load.fetch_sub(1, Ordering::Relaxed);
@@ -502,36 +584,58 @@ impl Worker {
             // Slots are reused only after this turn's events are handled.
             free.append(&mut ended);
             if arrivals {
-                let mut counter = 0u64;
-                // SAFETY: an eventfd returns exactly one 64-bit counter.
-                unsafe { libc::read(self.wake.as_raw_fd(), (&raw mut counter).cast(), 8) };
-                for sockets in std::mem::take(&mut *self.inbox.lock().unwrap()) {
-                    let index = free.pop().unwrap_or_else(|| {
-                        pairs.push(None);
-                        pairs.len() - 1
-                    });
-                    let events = libc::EPOLLIN
-                        | libc::EPOLLOUT
-                        | libc::EPOLLPRI
-                        | libc::EPOLLRDHUP
-                        | libc::EPOLLET;
-                    let added = (0..2).try_for_each(|side| {
-                        let token = (index as u64) << 1 | side as u64;
-                        watch(&self.poll, sockets[side].as_raw_fd(), token, events)
-                    });
-                    if added.is_err() {
-                        sockets.iter().for_each(reset);
-                        free.push(index);
-                        self.load.fetch_sub(1, Ordering::Relaxed);
-                        continue;
+                lower(&self.wake);
+                for order in std::mem::take(&mut *self.inbox.lock().unwrap()) {
+                    match order {
+                        Order::Join(sockets, service) => {
+                            self.adopt(sockets, service, &mut pairs, &mut free);
+                        }
+                        Order::Close(service) => {
+                            let end = Instant::now() + LAST_WORDS;
+                            for (index, pair) in pairs.iter_mut().enumerate() {
+                                let Some(pair) = pair else { continue };
+                                if pair.service == Some(service) && pair.deadline.is_none() {
+                                    pair.deadline = Some(end);
+                                    closing += 1;
+                                    busy.push(index);
+                                }
+                            }
+                        }
                     }
-                    pairs[index] = Some(Pair {
-                        sockets,
-                        lanes: Default::default(),
-                    });
                 }
             }
         }
+    }
+
+    fn adopt(
+        &self,
+        sockets: [OwnedFd; 2],
+        service: Option<Ipv4Addr>,
+        pairs: &mut Vec<Option<Pair>>,
+        free: &mut Vec<usize>,
+    ) {
+        let index = free.pop().unwrap_or_else(|| {
+            pairs.push(None);
+            pairs.len() - 1
+        });
+        let events =
+            libc::EPOLLIN | libc::EPOLLOUT | libc::EPOLLPRI | libc::EPOLLRDHUP | libc::EPOLLET;
+        let added = (0..2).try_for_each(|side| {
+            let token = (index as u64) << 1 | side as u64;
+            watch(&self.poll, sockets[side].as_raw_fd(), token, events)
+        });
+        if added.is_err() {
+            sockets.iter().for_each(reset);
+            free.push(index);
+            self.load.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
+        pairs[index] = Some(Pair {
+            sockets,
+            lanes: Default::default(),
+            service,
+            deadline: None,
+        });
     }
 }
 
@@ -557,8 +661,67 @@ mod tests {
 
     fn joined(relay: &Relay) -> (TcpStream, TcpStream) {
         let ((left, a), (right, b)) = (connection(), connection());
-        relay.join([a, b]);
+        relay.join([a, b], None);
         (left, right)
+    }
+
+    /// Both ends delay their acknowledgements on purpose. A published port
+    /// whose relay waits for them adds 40 ms to every message that arrives in
+    /// two parts.
+    #[test]
+    fn the_relay_never_waits_for_acknowledgements() {
+        const ROUNDS: u32 = 25;
+        fn expect(socket: &mut TcpStream, message: &[u8]) {
+            let mut got = Vec::new();
+            while got.len() < message.len() {
+                let off = 0i32;
+                // SAFETY: the option is one integer that outlives the call.
+                let set = unsafe {
+                    libc::setsockopt(
+                        socket.as_raw_fd(),
+                        libc::IPPROTO_TCP,
+                        libc::TCP_QUICKACK,
+                        (&raw const off).cast(),
+                        size_of::<i32>() as libc::socklen_t,
+                    )
+                };
+                assert_eq!(set, 0);
+                let mut part = [0; 64];
+                let n = socket.read(&mut part).unwrap();
+                assert!(n > 0, "the relay closed the connection");
+                got.extend_from_slice(&part[..n]);
+            }
+            assert_eq!(got, message);
+        }
+        fn send(socket: &mut TcpStream, parts: [&[u8]; 2]) {
+            socket.write_all(parts[0]).unwrap();
+            // Lets the relay pass on the first part by itself.
+            thread::sleep(Duration::from_millis(1));
+            socket.write_all(parts[1]).unwrap();
+        }
+        let relay = Relay::default();
+        let ((mut client, a), (mut server, b)) = (connection(), connection());
+        for socket in [&a, &b] {
+            super::super::publish::immediate(socket);
+        }
+        relay.join([a, b], None);
+        client.set_nodelay(true).unwrap();
+        server.set_nodelay(true).unwrap();
+        let start = Instant::now();
+        let service = thread::spawn(move || {
+            for _ in 0..ROUNDS {
+                expect(&mut server, b"GET /page");
+                send(&mut server, [b"head ", b"body"]);
+            }
+        });
+        for _ in 0..ROUNDS {
+            send(&mut client, [b"GET ", b"/page"]);
+            expect(&mut client, b"head body");
+        }
+        let spent = start.elapsed();
+        service.join().unwrap();
+        // One direction alone would add 40 ms to each round.
+        assert!(spent < Duration::from_millis(40) * ROUNDS, "{spent:?}");
     }
 
     #[test]
