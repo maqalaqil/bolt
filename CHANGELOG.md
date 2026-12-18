@@ -38,6 +38,7 @@
 - Find API containers and internal networks again [after a server restart](docs/api.md#containers-after-a-server-restart), with their files and last exit status. Container files are on disk instead of in memory until you remove the container. Only one server can use a store at a time.
 - [Copy files](docs/docker-cli.md#copy-files-and-compare-a-container) into and out of containers with `docker cp`, also while they are stopped. Compare a container with its image with `docker diff` and save its files with `docker export`.
 - A server restarted after a copy into a container that never ran could lose the copied files: the container's record did not name them if the server saved it while the copy was still creating them. Files copied into a created or stopped container are not synced to disk, as with Docker.
+- [Published ports of the Mac engine](docs/macos.md#publish-ports) open on the Mac: TCP and UDP, IPv4 and IPv6, ranges and `-P`. A port that another Mac program uses fails the start, as with Docker.
 
 ## 0.3.0-dev.24 · Prerelease
 
