@@ -18,6 +18,7 @@
 - Containers reach services on the host as [`host.docker.internal`](docs/networking.md#reach-a-service-on-the-host). Services on the host’s loopback stay private.
 - Start a container on [the host’s network or that of another container](docs/networking.md#share-a-network-with-the-host-or-a-container) with `--network host` and `--network container:NAME`.
 - Give containers IPv6 addresses, names and outbound access on networks created with [`--ipv6`](docs/networking.md#use-ipv6).
+- Opt-in [fast path for outside TCP connections](docs/networking.md#faster-outside-tcp-connections-opt-in): with `bolt serve --tcp-bypass`, containers on outbound networks connect through a socket of the host, tied to its outside interface so that it never reaches the host's loopback.
 
 ## 0.3.0-dev.23 · Prerelease
 

@@ -370,6 +370,8 @@ Docker’s forms work on the default bridge, named networks and `bolt-loopback`:
 
 **`-p 8080:80` lets other machines connect.** Start the server with `bolt serve --socket PATH --publish-ip 127.0.0.1` to keep ports without an address on this machine. This option matches `--ip` of Docker’s daemon. An explicit address in a request still applies.
 
+Start the server with `--tcp-bypass` to let outside TCP connections of containers skip the network helper. Read [what it checks](networking.md#faster-outside-tcp-connections-opt-in).
+
 - On outbound networks, a service sees the IPv4 address of a client on another machine. Local and IPv6 clients appear as the network’s gateway, and so do all clients of an internal network.
 - Host ports below 1024 need a higher port number or a lower `net.ipv4.ip_unprivileged_port_start`.
 - SCTP and bindings with `--network none` are rejected. A container can have 1024 exposed ports and 1024 bindings. `--expose 9000` records a port without opening it.

@@ -2,6 +2,8 @@
 //! need BOLT_TEST_ROOTFS and support for launching rootless containers.
 #[path = "api/addresses.rs"]
 mod addresses;
+#[path = "api/bypass.rs"]
+mod bypass;
 #[path = "api/clients.rs"]
 mod clients;
 mod common;

@@ -302,16 +302,26 @@ pub struct Link {
     resolver: bool,
     parent: UnixStream,
     child: UnixStream,
+    /// Where the container hands over its filter for the TCP fast path.
+    bypass: Option<UnixStream>,
 }
 
 impl Link {
     pub(super) fn new(cables: Vec<Cable>, resolver: bool) -> Result<Self> {
         let (parent, child) = UnixStream::pair()?;
+        let own = cables.iter().map(|cable| cable.subnet).collect();
+        let outbound = cables.iter().any(|cable| cable.outbound);
+        let bypass = if outbound {
+            super::bypass::offer(own)?
+        } else {
+            None
+        };
         Ok(Self {
             cables,
             resolver,
             parent,
             child,
+            bypass,
         })
     }
 
@@ -327,7 +337,8 @@ impl Link {
         self.parent.write_all(b"R").context("releasing bridge peer")
     }
 
-    pub fn configure(self) -> Result<()> {
+    /// Returns the channel for the TCP fast path, if the server offers one.
+    pub fn configure(self) -> Result<Option<UnixStream>> {
         drop(self.parent);
         expect(self.child, b'R').context("waiting for bridge peer")?;
         let mut batch = Batch::new();
@@ -336,7 +347,8 @@ impl Link {
             cable.enable(&mut batch)?;
         }
         route(&mut batch, &self.cables, self.resolver)?;
-        netlink::configure(&batch)
+        netlink::configure(&batch)?;
+        Ok(self.bypass)
     }
 }
 

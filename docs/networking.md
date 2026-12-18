@@ -51,6 +51,25 @@ The same exchanges with a machine 1 ms away took 2–4 % longer than with Docker
 
 Container starts on the bridge, traffic between containers and outside DNS lookups are not affected. They are faster than with Docker and Kiri Lite in the same measurement. Bulk transfers of one stream are faster too. Over a real network the extra time is small next to the network's own delay. A host service sees connections from the host's own address, not from the container's.
 
+### Faster outside TCP connections (opt-in)
+
+`bolt serve --tcp-bypass` lets containers on outbound networks open outside TCP connections as fast as a program on the host. The option is off by default.
+
+```sh
+bolt serve --socket "$BOLT_HOME/run/bolt.sock" --tcp-bypass
+```
+
+When a container connects a TCP socket, the API server checks the destination. If it may take the fast path, the server connects a socket of the host itself and puts it in place of the container's socket. Data then flows without the helper.
+
+- The replacement socket is tied to the host's outside interface, the one with the default route. Linux allows no unprivileged program to change that tie, and a socket tied to it can never reach the host's loopback addresses. This holds even if a program in the container races the checks or hands the socket to another process.
+- Only IPv4 TCP sockets that have no address of their own yet and do not listen take the fast path. Destinations stay on the usual path if they are loopback, `0.0.0.0/8`, link-local such as cloud metadata, multicast or reserved addresses, on one of the container's own networks, or reached through another interface of the host. UDP, IPv6 and ping always use the helper.
+- `getsockname()` in the container reports the host's address for such a socket, and the destination sees the host's address, as with the helper.
+- Options set before `connect()` are copied for address reuse, keep-alive, buffer sizes, priority, type of service, `TCP_NODELAY`, keep-alive timing and `TCP_USER_TIMEOUT`. Other options are not carried over.
+- `docker exec` processes and processes that do not descend from the container's first program use the helper.
+- It needs Linux 5.9 or newer. If the filter cannot be installed, the container starts and uses the helper.
+
+@@BYPASS_NUMBERS@@
+
 ## Inspect networks with Docker
 
 Start [Bolt’s local API server](api.md#run-a-job), then point the Docker CLI at its socket.

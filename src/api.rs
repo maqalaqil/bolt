@@ -2002,8 +2002,12 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
         }
     }
     let options = ports::options(options)?;
+    let (bypass, options) = crate::network::bypass::options(options);
     let (shares, standby) = mounts::Shares::parse(base, socket, options)?;
     runtime::identity::enter(base)?;
+    if bypass {
+        crate::network::bypass::enable()?;
+    }
     if let Some(reason) = runtime::identity::limitation() {
         eprintln!("bolt: only the root user can run in containers: {reason}");
     }

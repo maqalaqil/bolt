@@ -1,0 +1,618 @@
+//! Optional fast path for outside TCP connections, off unless the API server
+//! runs with `--tcp-bypass`.
+//!
+//! A container of an outbound network gets a system call filter that reports
+//! each `connect()` to a thread of the API server, which lives in the host's
+//! network. If the destination passes every check below, the thread connects a
+//! socket of the host itself and puts it in place of the container's socket.
+//! Data then flows without the relay.
+//!
+//! Safety does not depend on the checks alone. Each replacement socket is tied
+//! to the host's outside interface with `SO_BINDTODEVICE` before it connects.
+//! An unprivileged process cannot change or remove that binding, and a socket
+//! bound to that interface can never reach the host's loopback addresses. A
+//! container that races the checks, or hands the socket to another process,
+//! can therefore reach no more than what outbound access allows anyway.
+//!
+//! Everything else keeps the usual path: UDP, IPv6, bound or listening
+//! sockets, destinations on the container's own networks, loopback, link-local
+//! and reserved addresses, and destinations that the host reaches through any
+//! other interface.
+use anyhow::{bail, Context, Result};
+use std::{
+    collections::HashSet,
+    ffi::CString,
+    fs, io,
+    net::Ipv4Addr,
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+        unix::{fs::MetadataExt, net::UnixStream},
+    },
+    sync::{mpsc, Arc, Mutex, OnceLock},
+    thread,
+    time::{Duration, Instant},
+};
+
+use super::subnet::Subnet;
+mod sys;
+use sys::*;
+
+/// The networks of one container that must stay on their bridges.
+type Own = Vec<Subnet>;
+
+struct Server {
+    members: Mutex<mpsc::Sender<(UnixStream, Own)>>,
+}
+
+static SERVER: OnceLock<Server> = OnceLock::new();
+
+/// Take `--tcp-bypass` out of the API server's options.
+pub(crate) fn options(
+    all: impl Iterator<Item = std::ffi::OsString>,
+) -> (bool, std::vec::IntoIter<std::ffi::OsString>) {
+    let mut wanted = false;
+    let rest: Vec<_> = all
+        .filter(|option| {
+            let this = option == "--tcp-bypass";
+            wanted |= this;
+            !this
+        })
+        .collect();
+    (wanted, rest.into_iter())
+}
+
+/// Start the thread that accepts containers. Call it from a thread in the
+/// host's network, after the process has entered its final user namespace:
+/// every thread it starts stays in that network.
+pub(crate) fn enable() -> Result<()> {
+    let host = Interface::find().context("finding the host's outside interface")?;
+    let namespace = fs::metadata("/proc/thread-self/ns/net")?.ino();
+    let (sender, receiver) = mpsc::channel::<(UnixStream, Own)>();
+    thread::Builder::new()
+        .name("tcp-bypass".into())
+        .spawn(move || {
+            let host = Arc::new(Mutex::new(host));
+            for (channel, own) in receiver {
+                let host = Arc::clone(&host);
+                let _ = thread::Builder::new().spawn(move || {
+                    if let Err(error) = member(channel, own, namespace, &host) {
+                        eprintln!("bolt: tcp bypass: {error:#}");
+                    }
+                });
+            }
+        })
+        .context("starting the tcp bypass thread")?;
+    let server = Server {
+        members: Mutex::new(sender),
+    };
+    if SERVER.set(server).is_err() {
+        bail!("repeated --tcp-bypass");
+    }
+    Ok(())
+}
+
+/// Prepare the channel through which a new container hands over its filter.
+/// The caller passes the returned end to the container.
+pub(crate) fn offer(own: Own) -> Result<Option<UnixStream>> {
+    let Some(server) = SERVER.get() else {
+        return Ok(None);
+    };
+    let (daemon, child) = UnixStream::pair()?;
+    let sent = server.members.lock().unwrap().send((daemon, own));
+    sent.ok().context("the tcp bypass thread has stopped")?;
+    Ok(Some(child))
+}
+
+// Offsets in struct seccomp_data.
+const NR: u32 = 0;
+const ARCH: u32 = 4;
+#[cfg(target_arch = "x86_64")]
+const AUDIT_ARCH: u32 = 0xc000_003e;
+#[cfg(target_arch = "aarch64")]
+const AUDIT_ARCH: u32 = 0xc000_00b7;
+
+fn statement(code: u32, k: u32) -> libc::sock_filter {
+    libc::sock_filter {
+        code: code as u16,
+        jt: 0,
+        jf: 0,
+        k,
+    }
+}
+
+fn branch(k: u32, jt: u8, jf: u8) -> libc::sock_filter {
+    libc::sock_filter {
+        code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
+        jt,
+        jf,
+        k,
+    }
+}
+
+/// Report `connect()` of the native architecture, allow everything else.
+/// Other forms of the call reach only the container's own network.
+fn program() -> Vec<libc::sock_filter> {
+    let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+    let ret = libc::BPF_RET | libc::BPF_K;
+    vec![
+        statement(load, ARCH),
+        branch(AUDIT_ARCH, 0, 3),
+        statement(load, NR),
+        branch(libc::SYS_connect as u32, 0, 1),
+        statement(ret, libc::SECCOMP_RET_USER_NOTIF),
+        statement(ret, libc::SECCOMP_RET_ALLOW),
+    ]
+}
+
+/// In the container, before its program starts and while it may still
+/// install filters: report connections and hand the report channel over.
+pub(crate) fn install(channel: UnixStream) -> Result<()> {
+    let program = program();
+    let fprog = libc::sock_fprog {
+        len: program.len() as u16,
+        filter: program.as_ptr().cast_mut(),
+    };
+    const SET_MODE_FILTER: libc::c_ulong = 1;
+    // SAFETY: a valid program that outlives the call; the kernel copies it.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            SET_MODE_FILTER,
+            libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
+            std::ptr::from_ref(&fprog),
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error()).context("installing the tcp bypass filter");
+    }
+    // SAFETY: the kernel returned a new descriptor.
+    let listener = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
+    send_descriptor(&channel, &listener).context("handing over the tcp bypass filter")
+}
+
+fn send_descriptor(channel: &UnixStream, fd: &OwnedFd) -> io::Result<()> {
+    let mut byte = *b"B";
+    let mut iov = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: 1,
+    };
+    // SAFETY: CMSG_SPACE only computes a size.
+    let space = unsafe { libc::CMSG_SPACE(size_of::<RawFd>() as u32) } as usize;
+    let mut control = vec![0u8; space];
+    // SAFETY: all-zero is valid for msghdr.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = space as _;
+    // SAFETY: the control buffer holds exactly one header with one descriptor.
+    unsafe {
+        let header = libc::CMSG_FIRSTHDR(&message);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(size_of::<RawFd>() as u32) as _;
+        std::ptr::write_unaligned(libc::CMSG_DATA(header).cast::<RawFd>(), fd.as_raw_fd());
+        if libc::sendmsg(channel.as_raw_fd(), &message, libc::MSG_NOSIGNAL) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+fn receive_descriptor(channel: &UnixStream) -> io::Result<Option<OwnedFd>> {
+    let mut byte = [0u8];
+    let mut iov = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: 1,
+    };
+    // SAFETY: CMSG_SPACE only computes a size.
+    let space = unsafe { libc::CMSG_SPACE(size_of::<RawFd>() as u32) } as usize;
+    let mut control = vec![0u8; space];
+    // SAFETY: all-zero is valid for msghdr.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = space as _;
+    // SAFETY: the buffers stay valid during the call.
+    let size = unsafe { libc::recvmsg(channel.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC) };
+    if size < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the kernel filled the control buffer it was given.
+    unsafe {
+        let header = libc::CMSG_FIRSTHDR(&message);
+        if size == 0 || header.is_null() || (*header).cmsg_type != libc::SCM_RIGHTS {
+            return Ok(None);
+        }
+        let fd = std::ptr::read_unaligned(libc::CMSG_DATA(header).cast::<RawFd>());
+        Ok(Some(OwnedFd::from_raw_fd(fd)))
+    }
+}
+
+/// The host's outside interface and its IPv4 addresses.
+struct Interface {
+    name: CString,
+    addresses: HashSet<Ipv4Addr>,
+    checked: Instant,
+}
+
+const FRESH: Duration = Duration::from_secs(5);
+
+impl Interface {
+    /// The device of the default route with the lowest metric.
+    fn find() -> Result<Self> {
+        let routes = fs::read_to_string("/proc/thread-self/net/route")?;
+        let default = routes
+            .lines()
+            .skip(1)
+            .filter_map(|line| {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                let (name, destination, metric) = (fields.first()?, fields.get(1)?, fields.get(6)?);
+                (*destination == "00000000").then(|| (metric.parse::<u32>().ok(), name.to_string()))
+            })
+            .min()
+            .map(|(_, name)| name)
+            .context("the host has no default IPv4 route")?;
+        let name = CString::new(default)?;
+        let addresses = addresses_of(&name)?;
+        Ok(Self {
+            name,
+            addresses,
+            checked: Instant::now(),
+        })
+    }
+
+    fn refresh(&mut self) {
+        if self.checked.elapsed() < FRESH {
+            return;
+        }
+        self.checked = Instant::now();
+        if let Ok(fresh) = Self::find() {
+            *self = fresh;
+        }
+    }
+}
+
+fn addresses_of(name: &CString) -> io::Result<HashSet<Ipv4Addr>> {
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills a list that freeifaddrs releases below.
+    if unsafe { libc::getifaddrs(&mut list) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut found = HashSet::new();
+    let mut entry = list;
+    while !entry.is_null() {
+        // SAFETY: a live element of the list from getifaddrs.
+        let item = unsafe { &*entry };
+        // SAFETY: interface names are NUL-terminated.
+        let same = unsafe { libc::strcmp(item.ifa_name, name.as_ptr()) } == 0;
+        if same && !item.ifa_addr.is_null() {
+            // SAFETY: the family says which structure the address is.
+            let family = unsafe { (*item.ifa_addr).sa_family } as i32;
+            if family == libc::AF_INET {
+                // SAFETY: an AF_INET address is a sockaddr_in.
+                let raw = unsafe { &*item.ifa_addr.cast::<libc::sockaddr_in>() };
+                found.insert(Ipv4Addr::from(u32::from_be(raw.sin_addr.s_addr)));
+            }
+        }
+        entry = item.ifa_next;
+    }
+    // SAFETY: the list from getifaddrs, released once.
+    unsafe { libc::freeifaddrs(list) };
+    Ok(found)
+}
+
+/// Destinations that never take the fast path, whatever the route says.
+pub(super) fn eligible(destination: Ipv4Addr, own: &[Subnet]) -> bool {
+    let first = destination.octets()[0];
+    !(destination.is_loopback()
+        || first == 0
+        || destination.is_link_local()
+        || destination.is_multicast()
+        || first >= 240
+        || own.iter().any(|subnet| subnet.contains(destination)))
+}
+
+fn member(
+    channel: UnixStream,
+    own: Own,
+    namespace: u64,
+    host: &Arc<Mutex<Interface>>,
+) -> Result<()> {
+    // The container sends its filter right before its program starts.
+    let Some(listener) = receive_descriptor(&channel)? else {
+        return Ok(());
+    };
+    drop(channel);
+    let listener = Arc::new(listener);
+    while reported(&listener) {
+        // SAFETY: all-zero is a valid request buffer.
+        let mut request: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+        // SAFETY: a buffer of the type that this request fills.
+        let got = unsafe {
+            libc::ioctl(
+                listener.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_RECV,
+                &mut request,
+            )
+        };
+        if got < 0 {
+            // Interrupted, or the caller left before it was read.
+            continue;
+        }
+        let decision = Decision {
+            listener: Arc::clone(&listener),
+            request,
+        };
+        match decision.prepare(&own, namespace, host) {
+            Ok(Step::Pending(pending)) => {
+                // A host service usually accepts at once. Others wait on a
+                // thread of their own, so that one slow peer delays nobody.
+                if pending.done || outcome(&pending.replacement, 0).is_some() {
+                    decision.complete(pending);
+                } else {
+                    let moved = move || decision.complete(pending);
+                    if let Err(error) = thread::Builder::new().spawn(moved) {
+                        eprintln!("bolt: tcp bypass: {error}");
+                    }
+                }
+            }
+            Ok(Step::Failed(error)) => decision.answer(error, false),
+            Ok(Step::Usual) | Err(_) => decision.answer(0, true),
+        }
+    }
+    Ok(())
+}
+
+/// What happens with one reported connection.
+enum Step {
+    /// The container's own socket and network handle it.
+    Usual,
+    /// The host's attempt was refused or failed at once.
+    Failed(i32),
+    /// The host's socket is connecting.
+    Pending(Pending),
+}
+
+struct Pending {
+    /// The container's socket, for its flags.
+    original: OwnedFd,
+    replacement: OwnedFd,
+    target: RawFd,
+    done: bool,
+}
+
+struct Decision {
+    listener: Arc<OwnedFd>,
+    request: libc::seccomp_notif,
+}
+
+impl Decision {
+    /// True while the calling thread still waits for this answer.
+    fn valid(&self) -> bool {
+        let id = self.request.id;
+        // SAFETY: the request reads one u64.
+        unsafe {
+            libc::ioctl(
+                self.listener.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_ID_VALID,
+                &id,
+            ) == 0
+        }
+    }
+
+    /// `proceed` lets the kernel run the call on the container's own socket.
+    fn answer(&self, error: i32, proceed: bool) {
+        let response = libc::seccomp_notif_resp {
+            id: self.request.id,
+            val: 0,
+            error: -error,
+            flags: if proceed {
+                libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32
+            } else {
+                0
+            },
+        };
+        // SAFETY: a response of the type that this request reads.
+        unsafe {
+            libc::ioctl(
+                self.listener.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_SEND,
+                &response,
+            )
+        };
+    }
+
+    fn prepare(&self, own: &[Subnet], namespace: u64, host: &Mutex<Interface>) -> Result<Step> {
+        let data = self.request.data;
+        let (pid, target) = (self.request.pid as libc::pid_t, data.args[0] as RawFd);
+        let process = pidfd_open(pid)?;
+        // The process behind the PID is the caller only while it waits.
+        if !self.valid() {
+            return Ok(Step::Usual);
+        }
+        let original = pidfd_getfd(&process, target)?;
+        // A socket of the host's network was swapped before: the binding to
+        // the outside interface keeps it there, whatever it connects to.
+        if !unbound_tcp(&original) || namespace_of(&original)? == namespace {
+            return Ok(Step::Usual);
+        }
+        let Some(destination) = destination(pid, data.args[1], data.args[2])? else {
+            return Ok(Step::Usual);
+        };
+        if !eligible(*destination.ip(), own) {
+            return Ok(Step::Usual);
+        }
+        let device = {
+            let mut host = host.lock().unwrap();
+            host.refresh();
+            if !routed_through(&host.addresses, *destination.ip()) {
+                return Ok(Step::Usual);
+            }
+            host.name.clone()
+        };
+        let replacement = open_tcp()?;
+        if bind_to_device(&replacement, &device).is_err() {
+            return Ok(Step::Usual);
+        }
+        copy_options(&original, &replacement);
+        match start_connect(&replacement, destination) {
+            Ok(done) => Ok(Step::Pending(Pending {
+                original,
+                replacement,
+                target,
+                done,
+            })),
+            // As the container would have seen it.
+            Err(error) => Ok(Step::Failed(error.raw_os_error().unwrap_or(libc::EIO))),
+        }
+    }
+
+    /// Wait for the host's attempt and hand the socket over if it worked.
+    fn complete(&self, pending: Pending) {
+        if !pending.done {
+            let result = loop {
+                if let Some(result) = outcome(&pending.replacement, 1000) {
+                    break result;
+                }
+                if !self.valid() {
+                    return;
+                }
+            };
+            if let Err(error) = result {
+                return self.answer(error.raw_os_error().unwrap_or(libc::EIO), false);
+            }
+        }
+        match self.hand_over(&pending) {
+            Ok(true) => self.answer(0, false),
+            // The caller left, or the descriptor could not be placed.
+            Ok(false) | Err(_) => self.answer(0, true),
+        }
+    }
+
+    fn hand_over(&self, pending: &Pending) -> io::Result<bool> {
+        let blocking = flags_of(&pending.original)? & libc::O_NONBLOCK == 0;
+        set_blocking(&pending.replacement, blocking)?;
+        let pid = self.request.pid as libc::pid_t;
+        let add = libc::seccomp_notif_addfd {
+            id: self.request.id,
+            flags: libc::SECCOMP_ADDFD_FLAG_SETFD as u32,
+            srcfd: pending.replacement.as_raw_fd() as u32,
+            newfd: pending.target as u32,
+            newfd_flags: if close_on_exec(pid, pending.target) {
+                libc::O_CLOEXEC as u32
+            } else {
+                0
+            },
+        };
+        // SAFETY: a request of the type that this ioctl reads. It fails if the
+        // caller stopped waiting.
+        let added = unsafe {
+            libc::ioctl(
+                self.listener.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_ADDFD,
+                &add,
+            )
+        };
+        Ok(added >= 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn subnet(text: &str) -> Subnet {
+        let (gateway, prefix) = text.split_once('/').unwrap();
+        Subnet {
+            gateway: gateway.parse().unwrap(),
+            prefix: prefix.parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn only_ordinary_outside_addresses_take_the_fast_path() {
+        let own = [subnet("10.0.2.1/24"), subnet("172.18.0.1/16")];
+        for refused in [
+            "127.0.0.1",
+            "127.1.2.3",
+            "0.0.0.0",
+            "0.1.2.3",
+            "169.254.169.254",
+            "224.0.0.1",
+            "239.255.255.250",
+            "240.0.0.1",
+            "255.255.255.255",
+            "10.0.2.5",
+            "172.18.3.4",
+        ] {
+            assert!(!eligible(refused.parse().unwrap(), &own), "{refused}");
+        }
+        for allowed in ["1.1.1.1", "192.168.5.15", "10.0.3.1", "172.19.0.1"] {
+            assert!(eligible(allowed.parse().unwrap(), &own), "{allowed}");
+        }
+    }
+
+    #[test]
+    fn the_filter_reports_only_native_connect() {
+        let program = program();
+        assert_eq!(program.len(), 6);
+        assert_eq!(program[1].k, AUDIT_ARCH);
+        assert_eq!(program[3].k, libc::SYS_connect as u32);
+        assert_eq!(program[4].k, libc::SECCOMP_RET_USER_NOTIF);
+        assert_eq!(program[5].k, libc::SECCOMP_RET_ALLOW);
+    }
+
+    #[test]
+    fn options_take_out_only_the_bypass_flag() {
+        let all = ["--tcp-bypass", "--no-standby"].map(std::ffi::OsString::from);
+        let (wanted, rest) = options(all.into_iter());
+        assert!(wanted);
+        assert_eq!(rest.collect::<Vec<_>>(), ["--no-standby"]);
+    }
+
+    /// A socket tied to the outside interface reaches the host's address but
+    /// never its loopback, and the binding cannot be changed without
+    /// privileges. The fast path relies on this.
+    #[test]
+    fn a_socket_bound_to_the_outside_interface_never_reaches_loopback() {
+        let skip = |why: &str| {
+            assert!(std::env::var_os("CI").is_none(), "must run on CI: {why}");
+            eprintln!("skipped: {why}");
+        };
+        let Ok(host) = Interface::find() else {
+            return skip("no default route");
+        };
+        let Some(&address) = host.addresses.iter().next() else {
+            return skip("no outside address");
+        };
+        let local = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let every = std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let attempt = |to: Ipv4Addr, port: u16| {
+            let socket = open_tcp().unwrap();
+            bind_to_device(&socket, &host.name).unwrap();
+            let unbound = set_option(&socket, libc::SOL_SOCKET, libc::SO_BINDTODEVICE, 0);
+            let result = connect_and_wait(&socket, std::net::SocketAddrV4::new(to, port), || false);
+            (result, unbound)
+        };
+        let port = |l: &std::net::TcpListener| l.local_addr().unwrap().port();
+        for (to, listener) in [
+            (Ipv4Addr::LOCALHOST, &local),
+            (Ipv4Addr::new(127, 0, 0, 2), &every),
+            (Ipv4Addr::UNSPECIFIED, &local),
+            (address, &local),
+        ] {
+            let (result, _) = attempt(to, port(listener));
+            assert!(result.is_err(), "{to} reached a loopback service");
+        }
+        let (result, unbound) = attempt(address, port(&every));
+        result.expect("the host's own address");
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(
+                unbound.is_err(),
+                "an unprivileged process removed the binding"
+            );
+        }
+    }
+}

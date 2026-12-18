@@ -502,9 +502,10 @@ fn child(
         map_identity(uid, gid)?;
     }
     job.network.configure_api_loopback()?;
-    if let Some(link) = link {
-        link.configure()?;
-    }
+    let bypass = match link {
+        Some(link) => link.configure()?,
+        None => None,
+    };
     // A shared loopback already has this. Offline root jobs need no extra
     // work, because root may use low ports and can drop to another user.
     let own = job.network.shared().is_none();
@@ -526,6 +527,12 @@ fn child(
         group.is_some_and(crate::limits::Group::private_view),
     )?;
     drop(publish);
+    if let Some(channel) = bypass {
+        // Without the filter, connections take the usual path.
+        if let Err(error) = crate::network::bypass::install(channel) {
+            eprintln!("bolt: {error:#}");
+        }
+    }
     run_payload(job, account, archive, start, gate, private_session)
 }
 

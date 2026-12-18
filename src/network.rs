@@ -4,6 +4,7 @@
 mod address;
 mod api;
 mod bridge;
+pub(crate) mod bypass;
 mod control;
 mod datagram;
 mod dial;
