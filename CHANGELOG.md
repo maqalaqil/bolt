@@ -13,6 +13,7 @@
 
 ## 0.3.0-dev.24 · Prerelease
 
+- Starts on bridge and internal networks no longer wait while Linux tears down the networks of containers that just ended. A helper makes fresh network namespaces ahead of time.
 - A mount or image volume whose target resolves to the container's root is refused with a clear error, as Docker refuses `/`.
 - [Run one large model across three computers](mesh/README.md#run-a-large-model-on-three-computers) in Bolt Desktop. Import quantized GGUF files or download pinned Qwen models, verify devices with pairing codes, check available capacity and split layers automatically. GPU projections support Metal, OpenCL and CUDA. The optional [loopback API](mesh/docs/api.md) supports multi-turn chat and streaming.
 - The managed Mac VM runs [x86-64 Linux programs](docs/macos.md#run-x86-64-images) if Rosetta is installed.

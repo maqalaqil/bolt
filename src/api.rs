@@ -1991,6 +1991,11 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
     let options = ports::options(options)?;
     let (shares, standby) = mounts::Shares::parse(base, socket, options)?;
     runtime::identity::enter(base)?;
+    if runtime::identity::namespace_flag() == 0 {
+        if let Err(error) = crate::network::pool::enable() {
+            eprintln!("bolt: {error:#}");
+        }
+    }
     if let Some(reason) = runtime::identity::limitation() {
         eprintln!("bolt: only the root user can run in containers: {reason}");
     }

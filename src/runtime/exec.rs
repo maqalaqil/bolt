@@ -152,6 +152,10 @@ pub(super) fn bridge_child(
 ) -> Result<libc::pid_t> {
     ensure!(link.is_some(), "missing bridge mapping barrier");
     let handoff = Handoff::new()?;
+    // A namespace made ahead of time, owned by the same user namespace.
+    let pooled = (flags & libc::CLONE_NEWNET != 0 && identity::namespace_flag() == 0)
+        .then(crate::network::pool::take)
+        .flatten();
     // SAFETY: the single-threaded runtime owns all descriptors and waits
     // synchronously. Only the nested child returns into launch().
     let helper = unsafe { libc::fork() };
@@ -167,7 +171,21 @@ pub(super) fn bridge_child(
                 )
             })
             .context("joining the network")?;
-            clone_sibling(flags, group, &handoff).context("cloning bridge container")
+            let Some(fresh) = &pooled else {
+                return clone_sibling(flags, group, &handoff).context("cloning bridge container");
+            };
+            // SAFETY: a namespace handle; failure never falls back.
+            check(unsafe { libc::setns(fresh.as_raw_fd(), libc::CLONE_NEWNET) })
+                .context("entering a fresh network")?;
+            let pid = clone_sibling(flags & !libc::CLONE_NEWNET, group, &handoff)
+                .context("cloning bridge container")?;
+            if pid != 0 {
+                // Back to the bridge, to plug the container in.
+                // SAFETY: as above.
+                check(unsafe { libc::setns(owner.as_raw_fd(), libc::CLONE_NEWNET) })
+                    .context("joining the network")?;
+            }
+            Ok(pid)
         };
         match launch() {
             Ok(0) => return Ok(0),
@@ -191,6 +209,7 @@ pub(super) fn bridge_child(
         }
     }
     drop(link.take());
+    drop(pooled);
     let mut status = 0;
     loop {
         // SAFETY: only wait for the direct helper just forked above.

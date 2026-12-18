@@ -15,6 +15,7 @@ mod names;
 mod netlink;
 mod outbound;
 mod packet;
+pub(crate) mod pool;
 pub(crate) mod ports;
 mod project;
 mod publish;
