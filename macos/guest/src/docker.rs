@@ -18,7 +18,12 @@ static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 fn start_server() -> io::Result<Child> {
     let _ = std::fs::remove_file(SOCKET);
-    engine().args(["serve", "--socket", SOCKET]).spawn()
+    let mut server = engine();
+    server.args(["serve", "--socket", SOCKET]);
+    for folder in crate::shares::granted() {
+        server.args(["--allow-bind", folder]);
+    }
+    server.spawn()
 }
 
 /// The first client can arrive while the server is still starting.

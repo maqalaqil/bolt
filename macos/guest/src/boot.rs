@@ -1,17 +1,16 @@
 //! Stages from the kernel handing over control to the engine accepting work.
-use crate::{agent, names, sys};
+use crate::{account, agent, names, shares, sys};
 use std::{
     fs, io,
-    os::unix::{
-        fs::{chown, PermissionsExt},
-        process::CommandExt,
-    },
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
 
-const ENGINE_ID: u32 = 65534; // nobody, the owner of every existing store
+/// Stores from before folder sharing belong to nobody.
+const FORMER_ID: u32 = 65534;
+const GUEST_TMP: &str = "/run/tmp";
 const CGROUP: &str = "/sys/fs/cgroup/bolt";
 /// This VM only runs containers, so it gets the limits their images expect and
 /// the engine may open low ports and ping without extra privileges.
@@ -38,9 +37,11 @@ fn modules(stage: &str) -> io::Result<()> {
 pub fn run() -> io::Result<()> {
     sys::mount("devtmpfs", "/dev", "devtmpfs", libc::MS_NOSUID, "")?;
     sys::mount("proc", "/proc", "proc", SAFE, "")?;
-    let managed = fs::read_to_string("/proc/cmdline")?
+    let arguments = fs::read_to_string("/proc/cmdline")?;
+    let managed = arguments
         .split_ascii_whitespace()
         .any(|word| word == "bolt.managed");
+    account::set(&arguments);
     // Sockets, entropy and overlays are independent of the disks.
     let services = std::thread::spawn(|| modules("services"));
     modules("disks")?;
@@ -62,6 +63,7 @@ pub fn run() -> io::Result<()> {
         return Err(Command::new("/init").exec());
     }
     filesystems()?;
+    shares::mount_all(&arguments)?;
     import_starter()?;
     serve()
 }
@@ -74,13 +76,14 @@ fn release_ramdisk() {
 
 fn filesystems() -> io::Result<()> {
     sys::mount("proc", "/proc", "proc", SAFE | libc::MS_NOEXEC, "")?;
-    sys::mount("tmpfs", "/tmp", "tmpfs", SAFE, "mode=1777,size=240m")?;
     sys::mount("tmpfs", "/run", "tmpfs", SAFE, "mode=755")?;
-    for directory in ["/dev/pts", "/dev/shm", "/run/bolt"] {
+    for directory in ["/dev/pts", "/dev/shm", "/run/bolt", GUEST_TMP] {
         fs::create_dir_all(directory)?;
     }
-    chown("/run/bolt", Some(ENGINE_ID), Some(ENGINE_ID))?;
+    account::own("/run/bolt")?;
+    account::register()?;
     fs::set_permissions("/run/bolt", fs::Permissions::from_mode(0o700))?;
+    sys::mount("tmpfs", GUEST_TMP, "tmpfs", SAFE, "mode=1777,size=240m")?;
     sys::mount(
         "devpts",
         "/dev/pts",
@@ -102,7 +105,7 @@ fn filesystems() -> io::Result<()> {
     // Without nosuid, so programs like su work in read-only containers. Their
     // files belong to IDs that exist only inside containers.
     sys::mount("/dev/vdb", "/store", "ext4", libc::MS_NODEV, "")?;
-    chown("/store", Some(ENGINE_ID), Some(ENGINE_ID))
+    account::adopt("/store", FORMER_ID)
 }
 
 /// Only this directory holds programs that gain privileges. Everything else is
@@ -139,9 +142,9 @@ fn control_groups() -> io::Result<()> {
     fs::create_dir_all(&engine)?;
     fs::write(format!("{CGROUP}/cgroup.subtree_control"), CONTROLLERS)?;
     for group in [CGROUP, &engine] {
-        chown(group, Some(ENGINE_ID), Some(ENGINE_ID))?;
+        account::own(group)?;
         for file in ["cgroup.procs", "cgroup.threads", "cgroup.subtree_control"] {
-            chown(format!("{group}/{file}"), Some(ENGINE_ID), Some(ENGINE_ID))?;
+            account::own(format!("{group}/{file}"))?;
         }
     }
     Ok(())
@@ -152,7 +155,8 @@ pub fn engine() -> Command {
     command
         .env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-        .env("HOME", "/tmp")
+        .env("HOME", GUEST_TMP)
+        .env("TMPDIR", GUEST_TMP)
         .env("BOLT_HOME", "/store")
         .env("BOLT_CGROUP_PARENT", CGROUP)
         .stdin(Stdio::null());
@@ -166,8 +170,8 @@ fn import_starter() -> io::Result<()> {
     }
     let status = engine()
         .args(["import", "--if-absent", STARTER, "/alpine.tgz"])
-        .uid(ENGINE_ID)
-        .gid(ENGINE_ID)
+        .uid(account::user())
+        .gid(account::group())
         .stdout(Stdio::null())
         .status()?;
     if !status.success() {
@@ -258,12 +262,13 @@ fn network() -> io::Result<()> {
 fn become_engine_user() -> io::Result<()> {
     // Databases and search engines refuse to start with the kernel's 4096.
     sys::allow_open_files(65_536, 1_048_576)?;
+    let (user, group) = (account::user(), account::group());
     // SAFETY: plain credential calls. Groups and GID must change before UID.
     unsafe {
         sys::check(libc::setsid())?;
         sys::check(libc::setgroups(0, std::ptr::null()))?;
-        sys::check(libc::setresgid(ENGINE_ID, ENGINE_ID, ENGINE_ID))?;
-        sys::check(libc::setresuid(ENGINE_ID, ENGINE_ID, ENGINE_ID))?;
+        sys::check(libc::setresgid(group, group, group))?;
+        sys::check(libc::setresuid(user, user, user))?;
     }
     Ok(())
 }

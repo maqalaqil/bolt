@@ -194,6 +194,39 @@ pub fn allow_open_files(usual: u64, most: u64) -> io::Result<()> {
     check(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE as _, &limit) }).map(drop)
 }
 
+/// Modification time and size, asked from the Mac and not from a cache.
+pub fn fresh_version(path: &std::ffi::CStr) -> io::Result<(i64, i64, u64)> {
+    // SAFETY: statx accepts a zeroed buffer and fills it.
+    let mut status: libc::statx = unsafe { std::mem::zeroed() };
+    // SAFETY: the path and the buffer live for the duration of the call.
+    check(unsafe {
+        libc::statx(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW | libc::AT_STATX_FORCE_SYNC,
+            libc::STATX_MTIME | libc::STATX_SIZE,
+            &mut status,
+        )
+    })?;
+    let modified = status.stx_mtime;
+    Ok((modified.tv_sec, modified.tv_nsec.into(), status.stx_size))
+}
+
+pub fn set_modified(path: &std::ffi::CStr, seconds: i64, nanoseconds: i64) -> io::Result<()> {
+    let time = |tv_sec, tv_nsec| libc::timespec { tv_sec, tv_nsec };
+    let times = [time(0, libc::UTIME_OMIT), time(seconds, nanoseconds)];
+    // SAFETY: the path and both times live for the duration of the call.
+    check(unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    })
+    .map(drop)
+}
+
 pub fn set_link_up(name: &str) -> io::Result<()> {
     // SAFETY: the request is zeroed and the name is shorter than its field.
     unsafe {

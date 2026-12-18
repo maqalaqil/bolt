@@ -5,6 +5,8 @@
 //! unprivileged agent and tells the Mac that the engine is ready. There is no
 //! shell and no polling between power-on and the first request.
 #[cfg(target_os = "linux")]
+mod account;
+#[cfg(target_os = "linux")]
 mod agent;
 #[cfg(target_os = "linux")]
 mod boot;
@@ -17,6 +19,8 @@ mod names;
 mod policy;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod pump;
+#[cfg(target_os = "linux")]
+mod shares;
 #[cfg(target_os = "linux")]
 mod sys;
 

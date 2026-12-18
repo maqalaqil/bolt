@@ -59,7 +59,7 @@ The managed VM defaults to two virtual CPUs and 1 GiB of memory. Change these un
 
 ### Isolation and limits
 
-The managed guest reaches the network through the Mac, behind its address translation. Nothing on the network can connect to the guest. macOS itself resolves names for containers, so the name servers of a VPN work there too. Jobs from the app stay offline. No Mac folders are shared. The app connects to its unprivileged guest agent over a private virtual socket. It sends script text over standard input to the signed helper. Scripts run in the foreground with a 60-second guest timeout. For scripts, Bolt invokes `/bin/sh -ec` with the script as one argument, disables networking and uses a read-only root by default. Choose **Temporary writes** to allow changes until that job stops. The editor accepts up to 16 KiB of UTF-8 script text. Jobs have no interactive input. The app shows combined standard output and errors as the command flushes them and retains at most 256 KiB per result. Use trusted scripts and images and keep secrets out of the editor and logs.
+The managed guest reaches the network through the Mac, behind its address translation. Nothing on the network can connect to the guest. macOS itself resolves names for containers, so the name servers of a VPN work there too. Jobs from the app stay offline. Your [home folder](#share-mac-folders) is available for mounts. The app connects to its unprivileged guest agent over a private virtual socket. It sends script text over standard input to the signed helper. Scripts run in the foreground with a 60-second guest timeout. For scripts, Bolt invokes `/bin/sh -ec` with the script as one argument, disables networking and uses a read-only root by default. Choose **Temporary writes** to allow changes until that job stops. The editor accepts up to 16 KiB of UTF-8 script text. Jobs have no interactive input. The app shows combined standard output and errors as the command flushes them and retains at most 256 KiB per result. Use trusted scripts and images and keep secrets out of the editor and logs.
 
 ### Scripts and history
 
@@ -117,6 +117,19 @@ The socket is `docker.sock` in `~/Library/Application Support/Bolt/Linux/`. Only
 The app and the command use the same engine. If the app started Linux, quitting the app stops it. If `bolt engine start` did, the app connects to it and leaves it running. Startup errors are in `engine.log` in the data folder.
 
 [Docker API limits](compatibility.md) apply. Container records live as long as the engine runs.
+
+### Share Mac folders
+
+Docker clients can mount folders below your home folder, `/tmp` and `/var/folders`.
+
+```sh
+docker --context bolt run --rm --pull never --network none -v "$PWD:/work" -w /work alpine:demo ls -l
+```
+
+- Files keep your Mac account as owner. A container sees them as its root user. Changes are visible on both sides at once.
+- Linux programs that watch files learn about changes made on the Mac. Only folders that a running container has mounted are watched. A change arrives as a modification, also for new files. If thousands of files change at once, some events can be lost, so restart the watcher after a large checkout.
+- Anyone who can use the Docker socket can read and change all files in these folders that you can. Links and device files from the Mac folder cannot grant more access than your account has.
+- Put databases and dependency folders with many small files into volumes. They are faster there than in a shared folder.
 
 ## Run one isolated job per VM
 
