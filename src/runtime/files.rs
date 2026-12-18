@@ -60,8 +60,13 @@ pub(crate) fn mount_files(
             occupied::settle(layer, || Ok(()), go_on)?;
         }
         prepare_layer(&lowers[0], layer, !create)?;
-        let writable = Some((Path::new(layer), ""));
-        crate::image::layers::mount(&lowers, writable, target, flags)
+        let mount = |extra| {
+            let writable = Some((Path::new(layer), extra));
+            crate::image::layers::mount(&lowers, writable, target, flags)
+        };
+        // Otherwise the unmount syncs the whole disk, with the files of every
+        // other container. Kernels before 5.10 lack the option.
+        mount("volatile").or_else(|_| mount(""))
     } else {
         // Reading must not count as a second user of the writable layer.
         let upper = PathBuf::from(format!("{layer}/upper"));
@@ -82,9 +87,13 @@ fn disconnected(client: BorrowedFd) -> bool {
     unsafe { libc::poll(&mut state, 1, 0) > 0 }
 }
 
-pub(crate) fn unmount_files() -> Result<()> {
+/// Unmount the files, and make a layer that was written ready for its next
+/// mount.
+pub(crate) fn unmount_files(written: Option<&str>) -> Result<()> {
     // SAFETY: a static path to our own mount. A busy one is an error.
-    check(unsafe { libc::umount2(TARGET.as_ptr(), 0) }).context("unmounting the container's files")
+    check(unsafe { libc::umount2(TARGET.as_ptr(), 0) })
+        .context("unmounting the container's files")?;
+    written.map_or(Ok(()), super::clear_volatile)
 }
 
 pub(crate) fn account_ids(user: &str, passwd: &[u8], group: &[u8]) -> Result<(u32, u32)> {

@@ -795,3 +795,36 @@ fn docker_client_copies_compares_and_exports() {
     assert!(names.contains(&"srv/site/index.html".into()) && names.contains(&"bin/busybox".into()));
     docker(&server, &["rm", "web"]);
 }
+
+/// A copy writes through a volatile mount, which marks the layer until its
+/// helper removes the mark. A helper that was cut off leaves the mark, and the
+/// kernel refuses to mount such a layer. The container still has to start.
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn a_cut_off_copy_never_keeps_a_container_from_starting() {
+    let server = Server::with_demo("files-volatile");
+    let job = server.create(&["cat", "/srv/a"], offline());
+    let tar = archive(&[("a", FILE, "kept\n")]);
+    assert_eq!(server.write_files(&job, "/srv", &tar).status, 200);
+    let layers = server.entries("writable");
+    assert_eq!(layers.len(), 1, "{layers:?}");
+    let mark = server
+        .base
+        .join("writable")
+        .join(&layers[0])
+        .join("work/work/incompat");
+    assert!(!mark.exists(), "a finished copy keeps its mark");
+    // The kernel makes its work directory inaccessible.
+    use std::os::unix::fs::PermissionsExt;
+    let work = mark.parent().unwrap();
+    let mode = std::fs::metadata(work).unwrap().permissions();
+    std::fs::set_permissions(work, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir_all(mark.join("volatile")).unwrap();
+    std::fs::set_permissions(work, mode).unwrap();
+    server.call("POST", &format!("{job}/start"), 204);
+    let exit = server.call("POST", &format!("{job}/wait"), 200);
+    let [out, err] = server.logs(&job, "stdout=1&stderr=1", false);
+    assert_eq!(exit["StatusCode"], 0, "{}", String::from_utf8_lossy(&err));
+    assert_eq!(out, b"kept\n");
+    server.call("DELETE", &job, 204);
+}

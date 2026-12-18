@@ -868,10 +868,9 @@ fn clone_waiting(flags: i32, job: impl FnOnce() -> i32) -> Result<libc::pid_t> {
 const PRIVATE_NAMESPACES: i32 =
     libc::CLONE_NEWPID | libc::CLONE_NEWNS | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS;
 
-/// Prepare a writable layer and return its OverlayFS options. `made` means
-/// that its folders exist.
 /// Make a writable layer for the image whose top is `top`, or give the root
-/// of an existing one the image's mode if the container never used it.
+/// of an existing one the image's mode if the container never used it. `made`
+/// means that its folders exist. Nobody may have the layer mounted.
 fn prepare_layer(top: &Path, layer: &str, made: bool) -> Result<()> {
     // The merged root directory takes its attributes from the upper.
     let mode = fs::metadata(top)?.mode() & 0o777;
@@ -879,10 +878,27 @@ fn prepare_layer(top: &Path, layer: &str, made: bool) -> Result<()> {
     let used = || Path::new(&format!("{layer}/work/work")).exists();
     if !made {
         scratch::make(layer, mode).context("preparing the writable layer")?;
-    } else if mode != 0o755 && !used() {
-        fs::set_permissions(format!("{layer}/upper"), fs::Permissions::from_mode(mode))?;
+    } else {
+        // A copy that was cut off left its mark.
+        clear_volatile(layer)?;
+        if mode != 0o755 && !used() {
+            fs::set_permissions(format!("{layer}/upper"), fs::Permissions::from_mode(mode))?;
+        }
     }
     Ok(())
+}
+
+/// A volatile overlay marks its work directory, and the kernel refuses to
+/// mount the layer again until the mark is gone. Remove it once the layer is
+/// unmounted. As in Docker, written files reach the disk with the kernel's own
+/// writeback.
+pub(crate) fn clear_volatile(layer: &str) -> Result<()> {
+    match fs::remove_dir_all(format!("{layer}/work/work/incompat")) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            Err(error).context("clearing the mark of a volatile mount")
+        }
+        _ => Ok(()),
+    }
 }
 
 /// A restarted container continues with the layer it already has.
