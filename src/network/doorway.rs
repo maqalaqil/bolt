@@ -6,19 +6,23 @@ use super::{
     api::enter,
     control::{self, Order},
     guard_parent, isolate,
-    ports::Bound,
+    ports::{Bound, Protocol},
     publish::Publisher,
     stream::Relay,
 };
 use anyhow::{Context, Result};
 use std::{
     io::{self, Write},
-    net::Ipv4Addr,
+    net::{Ipv4Addr, SocketAddr, TcpStream},
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::net::UnixStream,
     },
+    time::{Duration, Instant},
 };
+
+const PROBE: Duration = Duration::from_millis(50);
+const PROBE_LIMIT: Duration = Duration::from_secs(5);
 
 /// The helper ends with this value, and with the process that made it.
 pub(crate) struct Doorway {
@@ -100,6 +104,9 @@ fn serve(parent: u32, target: OwnedFd, mut control: UnixStream) -> Result<()> {
         match order {
             Order::Open(service, ports) => {
                 anyhow::ensure!(ports.len() == sockets.len(), "missing port sockets");
+                if let Some((_, target, _)) = ports.iter().find(|p| p.2 == Protocol::Tcp) {
+                    reachable(SocketAddr::from((service, *target)));
+                }
                 let bound = ports.into_iter().zip(sockets);
                 let bound = bound.map(|((address, target, protocol), socket)| Bound {
                     address,
@@ -113,6 +120,21 @@ fn serve(parent: u32, target: OwnedFd, mut control: UnixStream) -> Result<()> {
             Order::Name(..) => (),
         }
         control.write_all(b"R")?;
+    }
+}
+
+/// Wait until the container routes connections to this address. A program in
+/// it, such as a service proxy, may set up the route only now, and the kernel
+/// would send a client's lost first SYN again only after a second. Clients of
+/// the host meanwhile wait in the listen queue. A refusal counts: a route
+/// exists and nobody serves it yet.
+fn reachable(address: SocketAddr) {
+    let end = Instant::now() + PROBE_LIMIT;
+    while Instant::now() < end {
+        match TcpStream::connect_timeout(&address, PROBE) {
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => (),
+            _ => return,
+        }
     }
 }
 
