@@ -119,6 +119,11 @@ fn lists_name_their_tree_on_the_first_line() {
 fn links_inside_a_layer_stay_links_and_contents_are_shared() -> Result<()> {
     let store = Store::new("links");
     let mut tar = tar::Builder::new(Vec::new());
+    let mut directory = tar::Header::new_gnu();
+    directory.set_entry_type(tar::EntryType::Directory);
+    directory.set_mode(0o755);
+    directory.set_size(0);
+    tar.append_data(&mut directory, "bin/", &b""[..])?;
     let mut header = tar::Header::new_gnu();
     header.set_entry_type(tar::EntryType::Regular);
     header.set_mode(0o755);
