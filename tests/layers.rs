@@ -417,7 +417,10 @@ fn builds_use_images_that_repeat_layers() {
     assert_eq!(listed.len(), layers.len() + 2);
     // The store keeps the same layers, not the base's flat tree as one.
     let root = details["BoltRootFSDigest"].as_str().unwrap();
-    let list = store.0.join("store/images").join(format!("{}.stack", &root[7..]));
+    let list = store
+        .0
+        .join("store/images")
+        .join(format!("{}.stack", &root[7..]));
     let text = fs::read_to_string(list).unwrap();
     let stored = text.lines().filter(|line| !line.starts_with("view "));
     assert_eq!(stored.count(), layers.len() + 2);
