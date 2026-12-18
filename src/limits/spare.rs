@@ -6,11 +6,11 @@
 use super::{
     kills, leaf,
     maker::{Maker, Report},
-    next_number, parent, Group,
+    next_number, parent, remove as remove_all, Group, NESTING,
 };
 use std::{
     collections::VecDeque,
-    fs, io,
+    io,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -110,7 +110,7 @@ fn remove(number: u64) -> bool {
     let Some(path) = path(number) else {
         return true;
     };
-    match fs::remove_dir(&path) {
+    match remove_all(&path, NESTING) {
         Err(e) if e.raw_os_error() == Some(libc::EBUSY) => return false,
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             eprintln!("bolt: failed to remove cgroup {}: {e}", path.display());

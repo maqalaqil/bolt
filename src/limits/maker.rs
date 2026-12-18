@@ -1,6 +1,6 @@
 //! A helper process that makes and removes cgroups while a server is so busy
 //! that it has no quiet moment for that. It exists only during such times.
-use super::leaf;
+use super::{leaf, remove as remove_all, NESTING};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -52,7 +52,7 @@ fn serve(parent: &Path, mut channel: UnixStream, server: u32) -> io::Result<()> 
         let result = if asked & REMOVE == 0 {
             fs::create_dir(path)
         } else {
-            fs::remove_dir(path)
+            remove_all(&path, NESTING)
         };
         let answer = asked | if result.is_ok() { 0 } else { FAILED };
         channel.write_all(&answer.to_ne_bytes())?;

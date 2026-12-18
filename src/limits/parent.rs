@@ -6,7 +6,10 @@ use std::{
     mem::MaybeUninit,
     os::{fd::AsRawFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -26,7 +29,18 @@ pub(super) fn root() -> &'static Path {
 
 /// This process's cgroup v2 path, relative to the mounted hierarchy.
 pub(super) fn own_cgroup() -> Result<String> {
-    let text = fs::read_to_string("/proc/self/cgroup").context("reading /proc/self/cgroup")?;
+    cgroup_path("self")
+}
+
+/// Where the cgroup of a process is in the file system. `process` is "self"
+/// or a PID.
+pub(super) fn cgroup_of(process: &str) -> Result<PathBuf> {
+    Ok(Path::new(ROOT).join(cgroup_path(process)?))
+}
+
+fn cgroup_path(process: &str) -> Result<String> {
+    let file = format!("/proc/{process}/cgroup");
+    let text = fs::read_to_string(&file).with_context(|| format!("reading {file}"))?;
     text.lines()
         .find_map(|line| line.strip_prefix("0::/"))
         .map(str::to_owned)
@@ -168,13 +182,16 @@ fn enter() -> Result<PathBuf> {
 }
 
 static PARENT: OnceLock<PathBuf> = OnceLock::new();
+/// Set once this process uses Setup, so that nothing else in it ever waits.
+static SERVER: AtomicBool = AtomicBool::new(false);
 
 /// The parent for new cgroups. The first call may move this process, and it
-/// waits for systemd. A server uses Setup first.
+/// waits for systemd. A server uses Setup instead.
 pub(super) fn path() -> Result<&'static Path> {
     if let Some(path) = PARENT.get() {
         return Ok(path);
     }
+    ensure!(!SERVER.load(Ordering::Relaxed), "no delegated cgroup");
     let path = match find()? {
         Found::Ready(path) => path,
         Found::Ask(scope) => explained(scope.finish().and_then(|()| enter()))?,
@@ -193,6 +210,18 @@ pub(super) fn enable(name: &str) -> bool {
         return false;
     }
     fs::write(path.join("cgroup.subtree_control"), format!("+{name}")).is_ok()
+}
+
+/// Privileged containers manage cgroups below their own, and the software in
+/// them expects every controller that the host delegates.
+pub(super) fn enable_all() {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if !DONE.load(Ordering::Relaxed) && PARENT.get().is_some() {
+        for name in CONTROLLERS {
+            enable(name);
+        }
+        DONE.store(true, Ordering::Relaxed);
+    }
 }
 
 pub(super) fn ready() -> bool {
@@ -217,6 +246,7 @@ impl Setup {
         if PARENT.get().is_some() {
             return Ok(None);
         }
+        SERVER.store(true, Ordering::Relaxed);
         if let Some((when, reason)) = &self.failed {
             ensure!(when.elapsed() >= SHARED, "{reason}");
             self.failed = None;

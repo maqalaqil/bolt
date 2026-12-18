@@ -1,6 +1,6 @@
 //! Docker's exec instances are single-use. Every record pins a container ID,
 //! never a caller-supplied PID. An attached stream follows one command only.
-use super::{error, logs, pollfd, ChildWatch, Container, Exit, Http, Reply, State};
+use super::{error, logs, pollfd, ChildWatch, Container, Exit, Http, Pending, Reply, State};
 use crate::{exec::Options, runtime};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
@@ -10,6 +10,7 @@ use std::{
     io::{self, Read, Write},
     os::fd::{AsRawFd, OwnedFd},
     os::unix::net::UnixStream,
+    time::Instant,
 };
 
 const MAX_RECORDS: usize = 128;
@@ -119,6 +120,7 @@ pub(super) struct Record {
     options: Options,
     output: [bool; 2],
     process: Option<runtime::Child>,
+    retry: Option<runtime::Retry>,
     terminal: Option<File>,
     pidfd: Option<OwnedFd>,
     watch: ChildWatch,
@@ -226,7 +228,7 @@ impl Record {
             (input, stdio, None)
         };
         let child = owner.child.as_ref().context("container is not running")?;
-        let mut process = child.spawn_exec(&owner.job, &self.options, stdio)?;
+        let mut process = child.spawn_exec(&owner.job, &self.options, &stdio)?;
         self.pidfd = process.pidfd().ok();
         self.process = Some(process);
         self.terminal = master;
@@ -271,11 +273,14 @@ impl State {
         if self.execs.len() >= MAX_RECORDS {
             // A forgotten create or inspect must not permanently occupy a slot.
             // Never evict a running command or a stream waiting to finish.
+            let now = Instant::now();
             let oldest = self
                 .execs
                 .iter()
                 .filter(|(_, record)| {
-                    record.process.is_none() && std::rc::Rc::strong_count(&record.exit) == 1
+                    record.process.is_none()
+                        && std::rc::Rc::strong_count(&record.exit) == 1
+                        && !record.retry.is_some_and(|r| r.active(now))
                 })
                 .min_by_key(|(_, record)| record.sequence)
                 .map(|(id, _)| id.clone());
@@ -293,6 +298,7 @@ impl State {
                 options,
                 output,
                 process: None,
+                retry: None,
                 terminal: None,
                 pidfd: None,
                 watch: ChildWatch::default(),
@@ -385,12 +391,18 @@ impl State {
         if let Some(size) = start.console_size {
             record.options.tty = Some(console_size(Some(size))?);
         }
-        Ok(record
-            .launch(owner, id, start.detach, upgrade)
-            .unwrap_or_else(|e| {
-                eprintln!("bolt: launching exec {id}: {e:#}");
-                error(500, "could not launch exec, check daemon logs")
-            }))
+        let e = match record.launch(owner, id, start.detach, upgrade) {
+            Ok(reply) => return Ok(reply),
+            Err(e) => e,
+        };
+        // Only this request waits. The server handles it again later, with a
+        // new lookup of the exec and its container.
+        record.retry = runtime::Retry::after(&e, record.retry, Instant::now());
+        if let Some(retry) = record.retry {
+            return Ok(Reply::Wait(Pending::Later(retry.next)));
+        }
+        eprintln!("bolt: launching exec {id}: {e:#}");
+        Ok(error(500, "could not launch exec, check daemon logs"))
     }
 }
 

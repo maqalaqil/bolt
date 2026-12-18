@@ -225,7 +225,7 @@ impl Probe {
         let stderr = stdout.try_clone()?;
         let stdio = [null.into(), stdout, stderr];
         let begun = SystemTime::now();
-        let mut child = service.spawn_probe(job, &check.command, stdio, now + check.timeout)?;
+        let mut child = service.spawn_probe(job, &check.command, &stdio, now + check.timeout)?;
         Ok(Self {
             pidfd: child.pidfd().ok(),
             child,
@@ -251,6 +251,7 @@ pub struct Monitor {
     next: Instant,
     probe: Option<Probe>,
     results: Option<VecDeque<Entry>>,
+    retry: Option<runtime::Retry>,
 }
 
 impl Monitor {
@@ -299,6 +300,7 @@ impl Monitor {
             next: now,
             probe: None,
             results: None,
+            retry: None,
         };
         monitor.reset(now);
         monitor
@@ -426,18 +428,27 @@ impl Monitor {
             self.record(started, now, code == 0);
         } else if now >= self.next {
             match Probe::launch(&self.check, service, job, now, self.results.is_some()) {
-                Ok(probe) => self.probe = Some(probe),
+                Ok(probe) => {
+                    self.probe = Some(probe);
+                    self.retry = None;
+                }
                 // A missing executable, unsupported setns or full cgroup
                 // consumes one attempt without terminating a live service.
+                // Only a container that divides its cgroup gets another try.
                 Err(error) => {
-                    let at = SystemTime::now();
-                    self.note(Entry {
-                        start: at,
-                        end: at,
-                        code: -1,
-                        output: format!("{error:#}"),
-                    });
-                    self.record(now, now, false);
+                    self.retry = runtime::Retry::after(&error, self.retry, Instant::now());
+                    if let Some(retry) = self.retry {
+                        self.next = retry.next;
+                    } else {
+                        let at = SystemTime::now();
+                        self.note(Entry {
+                            start: at,
+                            end: at,
+                            code: -1,
+                            output: format!("{error:#}"),
+                        });
+                        self.record(now, now, false);
+                    }
                 }
             }
         }

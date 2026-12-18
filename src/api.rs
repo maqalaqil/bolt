@@ -1778,6 +1778,7 @@ fn run_loop(
         let now = Instant::now();
         state.retirement.tick(now, &mut timeout);
         state.claim_cgroups(&mut timeout);
+        state.wake_restarts(now, &mut timeout);
         state.standby.tick(
             now,
             clients.iter().filter_map(|c| c.ticket.as_ref()),
