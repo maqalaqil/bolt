@@ -4,29 +4,14 @@
 #import <Metal/Metal.h>
 
 // Metal commands are synchronous at the Go boundary. No asynchronous work
-// references Go-owned memory. The per-dispatch pool releases scratch buffers.
+// references Go-owned memory. The Go queue serializes reuse of fixed staging buffers.
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static id<MTLComputePipelineState> pipeline;
 
-static NSString *const source =
-  @"#include <metal_stdlib>\n"
-  "using namespace metal;\n"
-  "kernel void project(device const float *w [[buffer(0)]],"
-  " device const float *x [[buffer(1)]], device float *y [[buffer(2)]],"
-  " constant uint &width [[buffer(3)]], uint lane [[thread_index_in_threadgroup]],"
-  " uint row [[threadgroup_position_in_grid]]) {"
-  " threadgroup float sum[64]; float value = 0.0f;"
-  " for (uint col=lane; col<width; col+=64) value += w[row*width+col]*x[col];"
-  " sum[lane]=value;"
-  " for(uint count=32; count; count>>=1) {"
-  "  threadgroup_barrier(mem_flags::mem_threadgroup);"
-  "  if(lane<count) sum[lane]+=sum[lane+count];"
-  " }"
-  " if(!lane) y[row]=sum[0];"
-  "}";
+static id<MTLBuffer> weights, input, output;
 
-int mesh_metal_init(char *name, int capacity) {
+int mesh_metal_init(const char *shader, char *name, int capacity, unsigned int maxBytes, unsigned int maxRows) {
  @autoreleasepool {
   device = MTLCreateSystemDefaultDevice();
   if (!device || ![device.name getCString:name maxLength:capacity encoding:NSUTF8StringEncoding]) return 0;
@@ -39,21 +24,24 @@ int mesh_metal_init(char *name, int capacity) {
   #pragma clang diagnostic ignored "-Wdeprecated-declarations"
   { options.fastMathEnabled = NO; }
   #pragma clang diagnostic pop
-  id<MTLLibrary> lib = [device newLibraryWithSource:source options:options error:NULL];
+  id<MTLLibrary> lib = [device newLibraryWithSource:[NSString stringWithUTF8String:shader] options:options error:NULL];
   id<MTLFunction> fn = [lib newFunctionWithName:@"project"];
   if (fn) pipeline = [device newComputePipelineStateWithFunction:fn error:NULL];
   queue = [device newCommandQueue];
   [fn release]; [lib release]; [options release];
-  return queue && pipeline && pipeline.maxTotalThreadsPerThreadgroup >= 64;
+  if (!queue || !pipeline || pipeline.maxTotalThreadsPerThreadgroup < 64) return 0;
+  weights = [device newBufferWithLength:maxBytes options:MTLResourceStorageModeShared];
+  input = [device newBufferWithLength:32768*4 options:MTLResourceStorageModeShared];
+  output = [device newBufferWithLength:maxRows*4 options:MTLResourceStorageModeShared];
+  return weights && input && output;
  }
 }
 
-int mesh_metal_run(float *dst, const float *matrix, const float *x, unsigned int rows, unsigned int cols) {
+int mesh_metal_run(float *dst, const void *matrix, const float *x, unsigned int rows, unsigned int cols, unsigned int bytes, unsigned int kind) {
  @autoreleasepool {
-  id<MTLBuffer> weights = [[device newBufferWithBytes:matrix length:(NSUInteger)rows*cols*4 options:MTLResourceStorageModeShared] autorelease];
-  id<MTLBuffer> input = [[device newBufferWithBytes:x length:cols*4 options:MTLResourceStorageModeShared] autorelease];
-  id<MTLBuffer> output = [[device newBufferWithLength:rows*4 options:MTLResourceStorageModeShared] autorelease];
-  if (!weights || !input || !output) return 0;
+  if (bytes > weights.length || cols > input.length/4 || rows > output.length/4) return 0;
+  memcpy(weights.contents,matrix,bytes);
+  memcpy(input.contents,x,cols*4);
   id<MTLCommandBuffer> cmd = [queue commandBuffer];
   id<MTLComputeCommandEncoder> encoder = [cmd computeCommandEncoder];
   if (!encoder) return 0;
@@ -62,6 +50,7 @@ int mesh_metal_run(float *dst, const float *matrix, const float *x, unsigned int
   [encoder setBuffer:input offset:0 atIndex:1];
   [encoder setBuffer:output offset:0 atIndex:2];
   [encoder setBytes:&cols length:sizeof(cols) atIndex:3];
+  [encoder setBytes:&kind length:sizeof(kind) atIndex:4];
   [encoder dispatchThreadgroups:MTLSizeMake(rows,1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)];
   [encoder endEncoding];
   [cmd commit];

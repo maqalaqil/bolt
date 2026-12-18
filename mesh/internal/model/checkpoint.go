@@ -1,5 +1,5 @@
-// Package model runs a bounded Llama transformer with optional GPU projections. Its input format is
-// the little-endian, tied-classifier, legacy FP32 llama2.c checkpoint.
+// Package model runs a bounded Llama transformer with optional GPU projections. It accepts GGUF v3
+// and little-endian, tied-classifier, legacy FP32 llama2.c checkpoints.
 package model
 
 import (
@@ -16,13 +16,15 @@ const (
 	MaxContext               = 2048
 	MaxNewTokens             = 512
 	MaxPromptBytes           = 8192
-	MaxCheckpointBytes int64 = 16 << 30
+	MaxCheckpointBytes int64 = 64 << 30
+	maxLegacyBytes     int64 = 16 << 30
 	headerBytes              = 7 * 4
 	chunkBytes               = 32 << 10
-	maxVocab                 = 131072
+	maxVocab                 = 262144
 )
 
 type Config struct {
+	gguf    ggufLayout
 	Dim     int `json:"dim"`
 	Hidden  int `json:"hidden"`
 	Layers  int `json:"layers"`
@@ -69,8 +71,25 @@ func (c Config) MemoryBytes(start, end, contextTokens int) (int64, error) {
 	if end == 0 {
 		end = c.Layers
 	}
-	if !c.valid() || c.fileBytes() > MaxCheckpointBytes || start < 0 || start >= end || end > c.Layers || contextTokens < 1 || contextTokens > min(MaxContext, c.SeqLen) {
+	if !c.valid() || (!c.IsGGUF() && c.fileBytes() > maxLegacyBytes) || start < 0 || start >= end || end > c.Layers || contextTokens < 1 || contextTokens > min(MaxContext, c.SeqLen) {
 		return 0, errors.New("invalid model dimensions, layer range or context length")
+	}
+	if c.IsGGUF() {
+		// Count actual packed bytes per layer. The two ends only duplicate
+		// embeddings if the model shares the classifier and the stages differ.
+		n := int64(4*maxGPUFloats + (256 << 10))
+		n += 4 * int64(10*c.Dim+2*c.Hidden+contextTokens+c.Vocab)
+		n += 8 * int64(end-start) * int64(contextTokens) * int64(c.kvWidth())
+		for _, weightBytes := range c.gguf.layers[start:end] {
+			n += weightBytes
+		}
+		if start == 0 || end == c.Layers && c.gguf.output == 0 {
+			n += c.gguf.embedding
+		}
+		if end == c.Layers {
+			n += c.gguf.output
+		}
+		return n, nil
 	}
 	n := int64(end-start) * (c.perLayer() + 2*int64(contextTokens)*int64(c.kvWidth()))
 	if start == 0 || end == c.Layers {
@@ -107,8 +126,8 @@ func readConfig(f io.Reader, size int64) (Config, error) {
 	if err := binary.Read(f, binary.LittleEndian, &h); err != nil {
 		return Config{}, fmt.Errorf("model header: %w", err)
 	}
-	c := Config{int(h[0]), int(h[1]), int(h[2]), int(h[3]), int(h[4]), int(h[5]), int(h[6])}
-	if !c.valid() || c.fileBytes() != size {
+	c := Config{Dim: int(h[0]), Hidden: int(h[1]), Layers: int(h[2]), Heads: int(h[3]), KVHeads: int(h[4]), Vocab: int(h[5]), SeqLen: int(h[6])}
+	if !c.valid() || size > maxLegacyBytes || c.fileBytes() != size {
 		return Config{}, errors.New("invalid or unsupported legacy FP32 model header or size")
 	}
 	return c, nil
@@ -121,14 +140,22 @@ func Inspect(path string) (Config, error) {
 		return Config{}, err
 	}
 	defer f.Close()
+	if isGGUF(f) {
+		g, err := readGGUF(f, size, false)
+		if err != nil {
+			return Config{}, err
+		}
+		return g.config, nil
+	}
 	return readConfig(f, size)
 }
 
 func finite(x float32) bool { return math.Float32bits(x)&0x7f800000 != 0x7f800000 }
 
 type layer struct {
-	attNorm, q, k, v, o, ffnNorm, gate, down, up []float32
-	keys, values                                 []float32
+	attNorm, ffnNorm, qBias, kBias, vBias []float32
+	q, k, v, o, gate, down, up            matrix
+	keys, values                          []float32
 }
 
 // Stage owns a single sequence's layer weights, KV history and scratch
@@ -136,7 +163,8 @@ type layer struct {
 type Stage struct {
 	config                                                              Config
 	start, end, limit, position                                         int
-	embedding, finalNorm                                                []float32
+	embedding, finalNorm, tile, freqFactors                             []float32
+	input, classifier                                                   matrix
 	layers                                                              []layer
 	x, norm, query, mixed, delta, left, right, scores, rotation, logits []float32
 }
@@ -154,7 +182,16 @@ func Load(ctx context.Context, path string, start, end, contextTokens int, budge
 		return nil, err
 	}
 	defer f.Close()
-	c, err := readConfig(f, size)
+	var g *ggufFile
+	var c Config
+	if isGGUF(f) {
+		g, err = readGGUF(f, size, false)
+		if err == nil {
+			c = g.config
+		}
+	} else {
+		c, err = readConfig(f, size)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -169,6 +206,39 @@ func Load(ctx context.Context, path string, start, end, contextTokens int, budge
 		return nil, fmt.Errorf("stage requires %d bytes, budget %d", need, budgetBytes)
 	}
 	s := &Stage{config: c, start: start, end: end, limit: contextTokens, layers: make([]layer, end-start)}
+	if g != nil {
+		err = g.loadWeights(ctx, f, s)
+	} else {
+		err = s.loadLegacy(ctx, f)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if end == c.Layers {
+		s.logits = make([]float32, c.Vocab)
+	}
+	for j := range s.layers {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s.layers[j].keys = make([]float32, c.kvWidth()*contextTokens)
+		s.layers[j].values = make([]float32, c.kvWidth()*contextTokens)
+	}
+	s.x = make([]float32, c.Dim)
+	s.norm = make([]float32, c.Dim)
+	s.query = make([]float32, c.Dim)
+	s.mixed = make([]float32, c.Dim)
+	s.delta = make([]float32, c.Dim)
+	s.left = make([]float32, c.Hidden)
+	s.right = make([]float32, c.Hidden)
+	s.scores = make([]float32, contextTokens)
+	s.rotation = make([]float32, c.Dim/c.Heads)
+	return s, nil
+}
+
+func (s *Stage) loadLegacy(ctx context.Context, f *os.File) error {
+	var err error
+	start, end, c := s.start, s.end, s.config
 	buf := make([]byte, chunkBytes)
 	read := func(at int64, n int) ([]float32, error) {
 		if err := ctx.Err(); err != nil {
@@ -198,17 +268,17 @@ func Load(ctx context.Context, path string, start, end, contextTokens int, budge
 	if start == 0 || end == c.Layers {
 		s.embedding, err = read(offset, c.Vocab*c.Dim)
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 	offset += 4 * int64(c.Dim) * int64(c.Vocab)
 	for group, n := range c.groups() {
 		for j := range s.layers {
 			l := &s.layers[j]
-			dst := [...]*[]float32{&l.attNorm, &l.q, &l.k, &l.v, &l.o, &l.ffnNorm, &l.gate, &l.down, &l.up}
+			dst := [...]*[]float32{&l.attNorm, &l.q.weights, &l.k.weights, &l.v.weights, &l.o.weights, &l.ffnNorm, &l.gate.weights, &l.down.weights, &l.up.weights}
 			*dst[group], err = read(offset+4*int64(j+start)*int64(n), n)
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
 		offset += 4 * int64(n) * int64(c.Layers)
@@ -216,25 +286,9 @@ func Load(ctx context.Context, path string, start, end, contextTokens int, budge
 	if end == c.Layers {
 		s.finalNorm, err = read(offset, c.Dim)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		s.logits = make([]float32, c.Vocab)
+		s.classifier.weights = s.embedding
 	}
-	for j := range s.layers {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		s.layers[j].keys = make([]float32, c.kvWidth()*contextTokens)
-		s.layers[j].values = make([]float32, c.kvWidth()*contextTokens)
-	}
-	s.x = make([]float32, c.Dim)
-	s.norm = make([]float32, c.Dim)
-	s.query = make([]float32, c.Dim)
-	s.mixed = make([]float32, c.Dim)
-	s.delta = make([]float32, c.Dim)
-	s.left = make([]float32, c.Hidden)
-	s.right = make([]float32, c.Hidden)
-	s.scores = make([]float32, contextTokens)
-	s.rotation = make([]float32, c.Dim/c.Heads)
-	return s, nil
+	return nil
 }

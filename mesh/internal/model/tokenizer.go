@@ -22,6 +22,7 @@ const (
 // Tokenizer is immutable after construction. Scores select the next adjacent
 // pair to merge, with the leftmost candidate winning equal scores.
 type Tokenizer struct {
+	gg       *ggufBPE
 	words    []string
 	scores   []float32
 	lookup   map[string]int
@@ -34,12 +35,19 @@ func LoadTokenizer(path string, vocab int) (*Tokenizer, error) {
 	if vocab < 3 || vocab > maxVocab {
 		return nil, errors.New("invalid vocabulary size")
 	}
-	f, size, err := openRegular(path, MaxTokenizerBytes)
+	f, size, err := openRegular(path, MaxCheckpointBytes)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	if size < 4+9*int64(vocab) {
+	var magic [4]byte
+	if _, err := f.ReadAt(magic[:], 0); err != nil {
+		return nil, err
+	}
+	if string(magic[:]) == "GGUF" {
+		return loadGGUFBPE(path, vocab)
+	}
+	if size > MaxTokenizerBytes || size < 4+9*int64(vocab) {
 		return nil, errors.New("truncated tokenizer")
 	}
 	in := bufio.NewReader(f)
@@ -105,10 +113,13 @@ func (h *candidates) Pop() any {
 	return m
 }
 
-// Encode returns BOS followed by the prompt. An empty prompt is BOS alone.
+// Encode uses the checkpoint vocabulary and boundary tokens. Legacy prompts always start with BOS.
 func (t *Tokenizer) Encode(prompt string) ([]int, error) {
 	if len(prompt) > MaxPromptBytes || !utf8.ValidString(prompt) {
 		return nil, errors.New("prompt must be valid UTF-8 within the byte limit")
+	}
+	if t.gg != nil {
+		return t.encodeGGUF(prompt)
 	}
 	if prompt == "" {
 		return []int{BOS}, nil
@@ -131,6 +142,10 @@ func (t *Tokenizer) Encode(prompt string) ([]int, error) {
 			}
 		}
 	}
+	return append([]int{BOS}, t.mergePieces(pieces)...), nil
+}
+
+func (t *Tokenizer) mergePieces(pieces []int) []int {
 	// A linked sequence and lazy invalidation avoid repeatedly scanning the
 	// entire prompt after each merge, even for repetitive input.
 	prev, next := make([]int, len(pieces)), make([]int, len(pieces))
@@ -147,7 +162,15 @@ func (t *Tokenizer) Encode(prompt string) ([]int, error) {
 		if len(t.words[a])+len(t.words[b]) > t.maxLen {
 			return
 		}
-		if id := t.lookup[t.words[a]+t.words[b]]; id > EOS {
+		if t.gg != nil && t.gg.ranks != nil {
+			if rank, ok := t.gg.ranks[[2]int{a, b}]; ok {
+				if id, ok := t.lookup[t.words[a]+t.words[b]]; ok {
+					heap.Push(&q, merge{i, j, a, b, id, -float32(rank)})
+				}
+			}
+			return
+		}
+		if id, ok := t.lookup[t.words[a]+t.words[b]]; ok && (t.gg != nil || id > EOS) {
 			heap.Push(&q, merge{i, j, a, b, id, t.scores[id]})
 		}
 	}
@@ -168,12 +191,11 @@ func (t *Tokenizer) Encode(prompt string) ([]int, error) {
 		schedule(prev[i])
 		schedule(i)
 	}
-	ids := make([]int, 1, len(pieces)+1)
-	ids[0] = BOS
+	ids := make([]int, 0, len(pieces))
 	for i := 0; i < len(pieces); i = next[i] {
 		ids = append(ids, pieces[i])
 	}
-	return ids, nil
+	return ids
 }
 
 // Decode preserves leading spaces in completions. If BOS is supplied, the
@@ -186,6 +208,17 @@ func (t *Tokenizer) Decode(ids []int) (string, error) {
 	for i, id := range ids {
 		if id < 0 || id >= len(t.words) {
 			return "", errors.New("token outside vocabulary")
+		}
+		if t.gg != nil {
+			if t.IsStop(id) {
+				break
+			}
+			if raw, ok := t.raw[id]; ok {
+				out.WriteByte(raw)
+			} else {
+				out.WriteString(t.words[id])
+			}
+			continue
 		}
 		if id == EOS {
 			break
@@ -206,6 +239,14 @@ func (t *Tokenizer) Decode(ids []int) (string, error) {
 	return strings.ToValidUTF8(out.String(), "\uFFFD"), nil
 }
 
+// IsStop uses the actual vocabulary. IDs 1 and 2 can be ordinary punctuation.
+func (t *Tokenizer) IsStop(id int) bool {
+	if t.gg != nil {
+		return t.gg.stop[id]
+	}
+	return id == BOS || id == EOS
+}
+
 // Generate returns only the completion. A stage holds one sequence, so
 // repeated independent requests need fresh stages.
 func Generate(ctx context.Context, stage *Stage, tok *Tokenizer, prompt string, maxTokens int) (string, error) {
@@ -218,24 +259,32 @@ func Generate(ctx context.Context, stage *Stage, tok *Tokenizer, prompt string, 
 	if maxTokens < 1 || maxTokens > MaxNewTokens {
 		return "", errors.New("invalid completion token limit")
 	}
-	ids, err := tok.Encode(prompt)
+	ids, err := tok.EncodePrompt(ctx, prompt)
 	if err != nil {
 		return "", err
 	}
 	if len(ids)+maxTokens > stage.limit {
 		return "", errors.New("prompt and completion exceed stage context")
 	}
+	progress := BeginGeneration(ctx, len(ids))
 	var next int
 	for pos, id := range ids {
-		_, next, err = stage.Step(ctx, pos, id, nil)
+		if pos+1 < len(ids) {
+			_, _, err = stage.Prefill(ctx, pos, id, nil)
+		} else {
+			_, next, err = stage.Step(ctx, pos, id, nil)
+		}
 		if err != nil {
 			return "", err
 		}
 	}
 	generated := make([]int, 0, maxTokens)
-	for next != BOS && next != EOS && len(generated) < maxTokens {
+	for !tok.IsStop(next) && len(generated) < maxTokens {
 		pos := len(ids) + len(generated)
 		generated = append(generated, next)
+		if err := progress.Token(tok, next); err != nil {
+			return "", err
+		}
 		if len(generated) == maxTokens {
 			break
 		}
@@ -243,6 +292,9 @@ func Generate(ctx context.Context, stage *Stage, tok *Tokenizer, prompt string, 
 		if err != nil {
 			return "", err
 		}
+	}
+	if err := progress.Finish(); err != nil {
+		return "", err
 	}
 	return tok.Decode(generated)
 }

@@ -39,6 +39,14 @@ func (n *Node) rpc(ctx context.Context, name, path string, input, output any) er
 		return err
 	}
 	defer c.CloseIdleConnections()
+	return pinnedRPC(ctx, c, base, path, input, output)
+}
+
+type workerHTTPError int
+
+func (s workerHTTPError) Error() string { return fmt.Sprintf("worker returned HTTP %d", int(s)) }
+
+func pinnedRPC(ctx context.Context, c *http.Client, base, path string, input, output any) error {
 	var body io.Reader
 	method := http.MethodGet
 	if input != nil {
@@ -62,7 +70,7 @@ func (n *Node) rpc(ctx context.Context, name, path string, input, output any) er
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("worker returned HTTP %d", resp.StatusCode)
+		return workerHTTPError(resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
 	if err != nil || len(data) > 1<<20 {
@@ -76,6 +84,11 @@ type Report struct {
 	Online bool   `json:"online"`
 	RTT    int64  `json:"status_ms"`
 	Status
+}
+
+func (s Status) validCapacity() bool {
+	return s.FreeCPU >= 0 && s.FreeMemory >= 0 && s.FreeCPU <= s.CPUs && s.FreeMemory <= s.Memory &&
+		s.CPUs > 0 && s.CPUs <= 65536 && s.Memory >= 64 && s.Memory <= 1<<20 && len(s.Templates) <= 256 && len(s.Models) <= 256
 }
 
 func (n *Node) Probe(ctx context.Context, names []string) []Report {
@@ -96,7 +109,7 @@ func (n *Node) Probe(ctx context.Context, names []string) []Report {
 			if err := n.rpc(child, name, "/v1/status", nil, &s); err != nil {
 				return
 			}
-			if s.FreeCPU < 0 || s.FreeMemory < 0 || s.FreeCPU > s.CPUs || s.FreeMemory > s.Memory || s.CPUs > 65536 || s.Memory > 1<<20 || len(s.Templates) > 256 || len(s.Models) > 256 {
+			if !s.validCapacity() {
 				return
 			}
 			result[i] = Report{Name: name, Online: true, RTT: time.Since(start).Milliseconds(), Status: s}
@@ -129,6 +142,51 @@ func (n *Node) Pull(ctx context.Context, name, id string) (cache.Manifest, error
 	defer c.CloseIdleConnections()
 	return n.Cache.Pull(ctx, c, b, id)
 }
+
+// A capacity snapshot can guide placement but never authorizes a stage. Use
+// the exact same pinned transports for preflight and for the subsequent opens.
+func splitCapacity(ctx context.Context, peers []shard.Peer, names []string, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	errs := make([]error, len(peers))
+	var wg sync.WaitGroup
+	for i := range peers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p := &peers[i]
+			p.FreeMemoryMiB = 0
+			var s Status
+			err := pinnedRPC(ctx, p.Client, p.BaseURL, "/v1/status", nil, &s)
+			switch {
+			case err == workerHTTPError(http.StatusForbidden):
+				// A worker can allow shard without granting status. The
+				// authenticated open still enforces every grant and budget.
+				return
+			case err != nil:
+				errs[i] = err
+			case !s.validCapacity():
+				errs[i] = errors.New("invalid capacity report")
+			case !slices.Contains(s.Models, id):
+				errs[i] = errors.New("requested model is not shared")
+			case s.FreeCPU < 1 || s.FreeMemory <= 8:
+				errs[i] = errors.New("no free CPU slot or memory for a split stage")
+			case p.RequireGPU && s.GPU == "":
+				errs[i] = errors.New("GPU sharing is not enabled")
+			default:
+				p.FreeMemoryMiB = s.FreeMemory
+			}
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			return fmt.Errorf("worker %s: %w", names[i], err)
+		}
+	}
+	return ctx.Err()
+}
+
 func (n *Node) Split(ctx context.Context, name string, split int, r Request) (Reply, error) {
 	return n.split(ctx, name, split, r, false)
 }
@@ -153,7 +211,7 @@ func (n *Node) split(ctx context.Context, name string, split int, r Request, gpu
 		defer c.CloseIdleConnections()
 		peers = append(peers, shard.Peer{Client: c, BaseURL: b, RequireGPU: gpu})
 	}
-	w, t, e := n.Cache.Resolve(r.Model)
+	w, t, e := n.Cache.ResolveContext(ctx, r.Model)
 	if e != nil {
 		return Reply{}, e
 	}
@@ -162,7 +220,10 @@ func (n *Node) split(ctx context.Context, name string, split int, r Request, gpu
 		return Reply{}, errors.New("controller busy")
 	}
 	defer release()
-	out, err := shard.GenerateMulti(ctx, peers, shard.Files{Weights: w, Tokenizer: t}, r.Model, split, r.Prompt, r.MaxTokens, n.pool.ram)
+	if err := splitCapacity(ctx, peers, names, r.Model); err != nil {
+		return Reply{}, err
+	}
+	out, err := shard.GenerateMulti(model.WithChat(ctx, r.Messages), peers, shard.Files{Weights: w, Tokenizer: t}, r.Model, split, r.Prompt, r.MaxTokens, n.pool.ram)
 	return Reply{Text: out, Worker: "local+" + strings.Join(names, "+")}, err
 }
 
@@ -224,7 +285,7 @@ func (r *Router) Generate(ctx context.Context, q Request) (Reply, error) {
 		r.inflight[host]++
 		r.mu.Unlock()
 		var reply Reply
-		child, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		child, cancel := context.WithTimeout(ctx, shard.RunTimeout)
 		path := "/v1/infer"
 		if r.RequireGPU {
 			path = "/v1/infer-gpu"

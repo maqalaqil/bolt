@@ -51,9 +51,17 @@ public struct MeshPlan: Equatable, Sendable {
                 "--pins", peers.map(\.fingerprint).joined(separator: ",")]
     }
 
+    public static func api(mode: Mode, peers: [MeshPeer], memory: Int, gpu: Bool) throws -> [String] {
+        guard mode != .jobs, mode != .local || peers.isEmpty else { throw Invalid.destination }
+        var args = ["api", "--parent-stdin", "--memory", String(memory)]
+        if mode != .local { args += try targets(peers, split: mode == .split) }
+        if gpu { args.append("--gpu") }
+        return args
+    }
+
     public init(mode: Mode, peers: [MeshPeer], model: String = "stories", prompt: String = "",
                 tokens: Int = 32, gpu: Bool = false, template: String = "", replicas: Int = 1,
-                memory: Int = 512) throws {
+                memory: Int = 512, chat: Bool = false) throws {
         if mode == .jobs {
             guard Self.label(template), (1...256).contains(replicas) else { throw Invalid.job }
             arguments = ["run"] + (try Self.targets(peers)) + ["--replicas", String(replicas), template]
@@ -64,6 +72,7 @@ public struct MeshPlan: Equatable, Sendable {
         guard !prompt.isEmpty, prompt.utf8.count <= 8192, (1...512).contains(tokens) else { throw Invalid.prompt }
         guard mode != .local || peers.isEmpty else { throw Invalid.destination }
         var args = ["generate", "--model", model, "--tokens", String(tokens), "--memory", String(memory)]
+        if chat { args.append("--chat") }
         if mode != .local { args += try Self.targets(peers, split: mode == .split) }
         if gpu { args.append("--gpu") }
         arguments = args

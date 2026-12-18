@@ -27,6 +27,15 @@ final class MeshPlanTests: XCTestCase {
         XCTAssertFalse(MeshPlan.digest(String(repeating: "x", count: 64)))
     }
 
+    func testEndpointUsesReviewedPinsAndNeverStartsAJob() throws {
+        let args = try MeshPlan.api(mode: .split, peers: [b, a], memory: 16384, gpu: true)
+        XCTAssertEqual(args, ["api", "--parent-stdin", "--memory", "16384", "--split", "server,studio",
+                              "--pins", b.id + "," + a.id, "--gpu"])
+        XCTAssertThrowsError(try MeshPlan.api(mode: .local, peers: [a], memory: 512, gpu: false))
+        XCTAssertThrowsError(try MeshPlan.api(mode: .jobs, peers: [a], memory: 512, gpu: false))
+        XCTAssertThrowsError(try MeshPlan.api(mode: .route, peers: [], memory: 512, gpu: false))
+    }
+
     func testJobsRequirePinsAndAcceptNoRawCommand() throws {
         let plan = try MeshPlan(mode: .jobs, peers: [a], template: "check", replicas: 4)
         XCTAssertEqual(plan.arguments, ["run", "--on", "studio", "--pins", a.id, "--replicas", "4", "check"])

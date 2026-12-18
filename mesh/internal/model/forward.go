@@ -31,12 +31,16 @@ func project(ctx context.Context, dst, matrix, x []float32) error {
 	}
 	return nil
 }
-func rms(dst, x, weights []float32) error {
+func (s *Stage) rms(dst, x, weights []float32) error {
 	mean := dot(x, x) / float32(len(x))
 	if !finite(mean) {
 		return errors.New("invalid activation magnitude")
 	}
-	scale := float32(1 / math.Sqrt(float64(mean)+1e-5))
+	epsilon := 1e-5
+	if s.config.IsGGUF() {
+		epsilon = float64(s.config.gguf.epsilon)
+	}
+	scale := float32(1 / math.Sqrt(float64(mean)+epsilon))
 	for i, v := range x {
 		dst[i] = v * scale * weights[i]
 	}
@@ -44,7 +48,21 @@ func rms(dst, x, weights []float32) error {
 }
 
 // The same position-dependent rotation applies to all heads in all layers.
-func rotate(x, rotation []float32) {
+func (s *Stage) rotate(x []float32) {
+	rotation := s.rotation
+	if s.config.gguf.neox {
+		// Qwen2 pairs the two halves of a head. GGUF Llama checkpoints
+		// interleave each pair in their exported Q and K rows instead.
+		half := len(rotation) / 2
+		for i := 0; i < len(x); i += len(rotation) {
+			for j := 0; j < half; j++ {
+				c, sn := rotation[2*j], rotation[2*j+1]
+				a, b := i+j, i+j+half
+				x[a], x[b] = x[a]*c-x[b]*sn, x[a]*sn+x[b]*c
+			}
+		}
+		return
+	}
 	for i := 0; i < len(x); i += 2 {
 		j := i % len(rotation)
 		c, s := rotation[j], rotation[j+1]
@@ -57,20 +75,29 @@ func (s *Stage) attend(ctx context.Context, l *layer, pos int) error {
 	headWidth, stride := c.Dim/c.Heads, c.kvWidth()
 	base := pos * stride
 	key, value := l.keys[base:base+stride], l.values[base:base+stride]
-	if err := rms(s.norm, s.x, l.attNorm); err != nil {
+	if err := s.rms(s.norm, s.x, l.attNorm); err != nil {
 		return err
 	}
-	if err := project(ctx, s.query, l.q, s.norm); err != nil {
+	if err := s.matvec(ctx, s.query, &l.q, s.norm); err != nil {
 		return err
 	}
-	if err := project(ctx, key, l.k, s.norm); err != nil {
+	if err := s.matvec(ctx, key, &l.k, s.norm); err != nil {
 		return err
 	}
-	if err := project(ctx, value, l.v, s.norm); err != nil {
+	if err := s.matvec(ctx, value, &l.v, s.norm); err != nil {
 		return err
 	}
-	rotate(s.query, s.rotation)
-	rotate(key, s.rotation)
+	for i, b := range l.qBias {
+		s.query[i] += b
+	}
+	for i, b := range l.kBias {
+		key[i] += b
+	}
+	for i, b := range l.vBias {
+		value[i] += b
+	}
+	s.rotate(s.query)
+	s.rotate(key)
 	scale := float32(1 / math.Sqrt(float64(headWidth)))
 	for head := 0; head < c.Heads; head++ {
 		if err := ctx.Err(); err != nil {
@@ -104,7 +131,7 @@ func (s *Stage) attend(ctx context.Context, l *layer, pos int) error {
 			}
 		}
 	}
-	if err := project(ctx, s.delta, l.o, s.mixed); err != nil {
+	if err := s.matvec(ctx, s.delta, &l.o, s.mixed); err != nil {
 		return err
 	}
 	for i := range s.x {
@@ -114,19 +141,19 @@ func (s *Stage) attend(ctx context.Context, l *layer, pos int) error {
 }
 
 func (s *Stage) feedForward(ctx context.Context, l *layer) error {
-	if err := rms(s.norm, s.x, l.ffnNorm); err != nil {
+	if err := s.rms(s.norm, s.x, l.ffnNorm); err != nil {
 		return err
 	}
-	if err := project(ctx, s.left, l.gate, s.norm); err != nil {
+	if err := s.matvec(ctx, s.left, &l.gate, s.norm); err != nil {
 		return err
 	}
-	if err := project(ctx, s.right, l.up, s.norm); err != nil {
+	if err := s.matvec(ctx, s.right, &l.up, s.norm); err != nil {
 		return err
 	}
 	for i, v := range s.left {
 		s.left[i] = float32(float64(v)/(1+math.Exp(-float64(v)))) * s.right[i]
 	}
-	if err := project(ctx, s.delta, l.down, s.left); err != nil {
+	if err := s.matvec(ctx, s.delta, &l.down, s.left); err != nil {
 		return err
 	}
 	for i := range s.x {
@@ -143,6 +170,17 @@ func (s *Stage) feedForward(ctx context.Context, l *layer) error {
 // A nonfinal stage returns its boundary activation and -1. The last returns
 // nil and a greedy token. Failed steps do not advance the position.
 func (s *Stage) Step(ctx context.Context, pos, token int, input []float32) (output []float32, next int, err error) {
+	return s.step(ctx, pos, token, input, true)
+}
+
+// Prefill advances the KV history for an already known prompt row. A
+// nonfinal stage still emits the activation needed by the next worker.
+// A final stage skips its vocabulary projection and returns next = -1.
+func (s *Stage) Prefill(ctx context.Context, pos, token int, input []float32) ([]float32, int, error) {
+	return s.step(ctx, pos, token, input, false)
+}
+
+func (s *Stage) step(ctx context.Context, pos, token int, input []float32, predict bool) ([]float32, int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, -1, err
 	}
@@ -154,7 +192,11 @@ func (s *Stage) Step(ctx context.Context, pos, token int, input []float32) (outp
 		if token < 0 || token >= c.Vocab || len(input) != 0 {
 			return nil, -1, errors.New("invalid first-stage input")
 		}
-		copy(s.x, s.embedding[token*c.Dim:(token+1)*c.Dim])
+		if c.IsGGUF() {
+			s.input.rows(s.x, token, c.Dim)
+		} else {
+			copy(s.x, s.embedding[token*c.Dim:(token+1)*c.Dim])
+		}
 	} else {
 		if token != 0 || len(input) != c.Dim {
 			return nil, -1, errors.New("invalid intermediate activation shape")
@@ -166,8 +208,15 @@ func (s *Stage) Step(ctx context.Context, pos, token int, input []float32) (outp
 		}
 		copy(s.x, input)
 	}
+	base, scale := 10000.0, 1.0
+	if c.IsGGUF() {
+		base, scale = float64(c.gguf.base), float64(c.gguf.scale)
+	}
 	for j := 0; j < len(s.rotation); j += 2 {
-		angle := float64(pos) * math.Pow(10000, -float64(j)/float64(len(s.rotation)))
+		angle := float64(pos) * math.Pow(base, -float64(j)/float64(len(s.rotation))) / scale
+		if s.freqFactors != nil {
+			angle /= float64(s.freqFactors[j/2])
+		}
 		sn, cs := math.Sincos(angle)
 		s.rotation[j], s.rotation[j+1] = float32(cs), float32(sn)
 	}
@@ -183,10 +232,14 @@ func (s *Stage) Step(ctx context.Context, pos, token int, input []float32) (outp
 		s.position++
 		return append([]float32(nil), s.x...), -1, nil
 	}
-	if err := rms(s.norm, s.x, s.finalNorm); err != nil {
+	if !predict {
+		s.position++
+		return nil, -1, nil
+	}
+	if err := s.rms(s.norm, s.x, s.finalNorm); err != nil {
 		return nil, -1, err
 	}
-	if err := project(ctx, s.logits, s.embedding, s.norm); err != nil {
+	if err := s.matvec(ctx, s.logits, &s.classifier, s.norm); err != nil {
 		return nil, -1, err
 	}
 	best := 0

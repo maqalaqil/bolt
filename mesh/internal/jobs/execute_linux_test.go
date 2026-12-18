@@ -17,6 +17,11 @@ import (
 func policy(t *testing.T) (string, *Worker) {
 	t.Helper()
 	d := t.TempDir()
+	// A group-writable umask must not turn the valid fixture into an
+	// insecure store. Keep the production ownership checks in force.
+	if err := os.Chmod(d, 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(filepath.Join(d, "tags"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -33,6 +38,16 @@ func policy(t *testing.T) (string, *Worker) {
 		t.Fatal(err)
 	}
 	return d, w
+}
+
+func TestGroupWritableStoreRejected(t *testing.T) {
+	dir, w := policy(t)
+	if err := os.Chmod(dir, 0770); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir, w.reserve); err == nil {
+		t.Fatal("group-writable store accepted")
+	}
 }
 
 func TestPrivatePinnedReference(t *testing.T) {

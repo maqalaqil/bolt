@@ -141,6 +141,10 @@ def main():
         shutil.copy2(ROOT / "docs/remote.md", package / "remote.md")
         mesh = package / ("bolt-mesh.exe" if WINDOWS else "engine/bolt-mesh")
         subprocess.run([sys.executable, ROOT / "mesh/scripts/package.py", mesh, package / "mesh"], check=True)
+        # Exercise Qt's private pipe, key rotation and parent shutdown against
+        # the exact helper about to ship. Each run uses an isolated Mesh home.
+        subprocess.run([sys.executable, "-B", HERE / "tests/test_mesh_cluster.py"],
+                       env=dict(os.environ, BOLT_MESH_TEST_BINARY=str(mesh)), timeout=60, check=True)
         for guide in [package / "desktop.md", package / ("windows.md" if WINDOWS else "linux.md")]:
             guide.write_text(guide.read_text(encoding="utf-8").replace("(../mesh/", "(mesh/"), encoding="utf-8")
         binary = package / ("Bolt.exe" if WINDOWS else "Bolt")

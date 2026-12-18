@@ -103,7 +103,7 @@ func TestDenyUnshared(t *testing.T) {
 	b := fixture(t, false)
 	pair(t, a, b, "worker", "infer", "shard", "cache", "jobs")
 	ctx := context.Background()
-	q := Request{SampleID, "Hi", 10}
+	q := Request{Model: SampleID, Prompt: "Hi", MaxTokens: 10}
 	r := Router{Node: a, Names: []string{"worker"}}
 	if _, e := r.Generate(ctx, q); e == nil {
 		t.Fatal("inference without sharing")

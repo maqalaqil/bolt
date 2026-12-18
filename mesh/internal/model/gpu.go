@@ -8,32 +8,40 @@ import (
 	"sync/atomic"
 )
 
-// This process owns one queue. Callers can only ask for fixed FP32 projections,
+// This process owns one queue. Callers can only ask for fixed matrix projections,
 // never submit device code, choose driver paths, or reference device memory.
 type accelerator struct {
-	name string
-	run  func(dst, matrix, x []float32) error
-	slot chan struct{}
+	name   string
+	run    func(dst, matrix, x []float32) error
+	packed func(dst []float32, matrix []byte, x []float32, kind uint32) error
+	slot   chan struct{}
 }
 
 const maxGPUFloats = 1 << 20 // 4 MiB of matrix data in one dispatch
 
 var (
 	activeGPU atomic.Pointer[accelerator]
-	detectGPU = sync.OnceValues(func() (*accelerator, error) {
-		d, err := openGPU()
-		if err != nil {
-			return nil, err
-		}
-		d.slot = make(chan struct{}, 1)
-		// Only advertise a device that can execute our kernel, including readback.
-		dst := make([]float32, 2)
-		if err = d.project(context.Background(), dst, []float32{2, 3, 4, 5, 6, 7}, []float32{1, 2, 3}); err != nil || dst[0] != 20 || dst[1] != 38 {
-			return nil, errors.New("GPU projection self-test failed")
-		}
-		return d, nil
-	})
+	detectGPU = sync.OnceValues(openGPU)
 )
+
+// Only advertise a device after real command submission and readback. Use
+// signed scales and a nonzero code to catch incompatible packed arithmetic.
+func testedGPU(d *accelerator) (*accelerator, error) {
+	d.slot = make(chan struct{}, 1)
+	ctx := context.Background()
+	dst := make([]float32, 2)
+	if err := d.project(ctx, dst, []float32{2, 3, 4, 5, 6, 7}, []float32{1, 2, 3}); err != nil || dst[0] != 20 || dst[1] != 38 {
+		return nil, errors.New("GPU projection self-test failed")
+	}
+	if d.packed != nil {
+		block, x := make([]byte, 210), make([]float32, 256)
+		block[0], block[192], block[209], x[0] = 1, 254, 0x30, 4 // (1-32) * -2 * 0.125 * 4
+		if err := d.projectPacked(ctx, dst[:1], block, x, ggQ6K); err != nil || dst[0] != 31 {
+			return nil, errors.New("packed GPU projection self-test failed")
+		}
+	}
+	return d, nil
+}
 
 // GPUAvailable probes a driver and runs a known-answer check. It does not
 // activate GPU inference. A process restart allows retry after a driver change.
@@ -67,9 +75,34 @@ func (d *accelerator) project(ctx context.Context, dst, matrix, x []float32) err
 	if len(x) < 1 || len(x) > 32768 || len(dst) < 1 || len(dst) > maxVocab || len(matrix) != len(dst)*len(x) {
 		return errors.New("invalid GPU projection shape")
 	}
+	return d.dispatch(ctx, dst, maxGPUFloats/len(x), func(first, end int) error {
+		return d.run(dst[first:end], matrix[first*len(x):end*len(x)], x)
+	})
+}
+
+func (d *accelerator) projectPacked(ctx context.Context, dst []float32, matrix []byte, x []float32, kind uint32) error {
+	// New GGML formats must also implement a device decoder before dispatch.
+	switch kind {
+	case ggF32, ggF16, ggBF16, ggQ4_0, ggQ4_1, ggQ5_0, ggQ5_1, ggQ8_0, ggQ4K, ggQ5K, ggQ6K:
+	default:
+		return errors.New("unsupported packed GPU encoding")
+	}
+	block, size := ggmlBlock(kind)
+	if d.packed == nil || block == 0 || len(x) < 1 || len(x) > 32768 || len(x)%block != 0 || len(dst) < 1 || len(dst) > maxVocab {
+		return errors.New("invalid packed GPU projection shape or encoding")
+	}
+	stride := len(x) / block * size
+	if len(matrix)%stride != 0 || len(matrix)/stride != len(dst) {
+		return errors.New("invalid packed GPU matrix size")
+	}
+	return d.dispatch(ctx, dst, 4*maxGPUFloats/stride, func(first, end int) error {
+		return d.packed(dst[first:end], matrix[first*stride:end*stride], x, kind)
+	})
+}
+
+func (d *accelerator) dispatch(ctx context.Context, dst []float32, rows int, run func(first, end int) error) error {
 	// The same bounded allocation policy applies to output logits and FFN gates.
 	// No host pointer may remain owned by a driver after run returns.
-	rows := maxGPUFloats / len(x)
 	for first := 0; first < len(dst); first += rows {
 		end := min(first+rows, len(dst))
 		select {
@@ -79,7 +112,7 @@ func (d *accelerator) project(ctx context.Context, dst, matrix, x []float32) err
 		}
 		err := ctx.Err()
 		if err == nil {
-			err = d.run(dst[first:end], matrix[first*len(x):end*len(x)], x)
+			err = run(first, end)
 		}
 		<-d.slot
 		if err != nil {
