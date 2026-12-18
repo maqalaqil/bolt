@@ -5,8 +5,13 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::json;
 use std::{
     fs,
+    io::Read,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+/// Bytes of a command line that a row shows, as much as Linux returned for
+/// /proc/PID/cmdline before 4.2. The rest is cut off.
+const COMMAND_LINE: u64 = 4096;
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 enum Column {
@@ -142,7 +147,7 @@ impl Process {
                 .ok()
         };
         let name = field("Name:")?.trim().to_owned();
-        let raw = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let raw = command_line(pid);
         let words: Vec<_> = raw
             .split(|b| *b == 0)
             .map(String::from_utf8_lossy)
@@ -261,6 +266,15 @@ fn terminal(device: i32) -> String {
 /// One line of uid_map: the first ID inside, the first outside, and a count.
 type IdRange = [u32; 3];
 
+/// The start of a command line. Containers choose its length.
+fn command_line(pid: libc::pid_t) -> Vec<u8> {
+    let mut raw = Vec::new();
+    if let Ok(file) = fs::File::open(format!("/proc/{pid}/cmdline")) {
+        let _ = file.take(COMMAND_LINE).read_to_end(&mut raw);
+    }
+    raw
+}
+
 fn mapping(pid: libc::pid_t, file: &str) -> Vec<IdRange> {
     fs::read_to_string(format!("/proc/{pid}/{file}"))
         .unwrap_or_default()
@@ -356,5 +370,28 @@ mod tests {
             assert!(!process.show(*column, &host).is_empty(), "{column:?}");
         }
         assert_eq!(process.show(Pid, &host), pid.to_string());
+    }
+
+    #[test]
+    fn long_command_lines_are_cut_off() {
+        let long = "x".repeat(100_000);
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sleep 30; :", "sh", &long])
+            .spawn()
+            .unwrap();
+        let pid = child.id() as libc::pid_t;
+        // Wait until the child runs sh, not the forked test.
+        let mut command = String::new();
+        for _ in 0..200 {
+            command = Process::read(pid, &[], &[]).unwrap().command;
+            if command.starts_with("sh ") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(command.len() <= COMMAND_LINE as usize, "{}", command.len());
+        assert!(command.starts_with("sh -c sleep 30; : sh xxx"), "{command}");
     }
 }
