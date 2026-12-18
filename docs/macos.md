@@ -2,15 +2,15 @@
 
 Open [Mesh](../mesh/README.md) with Command+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.24 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
 
-Choose **Environments** in a dev.22 build to [manage a remote Linux host](remote.md) through the Mac’s system SSH client. This connection runs outside the private VM. Closing the app leaves remote workloads running.
+Choose **Environments** in Bolt Desktop to [manage a remote Linux host](remote.md) through the Mac’s system SSH client. This connection runs outside the private VM. Closing the app leaves remote workloads running.
 
 The complete Apple silicon app includes the Linux engine, an Alpine image, a kernel and a private virtual machine. On macOS 13 or later, **Bolt Linux** starts automatically on a fresh install. The first launch needs no account, downloads or configuration. The app keeps your previous runtime choice when upgrading. For Linux and Windows, see the [desktop guide](desktop.md).
 
 ## Start here
 
-Check the [Apple Silicon release notes](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.24) for signing and notarization status. macOS may block an unnotarized preview. Only use the preview for trusted development work. If your Mac blocks the app, use the [local build instructions](#build-the-local-app) or wait for a notarized release. Leave macOS security checks enabled.
+Check the [Apple Silicon release notes](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.24) for the notarized DMG. If the release lists only the source ZIP for Mac, [build the local app](#build-the-local-app) or wait for the installer. Leave macOS security checks enabled.
 
-Download `Bolt-macOS-arm64.dmg` and its matching `.sha256` file. In the download directory run `shasum -a 256 -c Bolt-macOS-arm64.dmg.sha256`. After verifying the checksum, open the disk image, drag **Bolt** to **Applications**, then eject the disk image.
+When the DMG is available, download `Bolt-macOS-arm64.dmg` and its matching `.sha256` file. In the download directory run `shasum -a 256 -c Bolt-macOS-arm64.dmg.sha256`. After verifying the checksum, open the disk image, drag **Bolt** to **Applications**, then eject the disk image.
 
 1. Open **Bolt.app**. The app opens on **Containers**. The runtime card at the bottom of the sidebar shows **Bolt Linux** and then **Ready**. If you previously chose another runtime, click the card, select **Bolt Linux** and click **Done**.
 2. Choose **Run container…**. Leave the image set to `alpine:demo`, accept the suggested name or enter your own, and choose **Run**. The bundled Alpine image has no startup command, so Bolt offers **Keep running**. No script is required.
