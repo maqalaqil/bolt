@@ -25,6 +25,8 @@
 - Publish [UDP ports, port ranges and addresses other than localhost](docs/api.md#publish-a-port), also with `-P`. **Through the Docker API, `-p 8080:80` now accepts connections from other machines, as with Docker.** Use `bolt serve --publish-ip 127.0.0.1` to keep such ports local. Native `bolt run` and `bolt compose` still publish on localhost unless you name an address.
 - Long command lines in Docker’s process list now show the beginning of the command. Linux guest ID mapping helpers match the distribution’s behavior.
 - Pausing a container with hundreds of processes no longer holds up other API clients. The kernel's work moves to a short-lived helper process.
+- Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`.
+- Services of type `LoadBalancer` in [`bolt k8s`](docs/kubernetes.md#reach-services-from-the-host) get their ports on `localhost` of the host.
 
 ## 0.3.0-dev.23 · Prerelease
 

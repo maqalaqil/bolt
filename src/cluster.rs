@@ -2,8 +2,8 @@
 //! lives in volumes, so it survives a stop. Everything here goes through the
 //! same commands that a user could type.
 mod balancer;
+mod doors;
 mod kubeconfig;
-#[allow(dead_code)]
 mod services;
 mod settings;
 use crate::{
@@ -134,6 +134,9 @@ impl Cluster<'_> {
         if let Err(error) = kubeconfig::install(&access, args.has("--use")) {
             eprintln!("bolt: warning: {error:#}");
         }
+        if let Err(error) = self.start_balancer() {
+            eprintln!("bolt: warning: LoadBalancer services get no port: {error:#}");
+        }
         Ok(())
     }
 
@@ -229,6 +232,11 @@ impl Cluster<'_> {
                 Some(_) => println!("running, not ready yet"),
                 None => println!("stopped"),
             }
+            if running {
+                for problem in balancer::problems(self)? {
+                    println!("{problem}");
+                }
+            }
         }
         Ok(i32::from(!ready))
     }
@@ -308,6 +316,7 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
             );
             cluster.delete()?;
         }
+        Some(balancer::BALANCE) => cluster.balance_here()?,
         _ => bail!(USAGE),
     }
     Ok(0)

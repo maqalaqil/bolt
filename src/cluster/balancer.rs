@@ -1,13 +1,17 @@
 //! Keeps the ports of this machine in step with the services of the cluster.
 //! It runs next to the node and ends with it.
 use super::{
+    doors::Doors,
     services::{Ports, Services, Update},
     Cluster, NAME,
 };
+use crate::runtime::identity;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
-    fs, io,
+    fs::{self, File, OpenOptions},
+    io,
+    os::{fd::AsRawFd, unix::process::CommandExt},
     path::PathBuf,
     process::{Child, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError},
@@ -26,6 +30,8 @@ const WATCH: [&str; 2] = ["--watch", "--output-watch-events"];
 /// Another program can free a port at any time, and nothing reports it.
 const RETRY: Duration = Duration::from_secs(5);
 const FIRST: Duration = Duration::from_secs(20);
+/// The hidden command that runs the balancer next to the node.
+pub(super) const BALANCE: &str = "__balance";
 
 /// Ends the watch with its reader.
 struct Watch {
@@ -144,12 +150,65 @@ impl Cluster<'_> {
         }
     }
 
-    /// Serve until the node stops.
-    pub(super) fn balance(&self, ports: impl Ports) -> Result<()> {
+    /// The node's first process, while the node runs.
+    fn node(&self) -> Result<Option<u32>> {
+        let list: Value = serde_json::from_str(&self.checked(&["ps", "--json"])?)?;
+        let jobs = list.as_array().context("unexpected job list")?;
+        let node = jobs.iter().find(|job| job["name"] == NAME);
+        let pid = node.filter(|job| job["status"] == "running");
+        let pid = pid.and_then(|job| job["pid"].as_u64());
+        Ok(pid.and_then(|pid| u32::try_from(pid).ok()))
+    }
+
+    /// Start the balancer in the background. It ends with the node.
+    pub(super) fn start_balancer(&self) -> Result<()> {
+        let log = self.store.join("k8s-balancer.log");
+        let log = File::create(&log).with_context(|| format!("creating {}", log.display()))?;
+        let mut command = if identity::mapped() {
+            let program = std::env::current_exe()?;
+            let program = program.to_str().context("the path of bolt is not UTF-8")?;
+            self.bolt(&["unshare", program, "k8s", BALANCE])?
+        } else {
+            self.bolt(&["k8s", BALANCE])?
+        };
+        command
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .process_group(0);
+        // It outlives this command on purpose, so nobody waits for it.
+        #[allow(clippy::zombie_processes)]
+        command.spawn().context("starting the load balancer")?;
+        Ok(())
+    }
+
+    /// Serve the node that runs now, until it stops. A balancer of an earlier
+    /// node ends first, because the lock is held until then.
+    pub(super) fn balance_here(&self) -> Result<()> {
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.store.join("k8s-balancer.lock"))?;
+        // SAFETY: a valid descriptor; the lock ends with the process.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(io::Error::last_os_error()).context("locking the load balancer");
+        }
+        let Some(pid) = self.node()? else {
+            return Ok(());
+        };
+        let doors = Doors::new(pid)?;
+        // The number could belong to another process if the node just ended.
+        ensure!(self.node()? == Some(pid), "the node stopped");
+        self.balance(pid, doors)
+    }
+
+    /// Serve until the node with this first process stops.
+    fn balance(&self, pid: u32, ports: impl Ports) -> Result<()> {
         let mut services = Services::new(ports);
         let mut noted = Vec::new();
         let mut failures = 0;
-        while self.running()? {
+        while self.node()? == Some(pid) {
             match self.follow(&mut services, &mut noted) {
                 Ok(()) => failures = 0,
                 Err(error) => {

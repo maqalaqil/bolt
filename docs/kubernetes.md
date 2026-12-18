@@ -54,10 +54,21 @@ The node runs with [`--privileged`](registry.md#change-capabilities) inside your
 bolt k8s kubectl apply -f - < app.yaml
 ```
 
+## Reach services from the host
+
+A service of type `LoadBalancer` gets its ports on `localhost` of the host, as with Docker Desktop. Its external address is `localhost`.
+
+```sh
+bolt k8s kubectl expose deployment web --type LoadBalancer --port 8080 --target-port 80
+curl http://localhost:8080
+```
+
+The ports listen on `127.0.0.1` and, if the host has IPv6, on `::1`, so other machines cannot reach them. TCP and UDP work. Bolt opens them while the cluster runs and closes them when the service goes or the cluster stops. A port that another program uses, or a port below 1024 that your account may not open, stays closed: the service shows no address for it, `bolt k8s status` names the port and the reason, and Bolt tries again every five seconds. Services with a `loadBalancerClass` are left to their own controller.
+
 ## Limits
 
 - The cluster has one node.
-- Services of type `LoadBalancer` get no address yet. Use `bolt k8s kubectl exec`, or `kubectl port-forward` with your own kubectl.
+- Ports of `LoadBalancer` services listen only on the host's loopback addresses. Other machines can reach a service through a [published port](networking.md) of your own proxy.
 - The cluster cannot use images from Bolt's local store. Push them to a registry that the node can reach.
 - Traefik, the metrics server and the Gateway API definitions are not installed.
 
