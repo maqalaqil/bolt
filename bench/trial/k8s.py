@@ -77,6 +77,9 @@ try:
         sh("kiri","k8s","set","--version",TAG,env=E["kiri"]["env"])
     H=KS if "kiri" in E else "unix:///var/run/docker.sock"; sh("docker","-H",H,"pull","-q",IMG)
     c=sh("docker","-H",H,"create",IMG).strip(); sh("docker","-H",H,"cp",c+":/bin/k3s",W+"/k3s"); sh("docker","-H",H,"rm",c); os.symlink("k3s",W+"/kubectl")
+    for host in ("public.ecr.aws","registry-1.docker.io","75.2.101.78","99.83.145.10"):
+        r=subprocess.run([BOLT,"run","--rm","--network","slirp","--entrypoint","/bin/sh",IMG,"-c",f"nc -z -w 5 {host} 443; echo nc=$?; nslookup {host} 2>&1 | tail -3"],env=E["bolt"]["env"],capture_output=True,text=True)
+        print("NETCHECK",host,r.returncode,r.stdout.strip().replace("\n"," | "),r.stderr.strip()[-300:],flush=True)
     names=list(E)
     for i in range(N):
         for e in names[i%len(names):]+names[:i%len(names)]: print("round",i+1,e,flush=True); one(e)
