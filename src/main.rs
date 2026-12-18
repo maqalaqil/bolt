@@ -86,8 +86,6 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt domains serve [--http PORT] [--https PORT | --no-https]
                              Open containers at http://NAME.bolt.localhost
   bolt domains certificate   Print the certificate that browsers need to trust for https
-  bolt k8s start [--port PORT] | status [--json] | kubectl [args...] | kubeconfig | stop | delete --force
-                             Run a single Kubernetes node (k3s)
   bolt unshare PROGRAM [args...]         Run a host command with the container ID mapping
   bolt bench [--runs N] [--warmups N] [--network MODE] [--compare SOCKET]... [--json]
                              Measure container start on this machine
