@@ -69,22 +69,20 @@ pub(super) fn set_option(socket: &OwnedFd, level: i32, name: i32, value: i32) ->
     check(set.into()).map(drop)
 }
 
-/// An IPv4 TCP socket that neither has an address nor listens.
+/// An IPv4 TCP socket that neither has an address nor listens. The name
+/// gives the family and shows any address or port; listening takes a port.
+/// Only TCP has this protocol number, and only as a stream.
 pub(super) fn unbound_tcp(socket: &OwnedFd) -> bool {
-    let is = |level, name, want| option(socket, level, name) == Some(want);
-    if !(is(libc::SOL_SOCKET, libc::SO_DOMAIN, libc::AF_INET)
-        && is(libc::SOL_SOCKET, libc::SO_TYPE, libc::SOCK_STREAM)
-        && is(libc::SOL_SOCKET, libc::SO_PROTOCOL, libc::IPPROTO_TCP)
-        && is(libc::SOL_SOCKET, libc::SO_ACCEPTCONN, 0))
-    {
-        return false;
-    }
     // SAFETY: all-zero is a valid address buffer.
     let mut name: libc::sockaddr_in = unsafe { std::mem::zeroed() };
     let mut size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
     // SAFETY: the buffer and its size are stated.
     let got = unsafe { libc::getsockname(socket.as_raw_fd(), (&raw mut name).cast(), &mut size) };
-    got == 0 && name.sin_port == 0 && name.sin_addr.s_addr == 0
+    got == 0
+        && i32::from(name.sin_family) == libc::AF_INET
+        && name.sin_port == 0
+        && name.sin_addr.s_addr == 0
+        && option(socket, libc::SOL_SOCKET, libc::SO_PROTOCOL) == Some(libc::IPPROTO_TCP)
 }
 
 /// The inode of the network namespace that a socket belongs to.
@@ -241,6 +239,15 @@ pub(super) fn socket_of(tid: libc::pid_t, target: RawFd) -> io::Result<OwnedFd> 
     Ok(copy)
 }
 
+/// The values of `COPIED` on a fresh socket, read once.
+fn fresh_options() -> [Option<i32>; COPIED.len()] {
+    static FRESH: std::sync::OnceLock<[Option<i32>; COPIED.len()]> = std::sync::OnceLock::new();
+    *FRESH.get_or_init(|| {
+        let template = open_tcp().ok();
+        COPIED.map(|(level, name)| template.as_ref().and_then(|t| option(t, level, name)))
+    })
+}
+
 /// Options that programs commonly set before they connect. Only values that
 /// differ from a fresh socket are copied.
 pub(super) const COPIED: [(i32, i32); 11] = [
@@ -258,9 +265,8 @@ pub(super) const COPIED: [(i32, i32); 11] = [
 ];
 
 pub(super) fn copy_options(from: &OwnedFd, to: &OwnedFd) {
-    for (level, name) in COPIED {
-        let (Some(value), Some(fresh)) = (option(from, level, name), option(to, level, name))
-        else {
+    for ((level, name), fresh) in COPIED.into_iter().zip(fresh_options()) {
+        let (Some(value), Some(fresh)) = (option(from, level, name), fresh) else {
             continue;
         };
         if value != fresh {

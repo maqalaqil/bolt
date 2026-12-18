@@ -1,4 +1,5 @@
 use super::*;
+use std::os::fd::FromRawFd;
 
 fn subnet(text: &str) -> Subnet {
     let (gateway, prefix) = text.split_once('/').unwrap();
@@ -169,7 +170,11 @@ fn sockets_of_the_host_never_listen_for_a_container() {
     }
     let file = fs::File::open("/proc/self/status").unwrap();
     let not_socket = listen_for(&listen_request(file.as_raw_fd()), host ^ 1);
-    assert_eq!(not_socket, libc::EOPNOTSUPP);
+    // EBADF where the kernel checks the descriptor by its link (before 6.9).
+    assert!(
+        [libc::EOPNOTSUPP, libc::EBADF].contains(&not_socket),
+        "{not_socket}"
+    );
 }
 
 /// A refused attempt that ends before the handover reports its error, not
@@ -418,4 +423,41 @@ fn after_the_server_ends_connections_take_the_usual_path() {
         "the watcher answered while the server lived"
     );
     serving.join().unwrap().unwrap();
+}
+
+/// Only a fresh IPv4 TCP socket is swapped: not UDP, IPv6, a bound or a
+/// listening socket.
+#[test]
+fn only_fresh_ipv4_tcp_sockets_qualify() {
+    let fresh = open_tcp().unwrap();
+    assert!(unbound_tcp(&fresh));
+    let udp: OwnedFd = std::net::UdpSocket::bind("0.0.0.0:0").unwrap().into();
+    assert!(!unbound_tcp(&udp));
+    // SAFETY: socket returns a new descriptor or -1.
+    let v6 = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if v6 >= 0 {
+        // SAFETY: a new descriptor that nothing else owns.
+        let v6 = unsafe { OwnedFd::from_raw_fd(v6) };
+        assert!(!unbound_tcp(&v6));
+    }
+    let bound = open_tcp().unwrap();
+    pin_port(&bound).unwrap();
+    assert!(!unbound_tcp(&bound));
+    let listening: OwnedFd = listen_local().into();
+    assert!(!unbound_tcp(&listening));
+}
+
+/// Fresh values are read once; a changed option is still copied.
+#[test]
+fn changed_options_are_copied_to_the_replacement() {
+    let from = open_tcp().unwrap();
+    set_option(&from, libc::IPPROTO_TCP, libc::TCP_NODELAY, 1).unwrap();
+    set_option(&from, libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1).unwrap();
+    for _ in 0..2 {
+        let to = open_tcp().unwrap();
+        copy_options(&from, &to);
+        assert_eq!(option(&to, libc::IPPROTO_TCP, libc::TCP_NODELAY), Some(1));
+        assert_eq!(option(&to, libc::SOL_SOCKET, libc::SO_KEEPALIVE), Some(1));
+        assert_eq!(option(&to, libc::SOL_SOCKET, libc::SO_REUSEADDR), Some(0));
+    }
 }

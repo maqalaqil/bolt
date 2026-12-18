@@ -20,7 +20,7 @@
 //! other interface.
 use anyhow::{bail, Context, Result};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::CString,
     fs, io,
     net::Ipv4Addr,
@@ -279,9 +279,13 @@ struct Interface {
     name: CString,
     addresses: HashSet<Ipv4Addr>,
     checked: Instant,
+    /// Whether the host sends traffic for a destination from this
+    /// interface. Forgotten with the rest at each refresh.
+    routed: HashMap<Ipv4Addr, bool>,
 }
 
 const FRESH: Duration = Duration::from_secs(5);
+const ROUTED_KEPT: usize = 4096;
 
 impl Interface {
     /// The device of the default route with the lowest metric.
@@ -304,6 +308,7 @@ impl Interface {
             name,
             addresses,
             checked: Instant::now(),
+            routed: HashMap::new(),
         })
     }
 
@@ -636,7 +641,20 @@ impl Decision {
         let device = {
             let mut host = host.lock().unwrap();
             host.refresh();
-            if !routed_through(&host.addresses, *destination.ip()) {
+            let ip = *destination.ip();
+            let routed = match host.routed.get(&ip) {
+                Some(&known) => known,
+                None => {
+                    let known = routed_through(&host.addresses, ip);
+                    // Bounded: a container that probes many addresses only
+                    // costs a probe each.
+                    if host.routed.len() < ROUTED_KEPT {
+                        host.routed.insert(ip, known);
+                    }
+                    known
+                }
+            };
+            if !routed {
                 return Ok(Step::Usual);
             }
             host.name.clone()
