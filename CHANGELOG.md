@@ -6,6 +6,8 @@
 - Build Dockerfiles [without BuildKit or any daemon](docs/build.md). `bolt build` and `bolt compose build` run each step in a rootless container, keep unchanged steps in a cache and build independent stages at the same time. Dockerfiles that need more, such as `ADD` from a URL, still use BuildKit, and Bolt says why.
 - Lend cache directories, secrets, SSH agents and files to single build steps with [`RUN --mount`](docs/build.md#mounts-for-one-step). Secrets never reach the image, the cache or the history.
 - `bolt build` also accepts several tags, `--platform`, `--label`, `--network none`, `--quiet`, `--iidfile`, a Dockerfile on standard input and [a cache directory](docs/build.md#move-the-cache-between-machines) that other machines can use.
+- A refused upload larger than 4 MiB, such as a big `docker import` on a busy machine, could still end with "broken pipe". Clients now get time to read the reason.
+- Privileged containers can [manage cgroups below their own](docs/limits.md), so that programs such as systemd run in them, and get every controller that the host delegates. Commands that `exec` starts while such a container divides its cgroup are retried for up to 200 ms.
 
 ## 0.3.0-dev.23 · Prerelease
 
@@ -20,6 +22,7 @@
 - Pulls [wait and continue](docs/registry.md#request-limits) when a registry answers that it gets too many requests or is not available. If it asks for hours of patience, they fail at once and say so.
 - Services of `bolt run -d` and `bolt compose` run the [health check and use the stop signal](docs/services.md#health-checks-and-restarts) of their image. `--no-healthcheck`, `--stop-signal` and `stop_signal` change that.
 - Containers use the [volumes, health check, stop signal, labels and ports](docs/registry.md#volumes-ports-labels-and-checks-of-an-image) that their image declares. Pull or build images again to add them. Redis or PostgreSQL then keep their data in a volume of their own, also with a read-only root.
+- [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits. Each API container gets a cgroup of its own with the memory and io controllers, which costs 5.3 to 13.4 percent of `bolt serve`'s container starts per second ([why](docs/limits.md)).
 
 ## 0.3.0-dev.22 · Prerelease
 
@@ -76,11 +79,6 @@
 - A container that started on a [project network](docs/networking.md) right after another one had ended, or that restarted, could lose its connections. Other containers got “Connection refused”, or connections timed out, mostly on busy machines. All releases since dev.17 are affected.
 - Run OCI bundles with [`bolt oci`](docs/oci.md), which has the commands `create`, `start`, `state`, `kill`, `delete` and `run` for tools that call runc.
 - Connect to a running container with [`bolt attach`](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli), with terminal size, signals, detach keys and the container's exit status.
-- Docker clients always see why Bolt refuses an upload such as `docker import`, `docker load` or `docker build`. `docker import` could end with "broken pipe" instead.
-- [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits. Each API container gets a cgroup of its own with the memory and io controllers, which costs 5.3 to 13.4 percent of `bolt serve`'s container starts per second ([why](docs/limits.md)).
-- [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits. Each API container gets a cgroup of its own with the memory and io controllers, which costs 5.6 to 9.4 percent of `bolt serve`'s container starts per second ([why](docs/limits.md)).
-- [Limit memory, swap, CPU and processes](docs/limits.md) without host setup on systemd distributions. Docker's options also cover CPU sets, weights, `--ulimit` and `--shm-size`. Jobs see their own limits in `/sys/fs/cgroup`, and API inspect reports `OOMKilled`. Privileged containers can manage cgroups below their own.
-- [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits.
 
 ## 0.3.0-dev.20 · Prerelease
 
