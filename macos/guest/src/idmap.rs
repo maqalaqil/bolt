@@ -48,9 +48,10 @@ fn ranges(values: &[String]) -> Option<Vec<Range>> {
 
 /// `delegations` has the format of /etc/subuid.
 fn allowed(range: &Range, own: u32, names: [&str; 2], delegations: &str) -> bool {
-    if range.outside == own && range.count == 1 {
-        return true;
-    }
+    (range.outside == own && range.count == 1) || delegated(range, names, delegations)
+}
+
+fn delegated(range: &Range, names: [&str; 2], delegations: &str) -> bool {
     delegations.lines().any(|line| {
         let fields = line.split(':').collect::<Vec<_>>();
         let [name, start, count] = fields[..] else {
@@ -112,7 +113,17 @@ pub fn run(program: &str, arguments: &[String]) -> io::Result<()> {
         .map(|range| format!("{} {} {}\n", range.inside, range.outside, range.count))
         .collect::<String>();
     use std::os::fd::AsRawFd;
-    let target = format!("/proc/self/fd/{}/{kind}_map", directory.as_raw_fd());
+    let target = |file: &str| format!("/proc/self/fd/{}/{file}", directory.as_raw_fd());
+    // Like newgidmap: a mapping of nothing but the caller's own group must not
+    // let the process drop its other groups, which may deny it access.
+    if kind == "gid"
+        && !ranges
+            .iter()
+            .any(|range| delegated(range, [name, &numeric], &delegations))
+    {
+        fs::write(target("setgroups"), "deny")?;
+    }
+    let target = target(&format!("{kind}_map"));
     fs::write(target, map)
 }
 
@@ -159,5 +170,27 @@ mod tests {
         assert!(!ok(1, 99999, 2));
         assert!(!ok(1, 165535, 2));
         assert!(!ok(1, 200000, 1));
+    }
+
+    #[test]
+    fn only_delegated_ranges_keep_supplementary_groups() {
+        let delegations = "bolt:100000:65536\n";
+        let range = |outside, count| Range {
+            inside: 0,
+            outside,
+            count,
+        };
+        // The caller's own group alone gets setgroups denied, as newgidmap does.
+        assert!(!delegated(&range(501, 1), ["bolt", "501"], delegations));
+        assert!(delegated(
+            &range(100000, 65536),
+            ["bolt", "501"],
+            delegations
+        ));
+        assert!(!delegated(
+            &range(100000, 65536),
+            ["other", "502"],
+            delegations
+        ));
     }
 }
