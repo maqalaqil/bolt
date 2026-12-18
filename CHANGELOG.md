@@ -2,6 +2,7 @@
 
 ## 0.3.0-dev.24 · Unreleased
 
+- A mount or image volume whose target resolves to the container's root is refused with a clear error, as Docker refuses `/`.
 - The managed Mac VM runs [x86-64 Linux programs](docs/macos.md#run-x86-64-images) if Rosetta is installed.
 - Build Dockerfiles [without BuildKit or any daemon](docs/build.md). `bolt build` and `bolt compose build` run each step in a rootless container, keep unchanged steps in a cache and build independent stages at the same time. Dockerfiles that need more, such as `ADD` from a URL, still use BuildKit, and Bolt says why.
 - Lend cache directories, secrets, SSH agents and files to single build steps with [`RUN --mount`](docs/build.md#mounts-for-one-step). Secrets never reach the image, the cache or the history.
