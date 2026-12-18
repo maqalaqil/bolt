@@ -194,4 +194,12 @@ fn clients_load_save_measure_and_remove() {
     assert_eq!((status, &removed[0]), (200, &json!({"Untagged": one})));
     assert_eq!(removed[1], json!({"Deleted": id}));
     assert_eq!(files(&other), BTreeSet::new());
+    // The trees go after the answer, in a process of their own.
+    let trash = other.0.join("store/.trash");
+    let empty = || fs::read_dir(&trash).map_or(true, |mut dir| dir.next().is_none());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(empty(), "the trash was not emptied");
 }

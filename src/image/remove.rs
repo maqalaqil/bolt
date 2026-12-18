@@ -14,9 +14,32 @@ use std::{
         fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     },
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 const TRASH: &str = ".trash";
+
+/// Set while an API client waits: the trash is emptied after the answer.
+static LATER: Mutex<Option<Option<PathBuf>>> = Mutex::new(None);
+
+/// Empty the trash only when `empty_later` is called, after the answer.
+pub(crate) fn defer_trash() {
+    *LATER.lock().unwrap() = Some(None);
+}
+
+/// Start the deferred emptying, if a removal left trash.
+pub(crate) fn empty_later() {
+    let pending = LATER.lock().unwrap().take().flatten();
+    if let Some(base) = pending {
+        detach_empty(&base);
+    }
+}
+
+fn detach_empty(base: &Path) {
+    if let Ok(base) = std::ffi::CString::new(base.as_os_str().as_bytes()) {
+        super::view::detach(&[c"bolt", c"__empty-trash", &base]);
+    }
+}
 
 /// What happened, in Docker's terms.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -344,11 +367,11 @@ impl<'a> Trash<'a> {
     fn empty(&self) {
         if cfg!(test) {
             let _ = empty_trash(self.base);
-        } else {
-            let base = self.base.as_os_str().as_bytes();
-            if let Ok(base) = std::ffi::CString::new(base) {
-                super::view::detach(&[c"bolt", c"__empty-trash", &base]);
-            }
+            return;
+        }
+        match &mut *LATER.lock().unwrap() {
+            Some(pending) => *pending = Some(self.base.to_owned()),
+            None => detach_empty(self.base),
         }
     }
 }

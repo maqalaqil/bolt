@@ -107,12 +107,22 @@ pub(super) fn run(
             Ok(Sent::Broken(e)) => return Err(e.context("saving images")),
             Err(e) => Err(e),
         },
-        Local::Remove(name) => delete(base, head, name, state),
-        Local::Prune => prune(base, head),
+        Local::Remove(name) => {
+            remove::defer_trash();
+            delete(base, head, name, state)
+        }
+        Local::Prune => {
+            remove::defer_trash();
+            prune(base, head)
+        }
         Local::History(name) => history(base, head, name),
         Local::Usage => disk(base, head, state),
     };
-    reply.document(result)
+    let answered = reply.document(result);
+    // The client has its answer; deleting the files is no reason to wait.
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    remove::empty_later();
+    answered
 }
 
 fn receive(
