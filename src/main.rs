@@ -46,7 +46,10 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt image inspect TAG
   bolt image check TAG [TAG ...]
   bolt [image] tag SOURCE TARGET
-  bolt build -t TAG [-f FILE] [--build-arg NAME=VALUE] [--target STAGE] [--pull] [--no-cache] CONTEXT
+  bolt build -t TAG [-f FILE] [--build-arg NAME[=VALUE]] [--target STAGE] [--platform linux/ARCH]
+             [--secret id=ID,src=FILE] [--ssh default] [--label NAME=VALUE] [--network default|none]
+             [--cache-from type=local,src=DIR] [--cache-to type=local,dest=DIR] [--pull]
+             [--no-cache] [-q] [--iidfile FILE] [--builder auto|native|buildkit] CONTEXT
   bolt volume create [--label KEY[=VALUE]]... [-o KEY=VALUE]... NAME | ls [--filter label=KEY[=VALUE]]...
   bolt volume inspect NAME | rm [-f] NAME... | prune [-a] [-f] [--filter label[!]=KEY[=VALUE]]...
   bolt pull [--lazy | --platform linux/ARCH] IMAGE [TAG] | docker-archive:FILE TAG
@@ -256,6 +259,7 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
         limits: limits::Limits::default(),
         snapshot: None,
         mounts: Vec::new(),
+        prepared: Vec::new(),
         network: network::Mode::default(),
     };
     let mut args = args.into_iter();

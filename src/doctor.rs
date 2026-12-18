@@ -15,7 +15,7 @@ use std::{
         fs::{MetadataExt, PermissionsExt},
         net::UnixStream,
     },
-    path::{Path, PathBuf},
+    path::Path,
     time::Duration,
 };
 
@@ -73,10 +73,7 @@ pub(crate) fn checks(store: &Path) -> Vec<Check> {
     let mut checks = vec![account(), kernel(), namespaces(), overlay()];
     checks.extend([ids(), storage(store), container(), limits()]);
     checks.extend([bridge(), outbound()]);
-    checks.extend([
-        program("build", "buildctl", "builds Dockerfiles", "docs/build.md"),
-        server(store),
-    ]);
+    checks.push(server(store));
     checks
 }
 
@@ -302,27 +299,6 @@ fn limits() -> Check {
             format!("{e:#}"),
             "Use a systemd user session, or delegate a cgroup to use --memory, --cpus and \
              --pids-limit (docs/limits.md)",
-        ),
-    }
-}
-
-fn find(program: &str) -> Option<PathBuf> {
-    env::split_paths(&env::var_os("PATH")?)
-        .map(|dir| dir.join(program))
-        .find(|path| {
-            path.metadata()
-                .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
-        })
-}
-
-fn program(id: &'static str, name: &str, purpose: &str, guide: &str) -> Check {
-    match find(name) {
-        Some(_) => Check::ok(id, format!("{name} is installed")),
-        None => Check::problem(
-            id,
-            Status::Warn,
-            format!("{name} is not on PATH. It {purpose}"),
-            format!("Install {name} ({guide})"),
         ),
     }
 }

@@ -4,7 +4,7 @@ The `init` job creates a SQLite database on a named volume. Once it succeeds, `w
 
 All three services share one image. Its Dockerfile sets `ENTRYPOINT` to run `python3 -u /counter.py` and `CMD` to `["web"]`. The web service uses both defaults. The other services set `command` to `["init"]` or `["worker"]`, which replaces only the default argument.
 
-Run these commands from this directory with [BuildKit and crane](../../docs/build.md) available. The builder needs access to the pinned Python base image on the first build.
+Run these commands from this directory. Bolt [builds the image](../../docs/build.md) and pulls the pinned Python base image on the first build.
 
 ```sh
 bolt compose up --build --wait --wait-timeout 30
@@ -21,7 +21,7 @@ The worker records a heartbeat in its own scratch layer after each committed upd
 
 The exec command lists the SQLite file in the running worker’s mounted volume. Both requests return JSON such as `{"ticks": 12}`. The second value should be higher. Start the stack again with `bolt compose up --wait` to see the counter resume from the saved value. Run `bolt compose down` when finished. The named volume survives shutdown.
 
-With the stack stopped, run `python3 check.py` to automate the build, readiness checks, HTTP requests without retries, a read-only SQLite query inside the worker, restart and port cleanup in a temporary Bolt store. BuildKit retains its own cache.
+With the stack stopped, run `python3 check.py` to automate the build, readiness checks, HTTP requests without retries, a read-only SQLite query inside the worker, restart and port cleanup in a temporary Bolt store. The build cache disappears with that store.
 
 For comparison, stop the Bolt stack and run `docker compose build init`, then `docker compose up --pull never -d` from this directory. Docker uses a separate volume. Stop it with `docker compose down`.
 

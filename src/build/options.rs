@@ -1,0 +1,464 @@
+//! The command line of `bolt build`. Docker's spelling works where the option
+//! exists here. Anything else is an error, not a silent difference.
+use super::{
+    expand, mount,
+    plan::{self, Unsupported},
+    transfer::Place,
+};
+use crate::image::{self, store::Platform};
+use anyhow::{bail, ensure, Context, Result};
+use std::{
+    ffi::OsString,
+    fs::{self, File},
+    io::Read,
+    os::unix::{ffi::OsStringExt, fs::FileTypeExt},
+    path::{Path, PathBuf},
+};
+
+const USAGE: &str = "usage: bolt build -t TAG [-t TAG] [-f FILE|-] [--build-arg NAME[=VALUE]] [--target STAGE] [--platform linux/ARCH] [--label NAME=VALUE] [--secret id=ID[,src=FILE|,env=NAME]] [--ssh default|ID[=SOCKET]] [--network default|none] [--cache-from type=local,src=DIR] [--cache-to type=local,dest=DIR[,mode=max]] [--pull] [--no-cache] [-q] [--iidfile FILE] [--builder auto|native|buildkit] CONTEXT";
+
+pub struct Options {
+    pub tags: Vec<String>,
+    pub context: PathBuf,
+    /// None reads it from standard input.
+    pub dockerfile: Option<PathBuf>,
+    pub args: expand::Env,
+    pub target: Option<String>,
+    pub platform: Platform,
+    pub labels: Vec<(String, String)>,
+    pub secrets: Vec<(String, Vec<u8>)>,
+    pub ssh: Vec<(String, PathBuf)>,
+    pub cache_from: Vec<Place>,
+    pub cache_to: Option<Place>,
+    /// Options for BuildKit, spelled as buildctl wants them.
+    pub passed: Vec<String>,
+    /// Something that only BuildKit can do.
+    pub unsupported: Option<String>,
+    pub offline: bool,
+    pub pull: bool,
+    pub no_cache: bool,
+    pub quiet: bool,
+    pub id_file: Option<PathBuf>,
+    pub builder: Builder,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Builder {
+    /// Bolt's own engine, or BuildKit for what it cannot build yet.
+    Auto,
+    Native,
+    BuildKit,
+}
+
+// Match the Docker CLI's Go boolean flags. A bare flag must leave the
+// following positional argument (the build context) untouched.
+fn switch(flag: &str, inline: Option<&str>) -> Result<bool> {
+    match inline {
+        None | Some("1" | "t" | "T" | "true" | "TRUE" | "True") => Ok(true),
+        Some("0" | "f" | "F" | "false" | "FALSE" | "False") => Ok(false),
+        _ => bail!("expected true or false for {flag}"),
+    }
+}
+
+/// The ID and value of `--secret`. Errors name the source, never the value.
+fn secret(text: &str) -> Result<(String, Vec<u8>)> {
+    const LIMIT: u64 = 500 << 10;
+    let (mut id, mut file, mut variable, mut kind) = (None, None, None, None);
+    for (name, value) in mount::options(text) {
+        let slot = match name.as_str() {
+            "id" => &mut id,
+            "src" | "source" => &mut file,
+            "env" => &mut variable,
+            "type" => &mut kind,
+            _ => bail!("unexpected option {name:?} in --secret"),
+        };
+        *slot = Some(value.with_context(|| format!("{name} needs a value in --secret"))?);
+    }
+    let name = id
+        .or(variable)
+        .or_else(|| Path::new(file?).file_name()?.to_str())
+        .filter(|id| !id.is_empty())
+        .context("--secret needs an id")?;
+    // Docker looks for a variable with this name before a file.
+    let source = match kind {
+        Some("env") => Err(variable.or(file).unwrap_or(name)),
+        Some("file") => Ok(file.unwrap_or(name)),
+        Some(kind) => bail!("invalid secret type {kind:?}, expected file or env"),
+        None => match (file, variable) {
+            (Some(file), None) => Ok(file),
+            (None, Some(variable)) => Err(variable),
+            (Some(_), Some(_)) => bail!("choose src or env for secret {name}"),
+            (None, None) if std::env::var_os(name).is_some() => Err(name),
+            (None, None) => Ok(name),
+        },
+    };
+    let bytes = match source {
+        Ok(path) => {
+            let file = File::open(path).with_context(|| format!("opening secret file {path:?}"))?;
+            ensure!(
+                file.metadata()?.is_file(),
+                "secret file {path:?} is not a regular file"
+            );
+            let mut bytes = Vec::new();
+            file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+            bytes
+        }
+        Err(variable) => std::env::var_os(variable)
+            .with_context(|| format!("variable {variable} for secret {name} is not set"))?
+            .into_vec(),
+    };
+    ensure!(
+        bytes.len() as u64 <= LIMIT,
+        "secret {name} is larger than 500 KiB"
+    );
+    Ok((name.to_owned(), bytes))
+}
+
+/// The ID and agent socket of `--ssh`.
+fn agent(text: &str) -> Result<(String, PathBuf)> {
+    let (id, path) = match text.split_once('=') {
+        Some((id, path)) => (id, PathBuf::from(path)),
+        None => (
+            text,
+            std::env::var_os("SSH_AUTH_SOCK")
+                .context("--ssh needs a running SSH agent, but SSH_AUTH_SOCK is not set")?
+                .into(),
+        ),
+    };
+    ensure!(!id.is_empty(), "--ssh needs an id");
+    let kind = fs::metadata(&path)
+        .with_context(|| format!("opening the SSH agent {path:?}"))?
+        .file_type();
+    ensure!(
+        kind.is_socket(),
+        "{path:?} is not an agent's socket, add the key to an agent with ssh-add"
+    );
+    Ok((id.to_owned(), fs::canonicalize(path)?))
+}
+
+/// `--cache-from` and `--cache-to`. None means that only BuildKit has this kind.
+fn cache(flag: &str, text: &str) -> Result<Option<Place>> {
+    let (mut kind, mut path, mut all) = (None, None, false);
+    let place = if flag == "--cache-to" { "dest" } else { "src" };
+    for (name, value) in mount::options(text) {
+        match (name.as_str(), value) {
+            ("type", Some(value)) => kind = Some(value),
+            ("mode", Some("max")) => all = true,
+            ("mode", Some("min")) => all = false,
+            (name, Some(value)) if name == place => path = Some(value),
+            _ => {}
+        }
+    }
+    // Docker reads a bare name as an image.
+    if kind != Some("local") {
+        return Ok(None);
+    }
+    let path = path.with_context(|| format!("{flag} type=local needs {place}=DIRECTORY"))?;
+    Ok(Some(Place {
+        path: std::path::absolute(path)?,
+        all,
+    }))
+}
+
+impl Options {
+    pub fn parse(args: Vec<OsString>) -> Result<Self> {
+        let mut tags: Vec<String> = Vec::new();
+        let mut file = None;
+        let mut context = None;
+        let mut given = Self {
+            tags: Vec::new(),
+            context: PathBuf::new(),
+            dockerfile: None,
+            args: expand::Env::default(),
+            target: None,
+            platform: Platform::native(),
+            labels: Vec::new(),
+            secrets: Vec::new(),
+            ssh: Vec::new(),
+            cache_from: Vec::new(),
+            cache_to: None,
+            passed: Vec::new(),
+            unsupported: None,
+            offline: false,
+            pull: false,
+            no_cache: false,
+            quiet: false,
+            id_file: None,
+            builder: Builder::Auto,
+        };
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let raw = arg.to_str().context("expected UTF-8 build arguments")?;
+            // "-" alone is a value. Every other dash starts an option.
+            if raw == "-" || !raw.starts_with('-') {
+                ensure!(!raw.is_empty() && context.replace(raw).is_none(), "{USAGE}");
+                continue;
+            }
+            let (flag, inline) = raw
+                .split_once('=')
+                .map_or((raw, None), |(f, v)| (f, Some(v)));
+            if given.switch(flag, inline)? {
+                continue;
+            }
+            let value = match inline {
+                Some(value) => value,
+                None if !takes_value(flag) => bail!("unsupported build option {flag}"),
+                None => args
+                    .next()
+                    .context(USAGE)?
+                    .to_str()
+                    .context("expected UTF-8 build arguments")?,
+            };
+            ensure!(!value.is_empty(), "empty value for {flag}");
+            match flag {
+                "-t" | "--tag" => {
+                    image::name::validate_new(value)?;
+                    if !tags.iter().any(|tag| tag == value) {
+                        tags.push(value.to_owned());
+                    }
+                }
+                "-f" | "--file" => {
+                    ensure!(file.replace(value).is_none(), "specify one Dockerfile");
+                }
+                _ => given.option(flag, value)?,
+            }
+        }
+        ensure!(!tags.is_empty(), "{USAGE}");
+        given.tags = tags;
+        let context = context.context(USAGE)?;
+        ensure!(
+            context != "-",
+            "an archive on standard input is not supported, unpack it and name its directory"
+        );
+        given.context = fs::canonicalize(context).context("locating build context")?;
+        ensure!(
+            given.context.is_dir(),
+            "build context must be a local directory"
+        );
+        if file != Some("-") {
+            let path = file.map_or_else(|| given.context.join("Dockerfile"), PathBuf::from);
+            ensure!(
+                path.symlink_metadata()
+                    .with_context(|| format!("locating {}", path.display()))?
+                    .is_file(),
+                "expected a regular Dockerfile"
+            );
+            given.dockerfile = Some(path);
+        }
+        Ok(given)
+    }
+
+    /// Options that stand alone. False means that this is not one of them.
+    fn switch(&mut self, flag: &str, inline: Option<&str>) -> Result<bool> {
+        match flag {
+            "--pull" => self.pull = switch(flag, inline)?,
+            "--no-cache" => self.no_cache = switch(flag, inline)?,
+            "-q" | "--quiet" => self.quiet = switch(flag, inline)?,
+            // Docker has these too. Here nothing else happens anyway.
+            "--load" | "--rm" | "--force-rm" => drop(switch(flag, inline)?),
+            "--push" => bail!("build the image first, then push it"),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn option(&mut self, flag: &str, value: &str) -> Result<()> {
+        match flag {
+            "--build-arg" => {
+                let (name, value) = match value.split_once('=') {
+                    Some((name, value)) => (name, Some(value.to_owned())),
+                    // Without a value it comes from the environment, if set.
+                    None => (value, std::env::var(value).ok()),
+                };
+                ensure!(expand::is_name(name), "invalid build argument name");
+                if let Some(value) = value {
+                    self.args.set(name, &value);
+                }
+            }
+            "--label" => {
+                let (name, value) = value.split_once('=').unwrap_or((value, ""));
+                ensure!(!name.is_empty(), "a label needs a name");
+                self.labels.retain(|(known, _)| known != name);
+                self.labels.push((name.to_owned(), value.to_owned()));
+            }
+            "--secret" => {
+                let (id, bytes) = secret(value)?;
+                ensure!(
+                    self.secrets.iter().all(|(known, _)| *known != id),
+                    "duplicate secret {id}"
+                );
+                self.secrets.push((id, bytes));
+                self.passed.extend(["--secret".into(), value.into()]);
+            }
+            "--ssh" => {
+                let (id, socket) = agent(value)?;
+                ensure!(
+                    self.ssh.iter().all(|(known, _)| *known != id),
+                    "duplicate SSH agent {id}"
+                );
+                self.ssh.push((id, socket));
+                self.passed.extend(["--ssh".into(), value.into()]);
+            }
+            "--cache-from" | "--cache-to" => {
+                let place = cache(flag, value)?;
+                let local = place.is_some();
+                match place {
+                    Some(place) if flag == "--cache-from" => self.cache_from.push(place),
+                    Some(place) => ensure!(
+                        self.cache_to.replace(place).is_none(),
+                        "specify one place for --cache-to"
+                    ),
+                    None => {
+                        self.unsupported
+                            .get_or_insert_with(|| format!("{flag} {value}"));
+                    }
+                }
+                let name = match flag {
+                    "--cache-from" => "--import-cache",
+                    _ => "--export-cache",
+                };
+                let spelled = match local || value.contains("type=") {
+                    true => value.to_owned(),
+                    false => format!("type=registry,ref={value}"),
+                };
+                self.passed.extend([name.into(), spelled]);
+            }
+            "--builder" => {
+                self.builder = match value {
+                    "auto" => Builder::Auto,
+                    "native" => Builder::Native,
+                    "buildkit" => Builder::BuildKit,
+                    name => bail!("expected --builder auto, native or buildkit, not {name:?}"),
+                }
+            }
+            "--target" => {
+                ensure!(
+                    self.target.replace(value.to_owned()).is_none(),
+                    "specify one target stage"
+                );
+            }
+            "--platform" => {
+                self.platform = plan::platform(value).map_err(|error| {
+                    match error.downcast::<Unsupported>() {
+                        Ok(reason) => anyhow::anyhow!("{reason} is not supported"),
+                        Err(error) => error,
+                    }
+                })?;
+            }
+            "--network" => {
+                self.offline = match value {
+                    "default" | "bridge" => false,
+                    "none" => true,
+                    _ => bail!("expected --network default or none, not {value:?}"),
+                }
+            }
+            "--iidfile" => self.id_file = Some(value.into()),
+            "--progress" => ensure!(
+                matches!(value, "auto" | "plain" | "tty" | "quiet"),
+                "unknown --progress {value:?}"
+            ),
+            _ => bail!("unsupported build option {flag}"),
+        }
+        Ok(())
+    }
+}
+
+/// An unknown option must not swallow the build context.
+fn takes_value(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-t" | "--tag"
+            | "-f"
+            | "--file"
+            | "--build-arg"
+            | "--label"
+            | "--secret"
+            | "--ssh"
+            | "--cache-from"
+            | "--cache-to"
+            | "--builder"
+            | "--target"
+            | "--platform"
+            | "--network"
+            | "--iidfile"
+            | "--progress"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(extra: &[&str]) -> Result<Options> {
+        let mut args = vec!["-f", "-", "-t", "a:1"];
+        args.extend(extra);
+        args.push("/");
+        Options::parse(args.into_iter().map(OsString::from).collect())
+    }
+
+    #[test]
+    fn docker_options_are_understood() {
+        let options = parse(&[
+            "-t=b",
+            "--tag",
+            "a:1",
+            "--label",
+            "x=1=2",
+            "--label=x=3",
+            "--label",
+            "y",
+            "--network=none",
+            "-q",
+            "--rm",
+            "--pull=false",
+            "--platform",
+            "linux/arm64/v8",
+            "--cache-from=type=local,src=/c",
+            "--cache-to",
+            "type=local,dest=/d,mode=max",
+            "--build-arg",
+            "BOLT_TEST_NOT_SET",
+            "--build-arg",
+            "A=b=c",
+        ])
+        .unwrap();
+        assert_eq!(options.tags, ["a:1", "b"]);
+        assert_eq!(
+            options.labels,
+            [("x".into(), "3".into()), ("y".into(), "".into())]
+        );
+        assert!(options.offline && options.quiet && !options.pull);
+        assert_eq!(options.platform.to_string(), "linux/arm64");
+        assert_eq!(options.args.0, [("A".into(), "b=c".into())]);
+        assert!(options.dockerfile.is_none() && options.unsupported.is_none());
+        assert_eq!(options.cache_from[0].path, Path::new("/c"));
+        let to = options.cache_to.unwrap();
+        assert!(to.all && to.path == Path::new("/d"));
+    }
+
+    #[test]
+    fn mistakes_and_foreign_caches_are_named() {
+        for bad in [
+            &["--nope"][..],
+            &["--squash", "/x"],
+            &["--network=host"],
+            &["--platform=linux/amd64,linux/arm64"],
+            &["--platform=windows/amd64"],
+            &["--cache-to=type=local"],
+            &["--push"],
+            &["-t", "not a name"],
+            &["--build-arg", "1x=2"],
+            &["-"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+        for (text, passed) in [
+            ("user/app:cache", "type=registry,ref=user/app:cache"),
+            ("type=gha", "type=gha"),
+        ] {
+            let options = parse(&["--cache-from", text]).unwrap();
+            assert!(options.unsupported.is_some());
+            assert_eq!(options.passed, ["--import-cache", passed]);
+        }
+    }
+}

@@ -175,6 +175,20 @@ impl Snapshot {
         detach(mount_point)
     }
 
+    /// Change the merged tree before a launch uses the same directory.
+    pub fn edit(&self, mount_point: &Path, change: impl FnOnce(&File) -> Result<()>) -> Result<()> {
+        let root = self.open(mount_point)?;
+        change(&root)?;
+        drop(root);
+        // A volatile overlay marks its directory, so that nobody mistakes it
+        // for one that survived a crash. This process just wrote it.
+        let mark = self.directory.path().join("work/work/incompat");
+        match fs::remove_dir_all(mark) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
     /// Publish the upper directory as a layer. Nothing may have it mounted.
     pub fn commit(self) -> Result<Layer> {
         let mut bytes = [0u8; 32];
@@ -290,22 +304,30 @@ fn plain_options(lowers: &[PathBuf], writable: Option<(&Path, &str)>) -> Option<
 /// Open the merged files of a chain, bottom layer first, for reading. The
 /// mount lives as long as the returned descriptor.
 pub fn open(base: &Path, layers: &[Layer], mount_point: &Path) -> Result<File> {
-    match layers {
-        [] => bail!("no layers to open"),
-        // Whiteouts of a single layer hide nothing and must stay invisible.
-        [only] if !has_parents(base, only)? => Ok(File::open(only.path(base))?),
-        _ => {
-            let mut paths = visible(base, layers)?;
-            if paths.len() == 1 {
-                // A read-only overlay needs two layers.
-                let empty = base.join("empty");
-                private(&empty)?;
-                paths.push(empty);
-            }
-            mount(&paths, None, mount_point, libc::MS_RDONLY)?;
-            detach(mount_point)
-        }
+    if attach(base, layers, mount_point)? {
+        detach(mount_point)
+    } else {
+        Ok(File::open(layers[0].path(base))?)
     }
+}
+
+/// Mount the merged files of a chain. False means that the first layer holds
+/// all files and needs no mount.
+pub fn attach(base: &Path, layers: &[Layer], mount_point: &Path) -> Result<bool> {
+    ensure!(!layers.is_empty(), "no layers to open");
+    // Whiteouts of a single layer hide nothing and must stay invisible.
+    if layers.len() == 1 && !has_parents(base, &layers[0])? {
+        return Ok(false);
+    }
+    let mut paths = visible(base, layers)?;
+    if paths.len() == 1 {
+        // A read-only overlay needs two layers.
+        let empty = base.join("empty");
+        private(&empty)?;
+        paths.push(empty);
+    }
+    mount(&paths, None, mount_point, libc::MS_RDONLY)?;
+    Ok(true)
 }
 
 // Imported trees and the lowest layer of a pulled image are complete. Others
@@ -358,6 +380,16 @@ fn visible(base: &Path, layers: &[Layer]) -> Result<Vec<PathBuf>> {
 
 /// Name a chain of layers as the root of an image. One layer needs no file.
 pub fn stack(base: &Path, layers: &[Layer]) -> Result<PathBuf> {
+    named_stack(base, layers, true)
+}
+
+/// The same for one build step. Its chain is used once, so no flat tree is
+/// made for it. Should an image keep this chain, `stack` makes the tree then.
+pub fn chain(base: &Path, layers: &[Layer]) -> Result<PathBuf> {
+    named_stack(base, layers, false)
+}
+
+fn named_stack(base: &Path, layers: &[Layer], flat: bool) -> Result<PathBuf> {
     let images = base.join("images");
     match layers {
         [] => bail!("an image needs at least one layer"),
@@ -377,7 +409,9 @@ pub fn stack(base: &Path, layers: &[Layer]) -> Result<PathBuf> {
                 .is_some_and(|text| view::named(text).is_none())
             {
                 // An earlier attempt did not finish.
-                view::schedule(base, &path);
+                if flat {
+                    view::schedule(base, &path);
+                }
             }
             if existing.is_none() {
                 // Find this out once, not at every start.
@@ -390,7 +424,9 @@ pub fn stack(base: &Path, layers: &[Layer]) -> Result<PathBuf> {
                     })
                     .collect();
                 record(&path, text.as_bytes())?;
-                view::schedule(base, &path);
+                if flat {
+                    view::schedule(base, &path);
+                }
             }
             Ok(path)
         }
@@ -569,7 +605,6 @@ pub fn publish(base: &Path, config: &[u8], layers: &[Layer], names: &[&str]) -> 
 }
 
 /// Keep these layers from being pruned, under one name per owner.
-#[allow(dead_code)]
 pub fn pin(base: &Path, name: &str, layers: &[Layer]) -> Result<()> {
     crate::mounts::validate_name(name)?;
     private(&base.join("pins"))?;
