@@ -128,6 +128,14 @@ func exchange(ctx context.Context, conn *net.UDPConn, dst *net.UDPAddr, d local,
 	// Keep the window bounded even if the LAN is flooded with malformed packets.
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
+	// A cancel closes the socket between any two calls. Report the cancel,
+	// not the closed socket.
+	fail := func(err error) ([]Hint, error) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
 	end := time.Now().Add(duration)
 	next := time.Now()
 	// Drain a whole UDP datagram. A truncated ReadFrom on Windows can
@@ -141,28 +149,25 @@ func exchange(ctx context.Context, conn *net.UDPConn, dst *net.UDPAddr, d local,
 		}
 		if !time.Now().Before(next) {
 			if err := conn.SetWriteDeadline(end); err != nil {
-				return nil, err
+				return fail(err)
 			}
 			if _, err := conn.WriteToUDP([]byte(d.hint.Code), dst); err != nil {
-				return nil, err
+				return fail(err)
 			}
 			next = time.Now().Add(time.Second)
 			if next.After(end) {
 				next = end
 			}
 			if err := conn.SetReadDeadline(next); err != nil {
-				return nil, err
+				return fail(err)
 			}
 		}
 		n, from, err := conn.ReadFromUDPAddrPort(packet[:])
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+			if timeout, ok := err.(net.Error); ok && timeout.Timeout() && ctx.Err() == nil {
 				continue
 			}
-			return nil, err
+			return fail(err)
 		}
 		if n > maxDatagram {
 			continue
