@@ -6,7 +6,7 @@
 use super::Group;
 use anyhow::{Context, Result};
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Write},
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     ptr,
@@ -180,7 +180,15 @@ impl Group {
             .write(true)
             .open(self.path().join("cgroup.freeze"))
             .context("opening cgroup.freeze")?;
-        let few = super::tasks(self.path()) <= FEW;
+        // Privileged containers, which can divide their cgroup, get the pids
+        // controller where the host delegates it.
+        // Without it, the processes are in this cgroup itself.
+        let count = |file| fs::read_to_string(self.path().join(file));
+        let tasks = match count("pids.current") {
+            Ok(text) => text.trim().parse().unwrap_or(u64::MAX),
+            Err(_) => count("cgroup.threads").map_or(u64::MAX, |t| t.lines().count() as u64),
+        };
+        let few = tasks <= FEW;
         if !few {
             let copy = file.try_clone().context("copying a descriptor")?;
             // Without a helper, for example at a process limit, others wait.
@@ -211,10 +219,7 @@ impl Group {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fs,
-        io::{Read, Seek},
-    };
+    use std::io::{Read, Seek};
 
     fn file(name: &str) -> (std::path::PathBuf, File) {
         let path = std::env::temp_dir().join(format!("bolt-{name}-{}", std::process::id()));
