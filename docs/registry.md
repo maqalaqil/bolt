@@ -83,7 +83,7 @@ bolt tag alpine:3.22.8 registry.example:5000/base/alpine:3.22.8
 bolt push registry.example:5000/base/alpine:3.22.8
 ```
 
-The image arrives with its original manifest, so its digest stays the same. Bolt sends only layers that the registry does not have, five at a time. The last line of output is the image with its digest.
+The image arrives with its original manifest, so its digest stays the same. Bolt sends only layers that the registry does not have, up to eight at a time, each in one request. The last line of output is the image with its digest.
 
 Bolt can push images that it pulled from a registry. Loaded, imported and built images are refused for now. A push covers one tag and the platform that is stored.
 
