@@ -148,7 +148,7 @@ fn send_fds<const N: usize>(client: &UnixStream, stdio: [File; N]) -> Result<()>
 /// Send one byte and the descriptors together, without taking ownership.
 /// A successful send is the commit point for a standby worker.
 pub(crate) fn send_fds_raw<const N: usize>(client: &UnixStream, fds: [RawFd; N]) -> Result<()> {
-    ensure!(N == 1 || N == 3, "invalid exec descriptor count");
+    ensure!((1..=3).contains(&N), "invalid exec descriptor count");
     let bytes = size_of::<[RawFd; N]>() as u32;
     let mut marker = b'E';
     let mut control = Control([0; SPACE]);
