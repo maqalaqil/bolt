@@ -14,7 +14,7 @@ The first start downloads about 85 MB, and the cluster then downloads its own im
 ## Requirements
 
 - Linux with cgroup v2 and a systemd user session that passes on the `cpu`, `cpuset`, `memory` and `pids` controllers. Many distributions leave out `cpuset`. [Delegate it](limits.md) and log in again if `start` names a missing controller.
-- [Subordinate user and group IDs](registry.md#run-as-a-non-root-user) and [slirp4netns](networking.md).
+- [Subordinate user and group IDs](registry.md#run-as-a-non-root-user) and the kernel modules for [outbound networks](networking.md#enable-outbound-access).
 
 The node runs with [`--privileged`](registry.md#change-capabilities) inside your account's user namespace. It has no root access on the host. Only run workloads that you trust.
 

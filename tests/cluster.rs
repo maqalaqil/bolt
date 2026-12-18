@@ -130,7 +130,7 @@ fn free_port() -> u16 {
 }
 
 #[test]
-#[ignore = "requires slirp4netns, a systemd user session and BOLT_TEST_ROOTFS"]
+#[ignore = "requires outbound networking, a systemd user session and BOLT_TEST_ROOTFS"]
 fn a_cluster_survives_a_stop_and_leaves_nothing_after_delete() {
     if !session() {
         eprintln!("skipped: no systemd user session");
@@ -214,7 +214,7 @@ fn a_cluster_survives_a_stop_and_leaves_nothing_after_delete() {
 }
 
 #[test]
-#[ignore = "requires slirp4netns, a systemd user session and BOLT_TEST_ROOTFS"]
+#[ignore = "requires outbound networking, a systemd user session and BOLT_TEST_ROOTFS"]
 fn a_node_that_fails_says_why_and_keeps_no_options() {
     if !session() {
         eprintln!("skipped: no systemd user session");
