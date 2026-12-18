@@ -219,65 +219,26 @@ fn random() -> u32 {
     value
 }
 
-/// Offsets below this one count from the network header in socket filters.
-const NET_OFFSET: u32 = (-0x10_0000i32) as u32;
-
-fn statement(code: u32, k: u32) -> libc::sock_filter {
-    libc::sock_filter {
-        code: code as u16,
-        jt: 0,
-        jf: 0,
-        k,
+/// Identify a socket of another process for sure. Before Linux 6.9 a handle
+/// of a thread that does not lead its process is refused; then the socket
+/// is taken from the process and checked against the thread's own table.
+pub(super) fn socket_of(tid: libc::pid_t, target: RawFd) -> io::Result<OwnedFd> {
+    if let Ok(thread) = pidfd_open(tid) {
+        return pidfd_getfd(&thread, target);
     }
-}
-
-fn equal(k: u32, jt: u8, jf: u8) -> libc::sock_filter {
-    libc::sock_filter {
-        code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
-        jt,
-        jf,
-        k,
+    let status = fs::read_to_string(format!("/proc/{tid}/status"))?;
+    let leader = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Tgid:"))
+        .and_then(|value| value.trim().parse::<libc::pid_t>().ok())
+        .ok_or_else(|| io::Error::from_raw_os_error(libc::ESRCH))?;
+    let copy = pidfd_getfd(&pidfd_open(leader)?, target)?;
+    let link = fs::read_link(format!("/proc/{leader}/task/{tid}/fd/{target}"))?;
+    let inode = fs::File::from(copy.try_clone()?).metadata()?.ino();
+    if link.to_str() != Some(&format!("socket:[{inode}]")) {
+        return Err(io::Error::from_raw_os_error(libc::EBADF));
     }
-}
-
-/// A socket filter that keeps only packets from one address and port.
-pub(super) fn peer_program(peer: SocketAddrV4) -> Vec<libc::sock_filter> {
-    let ret = libc::BPF_RET | libc::BPF_K;
-    vec![
-        // Source address of the IPv4 header.
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, NET_OFFSET + 12),
-        equal(u32::from(*peer.ip()), 0, 4),
-        // Length of the IPv4 header, then the source port behind it.
-        statement(libc::BPF_LDX | libc::BPF_B | libc::BPF_MSH, NET_OFFSET),
-        statement(libc::BPF_LD | libc::BPF_H | libc::BPF_IND, NET_OFFSET),
-        equal(u32::from(peer.port()), 0, 1),
-        statement(ret, u32::MAX),
-        statement(ret, 0),
-    ]
-}
-
-/// Let the socket hear only the chosen peer, for good: no process can remove
-/// or replace a locked filter, with or without privileges. After a
-/// disconnect, a listening socket or a connection to anyone else gets no
-/// packet.
-pub(super) fn lock_to_peer(socket: &OwnedFd, peer: SocketAddrV4) -> io::Result<()> {
-    let program = peer_program(peer);
-    let fprog = libc::sock_fprog {
-        len: program.len() as u16,
-        filter: program.as_ptr().cast_mut(),
-    };
-    // SAFETY: a valid program that outlives the call; the kernel copies it.
-    let set = unsafe {
-        libc::setsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_ATTACH_FILTER,
-            (&raw const fprog).cast(),
-            size_of::<libc::sock_fprog>() as libc::socklen_t,
-        )
-    };
-    check(set.into())?;
-    set_option(socket, libc::SOL_SOCKET, libc::SO_LOCK_FILTER, 1)
+    Ok(copy)
 }
 
 /// Options that programs commonly set before they connect. Only values that

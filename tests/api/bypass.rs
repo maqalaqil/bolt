@@ -154,6 +154,13 @@ fn the_fast_path_reaches_the_host_but_never_its_loopback() {
         report()
     );
     assert_ne!(
+        line(&output, "listen after disconnect"),
+        "listening",
+        "{}",
+        report()
+    );
+    assert_eq!(line(&output, "own server"), "listening", "{}", report());
+    assert_ne!(
         line(&output, "host address, listening port"),
         "connected",
         "{}",

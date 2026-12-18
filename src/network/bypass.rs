@@ -153,16 +153,20 @@ fn branch(k: u32, jt: u8, jf: u8) -> libc::sock_filter {
     }
 }
 
-/// Report `connect()` of the native architecture, allow everything else.
-/// Other forms of the call reach only the container's own network.
+/// Report `connect()` and `listen()` of the native architecture and refuse
+/// io_uring, which would bypass the report. Allow everything else. Other
+/// forms of the calls reach only the container's own network.
 fn program() -> Vec<libc::sock_filter> {
     let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
     let ret = libc::BPF_RET | libc::BPF_K;
     vec![
         statement(load, ARCH),
-        branch(AUDIT_ARCH, 0, 3),
+        branch(AUDIT_ARCH, 0, 6),
         statement(load, NR),
-        branch(libc::SYS_connect as u32, 0, 1),
+        branch(libc::SYS_connect as u32, 3, 0),
+        branch(libc::SYS_listen as u32, 2, 0),
+        branch(libc::SYS_io_uring_setup as u32, 0, 2),
+        statement(ret, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32),
         statement(ret, libc::SECCOMP_RET_USER_NOTIF),
         statement(ret, libc::SECCOMP_RET_ALLOW),
     ]
@@ -435,6 +439,10 @@ fn member(
             listener: Arc::clone(&listener),
             request,
         };
+        if request.data.nr == libc::SYS_listen as i32 {
+            decision.listen(namespace);
+            continue;
+        }
         match decision.prepare(&own, &mut routes, namespace, host) {
             Ok(Step::Pending(pending)) => {
                 // A host service usually accepts at once. A caller that does
@@ -463,6 +471,30 @@ fn member(
         }
     }
     Ok(())
+}
+
+/// Answer a reported `listen()`. A swapped socket lives in the host's
+/// network: listening there would open a port of the host, so it is refused.
+/// Any other socket listens as asked. The listening happens on a copy of the
+/// socket that was checked, so a caller that swaps descriptors meanwhile
+/// changes nothing. Returns the error for the caller, or 0.
+fn listen_for(request: &libc::seccomp_notif, namespace: u64) -> i32 {
+    let (tid, target) = (request.pid as libc::pid_t, request.data.args[0] as RawFd);
+    let backlog = request.data.args[1] as i32;
+    let Ok(socket) = socket_of(tid, target) else {
+        // The caller left, or the descriptor is no socket of its own.
+        return libc::EBADF;
+    };
+    if namespace_of(&socket).map_or(true, |inner| inner == namespace) {
+        return libc::EOPNOTSUPP;
+    }
+    // SAFETY: listen on a live descriptor.
+    if unsafe { libc::listen(socket.as_raw_fd(), backlog) } < 0 {
+        return io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO);
+    }
+    0
 }
 
 /// One connection that waits on a thread of its own.
@@ -604,13 +636,10 @@ impl Decision {
             host.name.clone()
         };
         let replacement = open_tcp()?;
-        // None of these ties can be undone: the socket stays on the outside
-        // interface and on its own port, and hears only the chosen peer, also
-        // after a disconnect, a new connect() or listen().
-        if bind_to_device(&replacement, &device).is_err()
-            || pin_port(&replacement).is_err()
-            || lock_to_peer(&replacement, destination).is_err()
-        {
+        // Neither tie can be undone: the socket stays on the outside
+        // interface and on its own port, also after a disconnect. The server
+        // refuses listen() on it, see `listen`.
+        if bind_to_device(&replacement, &device).is_err() || pin_port(&replacement).is_err() {
             return Ok(Step::Usual);
         }
         copy_options(&original, &replacement);
@@ -647,6 +676,10 @@ impl Decision {
             // The caller left, or the descriptor could not be placed.
             Ok(false) | Err(_) => self.answer(0, true),
         }
+    }
+
+    fn listen(&self, namespace: u64) {
+        self.answer(listen_for(&self.request, namespace), false);
     }
 
     /// Hand over a socket that is still connecting, and tell the caller so.

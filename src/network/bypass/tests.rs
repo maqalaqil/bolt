@@ -33,16 +33,6 @@ fn only_ordinary_outside_addresses_take_the_fast_path() {
 }
 
 #[test]
-fn the_filter_reports_only_native_connect() {
-    let program = program();
-    assert_eq!(program.len(), 6);
-    assert_eq!(program[1].k, AUDIT_ARCH);
-    assert_eq!(program[3].k, libc::SYS_connect as u32);
-    assert_eq!(program[4].k, libc::SECCOMP_RET_USER_NOTIF);
-    assert_eq!(program[5].k, libc::SECCOMP_RET_ALLOW);
-}
-
-#[test]
 fn options_take_out_only_the_bypass_flag() {
     let all = ["--tcp-bypass", "--no-standby"].map(std::ffi::OsString::from);
     let (wanted, rest) = options(all.into_iter());
@@ -124,74 +114,105 @@ fn local_port(socket: &OwnedFd) -> u16 {
     u16::from_be(name.sin_port)
 }
 
-/// The review's attack: disconnect the swapped socket, then bind, listen or
-/// connect elsewhere. The socket keeps its port and hears only its peer.
+/// A swapped socket keeps the port it was given: after a disconnect it can
+/// take no other port of the host.
 #[test]
-fn a_socket_locked_to_its_peer_hears_nobody_else() {
-    let (peer, other) = (listen_local(), listen_local());
+fn a_disconnected_swapped_socket_keeps_its_port() {
+    let peer = listen_local();
     let socket = open_tcp().unwrap();
     let pinned = pin_port(&socket).unwrap();
-    lock_to_peer(&socket, address_of(&peer)).unwrap();
-    connect_and_wait(&socket, address_of(&peer), || true).expect("the chosen peer");
-    peer.accept().unwrap();
-    assert_eq!(local_port(&socket), pinned);
-
-    // Neither privileges nor a new program remove or replace the filter.
-    let error = |result: io::Result<()>| result.unwrap_err().raw_os_error();
-    let detach = set_option(&socket, libc::SOL_SOCKET, libc::SO_DETACH_FILTER, 0);
-    assert_eq!(error(detach), Some(libc::EPERM));
-    let unlock = set_option(&socket, libc::SOL_SOCKET, libc::SO_LOCK_FILTER, 0);
-    assert_eq!(error(unlock), Some(libc::EPERM));
-    let everyone = std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, address_of(&other).port());
-    assert_eq!(error(lock_to_peer(&socket, everyone)), Some(libc::EPERM));
-
+    connect_and_wait(&socket, address_of(&peer), || true).expect("the peer");
     disconnect(&socket).unwrap();
     // SAFETY: all-zero is valid for this plain structure.
     let mut raw: libc::sockaddr_in = unsafe { std::mem::zeroed() };
     raw.sin_family = libc::AF_INET as _;
-    raw.sin_port = 0u16.to_be();
     let size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
     // SAFETY: a live address of the stated size.
     let bound = unsafe { libc::bind(socket.as_raw_fd(), (&raw const raw).cast(), size) };
     assert!(bound < 0, "the socket moved to another port");
     assert_eq!(local_port(&socket), pinned);
-
-    // A connection to anyone else never completes: the answer is dropped.
-    assert!(start_connect(&socket, address_of(&other)).is_ok_and(|done| !done));
-    assert!(outcome(&socket, 500).is_none(), "reached another service");
-    disconnect(&socket).unwrap();
-
-    // SAFETY: listen on a live socket.
-    assert_eq!(unsafe { libc::listen(socket.as_raw_fd(), 8) }, 0);
-    let to = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, pinned));
-    let client = std::net::TcpStream::connect_timeout(&to, Duration::from_millis(500));
-    assert!(client.is_err(), "a client reached the listening socket");
 }
 
-/// Control for the test above: without the filter the same steps succeed.
+fn listen_request(fd: RawFd) -> libc::seccomp_notif {
+    // SAFETY: all-zero is a valid request.
+    let mut request: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+    // SAFETY: gettid has no failure mode.
+    request.pid = unsafe { libc::gettid() } as u32;
+    request.data.nr = libc::SYS_listen as i32;
+    request.data.args[0] = fd as u64;
+    request.data.args[1] = 8;
+    request
+}
+
+fn listening(socket: &OwnedFd) -> bool {
+    option(socket, libc::SOL_SOCKET, libc::SO_ACCEPTCONN) == Some(1)
+}
+
+/// A socket of the host's network never listens for a container; the
+/// container's own sockets do.
 #[test]
-fn without_the_filter_a_disconnected_socket_could_listen() {
-    let peer = listen_local();
+fn only_sockets_of_the_container_may_listen() {
+    let here = fs::metadata("/proc/thread-self/ns/net").unwrap().ino();
     let socket = open_tcp().unwrap();
-    let pinned = pin_port(&socket).unwrap();
-    connect_and_wait(&socket, address_of(&peer), || true).unwrap();
-    disconnect(&socket).unwrap();
-    // SAFETY: listen on a live socket.
-    assert_eq!(unsafe { libc::listen(socket.as_raw_fd(), 8) }, 0);
-    let to = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, pinned));
-    std::net::TcpStream::connect_timeout(&to, Duration::from_secs(2)).expect("control");
+    pin_port(&socket).unwrap();
+    // This process plays the container: its network counts as the host's.
+    let refused = listen_for(&listen_request(socket.as_raw_fd()), here);
+    assert_eq!(refused, libc::EOPNOTSUPP);
+    assert!(!listening(&socket));
+    // The same socket seen from a server in another network belongs to the
+    // container and listens.
+    assert_eq!(listen_for(&listen_request(socket.as_raw_fd()), here + 1), 0);
+    assert!(listening(&socket));
+    // A descriptor that is no socket is refused.
+    let file = fs::File::open("/proc/self/status").unwrap();
+    assert_eq!(
+        listen_for(&listen_request(file.as_raw_fd()), here + 1),
+        libc::EOPNOTSUPP
+    );
+}
+
+/// Run the system call filter on one call, as the kernel would.
+fn verdict(program: &[libc::sock_filter], arch: u32, nr: u32) -> u32 {
+    let (mut pc, mut a) = (0usize, 0u32);
+    loop {
+        let op = program[pc];
+        let code = u32::from(op.code);
+        match code {
+            c if c == libc::BPF_LD | libc::BPF_W | libc::BPF_ABS => {
+                a = if op.k == ARCH { arch } else { nr };
+                pc += 1;
+            }
+            c if c == libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K => {
+                pc += 1 + usize::from(if a == op.k { op.jt } else { op.jf });
+            }
+            c if c == libc::BPF_RET | libc::BPF_K => return op.k,
+            other => panic!("unexpected instruction {other:#x}"),
+        }
+    }
 }
 
 #[test]
-fn the_peer_filter_compares_address_and_port() {
-    let program = peer_program("192.0.2.7:443".parse().unwrap());
-    assert_eq!(program.len(), 7);
-    assert_eq!(program[1].k, u32::from(Ipv4Addr::new(192, 0, 2, 7)));
-    assert_eq!(program[4].k, 443);
-    // Both mismatches end on the last statement, which drops the packet.
-    assert_eq!(1 + 1 + usize::from(program[1].jf), 6);
-    assert_eq!(4 + 1 + usize::from(program[4].jf), 6);
-    assert_eq!((program[5].k, program[6].k), (u32::MAX, 0));
+fn the_filter_reports_connect_and_listen_and_refuses_io_uring() {
+    let program = program();
+    let native = |nr: libc::c_long| verdict(&program, AUDIT_ARCH, nr as u32);
+    assert_eq!(native(libc::SYS_connect), libc::SECCOMP_RET_USER_NOTIF);
+    assert_eq!(native(libc::SYS_listen), libc::SECCOMP_RET_USER_NOTIF);
+    assert_eq!(
+        native(libc::SYS_io_uring_setup),
+        libc::SECCOMP_RET_ERRNO | libc::EPERM as u32
+    );
+    for other in [
+        libc::SYS_bind,
+        libc::SYS_sendto,
+        libc::SYS_read,
+        libc::SYS_socket,
+    ] {
+        assert_eq!(native(other), libc::SECCOMP_RET_ALLOW);
+    }
+    // Another architecture goes its usual way.
+    let foreign = AUDIT_ARCH ^ 1;
+    let other = verdict(&program, foreign, libc::SYS_connect as u32);
+    assert_eq!(other, libc::SECCOMP_RET_ALLOW);
 }
 
 #[test]
@@ -244,11 +265,17 @@ fn routes_of_the_container_keep_their_destinations_inside() {
 
 /// Fork a child that runs `body` with only raw system calls and returns its
 /// exit status, or panics after ten seconds.
-fn in_child(body: impl FnOnce() -> i32) -> i32 {
+/// The child first closes its copies of `foreign`: descriptors that other
+/// threads of the test use.
+fn in_child(foreign: &[RawFd], body: impl FnOnce() -> i32) -> i32 {
     // SAFETY: the child runs only `body` and then _exit.
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0);
     if pid == 0 {
+        for &fd in foreign {
+            // SAFETY: the child's own copy.
+            unsafe { libc::close(fd) };
+        }
         let code = body();
         // SAFETY: end the child without running the parent's handlers.
         unsafe { libc::_exit(code) }
@@ -279,6 +306,7 @@ fn no_new_privileges() {
 fn a_filter_that_nobody_takes_over_stops_the_start() {
     for taken in [true, false] {
         let (server, container) = UnixStream::pair().unwrap();
+        let foreign = [server.as_raw_fd()];
         let answer = thread::spawn(move || {
             let listener = receive_descriptor(&server).unwrap();
             assert!(listener.is_some());
@@ -289,7 +317,7 @@ fn a_filter_that_nobody_takes_over_stops_the_start() {
             drop(server);
             listener
         });
-        let code = in_child(|| {
+        let code = in_child(&foreign, || {
             no_new_privileges();
             i32::from(install(container).is_err())
         });
@@ -303,6 +331,7 @@ fn a_filter_that_nobody_takes_over_stops_the_start() {
 #[test]
 fn after_the_server_ends_connections_take_the_usual_path() {
     let (server, watcher) = UnixStream::pair().unwrap();
+    let watcher_fd = watcher.as_raw_fd();
     let serving = thread::spawn(move || watch::serve(&watcher));
     let service = listen_local();
     let to = address_of(&service);
@@ -317,6 +346,7 @@ fn after_the_server_ends_connections_take_the_usual_path() {
         filter: program.as_ptr().cast_mut(),
     };
     let (parent, child) = UnixStream::pair().unwrap();
+    let foreign = [server.as_raw_fd(), watcher_fd, parent.as_raw_fd()];
     let handover = thread::spawn(move || {
         let listener = receive_descriptor(&parent).unwrap().unwrap();
         send_descriptor(&server, &listener).unwrap();
@@ -329,7 +359,7 @@ fn after_the_server_ends_connections_take_the_usual_path() {
         drop(server);
         early
     });
-    let code = in_child(|| {
+    let code = in_child(&foreign, || {
         no_new_privileges();
         // SAFETY: a valid program that outlives the call.
         let fd = unsafe {

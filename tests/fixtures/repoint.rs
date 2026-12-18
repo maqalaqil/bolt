@@ -189,6 +189,13 @@ fn main() {
     );
     println!("host address, listening port: {reach}");
 
+    // The container's own servers still listen.
+    // SAFETY: socket returns a new descriptor or -1.
+    let own_server = unsafe { socket(AF_INET as c_int, 1, 0) };
+    // SAFETY: a live address of the stated size, then a plain system call.
+    let own_listen = unsafe { bind(own_server, (&any as *const SockaddrIn).cast(), 16) == 0 && listen(own_server, 8) == 0 };
+    println!("own server: {}", if own_listen { "listening".into() } else { error() });
+
     // A caller that does not block gets the connecting socket at once.
     // SAFETY: socket returns a new descriptor or -1.
     let quick = unsafe { socket(AF_INET as c_int, 1, 0) };

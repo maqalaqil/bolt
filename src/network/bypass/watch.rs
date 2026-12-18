@@ -2,7 +2,7 @@
 //! API server runs, it only waits. Once the server is gone, it lets each
 //! reported connection take the container's usual path, so that containers
 //! that outlive the server keep their network.
-use super::{receive_descriptor, send_descriptor};
+use super::{listen_for, receive_descriptor, send_descriptor};
 use anyhow::{Context, Result};
 use std::{
     io,
@@ -94,6 +94,8 @@ fn change(poll: &OwnedFd, operation: i32, fd: i32, token: u64, events: u32) -> i
 /// While the server lives, listen only for the end of each container (the
 /// kernel always reports that). Afterwards, also answer reports.
 pub(super) fn serve(control: &UnixStream) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let namespace = std::fs::metadata("/proc/thread-self/ns/net")?.ino();
     let poll = poller()?;
     change(
         &poll,
@@ -158,7 +160,7 @@ pub(super) fn serve(control: &UnixStream) -> io::Result<()> {
                 continue;
             };
             if flags & libc::EPOLLIN as u32 != 0 {
-                pass(listener);
+                pass(listener, namespace);
             } else if flags & (libc::EPOLLHUP | libc::EPOLLERR) as u32 != 0 {
                 // Every process of that container has ended.
                 listeners[index] = None;
@@ -167,8 +169,9 @@ pub(super) fn serve(control: &UnixStream) -> io::Result<()> {
     }
 }
 
-/// Let one reported call run on the container's own socket.
-fn pass(listener: &OwnedFd) {
+/// Let one reported connection run on the container's own socket, and
+/// check a reported `listen()` as the server would.
+fn pass(listener: &OwnedFd, namespace: u64) {
     // SAFETY: all-zero is a valid request buffer.
     let mut request: libc::seccomp_notif = unsafe { std::mem::zeroed() };
     // SAFETY: a buffer of the type that this request fills.
@@ -182,11 +185,20 @@ fn pass(listener: &OwnedFd) {
     {
         return;
     }
-    let response = libc::seccomp_notif_resp {
-        id: request.id,
-        val: 0,
-        error: 0,
-        flags: libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
+    let response = if request.data.nr == libc::SYS_listen as i32 {
+        libc::seccomp_notif_resp {
+            id: request.id,
+            val: 0,
+            error: -listen_for(&request, namespace),
+            flags: 0,
+        }
+    } else {
+        libc::seccomp_notif_resp {
+            id: request.id,
+            val: 0,
+            error: 0,
+            flags: libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
+        }
     };
     // SAFETY: a response of the type that this request reads.
     unsafe {
