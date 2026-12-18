@@ -462,7 +462,15 @@ fn execute() -> Result<i32> {
         Some("unshare") => return runtime::identity::unshare(&store()?, args),
         Some("__build") if args.next().is_none() => return api::build::run(&store()?),
         Some("__grpc") if args.next().is_none() => return api::grpc::run(&store()?),
-        Some("__transfer") if args.next().is_none() => return api::transfer::run(&store()?),
+        Some("__transfer") => {
+            return match (args.next(), args.next()) {
+                (None, _) => api::transfer::run(&store()?),
+                (Some(w), None) if w == api::transfer::warm::WAIT => {
+                    api::transfer::run_warm(&store()?)
+                }
+                _ => anyhow::bail!("usage: bolt __transfer [--wait]"),
+            }
+        }
         Some("__mount-cleanup") if args.next().is_none() => return api::cleanup::run(),
         Some("__view") => {
             return image::view::run(args.map(|a| a.into_string().unwrap_or_default()))
