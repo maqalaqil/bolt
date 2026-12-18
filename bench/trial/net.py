@@ -33,8 +33,12 @@ def ranges(r):
         if e=="bolt" or len(v)!=len(b): continue
         m=ROUND; n=len(b)//m; out=[]
         for p in (.5,.95):
-            d=sorted(q(sum((b[i*m:i*m+m] for i in c),[]),p)/q(sum((v[i*m:i*m+m] for i in c),[]),p)-1 for c in (random.choices(range(n),k=n) for _ in range(2000)))
-            out.append(f"p{p*100:.0f} {d[50]*100:+.0f}%..{d[1949]*100:+.0f}%")
+            pick=lambda x,c:q(sum((x[i*m:i*m+m] for i in c),[]),p)
+            # A resample whose quantile is 0 (an idle CPU row) has no ratio; it is counted, never divided.
+            d=sorted(pick(b,c)/pick(v,c)-1 for c in (random.choices(range(n),k=n) for _ in range(2000)) if pick(v,c)>0)
+            if len(d)<1900: out.append(f"p{p*100:.0f} no range ({2000-len(d)} of 2000 resamples at 0)"); continue
+            lo,hi=d[int(len(d)*.025)],d[int(len(d)*.975)-1]
+            out.append(f"p{p*100:.0f} {lo*100:+.0f}%..{hi*100:+.0f}%")
         print(f"      bolt against {e}, 95% range: "+", ".join(out),flush=True)
 ROUND=1; ROUNDS={"default bridge run":N}
 R={}; lost={}; SECS=os.environ.get("SECS","1")
