@@ -149,26 +149,64 @@ fn listening(socket: &OwnedFd) -> bool {
 }
 
 /// A socket of the host's network never listens for a container; the
-/// container's own sockets do.
+/// container's own sockets do. As in the server, the checker owns the user
+/// namespace of the container's network but not the host's.
 #[test]
 fn only_sockets_of_the_container_may_listen() {
-    let here = fs::metadata("/proc/thread-self/ns/net").unwrap().ino();
+    let host = fs::metadata("/proc/thread-self/ns/net").unwrap().ino();
+    let swapped = open_tcp().unwrap();
+    pin_port(&swapped).unwrap();
+    let code = in_child(&[], || {
+        // SAFETY: plain system call in a single-threaded child.
+        if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } < 0 {
+            return 10;
+        }
+        let Ok(own) = open_tcp() else { return 11 };
+        // The host's socket is refused and stays quiet.
+        if listen_for(&listen_request(swapped.as_raw_fd()), host) != libc::EOPNOTSUPP
+            || listening(&swapped)
+        {
+            return 1;
+        }
+        // The container's socket listens.
+        if listen_for(&listen_request(own.as_raw_fd()), host) != 0 || !listening(&own) {
+            return 2;
+        }
+        // A descriptor that is no socket is refused.
+        let Ok(file) = fs::File::open("/proc/self/status") else {
+            return 12;
+        };
+        if listen_for(&listen_request(file.as_raw_fd()), host) != libc::EOPNOTSUPP {
+            return 3;
+        }
+        0
+    });
+    if code == 10 {
+        assert!(std::env::var_os("CI").is_none(), "no user namespaces");
+        return;
+    }
+    assert_eq!(code, 0);
+}
+
+/// A refused attempt that ends before the handover reports its error, not
+/// a connection: reading the error once clears it.
+#[test]
+fn an_early_refusal_is_reported_once_and_kept() {
+    let closed = listen_local();
+    let target = address_of(&closed);
+    drop(closed);
     let socket = open_tcp().unwrap();
-    pin_port(&socket).unwrap();
-    // This process plays the container: its network counts as the host's.
-    let refused = listen_for(&listen_request(socket.as_raw_fd()), here);
-    assert_eq!(refused, libc::EOPNOTSUPP);
-    assert!(!listening(&socket));
-    // The same socket seen from a server in another network belongs to the
-    // container and listens.
-    assert_eq!(listen_for(&listen_request(socket.as_raw_fd()), here + 1), 0);
-    assert!(listening(&socket));
-    // A descriptor that is no socket is refused.
-    let file = fs::File::open("/proc/self/status").unwrap();
-    assert_eq!(
-        listen_for(&listen_request(file.as_raw_fd()), here + 1),
-        libc::EOPNOTSUPP
-    );
+    set_blocking(&socket, false).unwrap();
+    let _ = start_connect(&socket, target);
+    let first = loop {
+        if let Some(result) = outcome(&socket, 1000) {
+            break result;
+        }
+    };
+    assert!(first.is_err(), "nothing listens there");
+    // A second read would wrongly report success: that is why the server
+    // keeps the first one.
+    assert!(matches!(outcome(&socket, 0), Some(Ok(()))));
 }
 
 /// Run the system call filter on one call, as the kernel would.

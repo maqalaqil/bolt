@@ -449,8 +449,14 @@ fn member(
                 // not block gets the connecting socket at once, as from its
                 // own connect(). Others wait on a thread of their own, so
                 // that one slow peer delays nobody.
-                if pending.done || outcome(&pending.replacement, 0).is_some() {
-                    decision.complete(pending);
+                // Reading the outcome clears the socket's error: keep it.
+                let early = if pending.done {
+                    Some(Ok(()))
+                } else {
+                    outcome(&pending.replacement, 0)
+                };
+                if let Some(result) = early {
+                    decision.finish(pending, result);
                 } else if !pending.blocking {
                     decision.in_progress(&pending);
                 } else if let Some(slot) = Slot::take(&waiting) {
@@ -658,18 +664,25 @@ impl Decision {
 
     /// Wait for the host's attempt and hand the socket over if it worked.
     fn complete(&self, pending: Pending) {
-        if !pending.done {
-            let result = loop {
-                if let Some(result) = outcome(&pending.replacement, 1000) {
-                    break result;
-                }
-                if !self.valid() {
-                    return;
-                }
-            };
-            if let Err(error) = result {
-                return self.answer(error.raw_os_error().unwrap_or(libc::EIO), false);
+        if pending.done {
+            return self.finish(pending, Ok(()));
+        }
+        let result = loop {
+            if let Some(result) = outcome(&pending.replacement, 1000) {
+                break result;
             }
+            if !self.valid() {
+                return;
+            }
+        };
+        self.finish(pending, result);
+    }
+
+    /// Answer with the outcome of the attempt, read once: the kernel clears
+    /// a socket's error when it is read.
+    fn finish(&self, pending: Pending, result: io::Result<()>) {
+        if let Err(error) = result {
+            return self.answer(error.raw_os_error().unwrap_or(libc::EIO), false);
         }
         match self.hand_over(&pending) {
             Ok(true) => self.answer(0, false),
