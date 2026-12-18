@@ -24,6 +24,24 @@ fn close(file: &File, how: Shutdown) {
     unsafe { libc::shutdown(file.as_raw_fd(), how) };
 }
 
+/// Like `write_all`, but macOS answers a large write to a Unix socket with
+/// ENOBUFS when it is short of kernel buffers for a moment. Wait and retry
+/// then instead of ending the connection.
+fn send(to: &mut File, mut data: &[u8]) -> io::Result<()> {
+    while !data.is_empty() {
+        match to.write(data) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(count) => data = &data[count..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.raw_os_error() == Some(libc::ENOBUFS) => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn copy(from: &mut File, to: &mut File) {
     // Most connections carry small requests. Grow only for bulk transfers.
     let mut buffer = vec![0u8; 16 * 1024];
@@ -33,7 +51,12 @@ fn copy(from: &mut File, to: &mut File) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => return close(to, Shutdown::Both),
             Ok(count) => {
-                if to.write_all(&buffer[..count]).is_err() {
+                if send(to, &buffer[..count]).is_err() {
+                    // Both ends have to learn of it. Shutting down only the
+                    // source left the other end waiting for an end of file
+                    // that never came, because the opposite direction still
+                    // holds that socket open.
+                    close(to, Shutdown::Both);
                     return close(from, Shutdown::Both);
                 }
                 if count == buffer.len() && count < BUFFER {
@@ -70,6 +93,12 @@ mod tests {
     fn a_closed_input_still_delivers_the_output() {
         let (mut client, left) = UnixStream::pair().unwrap();
         let (right, mut server) = UnixStream::pair().unwrap();
+        // Fail instead of hanging the CI job if a direction never ends.
+        let limit = Some(std::time::Duration::from_secs(30));
+        for socket in [&client, &server] {
+            socket.set_read_timeout(limit).unwrap();
+            socket.set_write_timeout(limit).unwrap();
+        }
         let relay = std::thread::spawn(move || join(file(left), file(right)).unwrap());
         let request = vec![7u8; 3 << 20];
         let sent = request.clone();
