@@ -69,7 +69,7 @@ impl Doorway {
 
     /// Close every port toward `service`.
     pub(crate) fn release(&mut self, service: Ipv4Addr) -> Result<()> {
-        control::give(&mut self.control, &Order::Release(service), &[])
+        control::give(&mut self.control, &Order::Withdraw(service), &[])
     }
 }
 
@@ -93,7 +93,7 @@ fn serve(parent: u32, target: OwnedFd, mut control: UnixStream) -> Result<()> {
     drop(target);
     crate::runtime::drop_capabilities()?;
     guard_parent(parent)?;
-    let mut publisher = Publisher::new(Relay::default(), false);
+    let mut publisher = Publisher::new(Relay::default(), None);
     loop {
         let (order, sockets) = match control::take(&mut control) {
             Ok(taken) => taken,
@@ -116,8 +116,9 @@ fn serve(parent: u32, target: OwnedFd, mut control: UnixStream) -> Result<()> {
                 });
                 publisher.open(service, bound.collect())?;
             }
-            Order::Release(service) => publisher.close(service),
-            Order::Name(..) => (),
+            Order::Withdraw(service) | Order::Release(service) => publisher.close(service),
+            // Names and blinds belong to a network helper, not to these ports.
+            Order::Name(..) | Order::Blind(_) => (),
         }
         control.write_all(b"R")?;
     }
