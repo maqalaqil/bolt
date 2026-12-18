@@ -62,7 +62,11 @@ impl Container {
             format!("Exited ({code}) {} seconds ago", elapsed(finished))
         } else if let Some(started) = self.started {
             // Docker leaves out the health of a paused container.
-            let suffix = if self.paused { " (Paused)".into() } else { self.health_note() };
+            let suffix = if self.paused {
+                " (Paused)"
+            } else {
+                self.health_note()
+            };
             format!("Up {} seconds{suffix}", elapsed(started))
         } else {
             "Created".into()

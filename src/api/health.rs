@@ -208,8 +208,9 @@ impl Container {
         }
     }
 
+    /// A paused container cannot run a probe, so its health stays as it was.
     fn probing(&self) -> bool {
-        self.ready && self.stopping.is_none()
+        self.ready && self.stopping.is_none() && !self.paused
     }
 
     /// Wake up in time for the next probe or the end of the current one.
