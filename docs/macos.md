@@ -8,9 +8,9 @@ The complete Apple silicon app includes the Linux engine, an Alpine image, a ker
 
 ## Start here
 
-Check the [Apple Silicon release notes](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.24) for the notarized DMG. If the release lists only the source ZIP for Mac, [build the local app](#build-the-local-app) or wait for the installer. Leave macOS security checks enabled.
+Download the [Apple Silicon app ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.24/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.24/Bolt-macOS-arm64.zip.sha256). The dev.24 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.24/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
 
-When the DMG is available, download `Bolt-macOS-arm64.dmg` and its matching `.sha256` file. In the download directory run `shasum -a 256 -c Bolt-macOS-arm64.dmg.sha256`. After verifying the checksum, open the disk image, drag **Bolt** to **Applications**, then eject the disk image.
+In the download folder, run `shasum -a 256 -c Bolt-macOS-arm64.zip.sha256`. If the checksum passes, extract the ZIP with Archive Utility and drag **Bolt** into **Applications**. Keep macOS security checks enabled.
 
 1. Open **Bolt.app**. The app opens on **Containers**. The runtime card at the bottom of the sidebar shows **Bolt Linux** and then **Ready**. If you previously chose another runtime, click the card, select **Bolt Linux** and click **Done**.
 2. Choose **Run container…**. Leave the image set to `alpine:demo`, accept the suggested name or enter your own, and choose **Run**. The bundled Alpine image has no startup command, so Bolt offers **Keep running**. No script is required.
