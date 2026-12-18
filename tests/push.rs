@@ -5,6 +5,7 @@ use std::{
     io::Write,
     os::unix::fs::PermissionsExt,
     process::{Output, Stdio},
+    sync::atomic::Ordering,
 };
 
 #[path = "common/registry.rs"]
@@ -62,9 +63,12 @@ fn a_pulled_image_moves_to_another_registry_unchanged() {
         .paths
         .contains_key(&format!("/v2/team/copy/manifests/{digest}")));
 
-    // Everything is there already, so only the manifest is sent again.
+    // Everything is there already, so only the manifest is sent again. The
+    // plain HTTP address is found once, not on every parallel connection.
     to.log();
+    to.handshakes.store(0, Ordering::Relaxed);
     store.ok(&["push", &target]);
+    assert_eq!(to.handshakes.load(Ordering::Relaxed), 1);
     let sent: Vec<_> = to
         .log()
         .into_iter()

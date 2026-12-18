@@ -155,21 +155,29 @@ impl Uploader<'_> {
         unreachable!()
     }
 
-    fn once(&self, blob: &Blob) -> Result<()> {
-        let (repository, digest) = (self.repository, blob.digest());
-        let reply = repository.request(&format!("blobs/{digest}"), |client, url, headers| {
-            client.send("HEAD", url, headers, Body::None)
-        })?;
+    /// Whether the registry has the blob already, as it then says.
+    fn exists(&self, blob: &Blob) -> Result<bool> {
+        let repository = self.repository;
+        let reply = repository.request(
+            &format!("blobs/{}", blob.digest()),
+            |client, url, headers| client.send("HEAD", url, headers, Body::None),
+        )?;
         match reply.status {
             // Some registries redirect to the storage of an existing blob.
             200 | 302 | 303 | 307 | 308 => {
                 self.progress.layer(blob.short(), "Layer already exists");
-                return Ok(());
+                Ok(true)
             }
-            404 => {}
-            _ => return Err(repository.failure(reply, "upload")),
+            404 => Ok(false),
+            _ => Err(repository.failure(reply, "upload")),
         }
-        drop(reply);
+    }
+
+    fn once(&self, blob: &Blob) -> Result<()> {
+        if self.exists(blob)? {
+            return Ok(());
+        }
+        let repository = self.repository;
         let mut asked = None;
         let reply = repository.request("blobs/uploads/", |client, url, headers| {
             asked = Some(url.clone());
@@ -206,6 +214,14 @@ impl Uploader<'_> {
     }
 
     fn all(&self, layers: &[&Blob]) -> Result<()> {
+        // An insecure registry is tried with HTTPS first. One question finds
+        // its address, instead of a failed handshake on every connection.
+        let mut layers = layers;
+        if let Some((first, rest)) = layers.split_first().filter(|_| self.repository.unsettled()) {
+            if matches!(self.exists(first), Ok(true)) {
+                layers = rest;
+            }
+        }
         let next = AtomicUsize::new(0);
         let failure = Mutex::new(None);
         thread::scope(|scope| {
