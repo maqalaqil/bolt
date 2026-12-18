@@ -28,11 +28,15 @@ const USAGE: &str =
 const NAME: &str = "bolt-k8s";
 const IMAGE: &str = "docker.io/rancher/k3s:v1.37.3-k3s1";
 const API_PORT: u16 = 6443;
-const VOLUMES: [(&str, &str); 3] = [
-    ("bolt-k8s-data", "/var/lib/rancher"),
+/// Exactly the folders that the k3s image declares as volumes, so that none
+/// of them becomes a new empty volume at each start. CNI addresses start fresh.
+const VOLUMES: [(&str, &str); 4] = [
+    ("bolt-k8s-data", "/var/lib/rancher/k3s"),
     ("bolt-k8s-kubelet", "/var/lib/kubelet"),
     ("bolt-k8s-config", "/etc/rancher"),
+    ("bolt-k8s-logs", "/var/log"),
 ];
+const MEMORY: &str = "/var/lib/cni";
 const NODE: &str = include_str!("cluster/node.sh");
 /// Why the node gave up, in the volume for /etc/rancher.
 const FAILURE: &str = "bolt-failure";
@@ -139,6 +143,7 @@ impl Cluster<'_> {
         for mount in &mounts {
             run.extend(["-v", mount]);
         }
+        run.extend(["--tmpfs", MEMORY]);
         run.extend(["--entrypoint", "/bin/sh"]);
         run.extend([&settings.image, "-c", NODE, "node"]);
         for name in &settings.names {
