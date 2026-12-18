@@ -140,6 +140,8 @@ fn receive(server: &UnixStream) -> Result<(Request, Option<File>, Vec<u8>)> {
 struct View {
     tree: Option<Tree>,
     mounted: bool,
+    /// The writable layer of a mount for a copy into the container.
+    written: Option<String>,
 }
 
 impl View {
@@ -149,9 +151,11 @@ impl View {
             return Ok(Self {
                 tree: None,
                 mounted: false,
+                written: None,
             });
         }
         let mut mounted = false;
+        let mut written = None;
         let process = |pid| PathBuf::from(format!("/proc/{pid}/root"));
         let root = match (&request.root, sent) {
             (Root::Sent, sent) => sent.context("missing container root")?,
@@ -166,6 +170,7 @@ impl View {
                 let create = matches!(request.root, Root::Missing(_));
                 runtime::mount_files(&request.image, layer, create, patience)?;
                 mounted = true;
+                written = write.then(|| layer.clone());
                 File::open("launch")?
             }
             (Root::Image, _) => File::open(&image)?,
@@ -210,6 +215,7 @@ impl View {
         Ok(Self {
             tree: Some(tree),
             mounted,
+            written,
         })
     }
 
@@ -220,7 +226,7 @@ impl View {
     fn close(mut self) -> Result<()> {
         self.tree = None;
         if self.mounted {
-            runtime::unmount_files()?;
+            runtime::unmount_files(self.written.as_deref())?;
         }
         Ok(())
     }

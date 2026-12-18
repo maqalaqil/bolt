@@ -26,7 +26,7 @@ impl Server {
         thread::sleep(Duration::from_millis(300));
     }
 
-    fn entries(&self, directory: &str) -> Vec<String> {
+    pub(super) fn entries(&self, directory: &str) -> Vec<String> {
         if directory == "writable" {
             // Containers share a few folders there.
             let inner = |number: u32| {
