@@ -28,7 +28,13 @@ POINTS={"kubelet":lambda e:page(e,"/api/v1/nodes/"+E[e]["node"]+"/proxy/healthz"
 def until(f,what,limit=240):
     end=time.time()+limit
     while not f():
-        if time.time()>end: raise SystemExit("timeout: "+what)
+        if time.time()>end:
+            e=what.split()[0]
+            for a in (["get","pods","-A","-o","wide"],["get","events","-A","--sort-by=.lastTimestamp"],["describe","pods","-l","app=web"],["get","endpoints","web","-o","yaml"]):
+                r=kubectl(e,*a); print("DIAG",*a,"\n",r.stdout[-3000:],r.stderr[-500:],flush=True)
+            if e!="kiri":
+                r=subprocess.run([E[e]["cmd"][0],"logs","--tail","80","bolt-k8s"],env=E[e]["env"],capture_output=True,text=True); print("DIAG node log\n",(r.stdout+r.stderr)[-6000:],flush=True)
+            raise SystemExit("timeout: "+what)
         time.sleep(.05)
 out={}
 def add(e,k,v): out.setdefault(k,{}).setdefault(e,[]).append(round(v,3)); print(f"  {e} {k} {v:.2f}",flush=True)
