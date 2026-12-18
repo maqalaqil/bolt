@@ -8,7 +8,7 @@ The complete Apple silicon app includes the Linux engine, an Alpine image, a ker
 
 ## Start here
 
-The [Apple Silicon preview](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.22) is **ad-hoc signed and unnotarized**. macOS may block it. Only use the preview for trusted development work. If your Mac blocks the app, use the [local build instructions](#build-the-local-app) or wait for a notarized release. Leave macOS security checks enabled.
+The [Apple Silicon preview](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.23) is **ad-hoc signed and unnotarized**. macOS may block it. Only use the preview for trusted development work. If your Mac blocks the app, use the [local build instructions](#build-the-local-app) or wait for a notarized release. Leave macOS security checks enabled.
 
 Download `Bolt-macOS-arm64.dmg` and its matching `.sha256` file. In the download directory run `shasum -a 256 -c Bolt-macOS-arm64.dmg.sha256`. After verifying the checksum, open the disk image, drag **Bolt** to **Applications**, then eject the disk image.
 
