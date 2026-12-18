@@ -428,7 +428,7 @@ impl Engine<'_> {
     }
 
     fn load(&self, image: &image::Resolved) -> Result<Stage> {
-        let layers = layers::of_root(&image.root)?;
+        let layers = image.layers()?;
         for layer in &layers {
             image::claim_owners(self.base, layer.key(), true)?;
         }

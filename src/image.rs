@@ -142,9 +142,14 @@ pub struct Resolved {
 
 impl Resolved {
     /// All layers of the image, bottom layer first.
-    #[allow(dead_code)] // For push, save and the build engine.
     pub fn layers(&self) -> Result<Vec<layers::Layer>> {
-        layers::of_root(self.stack.as_deref().unwrap_or(&self.root))
+        layers::of_root(self.layer_list())
+    }
+
+    /// The list of layers, or the one tree of an image with one layer. Unlike
+    /// `root`, never the flat tree that a detached process makes for starts.
+    pub fn layer_list(&self) -> &Path {
+        self.stack.as_deref().unwrap_or(&self.root)
     }
 
     pub fn id(&self) -> String {

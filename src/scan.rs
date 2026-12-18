@@ -106,7 +106,8 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
         )
     };
     let scratch = Scratch::within(store, ".scan")?;
-    layout(store, &image.root, &scratch.0)?;
+    // Every layer, never the flat tree that starts use.
+    layout(store, image.layer_list(), &scratch.0)?;
     let mut source = OsString::from("oci-dir:");
     source.push(&scratch.0);
     let mut grype = Command::new("grype");
