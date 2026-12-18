@@ -2,6 +2,7 @@
 
 ## 0.3.0-dev.25 · Unreleased
 
+- Services of type `LoadBalancer` in [`bolt k8s`](docs/kubernetes.md#reach-services-from-the-host) get their ports on `localhost` of the host.
 - Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`.
 - Bolt's API socket accepts images and volumes for [`bolt import` on a Mac](docs/api.md#import-images-and-volumes), through its own routes under `/bolt/import/`.
 - Use the [SSH agent of the Mac](docs/macos.md#use-the-ssh-agent-of-the-mac) in containers that mount its socket.
@@ -9,7 +10,6 @@
 - `bolt scan` reads every layer again, and builds use every layer of their base images. In 0.3.0-dev.23 both could see an image with several layers as one layer, once the tree that starts use was ready: a scan then missed removed files, and a build could fail with "the image config does not match its layers".
 - `bolt domains serve` opens containers at [`http://NAME.bolt.localhost`](docs/networking.md#open-containers-by-name-in-a-browser) and over HTTPS, with no change to the system. `bolt domains certificate` prints the certificate to trust.
 - Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`.
-- Services of type `LoadBalancer` in [`bolt k8s`](docs/kubernetes.md#reach-services-from-the-host) get their ports on `localhost` of the host.
 
 ## 0.3.0-dev.24 · Prerelease
 
