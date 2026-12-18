@@ -130,6 +130,10 @@ fn links_inside_a_layer_stay_links_and_contents_are_shared() -> Result<()> {
     link.set_mode(0o755);
     link.set_size(0);
     tar.append_link(&mut link, "bin/alias", "bin/tool")?;
+    let mut symbolic = tar::Header::new_gnu();
+    symbolic.set_entry_type(tar::EntryType::Symlink);
+    symbolic.set_size(0);
+    tar.append_link(&mut symbolic, "bin/sh", "tool")?;
     let bottom = tar.into_inner()?;
     let list = store.list(&[bottom, self::tar(&[("etc/", "", 0), ("etc/x", "x", 0)])]);
     let tree = store.0.join("images").join(build(&store.0, &list)?);
