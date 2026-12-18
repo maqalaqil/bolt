@@ -1,7 +1,10 @@
 # Changelog
 
-## 0.3.0-dev.23 · Unreleased
+## 0.3.0-dev.23 · Prerelease
 
+**Security release. Upgrade from 0.3.0-dev.21 and 0.3.0-dev.22.** A malicious image that those versions pulled or loaded could change the permissions of files that the user owns. See the [security advisory](https://github.com/maqalaqil/bolt/security/advisories/GHSA-24rv-jprh-pp9g).
+
+- Unpacking an image changes directory permissions only inside the image.
 - Define [health checks](docs/api.md#check-the-health-of-a-container) with Docker's `--health-*` options and Compose. `docker ps`, its `health` filter, inspect and events report the results.
 - Requests on an open connection to a published port no longer wait 40 ms at random. This affected about one request in 20 to a web server that sends its answer in two parts.
 - Containers started through the Docker API join a [default bridge](docs/networking.md#use-the-default-bridge-with-docker) with outbound access unless they select a network. `docker network create` and Compose networks are outbound unless marked internal. Use `--network none` to stay offline.
