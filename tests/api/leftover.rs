@@ -182,7 +182,9 @@ fn an_interrupted_start_does_not_block_the_next_one() {
     assert_eq!((on.len(), off.len()), (1, 2), "{links}");
     assert!(off.iter().all(|l| l.contains("state DOWN")), "{links}");
     let table = on_bridge(&server, "bridge fdb show br bolt0");
-    let mac = format!("02:00:00:00:03:{:02x} ", number & 255);
+    // Docker's scheme: 02:42 and the four bytes of the address.
+    let [a, b, c, d] = number.to_be_bytes();
+    let mac = format!("02:42:{a:02x}:{b:02x}:{c:02x}:{d:02x} ");
     let current = on[0].split(": ").nth(1).unwrap();
     let current = format!("dev {} ", current.split('@').next().unwrap());
     let mut learned = table.lines().filter(|l| l.starts_with(&mac)).peekable();

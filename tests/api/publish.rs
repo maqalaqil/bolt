@@ -64,11 +64,14 @@ fn a_port_without_an_address_is_published_everywhere_and_shows_its_clients() {
     assert_eq!(bound[0].ip(), IpAddr::from(Ipv4Addr::UNSPECIFIED));
     let port = bound[0].port();
     let local = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let info = server.call("GET", &format!("{path}/json"), 200);
+    let gateway = &info["NetworkSettings"]["Networks"]["bridge"]["Gateway"];
+    let gateway = format!("{}:", gateway.as_str().unwrap());
     // Addresses of this machine's loopback have no route back.
-    assert!(read(local).contains("10.0.2.1:"), "{}", read(local));
+    assert!(read(local).contains(&gateway), "{}", read(local));
     if bound.len() > 1 {
         assert_eq!(bound[1], (Ipv6Addr::UNSPECIFIED, port).into());
-        assert!(read((Ipv6Addr::LOCALHOST, port).into()).contains("10.0.2.1:"));
+        assert!(read((Ipv6Addr::LOCALHOST, port).into()).contains(&gateway));
     }
     if let Some(address) = own_address() {
         let seen = read((address, port).into());

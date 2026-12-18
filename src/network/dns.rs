@@ -4,6 +4,7 @@ use super::{
     address::connect,
     control::{self, Order},
     forward::{Forwarder, Reply},
+    names::Names,
     ports::Bound,
     publish::Publisher,
     resolv::Upstream,
@@ -13,7 +14,7 @@ use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
-    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     os::{fd::AsRawFd, unix::net::UnixStream},
     sync::{Arc, RwLock},
     thread,
@@ -22,6 +23,8 @@ use std::{
 
 const MAX_QUERY: usize = 4096;
 const MAX_WORKERS: usize = 16;
+/// Addresses that fit into one plain datagram next to the longest name.
+const MAX_ANSWERS: usize = 14;
 pub(super) const TIMEOUT: Duration = Duration::from_secs(2);
 
 const DATAGRAM: u64 = 0;
@@ -98,14 +101,19 @@ impl Query {
         })
     }
 
-    pub(super) fn reply(&self, address: Option<Ipv4Addr>, code: u8, recursive: bool) -> Vec<u8> {
+    pub(super) fn reply(&self, addresses: &[Ipv4Addr], code: u8, recursive: bool) -> Vec<u8> {
         let mut out = self.wire[..self.end].to_vec();
         // Authoritative for the local service set. Echo RD and advertise
         // recursion only when a project explicitly requested an upstream.
         out[2] |= if code == 2 { 0x80 } else { 0x84 };
         out[3] = code | if recursive { 0x80 } else { 0 };
-        if let Some(ip) = address.filter(|_| out[self.end - 4..self.end - 2] == [0, 1]) {
-            out[7] = 1;
+        let count = addresses.len();
+        let wanted = out[self.end - 4..self.end - 2] == [0, 1];
+        // Programs use the first address. Let queries start at different ones.
+        let start = usize::from(self.wire[1]) % count.max(1);
+        let ordered = addresses.iter().cycle().skip(start).take(count);
+        for ip in ordered.take(MAX_ANSWERS).filter(|_| wanted) {
+            out[7] += 1;
             // Pointer to QNAME, A/IN, one-second TTL, four bytes of IPv4.
             out.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4]);
             out.extend_from_slice(&ip.octets());
@@ -116,17 +124,17 @@ impl Query {
         out
     }
 
-    fn local(&self, names: &BTreeMap<String, Ipv4Addr>, recursive: bool) -> Option<Vec<u8>> {
-        let ip = if self.name == "localhost" || self.name.ends_with(".localhost") {
-            Ipv4Addr::LOCALHOST
-        } else if let Some(&ip) = names.get(&self.name) {
-            ip
+    fn local(&self, names: &Names, client: Ipv4Addr, recursive: bool) -> Option<Vec<u8>> {
+        let addresses = if self.name == "localhost" || self.name.ends_with(".localhost") {
+            &[Ipv4Addr::LOCALHOST]
+        } else if let Some(addresses) = names.find(&self.name, client) {
+            addresses
         } else if recursive {
             return None;
         } else {
-            return Some(self.reply(None, 3, false)); // NXDOMAIN
+            return Some(self.reply(&[], 3, false)); // NXDOMAIN
         };
-        Some(self.reply(Some(ip), 0, recursive))
+        Some(self.reply(addresses, 0, recursive))
     }
 
     /// Ask over TCP on a worker thread.
@@ -137,7 +145,7 @@ impl Query {
                 _ => (),
             }
         }
-        self.reply(None, 2, true) // SERVFAIL
+        self.reply(&[], 2, true) // SERVFAIL
     }
 
     // A connected socket pins both endpoints. Also match the ID, opcode,
@@ -181,14 +189,18 @@ fn exchange(packet: &[u8], upstream: &Upstream, server: SocketAddr) -> io::Resul
 }
 
 struct Server {
-    names: RwLock<BTreeMap<String, Ipv4Addr>>,
+    names: RwLock<Names>,
     upstream: Option<Upstream>,
     udp: UdpSocket,
 }
 
 impl Server {
-    fn lookup(&self, query: &Query) -> Option<Vec<u8>> {
-        query.local(&self.names.read().unwrap(), self.upstream.is_some())
+    fn lookup(&self, query: &Query, client: SocketAddr) -> Option<Vec<u8>> {
+        let IpAddr::V4(client) = client.ip() else {
+            return None;
+        };
+        let names = self.names.read().unwrap();
+        query.local(&names, client, self.upstream.is_some())
     }
 
     fn send(&self, reply: Option<Reply>) {
@@ -208,7 +220,7 @@ impl Server {
             let Some(query) = Query::parse(&packet[..size]) else {
                 continue;
             };
-            self.send(match (self.lookup(&query), &mut *forwarder) {
+            self.send(match (self.lookup(&query, client), &mut *forwarder) {
                 (Some(reply), _) => Some((reply, client)),
                 (None, Some(forwarder)) => forwarder.ask(query, client),
                 (None, None) => None,
@@ -221,13 +233,10 @@ impl Server {
     // one address atomically and acknowledge before allowing a new start.
     fn follow(&self, control: &mut UnixStream, publisher: &mut Publisher) -> Result<()> {
         let (order, sockets) = control::take(control)?;
-        let rename = |ip: Ipv4Addr, entries: Vec<String>| {
-            let mut names = self.names.write().unwrap();
-            names.retain(|_, addr| *addr != ip);
-            names.extend(entries.into_iter().map(|name| (name, ip)));
-        };
+        let names = || self.names.write().unwrap();
         match order {
-            Order::Name(ip, entries) => rename(ip, entries),
+            Order::Name(ip, entries, viewer) => names().set(ip, entries, viewer),
+            Order::Blind(ip) => names().blind(ip),
             Order::Open(ip, ports) => {
                 anyhow::ensure!(ports.len() == sockets.len(), "missing port sockets");
                 let bound = ports.into_iter().zip(sockets);
@@ -240,9 +249,11 @@ impl Server {
                 publisher.open(ip, bound.collect())?;
             }
             Order::Release(ip) => {
-                rename(ip, Vec::new());
+                names().set(ip, Vec::new(), None);
+                names().blind(ip);
                 publisher.close(ip);
             }
+            Order::Withdraw(ip) => publisher.close(ip),
         }
         control.write_all(b"R")?;
         Ok(())
@@ -262,11 +273,12 @@ impl Server {
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
         stream.set_nodelay(true)?;
+        let client = stream.peer_addr()?;
         for _ in 0..32 {
             let Some(query) = Query::parse(&frame(&mut stream, MAX_QUERY)?) else {
                 break;
             };
-            if let Some(reply) = self.lookup(&query) {
+            if let Some(reply) = self.lookup(&query, client) {
                 send(&mut stream, &reply)?;
             } else if let Some(upstream) = &self.upstream {
                 send(&mut stream, &query.forward(upstream))?;
@@ -305,11 +317,8 @@ pub(super) fn serve(
     if publisher.is_some() {
         watch(&poll, ready.as_raw_fd(), CONTROL, libc::EPOLLIN)?;
     }
-    let names = names
-        .into_iter()
-        .map(|(name, address)| (name.to_ascii_lowercase(), address));
     let server = Arc::new(Server {
-        names: RwLock::new(names.collect()),
+        names: RwLock::new(Names::new(names)),
         upstream,
         udp,
     });
@@ -360,17 +369,18 @@ mod tests {
 
     #[test]
     fn local_records_preserve_question_and_never_fall_through() {
-        let names = BTreeMap::from([("web.api".to_owned(), IP)]);
+        let names = Names::new([("web.api".to_owned(), IP)]);
+        let none = Names::default();
         let mut query = Query::parse(WEB).unwrap();
-        let answer = query.local(&names, true).unwrap();
+        let answer = query.local(&names, IP, true).unwrap();
         assert_eq!(&answer[..8], &[0x12, 0x34, 0x85, 0x80, 0, 1, 0, 1]);
         assert_eq!(&answer[12..WEB.len()], &WEB[12..]);
         assert!(answer.ends_with(&IP.octets()));
-        assert_eq!(query.local(&BTreeMap::new(), false).unwrap()[3], 3);
-        assert!(query.local(&BTreeMap::new(), true).is_none());
+        assert_eq!(query.local(&none, IP, false).unwrap()[3], 3);
+        assert!(query.local(&none, IP, true).is_none());
         query.name = "localhost".to_owned();
         assert!(query
-            .local(&names, true)
+            .local(&names, IP, true)
             .unwrap()
             .ends_with(&Ipv4Addr::LOCALHOST.octets()));
 
@@ -378,9 +388,25 @@ mod tests {
         aaaa[WEB.len() - 3] = 28;
         aaaa[11] = 1;
         aaaa.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0]);
-        let answer = Query::parse(&aaaa).unwrap().local(&names, true).unwrap();
+        let query = Query::parse(&aaaa).unwrap();
+        let answer = query.local(&names, IP, true).unwrap();
         assert_eq!(&answer[3..12], &[0x80, 0, 1, 0, 0, 0, 0, 0, 1]);
         assert_eq!(answer.len(), aaaa.len());
+    }
+
+    #[test]
+    fn containers_that_share_a_name_take_turns() {
+        let ips: Vec<_> = (1..=20).map(|n| Ipv4Addr::new(10, 0, 2, n)).collect();
+        let first = |id: u8, ips: &[Ipv4Addr]| {
+            let mut wire = WEB.to_vec();
+            wire[1] = id;
+            let answer = Query::parse(&wire).unwrap().reply(ips, 0, true);
+            assert_eq!(usize::from(answer[7]), ips.len().min(MAX_ANSWERS));
+            assert_eq!(answer.len(), WEB.len() + 16 * usize::from(answer[7]));
+            answer[WEB.len() + 15]
+        };
+        assert_eq!([0, 1, 2, 3].map(|id| first(id, &ips[..3])), [1, 2, 3, 1]);
+        assert_eq!(first(19, &ips), 20);
     }
 
     #[test]
@@ -418,7 +444,7 @@ mod tests {
             for index in [None, Some(0), Some(13), Some(WEB.len() - 3)] {
                 let (mut stream, _) = listener.accept().unwrap();
                 assert_eq!(frame(&mut stream, MAX_QUERY).unwrap(), WEB);
-                let mut reply = Query::parse(WEB).unwrap().reply(Some(IP), 0, true);
+                let mut reply = Query::parse(WEB).unwrap().reply(&[IP], 0, true);
                 if let Some(i) = index {
                     reply[i] ^= 1;
                 }
@@ -441,7 +467,7 @@ mod tests {
         let (stream, _) = listener.accept().unwrap();
         let worker = thread::spawn(move || {
             let server = Server {
-                names: RwLock::new(BTreeMap::from([("web.api".to_owned(), IP)])),
+                names: RwLock::new(Names::new([("web.api".to_owned(), IP)])),
                 upstream: None,
                 udp: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
             };

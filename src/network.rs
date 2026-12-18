@@ -10,6 +10,8 @@ mod dial;
 mod dns;
 mod forward;
 mod host;
+mod live;
+mod names;
 mod netlink;
 mod outbound;
 mod packet;
@@ -18,14 +20,16 @@ mod project;
 mod publish;
 mod resolv;
 mod stream;
+mod subnet;
 use anyhow::{bail, ensure, Context, Result};
 pub(crate) use api::{bind_api_ports, Bindings};
 pub use bridge::Link;
-pub(crate) use bridge::{probe, ADDRESS as GATEWAY};
+pub(crate) use bridge::{mac, probe};
 pub(crate) use dial::dial;
+pub(crate) use live::Target;
 pub(crate) use ports::Refused;
 use ports::{Protocol, Request};
-pub(crate) use project::Project;
+pub(crate) use project::{Endpoint, Project, Request as NetworkRequest};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -33,6 +37,8 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
+use subnet::NATIVE;
+pub(crate) use subnet::{free as free_subnet, Subnet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -49,7 +55,10 @@ pub struct Mode {
     ports: Vec<Port>,
     names: Vec<String>,
     address: Option<Ipv4Addr>,
-    project: Option<Box<project::Endpoint>>,
+    /// Networks of the API daemon, in the order of their devices.
+    networks: Vec<Endpoint>,
+    /// The one that a container was created with.
+    named: Option<String>,
 }
 
 struct Port {
@@ -110,10 +119,6 @@ impl Mode {
         }
     }
 
-    pub(crate) fn outbound(&self) -> bool {
-        self.kind() == Kind::Outbound
-    }
-
     pub fn bridged(&self) -> bool {
         matches!(self.kind(), Kind::Bridge | Kind::Outbound)
     }
@@ -142,9 +147,14 @@ impl Mode {
 
     /// The contents of a connected job's resolver file.
     pub fn resolver(&self) -> Option<String> {
+        let server = if self.named.is_some() {
+            bridge::RESOLVER
+        } else {
+            NATIVE.gateway
+        };
         match self.kind() {
-            Kind::Bridge => Some(resolv::Config::default().render(bridge::ADDRESS)),
-            Kind::Outbound => Some(resolv::Config::host().render(bridge::ADDRESS)),
+            Kind::Bridge => Some(resolv::Config::default().render(server)),
+            Kind::Outbound => Some(resolv::Config::host().render(server)),
             _ => None,
         }
     }
@@ -154,10 +164,7 @@ impl Mode {
         match self.kind() {
             Kind::None => None,
             Kind::Loopback | Kind::ApiLoopback => Some(Ipv4Addr::LOCALHOST),
-            Kind::Bridge | Kind::Outbound => {
-                let endpoint = self.api_endpoint().map(|endpoint| endpoint.0);
-                endpoint.or(self.address)
-            }
+            Kind::Bridge | Kind::Outbound => self.main_address().or(self.address),
         }
     }
 
@@ -165,11 +172,17 @@ impl Mode {
         if !self.bridged() {
             return Ok(None);
         }
-        Link::new(
-            self.address.context("private network is not initialized")?,
-            self.kind() == Kind::Outbound,
-        )
-        .map(Some)
+        if self.named.is_some() {
+            return Link::new(self.cables()?, true).map(Some);
+        }
+        let cable = bridge::Cable {
+            subnet: NATIVE,
+            address: self.address.context("private network is not initialized")?,
+            outbound: self.kind() == Kind::Outbound,
+            number: 0,
+            owner: None,
+        };
+        Link::new(vec![cable], false).map(Some)
     }
 
     pub fn clone_flags(&self) -> Result<i32> {
@@ -179,7 +192,7 @@ impl Mode {
             return Ok(libc::CLONE_NEWNET);
         }
         ensure!(
-            !self.enabled() || self.address.is_some(),
+            !self.enabled() || self.address.is_some() || !self.networks.is_empty(),
             "private network is not initialized"
         );
         Ok(if self.kind() == Kind::Loopback {
@@ -445,7 +458,7 @@ impl Session {
                 let mut keep: Vec<_> = sockets.map(|p| p.socket.as_raw_fd()).collect();
                 keep.sort_unstable();
                 isolate(parent, keep)?;
-                publish::serve(services, kind == Kind::Outbound)
+                publish::serve(services, (kind == Kind::Outbound).then_some(NATIVE))
             })?;
         }
         session.check()?;
