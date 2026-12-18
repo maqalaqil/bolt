@@ -8,6 +8,7 @@ mod client;
 mod compose;
 mod config;
 mod doctor;
+mod domains;
 mod exec;
 #[cfg(test)]
 mod fuzz;
@@ -79,6 +80,9 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
                              Find known vulnerabilities in a local image with Grype
   bolt oci create|start|state|kill|delete|run ...
                              Run OCI bundles for tools that call runc (bolt oci --help)
+  bolt domains serve [--http PORT] [--https PORT | --no-https]
+                             Open containers at http://NAME.bolt.localhost
+  bolt domains certificate   Print the certificate that browsers need to trust for https
   bolt unshare PROGRAM [args...]         Run a host command with the container ID mapping
   bolt bench [--runs N] [--warmups N] [--network MODE] [--compare SOCKET]... [--json]
                              Measure container start on this machine
@@ -605,6 +609,7 @@ fn execute() -> Result<i32> {
             return runtime::run(&image, job);
         }
         Some("help" | "--help" | "-h") | None => println!("{HELP}"),
+        Some("domains") => return domains::execute(&store()?, args.collect()),
         Some("scan") => return scan::execute(&store()?, args.collect()),
         Some(cmd) if cli::handles(cmd) => return cli::execute(&store()?, cmd, args.collect()),
         Some(cmd) => bail!("unknown command {cmd:?}. Try bolt --help"),
