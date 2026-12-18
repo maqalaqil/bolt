@@ -233,6 +233,17 @@ fn saved_images_are_the_same_elsewhere() {
         image.manifest().unwrap().to_owned()
     };
     assert_eq!(manifest(&store), manifest(&other));
+    // Into a file the layers move inside the kernel; the bytes are the same.
+    let path = store.0.join("saved.tar");
+    let file = std::fs::File::create(&path).unwrap();
+    save::save(&store.0, &images, std::io::BufWriter::new(file)).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), archive);
+    let entries: Vec<_> = tar::Archive::new(&archive[..])
+        .entries()
+        .unwrap()
+        .map(|entry| entry.unwrap().path().unwrap().display().to_string())
+        .collect();
+    assert!(entries.contains(&"index.json".to_owned()), "{entries:?}");
     let unknown = save::select(&store.0, &["three".into()]);
     assert!(unknown
         .unwrap_err()

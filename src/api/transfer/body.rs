@@ -122,6 +122,20 @@ impl<'a> Chunks<'a> {
     }
 }
 
+impl crate::image::save::Sink for Chunks<'_> {
+    /// One chunk per layer, which the kernel sends from the file.
+    fn file(&mut self, file: &mut std::fs::File, size: u64) -> io::Result<()> {
+        self.flush()?;
+        if size == 0 {
+            return Ok(());
+        }
+        write!(self.stream, "{size:x}\r\n")?;
+        let copied = io::copy(&mut file.take(size), &mut self.stream)?;
+        crate::image::save::whole(copied, size)?;
+        self.stream.write_all(b"\r\n")
+    }
+}
+
 impl Write for Chunks<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         if self.buffer.len() + data.len() > BUFFER {
@@ -187,7 +201,13 @@ mod tests {
         let data: Vec<u8> = (0..BUFFER * 3 + 7).map(|n| n as u8).collect();
         chunks.write_all(&data[..10]).unwrap();
         chunks.write_all(&data[10..BUFFER * 2]).unwrap();
-        for part in data[BUFFER * 2..].chunks(1000) {
+        // A file goes as one chunk of its own, between buffered writes.
+        let path = std::env::temp_dir().join(format!("bolt-chunks-{}", std::process::id()));
+        std::fs::write(&path, &data[BUFFER * 2..BUFFER * 2 + 3000]).unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        crate::image::save::Sink::file(&mut chunks, &mut file, 2500).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        for part in data[BUFFER * 2 + 2500..].chunks(1000) {
             chunks.write_all(part).unwrap();
         }
         chunks.finish().unwrap();
