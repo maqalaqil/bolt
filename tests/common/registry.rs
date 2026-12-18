@@ -269,10 +269,12 @@ impl Registry {
             }
             "PUT" if path.contains("/uploads/") => {
                 let (upload, query) = path.split_once('?').unwrap();
-                let data = content.uploads.remove(upload).unwrap();
+                // Bolt sends the whole blob with this request.
+                let mut data = content.uploads.remove(upload).unwrap();
+                data.extend(body);
                 assert_eq!(
                     query,
-                    format!("state=ab&digest={}", sha(&data).replace(':', "%3A"))
+                    format!("state=a&digest={}", sha(&data).replace(':', "%3A"))
                 );
                 let blobs = upload.split("uploads/").next().unwrap();
                 let entry = ("application/octet-stream".into(), data.clone());
