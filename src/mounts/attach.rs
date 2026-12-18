@@ -8,7 +8,7 @@ use std::{
     io,
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::ffi::OsStrExt,
+        unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     path::{Path, PathBuf},
 };
@@ -188,6 +188,10 @@ fn open_target(root: &File, target: &Path, directory: bool) -> Result<(File, boo
         !reserved(root, &current)?,
         "the target resolves into /proc, /sys or /dev"
     );
+    ensure!(
+        !is_root(root, &current)?,
+        "the target resolves to the container's root, as Docker refuses /"
+    );
     Ok((current, existing < parts.len()))
 }
 
@@ -236,6 +240,13 @@ fn make_file(dir: &File, name: &OsStr) -> Result<File> {
     }
 }
 
+/// A link in the image can name the root itself, for example `VOLUME /data`
+/// with `/data -> /`.
+fn is_root(root: &File, target: &File) -> Result<bool> {
+    let (root, target) = (root.metadata()?, target.metadata()?);
+    Ok(root.dev() == target.dev() && root.ino() == target.ino())
+}
+
 /// The runtime mounts these over the image later and would hide the mount.
 fn reserved(root: &File, target: &File) -> Result<bool> {
     let location = |file: &File| fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
@@ -256,7 +267,10 @@ fn fill_volumes(store: &Path, mounts: &[Mount]) -> Result<()> {
         };
         let target = CString::new(m.target.as_os_str().as_bytes())?;
         let image = match open_in_root(&root, &target) {
-            Ok(image) => Some(image).filter(|f| f.metadata().is_ok_and(|info| info.is_dir())),
+            // Never copy the whole root into a volume; mounting there is refused.
+            Ok(image) => Some(image).filter(|f| {
+                f.metadata().is_ok_and(|info| info.is_dir()) && !is_root(&root, f).unwrap_or(true)
+            }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e).with_context(|| format!("opening {:?}", m.target)),
         };
@@ -335,10 +349,7 @@ pub fn install(store: &Path, mounts: &[Mount], fresh: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        os::unix::fs::MetadataExt,
-        sync::atomic::{AtomicBool, Ordering},
-    };
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn links_with_parents_resolve_while_the_host_renames_files() -> Result<()> {
@@ -372,6 +383,26 @@ mod tests {
         });
         fs::remove_dir_all(&base)?;
         assert_eq!(failed, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_target_that_names_the_root_is_refused() -> Result<()> {
+        let base = std::env::temp_dir().join(format!("bolt-root-target-{}", std::process::id()));
+        fs::create_dir_all(base.join("etc"))?;
+        std::os::unix::fs::symlink("/", base.join("data"))?;
+        std::os::unix::fs::symlink("..", base.join("etc/up"))?;
+        let root = File::open(&base)?;
+        let refused = [
+            Path::new("/data"),
+            Path::new("/etc/up"),
+            Path::new("/data/etc/.."),
+        ]
+        .map(|target| open_target(&root, target, true).is_err());
+        let allowed = open_target(&root, Path::new("/etc"), true).is_ok();
+        fs::remove_dir_all(&base)?;
+        assert_eq!(refused, [true; 3]);
+        assert!(allowed);
         Ok(())
     }
 }
