@@ -4,7 +4,7 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{
     ffi::{CStr, CString, OsStr},
     fs::File,
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Write},
     os::{
         fd::AsRawFd,
         unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -65,9 +65,24 @@ struct Progress {
     directories: Vec<(Rc<File>, Times)>,
     /// Most entries lie next to the one before them.
     parent: Option<(PathBuf, Directory)>,
+    /// For file contents. `io::copy` would write 8 KiB at a time.
+    buffer: Vec<u8>,
 }
 
 impl Progress {
+    fn copy(&mut self, mut from: impl Read, to: &mut File) -> io::Result<()> {
+        const SIZE: usize = 256 << 10;
+        self.buffer.resize(SIZE, 0);
+        loop {
+            match from.read(&mut self.buffer) {
+                Ok(0) => return Ok(()),
+                Ok(count) => to.write_all(&self.buffer[..count])?,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     fn parent(&mut self, tree: &Tree, path: &Path) -> Result<Directory> {
         match &self.parent {
             Some((at, dir)) if at == path => Ok(dir.clone()),
@@ -155,7 +170,7 @@ fn extract(
             EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse => {
                 let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
                 let mut output = tree::open_at(&parent, &last, flags)?;
-                io::copy(entry, &mut output)?;
+                state.copy(&mut *entry, &mut output)?;
                 Rc::new(output)
             }
             EntryType::Link => {
