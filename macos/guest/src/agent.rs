@@ -117,6 +117,7 @@ fn request(client: &mut File) -> io::Result<u32> {
         match args.as_slice() {
             ["@shutdown"] => std::process::exit(0),
             ["@ping"] => return Ok(0),
+            ["@idle"] => return Ok(u32::from(!docker::unused()?)),
             _ if permitted(&args) => return execute(client, &args, 60),
             _ => return Err(invalid()),
         }

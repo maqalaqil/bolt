@@ -118,6 +118,14 @@ The app and the command use the same engine. If the app started Linux, quitting 
 
 [Docker API limits](compatibility.md) apply. Container records live as long as the engine runs.
 
+### Sleep when unused
+
+After 60 seconds without clients, containers and open ports, Linux sleeps. macOS gets its memory back and `bolt engine status` prints `sleeping`. The next Docker command wakes it. Asking for the status does not.
+
+Containers keep Linux awake, also when they do nothing. So does a client that stays connected, such as `docker events`. The desktop app asks for its container list regularly, so Linux sleeps only while the app is closed.
+
+Sleep needs macOS 14 or later. If macOS refuses to load the saved memory, as it does while the screen is locked, Linux starts again instead. Nothing ran in it, and its files are on its disk. While asleep, the memory of Linux is in `memory.state` in the private data folder, with the same protection as its disk. Set `BOLT_ENGINE_IDLE` to another number of seconds before `bolt engine start`, or to `0` to stay awake.
+
 ### Share Mac folders
 
 Docker clients can mount folders below your home folder, `/tmp` and `/var/folders`.

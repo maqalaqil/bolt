@@ -9,3 +9,4 @@ BOOL answerEngineCommand(int client, NSDictionary *status);
 
 // Ask the engine of the current folder. nil means that none is running.
 NSDictionary *askEngine(const char *command);
+BOOL serving(NSDictionary *status);

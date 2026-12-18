@@ -2,7 +2,7 @@
 use crate::{boot::engine, pump, sys};
 use std::{
     fs::File,
-    io,
+    io::{self, Read, Write},
     os::unix::net::UnixStream,
     process::Child,
     sync::atomic::{AtomicUsize, Ordering},
@@ -51,6 +51,26 @@ fn supervise() {
             std::thread::sleep(Duration::from_secs(1));
         }
     }
+}
+
+/// Whether the VM may sleep: no container runs, and all files are on disk.
+pub fn unused() -> io::Result<bool> {
+    let mut server = UnixStream::connect(SOCKET)?;
+    server.set_read_timeout(Some(Duration::from_secs(5)))?;
+    server
+        .write_all(b"GET /containers/json HTTP/1.1\r\nHost: bolt\r\nConnection: close\r\n\r\n")?;
+    let mut reply = String::new();
+    server.take(1 << 20).read_to_string(&mut reply)?;
+    if !reply.starts_with("HTTP/1.1 200 ") || !reply.contains("\r\n\r\n[]") {
+        return Ok(false);
+    }
+    // Containers of the desktop app and of the command line.
+    let jobs = engine().args(["ps", "--json"]).output()?;
+    if !jobs.status.success() || jobs.stdout.trim_ascii() != b"[]" {
+        return Ok(false);
+    }
+    sys::sync_filesystem("/store")?;
+    Ok(true)
 }
 
 /// Connections queue from here on, before the server itself is up.
