@@ -27,6 +27,10 @@ import (
 
 const usage = `Bolt Desktop · Mesh inference and rootless Linux workers
 
+  bolt-mesh nearby [--port 9443] [--ip IP] Find and announce on a private LAN for 15 seconds
+  bolt-mesh pair-code [ADDRESS:PORT] | pair-code --read CODE
+  bolt-mesh download qwen-0.5b|qwen-7b     Fetch a pinned Qwen2.5 Instruct GGUF from Hugging Face
+  bolt-mesh import MODEL.gguf               Import a single supported GGUF with embedded tokenizer
   bolt-mesh init                            Print this device's fingerprint
   bolt-mesh gpu                             Probe the local GPU and run a projection check
   bolt-mesh pair NAME HOST:PORT PIN         Add an outgoing destination with no incoming rights
@@ -39,7 +43,7 @@ const usage = `Bolt Desktop · Mesh inference and rootless Linux workers
   bolt-mesh models                          List local model IDs
   bolt-mesh import CHECKPOINT TOKENIZER     Import trusted llama2.c v0 files
   bolt-mesh pull NAME MODEL_ID              Copy a model from a permitted worker
-  bolt-mesh generate [--model stories] [--on NAME,... | --split NAME,...] [--gpu] [--tokens 32]
+  bolt-mesh generate [--chat] [--model stories] [--on NAME,... | --split NAME,...] [--gpu] [--tokens 32]
   bolt-mesh api [--port 9401] [--on NAME,... | --split NAME,...] [--gpu]
 
 Generation reads the prompt from standard input. No implicit remote routing.
@@ -47,7 +51,7 @@ Generation reads the prompt from standard input. No implicit remote routing.
 --gpu requires an enabled GPU on the chosen worker or on every stage of a split.
 --split accepts one to seven distinct workers. --at sets the cut for one worker.
 --pins checks ordered comma-separated fingerprints for named destinations.
---parent-stdin stops a Desktop worker when its parent closes the input pipe.
+--parent-stdin stops a Desktop worker or API when its parent closes the input pipe.
 Set BOLT_MESH_HOME to an absolute private directory for an independent identity.`
 
 func main() {
@@ -78,10 +82,13 @@ func execute(ctx context.Context, args []string) error {
 		return nil
 	}
 	cmd := args[0]
+	if cmd == "nearby" || cmd == "pair-code" {
+		return pairingCommand(ctx, args)
+	}
 	f := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	var on, addr, share, split string
 	var cpus, memory, replicas, port, splitAt, tokens int
-	var enableJobs, gpu, parentStdin bool
+	var enableJobs, gpu, parentStdin, chat bool
 	var pins, revokePin string
 	name := "stories"
 	cpus = 1
@@ -89,7 +96,7 @@ func execute(ctx context.Context, args []string) error {
 	switch cmd {
 	case "generate", "api", "run", "status":
 		f.StringVar(&on, "on", "", "explicit comma-separated peer list")
-	case "gpu", "pair", "serve", "grant", "peers", "revoke", "init", "models", "import", "pull":
+	case "gpu", "pair", "serve", "grant", "peers", "revoke", "init", "models", "import", "pull", "download":
 	default:
 		return fmt.Errorf("unknown command %q, see bolt-mesh help", cmd)
 	}
@@ -104,6 +111,7 @@ func execute(ctx context.Context, args []string) error {
 	}
 	switch cmd {
 	case "generate":
+		f.BoolVar(&chat, "chat", false, "format one user message for an instruction model")
 		f.StringVar(&name, "model", "stories", "stories or exact model ID")
 		f.IntVar(&tokens, "tokens", 32, "maximum generated tokens")
 	case "run":
@@ -111,6 +119,7 @@ func execute(ctx context.Context, args []string) error {
 	case "revoke":
 		f.StringVar(&revokePin, "pin", "", "expected certificate fingerprint")
 	case "api":
+		f.BoolVar(&parentStdin, "parent-stdin", false, "stop on parent pipe closure")
 		f.IntVar(&port, "port", 9401, "loopback port")
 	case "serve":
 		f.BoolVar(&parentStdin, "parent-stdin", false, "stop on parent pipe closure")
@@ -126,8 +135,8 @@ func execute(ctx context.Context, args []string) error {
 		return err
 	}
 	a := f.Args()
-	want := map[string]int{"pair": 3, "grant": 3, "revoke": 1, "run": 1, "import": 2, "pull": 2}[cmd]
-	if len(a) != want && !(cmd == "grant" && len(a) == 4) {
+	want := map[string]int{"pair": 3, "grant": 3, "revoke": 1, "run": 1, "import": 2, "download": 1, "pull": 2}[cmd]
+	if len(a) != want && !(cmd == "import" && len(a) == 1) && !(cmd == "grant" && len(a) == 4) {
 		return errors.New("wrong argument count, see bolt-mesh help")
 	}
 	names, err := cluster.Names(on)
@@ -244,7 +253,7 @@ func execute(ctx context.Context, args []string) error {
 		}
 		return printJSON(n.Probe(ctx, names))
 	case "models":
-		list, e := n.Cache.List()
+		list, e := n.Cache.ListContext(ctx)
 		if e != nil {
 			return e
 		}
@@ -253,15 +262,21 @@ func execute(ctx context.Context, args []string) error {
 			ids = append(ids, v.ID())
 		}
 		return printJSON(map[string]any{"stories": cluster.SampleID, "ids": ids})
+	case "download":
+		m, e := n.Cache.Download(ctx, a[0])
+		if e != nil {
+			return e
+		}
+		fmt.Println(m.ID())
 	case "import":
 		for i, path := range a {
 			fi, err := os.Lstat(path)
-			limit := int64(4 << 30)
+			limit := int64(model.MaxCheckpointBytes)
 			if i == 1 {
 				limit = model.MaxTokenizerBytes
 			}
 			if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > limit {
-				return errors.New("expected regular files up to 4 GiB for weights and 8 MiB for tokenizer")
+				return errors.New("expected regular files up to 64 GiB for GGUF, 16 GiB for FP32 and 8 MiB for tokenizer")
 			}
 		}
 		w, e := os.Open(a[0])
@@ -269,15 +284,32 @@ func execute(ctx context.Context, args []string) error {
 			return e
 		}
 		defer w.Close()
+		cfg, e := model.Inspect(a[0])
+		if e != nil {
+			return e
+		}
+		if cfg.IsGGUF() {
+			if len(a) != 1 {
+				return errors.New("GGUF includes its tokenizer. Select only the GGUF file")
+			}
+			if _, e = model.LoadTokenizer(a[0], cfg.Vocab); e != nil {
+				return e
+			}
+			m, e := n.Cache.ImportGGUF(ctx, w)
+			if e != nil {
+				return e
+			}
+			fmt.Println(m.ID())
+			return nil
+		}
+		if len(a) != 2 {
+			return errors.New("legacy weights require their matching tokenizer")
+		}
 		t, e := os.Open(a[1])
 		if e != nil {
 			return e
 		}
 		defer t.Close()
-		cfg, e := model.Inspect(a[0])
-		if e != nil {
-			return e
-		}
 		if _, e = model.LoadTokenizer(a[1], cfg.Vocab); e != nil {
 			return e
 		}
@@ -310,7 +342,12 @@ func execute(ctx context.Context, args []string) error {
 		if e != nil {
 			return e
 		}
-		reply, e := router.Generate(ctx, cluster.Request{Model: cluster.ModelID(name), Prompt: string(data), MaxTokens: tokens})
+		q := cluster.Request{Model: cluster.ModelID(name), Prompt: string(data), MaxTokens: tokens}
+		if chat {
+			q.Messages = []model.Message{{Role: "user", Content: q.Prompt}}
+			q.Prompt = ""
+		}
+		reply, e := router.Generate(ctx, q)
 		if e != nil {
 			return e
 		}

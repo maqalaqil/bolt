@@ -111,6 +111,9 @@ func (s *Store) Pull(ctx context.Context, client *http.Client, baseURL, id strin
 		name, digest string
 		limit        int64
 	}{{"weights", m.Weights, maxWeights}, {"tokenizer", m.Tokenizer, maxTokenizer}} {
+		if part.name == "tokenizer" && m.Weights == m.Tokenizer {
+			continue
+		}
 		if e = s.has(ctx, part.digest, part.limit); e == nil {
 			continue
 		}

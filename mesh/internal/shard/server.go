@@ -17,7 +17,7 @@ import (
 )
 
 type Files struct{ Weights, Tokenizer string }
-type Lookup func(id string) (Files, error)
+type Lookup func(ctx context.Context, id string) (Files, error)
 type Reserve func(cpus, memoryMiB int) (release func(), ok bool)
 
 // All wire fields use fixed widths. One frame never exceeds 513 KiB.
@@ -29,15 +29,17 @@ type Reserve func(cpus, memoryMiB int) (release func(), ok bool)
 // step = 32 bytes of ticket, position uint16, rows uint16, row-major FP32
 // close = 32 bytes of ticket
 const (
-	prefix    = "/v1/shard/"
-	mime      = "application/octet-stream"
-	keyLen    = 32
-	header    = keyLen + 4
-	maxRows   = 16
-	maxFrame  = header + maxRows*8192*4
-	maxLeases = 16
-	perPeer   = 2
-	MiB       = 1 << 20
+	prefix            = "/v1/shard/"
+	mime              = "application/octet-stream"
+	keyLen            = 32
+	header            = keyLen + 4
+	maxRows           = 16
+	maxFrame          = header + maxRows*8192*4
+	maxLeases         = 16
+	perPeer           = 2
+	MiB               = 1 << 20
+	RunTimeout        = 15 * time.Minute
+	workerOverheadMiB = 8
 )
 
 var order = binary.LittleEndian
@@ -67,7 +69,7 @@ type Server struct {
 }
 
 func New(lookup Lookup, reserve Reserve) *Server {
-	return &Server{lookup: lookup, reserve: reserve, leases: make(map[ticket]*lease), lifetime: 2 * time.Minute, idle: 30 * time.Second}
+	return &Server{lookup: lookup, reserve: reserve, leases: make(map[ticket]*lease), lifetime: RunTimeout, idle: 2 * time.Minute}
 }
 
 // stopLocked signals cancellation immediately. A stage still executing is
@@ -247,7 +249,7 @@ func (s *Server) open(w http.ResponseWriter, ctx context.Context, owner, modelID
 	defer func() { s.finish(id, l, keep) }()
 	stop := context.AfterFunc(ctx, l.cancel)
 	defer stop()
-	files, err := s.lookup(modelID)
+	files, err := s.lookup(l.ctx, modelID)
 	if err != nil {
 		http.Error(w, "model unavailable", 403)
 		return
@@ -267,7 +269,7 @@ func (s *Server) open(w http.ResponseWriter, ctx context.Context, owner, modelID
 		http.Error(w, "invalid stage", 400)
 		return
 	}
-	release, ok := s.reserve(1, int((need+MiB-1)/MiB)+8)
+	release, ok := s.reserve(1, int((need+MiB-1)/MiB)+workerOverheadMiB)
 	if !ok || release == nil {
 		http.Error(w, "insufficient worker capacity", 409)
 		return
@@ -318,7 +320,12 @@ func (s *Server) step(w http.ResponseWriter, ctx context.Context, owner string, 
 		}
 		var err error
 		var out []float32
-		out, next, err = l.stage.Step(l.ctx, l.next, 0, vector)
+		// Only the last prediction is part of this frame's response.
+		step := l.stage.Step
+		if !l.intermediate && row+1 < count {
+			step = l.stage.Prefill
+		}
+		out, next, err = step(l.ctx, l.next, 0, vector)
 		if err != nil || ctx.Err() != nil {
 			http.Error(w, "invalid activation", 400)
 			return

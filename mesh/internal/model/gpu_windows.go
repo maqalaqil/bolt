@@ -15,15 +15,22 @@ type openCL struct {
 	buffer, arg, enqueue, read, finish, release *syscall.Proc
 }
 
-func openGPU() (*accelerator, error) {
+func gpuSystemDLL(name string) *syscall.DLL {
 	const system32 = 0x00000800 // LOAD_LIBRARY_SEARCH_SYSTEM32
 	load := syscall.NewLazyDLL("kernel32.dll").NewProc("LoadLibraryExW")
-	filename, _ := syscall.UTF16PtrFromString("OpenCL.dll")
+	filename, _ := syscall.UTF16PtrFromString(name)
 	handle, _, _ := load.Call(uintptr(unsafe.Pointer(filename)), 0, system32)
 	if handle == 0 {
+		return nil
+	}
+	return &syscall.DLL{Name: name, Handle: syscall.Handle(handle)}
+}
+
+func openCLGPU() (*accelerator, error) {
+	lib := gpuSystemDLL("OpenCL.dll")
+	if lib == nil {
 		return nil, errNoCL
 	}
-	lib := &syscall.DLL{Name: "OpenCL.dll", Handle: syscall.Handle(handle)}
 	funcs := map[string]*syscall.Proc{}
 	for _, name := range []string{"GetPlatformIDs", "GetDeviceIDs", "GetDeviceInfo", "CreateContext", "CreateCommandQueue", "CreateProgramWithSource", "BuildProgram", "CreateKernel", "CreateBuffer", "SetKernelArg", "EnqueueNDRangeKernel", "EnqueueReadBuffer", "Finish", "ReleaseMemObject", "ReleaseProgram"} {
 		fn, err := lib.FindProc("cl" + name)
@@ -78,10 +85,14 @@ func openGPU() (*accelerator, error) {
 	if cl.kernel == 0 {
 		return nil, errNoCL
 	}
-	return &accelerator{name: clName(string(bytes.TrimRight(name[:], "\x00"))), run: cl.project}, nil
+	return &accelerator{name: clName(string(bytes.TrimRight(name[:], "\x00"))), run: cl.project, packed: cl.packed}, nil
 }
 
 func (cl *openCL) project(dst, matrix, x []float32) error {
+	return cl.packed(dst, unsafe.Slice((*byte)(unsafe.Pointer(&matrix[0])), len(matrix)*4), x, ggF32)
+}
+
+func (cl *openCL) packed(dst []float32, matrix []byte, x []float32, kind uint32) error {
 	const copyRead = (1 << 5) | (1 << 2) // CL_MEM_COPY_HOST_PTR | CL_MEM_READ_ONLY
 	const writeOnly = 1 << 1
 	var buf [3]uintptr
@@ -93,7 +104,7 @@ func (cl *openCL) project(dst, matrix, x []float32) error {
 		}
 	}()
 	// The vendor copies the input synchronously. Readback below is blocking.
-	buf[0], _, _ = cl.buffer.Call(cl.context, copyRead, uintptr(len(matrix)*4), uintptr(unsafe.Pointer(&matrix[0])), 0)
+	buf[0], _, _ = cl.buffer.Call(cl.context, copyRead, uintptr(len(matrix)), uintptr(unsafe.Pointer(&matrix[0])), 0)
 	buf[1], _, _ = cl.buffer.Call(cl.context, copyRead, uintptr(len(x)*4), uintptr(unsafe.Pointer(&x[0])), 0)
 	buf[2], _, _ = cl.buffer.Call(cl.context, writeOnly, uintptr(len(dst)*4), 0, 0)
 	for i, v := range buf {
@@ -107,6 +118,10 @@ func (cl *openCL) project(dst, matrix, x []float32) error {
 	}
 	width := uint32(len(x))
 	status, _, _ := cl.arg.Call(cl.kernel, 3, 4, uintptr(unsafe.Pointer(&width)))
+	if int32(status) != 0 {
+		return errCLRun
+	}
+	status, _, _ = cl.arg.Call(cl.kernel, 4, 4, uintptr(unsafe.Pointer(&kind)))
 	if int32(status) != 0 {
 		return errCLRun
 	}

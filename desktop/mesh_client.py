@@ -30,10 +30,13 @@ class MeshClient(QObject):
     failure = Signal(str)
     sharing = Signal(str)
     busy = Signal(bool)
+    api_changed = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.request = self.worker = None
+        self.request = self.worker = self.api = None
+        self.api_key = ""
+        self.api_stopping = False
         self.closing = False
 
     def _process(self):
@@ -65,7 +68,8 @@ class MeshClient(QObject):
         timer = QTimer(proc)
         timer.setSingleShot(True)
         timer.timeout.connect(self.cancel)
-        timer.start(920000 if args[0] == "pull" else 160000)
+        timeout = {"download": 7300, "import": 1800, "models": 1800, "pull": 1800, "generate": 960}
+        timer.start(1000 * timeout.get(args[0], 160))
 
         def started():
             if data:
@@ -142,6 +146,67 @@ class MeshClient(QObject):
             proc.closeWriteChannel()
             QTimer.singleShot(6500, lambda: proc.kill() if self.worker is proc else None)
 
+    def start_api(self, args):
+        if self.api or self.closing:
+            return
+        proc = self._process()
+        if not proc:
+            return
+        self.api = proc
+        self.api_stopping = False
+        proc.setArguments(["api", "--parent-stdin", *args])
+        # Neither channel participates in the general request/logging path.
+        proc.setStandardErrorFile(QProcess.nullDevice())
+        self.api_changed.emit("Starting…")
+        pending = bytearray()
+        startup = QTimer(proc)
+        startup.setSingleShot(True)
+        startup.timeout.connect(proc.kill)
+
+        def read():
+            part = bytes(proc.readAllStandardOutput())
+            if self.api is not proc or self.api_stopping:
+                return
+            pending.extend(part)
+            if len(pending) < 65:
+                return
+            if self.api_key or not re.fullmatch(rb"[0-9a-f]{64}\n", pending):
+                pending.clear()
+                proc.kill()
+                return
+            startup.stop()
+            self.api_key = pending[:-1].decode("ascii")
+            pending.clear()
+            self.api_changed.emit("Ready")
+
+        def ended(*_):
+            if self.api is not proc:
+                return
+            unexpected = not self.closing and not self.api_stopping
+            startup.stop()
+            pending.clear()
+            self.api_key = ""
+            self.api = None
+            proc.deleteLater()
+            self.api_changed.emit("")
+            if unexpected:
+                self.failure.emit("Local API stopped. Check port 9401, GPU settings and paired devices.")
+
+        proc.readyReadStandardOutput.connect(read)
+        proc.finished.connect(ended)
+        proc.errorOccurred.connect(lambda e: ended() if e == QProcess.FailedToStart else None)
+        startup.start(30000)
+        proc.start()
+
+    def stop_api(self):
+        proc = self.api
+        if proc and not self.api_stopping:
+            self.api_stopping = True
+            self.api_key = ""
+            self.api_changed.emit("Stopping…")
+            proc.closeWriteChannel()
+            QTimer.singleShot(6500, lambda: proc.kill() if self.api is proc else None)
+
     def cancel(self):
         if self.request:
             self.request.kill()
@@ -150,7 +215,8 @@ class MeshClient(QObject):
         self.closing = True
         self.cancel()
         self.stop_worker()
-        for proc in (self.request, self.worker):
+        self.stop_api()
+        for proc in (self.request, self.worker, self.api):
             if proc is not None and not proc.waitForFinished(750):
                 proc.kill()
                 proc.waitForFinished(1000)

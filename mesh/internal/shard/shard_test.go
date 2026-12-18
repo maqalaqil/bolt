@@ -23,7 +23,7 @@ import (
 var testID = strings.Repeat("ab", 32)
 var files = Files{filepath.Join("..", "builtin", "stories260K.bin"), filepath.Join("..", "builtin", "tok512.bin")}
 
-func lookup(id string) (Files, error) {
+func lookup(_ context.Context, id string) (Files, error) {
 	if id != testID {
 		return Files{}, errors.New("model is not enabled")
 	}

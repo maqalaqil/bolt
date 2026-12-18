@@ -135,11 +135,11 @@ func Open(c Config) (*Node, error) {
 			return nil, err
 		}
 	}
-	n.shards = shard.New(func(id string) (shard.Files, error) {
+	n.shards = shard.New(func(ctx context.Context, id string) (shard.Files, error) {
 		if !n.shared[id] {
 			return shard.Files{}, errors.New("unavailable model")
 		}
-		w, t, e := cs.Resolve(id)
+		w, t, e := cs.ResolveContext(ctx, id)
 		return shard.Files{Weights: w, Tokenizer: t}, e
 	}, n.pool.reserve)
 	return n, nil
@@ -175,9 +175,10 @@ func (n *Node) Status() Status {
 }
 
 type Request struct {
-	Model     string `json:"model"`
-	Prompt    string `json:"prompt"`
-	MaxTokens int    `json:"max_tokens"`
+	Messages  []model.Message `json:"messages,omitempty"`
+	Model     string          `json:"model"`
+	Prompt    string          `json:"prompt"`
+	MaxTokens int             `json:"max_tokens"`
 }
 type Reply struct {
 	Text   string `json:"text"`
@@ -185,6 +186,9 @@ type Reply struct {
 }
 
 func (r Request) validate() error {
+	if r.Messages != nil && (r.Prompt != "" || model.ValidateMessages(r.Messages) != nil) {
+		return errors.New("invalid chat messages")
+	}
 	if !validID(r.Model) || r.MaxTokens < 1 || r.MaxTokens > model.MaxNewTokens || len(r.Prompt) > model.MaxPromptBytes {
 		return errors.New("invalid model, prompt or token limit")
 	}
@@ -194,7 +198,7 @@ func (n *Node) Local(ctx context.Context, r Request) (Reply, error) {
 	if err := r.validate(); err != nil {
 		return Reply{}, err
 	}
-	w, t, err := n.Cache.Resolve(r.Model)
+	w, t, err := n.Cache.ResolveContext(ctx, r.Model)
 	if err != nil {
 		return Reply{}, err
 	}
@@ -222,7 +226,7 @@ func (n *Node) Local(ctx context.Context, r Request) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
-	out, err := model.Generate(ctx, s, tok, r.Prompt, r.MaxTokens)
+	out, err := model.Generate(model.WithChat(ctx, r.Messages), s, tok, r.Prompt, r.MaxTokens)
 	return Reply{Text: out, Worker: "local"}, err
 }
 func Decode(r io.Reader, v any) error {
@@ -288,7 +292,7 @@ func (n *Node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	w = result
 	timeout := 2 * time.Minute
-	if grant == "cache" {
+	if grant == "cache" || grant == "shard" || grant == "infer" {
 		timeout = 15 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)

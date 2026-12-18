@@ -119,6 +119,8 @@ For the Docker row, [start the Bolt API and point the client at its private sock
 
 Open [Mesh](mesh/README.md) to run the included story model offline, send approved jobs to Linux workers or [split inference across up to eight devices](mesh/docs/sharding.md). Pair devices by fingerprint and opt into [GPU sharing](mesh/docs/gpu.md) with Metal or OpenCL. No worker starts automatically. The included five-layer model supports up to five devices. Each device needs a matching model and tokenizer on disk.
 
+**After dev.23, in development** · [Run a large model on three computers](mesh/README.md#run-a-large-model-on-three-computers) with GGUF imports, verified Qwen downloads, opt-in discovery and automatic layer placement. Each computer loads its own layers into a separate memory budget. Use [Metal, OpenCL or CUDA](mesh/docs/gpu.md) where supported and connect a client through the [local chat API](mesh/docs/api.md).
+
 ## MCP Code Mode
 
 Open **Runtime → MCP Code Mode**, connect a supported client and restart that client. The bundled server starts with read-only access. Use `search` to discover operations and `execute` to combine them. For example, list unhealthy services by name.

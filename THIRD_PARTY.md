@@ -30,4 +30,4 @@ Lima, BuildKit, crane, Docker, iproute2, Kiri Lite and QEMU are independent tool
 
 ## Bolt Mesh
 
-The desktop apps include the Mesh helper and the [TinyStories sample checkpoint and tokenizer](mesh/internal/builtin/README.md) distributed under the [MIT license](mesh/internal/builtin/LICENSE). The matching license and model information ship in the Mesh resources. GPU acceleration uses the host’s Metal or OpenCL driver.
+The desktop apps include the Mesh helper and the [TinyStories sample checkpoint and tokenizer](mesh/internal/builtin/README.md) distributed under the [MIT license](mesh/internal/builtin/LICENSE). The matching license and model information ship in the Mesh resources. GPU acceleration uses the host’s Metal, OpenCL or CUDA driver. Optional [Qwen model downloads](mesh/docs/cache.md#download-a-pinned-model) are separate from the application. Review the model publisher’s license before redistributing weights.

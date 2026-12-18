@@ -10,12 +10,20 @@ struct MeshReport: Decodable {
     let free_memory_mib: Int
     let gpu: String?
     let status_ms: Int
+    let models: [String]?
 
     var detail: String {
         guard online else { return "Unavailable or status denied" }
         let accelerator = gpu.flatMap { $0.isEmpty ? nil : $0 } ?? "CPU"
         return "\(os) · \(arch) · \(free_cpus) slots · \(free_memory_mib) MiB · \(accelerator) · \(status_ms) ms"
     }
+}
+
+struct MeshHint: Decodable, Identifiable {
+    let address: String
+    let fingerprint: String
+    let code: String
+    var id: String { code }
 }
 
 private struct MeshCatalog: Decodable { let stories: String; let ids: [String] }
@@ -31,8 +39,11 @@ private struct MeshFailure: LocalizedError {
 final class MeshSession: ObservableObject {
     @Published var fingerprint = ""
     @Published var peers: [MeshPeer] = []
+    @Published var lanAddresses: [MeshHint] = []
+    @Published var nearby: [MeshHint] = []
     @Published var reports: [String: String] = [:]
     @Published var models = ["stories"]
+    private var storiesID = ""
     @Published var gpu = ""
     @Published var output = ""
     @Published var source = ""
@@ -40,6 +51,12 @@ final class MeshSession: ObservableObject {
     @Published var working = ""
     @Published var listener = ""
     @Published var serving = false
+
+    @Published private(set) var apiRoute = ""
+    @Published private(set) var apiReady = false
+    private var apiKey = ""
+    private var apiProcess: Process?
+    private var apiInput: Pipe?
 
     private var process: Process?
     private var worker: Process?
@@ -108,6 +125,7 @@ final class MeshSession: ObservableObject {
         peers = try decoder.decode([MeshPeer].self, from: await execute(["peers"]))
         reports = [:]
         let catalog = try decoder.decode(MeshCatalog.self, from: await execute(["models"]))
+        storiesID = catalog.stories
         models = ["stories"] + catalog.ids.filter { $0 != catalog.stories }
     }
 
@@ -121,11 +139,64 @@ final class MeshSession: ObservableObject {
         }
     }
 
+    func listAddresses(port: String) {
+        perform("Looking up local addresses") {
+            self.nearby = []
+            self.lanAddresses = []
+            let args = ["pair-code", "--port", port]
+            self.lanAddresses = try JSONDecoder().decode([MeshHint].self, from: await self.execute(args))
+            if self.lanAddresses.isEmpty { self.message = "No private IPv4 address found. You can still enter a device manually." }
+        }
+    }
+
+    func discover(_ hint: MeshHint) {
+        perform("Looking for nearby devices for 15 seconds") {
+            self.nearby = []
+            let parts = hint.address.components(separatedBy: ":")
+            guard parts.count == 2 else { throw MeshFailure("Refresh LAN addresses.") }
+            let args = ["nearby", "--ip", parts[0], "--port", parts[1]]
+            self.nearby = try JSONDecoder().decode([MeshHint].self, from: await self.execute(args))
+            if self.nearby.isEmpty { self.message = "No devices found. Search on both devices at once or exchange pairing codes." }
+        }
+    }
+
+    func readPairingCode(_ code: String, then use: @escaping (MeshHint) -> Void) {
+        guard code.hasPrefix("BM1/"), code.utf8.count <= 96, !code.utf8.contains(0) else {
+            message = "Copy a Bolt pairing code from the other device."
+            return
+        }
+        perform("Reading pairing code") {
+            let hint = try JSONDecoder().decode(MeshHint.self, from: await self.execute(["pair-code", "--read", code]))
+            use(hint)
+        }
+    }
+
     func probe(_ peer: MeshPeer) {
         perform("Checking \(peer.name)") {
             let args = ["status"] + (try MeshPlan.targets([peer]))
             let reports = try JSONDecoder().decode([MeshReport].self, from: await self.execute(args))
             self.reports[peer.id] = reports.first?.detail ?? "No status available."
+        }
+    }
+
+    func capacity(_ peers: [MeshPeer], model: String, memory: Int, gpu: Bool) {
+        perform("Checking the selected workers") {
+            let args = ["status"] + (try MeshPlan.targets(peers))
+            let results = try JSONDecoder().decode([MeshReport].self, from: await self.execute(args))
+            let id = model == "stories" ? self.storiesID : model
+            var issues: [String] = []
+            var total = memory
+            for worker in results {
+                let name = worker.name
+                if !worker.online { issues.append("\(name) unavailable or status denied") }
+                else if worker.models?.contains(id) != true { issues.append("\(name) is missing this model") }
+                else if worker.free_cpus < 1 { issues.append("\(name) is busy") }
+                else if gpu && (worker.gpu ?? "").isEmpty { issues.append("\(name) needs GPU sharing") }
+                else { total += worker.free_memory_mib }
+            }
+            self.message = issues.isEmpty
+                ? "\(total) MiB across \(results.count + 1) devices including this Mac’s budget. Each layer range must fit its device. Capacity is checked again at generation."
+                : issues.joined(separator: " · ")
         }
     }
 
@@ -217,7 +288,72 @@ final class MeshSession: ObservableObject {
         if let worker, worker.isRunning { worker.terminate() }
     }
 
+    func startAPI(_ args: [String], route: String) {
+        guard apiProcess == nil, !quitting else { return }
+        let task = helper(args), input = Pipe(), output = Pipe()
+        task.standardInput = input
+        task.standardOutput = output
+        task.standardError = FileHandle.nullDevice
+        do { try task.run() }
+        catch { message = "Could not launch the bundled Mesh API."; return }
+        apiProcess = task
+        apiInput = input
+        apiRoute = route
+        message = ""
+        Task.detached { [weak self] in
+            let reader = output.fileHandleForReading
+            let key = String(decoding: reader.readData(ofLength: 65), as: UTF8.self)
+            await self?.receivedKey(task, key)
+            task.waitUntilExit()
+            await self?.apiFinished(task)
+        }
+    }
+
+    private func receivedKey(_ task: Process, _ line: String) {
+        guard apiProcess === task, apiInput != nil else { return }
+        let key = String(line.dropLast())
+        guard line.hasSuffix("\n"), MeshPlan.digest(key) else {
+            message = "API unavailable. Check port 9401, GPU support and selected devices."
+            stopAPI()
+            return
+        }
+        apiKey = key
+        apiReady = true
+    }
+
+    func copyAPIKey() {
+        guard apiReady else { return }
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(apiKey, forType: .string)
+        board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        let change = board.changeCount
+        Task {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            if board.changeCount == change { board.clearContents() }
+        }
+    }
+
+    private func apiFinished(_ task: Process) {
+        guard apiProcess === task else { return }
+        if apiInput != nil { message = "Mesh API stopped unexpectedly." }
+        apiProcess = nil
+        apiInput = nil
+        apiReady = false
+        apiKey = ""
+        apiRoute = ""
+    }
+
+    func stopAPI() {
+        apiReady = false
+        apiKey = ""
+        try? apiInput?.fileHandleForWriting.close()
+        apiInput = nil
+        if let apiProcess, apiProcess.isRunning { apiProcess.terminate() }
+    }
+
     func shutdown() {
+        stopAPI()
         quitting = true
         cancel()
         stop()

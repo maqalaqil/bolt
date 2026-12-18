@@ -76,19 +76,19 @@ int mesh_cl_init(const char *source, char *name, size_t capacity) {
     return kernel != NULL;
 }
 
-int mesh_cl_run(float *dst, const float *matrix, const float *x, u32 rows, u32 cols) {
+int mesh_cl_run(float *dst, const void *matrix, const float *x, u32 rows, u32 cols, u32 bytes, u32 kind) {
     // COPY_HOST_PTR consumes the Go data before returning. A blocking readback
     // completes the in-order queue before these buffers can be recycled.
     handle buf[3] = { NULL, NULL, NULL };
     size_t local = 64, global = local * rows;
     int ok = 0;
     const flags copyRead = (1<<5) | (1<<2), writeOnly = (1<<1);
-    buf[0] = newBuffer(context,copyRead,(size_t)rows*cols*4,(void *)matrix,NULL);
+    buf[0] = newBuffer(context,copyRead,bytes,(void *)matrix,NULL);
     buf[1] = newBuffer(context,copyRead,cols*4,(void *)x,NULL);
     buf[2] = newBuffer(context,writeOnly,rows*4,NULL,NULL);
     for (u32 i=0; i<3; i++)
         if (!buf[i] || setArg(kernel,i,sizeof(handle),&buf[i])) goto done;
-    if (setArg(kernel,3,sizeof(cols),&cols)) goto done;
+    if (setArg(kernel,3,sizeof(cols),&cols) || setArg(kernel,4,sizeof(kind),&kind)) goto done;
     if (enqueue(queue,kernel,1,NULL,&global,&local,0,NULL,NULL)) goto done;
     if (readBuffer(queue,buf[2],1,0,rows*4,dst,0,NULL,NULL)) {
         finish(queue);

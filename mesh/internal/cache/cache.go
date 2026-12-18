@@ -19,10 +19,10 @@ import (
 )
 
 const (
-	maxWeights   int64 = 4 << 30
+	maxWeights   int64 = 64 << 30
 	maxTokenizer int64 = 8 << 20
 	maxManifest  int64 = 1024
-	quota        int64 = 16 << 30
+	quota        int64 = 128 << 30
 	maxFiles           = 4096
 )
 
@@ -163,19 +163,31 @@ func (s *Store) has(ctx context.Context, digest string, limit int64) error {
 }
 
 func (s *Store) Resolve(id string) (string, string, error) {
+	return s.ResolveContext(context.Background(), id)
+}
+
+// ResolveContext stops hashing large models on disconnect or revocation.
+func (s *Store) ResolveContext(ctx context.Context, id string) (string, string, error) {
 	m, e := s.manifest(id)
 	if e != nil {
 		return "", "", e
 	}
-	if e = s.has(context.Background(), m.Weights, maxWeights); e != nil {
+	if e = s.has(ctx, m.Weights, maxWeights); e != nil {
 		return "", "", e
 	}
-	if e = s.has(context.Background(), m.Tokenizer, maxTokenizer); e != nil {
+	if m.Weights == m.Tokenizer {
+		return s.blob(m.Weights), s.blob(m.Weights), nil
+	}
+	if e = s.has(ctx, m.Tokenizer, maxTokenizer); e != nil {
 		return "", "", e
 	}
 	return s.blob(m.Weights), s.blob(m.Tokenizer), nil
 }
 func (s *Store) List() ([]Manifest, error) {
+	return s.ListContext(context.Background())
+}
+
+func (s *Store) ListContext(ctx context.Context) ([]Manifest, error) {
 	if e := s.check(); e != nil {
 		return nil, e
 	}
@@ -193,11 +205,11 @@ func (s *Store) List() ([]Manifest, error) {
 		if e != nil {
 			continue
 		}
-		if _, _, e = s.Resolve(id); e == nil {
+		if _, _, e = s.ResolveContext(ctx, id); e == nil {
 			out = append(out, m)
 		}
 	}
-	return out, nil
+	return out, ctx.Err()
 }
 
 // Serialize writers across processes. Verified readers never take this lock.
@@ -329,6 +341,20 @@ func (s *Store) commit(m Manifest) (Manifest, error) {
 	return m, nil
 }
 
+// ImportGGUF binds both manifest entries to the one self-contained blob.
+// Older readers cannot silently interpret a large model as a legacy tokenizer.
+func (s *Store) ImportGGUF(ctx context.Context, weights io.Reader) (Manifest, error) {
+	release, err := s.begin()
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer release()
+	w, err := s.stage(ctx, weights, "", maxWeights)
+	if err != nil {
+		return Manifest{}, fmt.Errorf("GGUF: %w", err)
+	}
+	return s.commit(Manifest{w, w})
+}
 func (s *Store) Import(weights, tokenizer io.Reader) (Manifest, error) {
 	release, e := s.begin()
 	if e != nil {

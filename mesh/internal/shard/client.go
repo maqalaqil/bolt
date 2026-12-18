@@ -23,9 +23,10 @@ const MaxWorkers = 7
 // Peer is an explicit controller selection with a mutually pinned TLS client.
 // A worker never supplies the next hop in a pipeline.
 type Peer struct {
-	Client     *http.Client
-	BaseURL    string
-	RequireGPU bool
+	Client        *http.Client
+	BaseURL       string
+	RequireGPU    bool
+	FreeMemoryMiB int // Zero when the worker withholds status.
 }
 
 type link struct {
@@ -140,27 +141,39 @@ func closeStages(ctx context.Context, links []link) {
 
 // openStages assigns contiguous half-open ranges in selection order. Each
 // worker admits its own stage before any activation leaves the controller.
-func openStages(ctx context.Context, links []link, digest []byte, start, layers, limit int) error {
+func openStages(ctx context.Context, links []link, digest []byte, ends []int, limit int) error {
+	// Load disjoint stages concurrently so a fast worker doesn't lose its
+	// lease waiting for a succession of slower disks. Join every open before
+	// cleanup so acquired tickets from later peers cannot be missed.
+	var wg sync.WaitGroup
+	errs := make([]error, len(links))
 	for i := range links {
-		end := start + (layers-start)/(len(links)-i)
-		op := "open"
-		request := make([]byte, header, header+2)
-		copy(request, digest)
-		order.PutUint16(request[keyLen:], uint16(start))
-		order.PutUint16(request[keyLen+2:], uint16(limit))
-		if end < layers {
-			op = "open-range"
-			request = order.AppendUint16(request, uint16(end))
-		}
-		if links[i].requireGPU {
-			op += "-gpu"
-		}
-		key, err := links[i].call(ctx, op, request, keyLen)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			start, end := ends[i], ends[i+1]
+			op := "open"
+			request := make([]byte, header, header+2)
+			copy(request, digest)
+			order.PutUint16(request[keyLen:], uint16(start))
+			order.PutUint16(request[keyLen+2:], uint16(limit))
+			if i+1 < len(links) {
+				op = "open-range"
+				request = order.AppendUint16(request, uint16(end))
+			}
+			if links[i].requireGPU {
+				op += "-gpu"
+			}
+			key, err := links[i].call(ctx, op, request, keyLen)
+			errs[i] = err
+			links[i].key = key
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
 		if err != nil {
 			return fmt.Errorf("worker %d: %w", i+1, err)
 		}
-		links[i].key = key
-		start = end
 	}
 	return nil
 }
@@ -234,26 +247,26 @@ func GenerateMulti(ctx context.Context, peers []Peer, files Files, id string, sp
 	if err != nil {
 		return "", err
 	}
-	ids, err := tok.Encode(prompt)
+	ids, err := tok.EncodePrompt(ctx, prompt)
 	if err != nil {
 		return "", err
 	}
 	limit := len(ids) + maxTokens
-	k, need, err := firstStage(c, len(links), split, limit, memoryMiB)
+	ends, need, err := placement(c, peers, split, limit, memoryMiB)
 	if err != nil {
 		return "", err
 	}
-	stage, err := model.Load(ctx, files.Weights, 0, k, limit, need)
+	stage, err := model.Load(ctx, files.Weights, 0, ends[0], limit, need)
 	if err != nil {
 		return "", err
 	}
 	if stage.Config() != c {
 		return "", errors.New("model changed during load")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, RunTimeout)
 	defer cancel()
 	defer closeStages(ctx, links)
-	if err := openStages(ctx, links, digest, k, c.Layers, limit); err != nil {
+	if err := openStages(ctx, links, digest, ends, limit); err != nil {
 		return "", err
 	}
 	frame := make([]byte, header+maxRows*c.Dim*4)
@@ -277,6 +290,7 @@ func GenerateMulti(ctx context.Context, peers []Peer, files Files, id string, sp
 		}
 		return relay(ctx, links, frame[:offset], pos, c.Vocab)
 	}
+	progress := model.BeginGeneration(ctx, len(ids))
 	var next int
 	for len(ids) > 0 {
 		n := min(maxRows, len(ids))
@@ -287,8 +301,11 @@ func GenerateMulti(ctx context.Context, peers []Peer, files Files, id string, sp
 		ids = ids[n:]
 	}
 	completion := make([]int, 0, maxTokens)
-	for next != model.BOS && next != model.EOS && len(completion) < maxTokens {
+	for !tok.IsStop(next) && len(completion) < maxTokens {
 		completion = append(completion, next)
+		if err := progress.Token(tok, next); err != nil {
+			return "", err
+		}
 		if len(completion) == maxTokens {
 			break
 		}
@@ -296,6 +313,9 @@ func GenerateMulti(ctx context.Context, peers []Peer, files Files, id string, sp
 		if err != nil {
 			return "", err
 		}
+	}
+	if err := progress.Finish(); err != nil {
+		return "", err
 	}
 	return tok.Decode(completion)
 }
