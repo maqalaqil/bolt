@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 75
     env:
       BASE: 675582e
-      BRANCH: 3c13e72
+      BRANCH: 00cfc4c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,9 +71,5 @@ jobs:
         run: |
           export LAYER=$RUNNER_TEMP/fix/layer.tar
           engines="branch=$HOME/bin/bolt-BRANCH base=$HOME/bin/bolt-BASE copy=$HOME/bin/bolt-COPY"
-          echo "KEPT"
-          python3 bench/trial/pauses.py "$RUNNER_TEMP/kept" 40 800 40 $engines
-          echo "AUTO-REMOVED"
-          AUTO=1 python3 bench/trial/pauses.py "$RUNNER_TEMP/auto" 40 800 40 $engines
           echo "DOCKER CP"
           python3 bench/trial/cp.py 20 bolt=$HOME/bin/bolt-BRANCH docker=@/var/run/docker.sock kiri=@/run/kiri/docker.sock
