@@ -145,7 +145,7 @@ The check looks the saved user up in the image and covers command settings. It d
 
 ## Image settings and identity
 
-`bolt image inspect TAG` prints one JSON object. Inspecting a deferred tag first downloads the image. The saved `Config` contains `Entrypoint`, `Cmd`, `Env`, `WorkingDir` and `User`. Inspect output can reveal sensitive environment values. Keep credentials out of the image.
+`bolt image inspect TAG` prints one JSON object. Inspecting a deferred tag first downloads the image. The saved `Config` contains `Entrypoint`, `Cmd`, `Env`, `WorkingDir`, `User` and [what else the image declares](#volumes-ports-labels-and-checks-of-an-image). Inspect output can reveal sensitive environment values. Keep credentials out of the image.
 
 | Command | Result |
 | --- | --- |
@@ -156,13 +156,27 @@ The check looks the saved user up in the image and covers command settings. It d
 
 Bolt passes argument arrays directly to the process. An image with neither a command nor an entrypoint needs an explicit executable. A working directory must be absolute and exist inside the job. The last value for a variable wins. Image variables override Bolt’s base environment and job values override image variables.
 
-Bolt honors a supported image `User` unless you explicitly select another identity. Changing the executable or arguments leaves the user unchanged. The importer limits normalized settings to 128 KiB and each argument or environment array to 4,096 entries. Health checks, automatic volumes, exposed ports and stop signals from image metadata are unsupported.
+Bolt honors a supported image `User` unless you explicitly select another identity. Changing the executable or arguments leaves the user unchanged. The importer limits normalized settings to 128 KiB and each argument or environment array to 4,096 entries. Labels and other metadata have a limit of 1 MiB.
 
 For built, loaded and pulled images, `Id` is the digest of the original image configuration, the same one that Docker shows. `RootFS.Layers` lists the layers as Docker does. `BoltRootFSDigest` identifies the stored files. Use the manifest digest in `RepoDigests` to pin a remote source.
 
 Images share equal layers on disk, and a pull downloads only layers that the store does not have. An image that an earlier version stored as one tree stays that way. So does an image whose layers depend on each other's directories, which is rare. Nothing needs a migration.
 
 A raw `bolt import` and tags from older Bolt versions have no retained defaults. Their ID remains the archive digest. To recover defaults, [back up the store](operations.md#upgrade-and-rollback) and pull or build the image again.
+
+### Volumes, ports, labels and checks of an image
+
+Bolt keeps these Dockerfile instructions with images that this version pulls or builds. Pull older ones again to add them. Earlier versions of Bolt cannot read an image that has any of them.
+
+| Instruction | API containers | `bolt run` and Compose files in `bolt compose` |
+| --- | --- | --- |
+| `VOLUME` | A new [anonymous volume](mounts.md#let-a-container-have-its-own-volume) with the image's files, unless something else is mounted there | The same |
+| `HEALTHCHECK` | Runs as a [health check](api.md#check-the-health-of-a-container). Options of the command replace single values, `--no-healthcheck` turns it off | The same for [services](services.md#health-checks-and-restarts). Not used by foreground jobs |
+| `STOPSIGNAL` | Used by `docker stop` and `docker restart` | Used by `bolt stop` and `down`. Replace it with `--stop-signal` or `stop_signal` |
+| `LABEL` | Labels of the container, also for filters. Your own win | Not used |
+| `EXPOSE` | Shown by inspect. Nothing is published | Not used |
+
+A snapshot and a [pool](pool.md) have no volumes of the image. A declaration that Bolt cannot honor, such as a volume at `/proc`, fails the start with its reason.
 
 ## Run as a non-root user
 

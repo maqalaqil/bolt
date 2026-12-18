@@ -98,6 +98,8 @@ Run options (before tag)
   --pull WHEN           missing (default), always or never
   --restart POLICY      Detached only. no, on-failure[:N], always or unless-stopped
   --health-cmd CMD      Detached only. Run CMD with /bin/sh -c in the service
+  --no-healthcheck      Ignore the health check of the image
+  --stop-signal NAME    Detached only. Signal that stops the service (default from the image or TERM)
   --health-interval D   Delay between checks, e.g. 10s
   --health-timeout D    Maximum time for one check
   --health-retries N    Failed checks before marking the service unhealthy
@@ -162,6 +164,7 @@ struct RunOptions {
     pull: Option<registry::Policy>,
     interactive: bool,
     tty: bool,
+    stop_signal: Option<String>,
 }
 
 impl RunOptions {
@@ -169,6 +172,12 @@ impl RunOptions {
         if key == "--restart" {
             ensure!(self.restart.is_none(), "duplicate --restart");
             self.restart = Some(value.parse()?);
+            return Ok(());
+        }
+        if key == "--stop-signal" {
+            api::signals::stop(Some(&value), None)?;
+            ensure!(self.stop_signal.is_none(), "duplicate --stop-signal");
+            self.stop_signal = Some(value);
             return Ok(());
         }
         let probe = self.health.get_or_insert_default();
@@ -194,14 +203,16 @@ impl RunOptions {
         Ok(())
     }
 
-    fn validate(&self, job: &Job) -> Result<Option<health::Check>> {
+    fn validate(&self, job: &Job) -> Result<health::Declared> {
         ensure!(
             self.detach || self.name.is_none(),
             "--name requires --detach"
         );
+        // Only a supervisor can check, restart or stop a container.
+        let checked = self.health.as_ref().is_some_and(|health| !health.disable);
         ensure!(
-            self.detach || (self.restart.is_none() && self.health.is_none()),
-            "--restart and health checks require --detach"
+            self.detach || (self.restart.is_none() && self.stop_signal.is_none() && !checked),
+            "--restart, --stop-signal and health checks require --detach"
         );
         ensure!(
             !self.detach || job.snapshot.is_none(),
@@ -216,8 +227,8 @@ impl RunOptions {
             "a snapshot job has no terminal of its own"
         );
         match &self.health {
-            Some(config) => config.compile(|s| Ok(s.to_owned())),
-            None => Ok(None),
+            Some(config) => config.declare(|s| Ok(s.to_owned())),
+            None => Ok(Default::default()),
         }
     }
 }
@@ -266,9 +277,18 @@ fn parse_job(args: Vec<OsString>, mut run: Option<&mut RunOptions>) -> Result<(S
                 opts.interactive |= flag.contains('i');
                 opts.tty |= flag != "-i" && flag != "--interactive";
             }
+            "--no-healthcheck" => {
+                run.as_mut()
+                    .context("--no-healthcheck requires bolt run")?
+                    .health
+                    .get_or_insert_default()
+                    .disable = true
+            }
             "-d" | "--detach" => run.as_mut().context("detach requires bolt run")?.detach = true,
             key if key == "--restart"
                 || key.starts_with("--restart=")
+                || key == "--stop-signal"
+                || key.starts_with("--stop-signal=")
                 || key.starts_with("--health-") =>
             {
                 let opts = run
@@ -542,10 +562,16 @@ fn execute() -> Result<i32> {
             let base = store()?;
             let image = registry::obtain(&base, &tag, opts.pull.unwrap_or_default())?;
             image.apply(&mut job, true)?;
+            if job.snapshot.is_none() {
+                image.declare_volumes(&mut job)?;
+            }
             if opts.detach {
                 let name = opts
                     .name
                     .unwrap_or_else(|| format!("bolt-{}", std::process::id()));
+                let health = health.complete(image.metadata())?;
+                let stop_signal =
+                    api::signals::stop(opts.stop_signal.as_deref(), image.metadata())?;
                 let task = supervisor::Task {
                     name: &name,
                     identity: Some(supervisor::Identity::new(&tag)?),
@@ -555,6 +581,7 @@ fn execute() -> Result<i32> {
                     started: vec![],
                     healthy: vec![],
                     health,
+                    stop_signal,
                     restart: opts.restart.unwrap_or_default(),
                 };
                 return supervisor::start(
@@ -622,6 +649,11 @@ mod tests {
             Some(health::Test::Shell(s)) if s == "echo=$TOKEN"
         ));
         detached("-d --health-cmd true --restart always demo").unwrap();
+        detached("--no-healthcheck demo").unwrap();
+        // An image can supply the command. Without one the start fails.
+        let opts = detached("-d --health-interval 1s demo").unwrap();
+        let own = opts.health.unwrap().declare(|s| Ok(s.to_owned())).unwrap();
+        assert!(own.complete(None).is_err());
     }
 
     #[test]
@@ -650,7 +682,10 @@ mod tests {
             "--health-cmd true demo",
             "-d --restart=always --restart no demo",
             "-d --restart=on-failure:0 demo",
-            "-d --health-interval 1s demo",
+            "-d --health-interval=0s demo",
+            "-d --stop-signal TERM --stop-signal=INT demo",
+            "-d --stop-signal nope demo",
+            "--stop-signal TERM demo",
             "-d --health-cmd true --health-cmd=false demo",
             "-d --health-cmd true --health-timeout=1s --health-timeout 2s demo",
             "-d --health-cmd true --health-retries=-1 demo",

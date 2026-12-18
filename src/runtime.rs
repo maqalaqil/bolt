@@ -1047,12 +1047,8 @@ impl Child {
         self.reap(libc::WNOHANG)
     }
 
-    /// Ask the namespace's PID 1 to flush state. Its supervisor owns the
-    /// deadline and keeps draining both output streams while waiting.
-    pub(crate) fn terminate(&self) -> Result<()> {
-        self.signal(libc::SIGTERM)
-    }
-
+    /// Ask the namespace's PID 1 to act. Its supervisor owns any deadline
+    /// and keeps draining both output streams while waiting.
     pub(crate) fn signal(&self, signal: i32) -> Result<()> {
         anyhow::ensure!(
             !self.exec_group && self.code.is_none() && self.pid > 1,

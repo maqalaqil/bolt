@@ -1,5 +1,6 @@
 //! Health probes run as exec commands inside a live service. The supervisor
 //! polls their pidfds and owns their cancellation, just as for client exec.
+pub(crate) use crate::api::health::Config as Declared;
 use crate::{exec::Options, runtime};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -123,7 +124,9 @@ fn duration(mut text: &str, allow_zero: bool) -> Result<Duration> {
 }
 
 impl Config {
-    pub fn compile(&self, literal: impl Fn(&str) -> Result<String>) -> Result<Option<Check>> {
+    /// Check the settings and bring them into Docker's form. The image can
+    /// complete them later.
+    pub fn declare(&self, literal: impl Fn(&str) -> Result<String>) -> Result<Declared> {
         let disabled = matches!(&self.test, Some(Test::List(v)) if v == &["NONE"]);
         if self.disable || disabled {
             ensure!(
@@ -135,42 +138,54 @@ impl Config {
                     && self.start_interval.is_none(),
                 "a disabled healthcheck cannot include other settings"
             );
-            return Ok(None);
+            return Ok(Declared::disabled());
         }
         let shell = |script: &str| -> Result<Vec<String>> {
             ensure!(!script.trim().is_empty(), "empty healthcheck shell command");
-            Ok(vec!["/bin/sh".into(), "-c".into(), literal(script)?])
+            Ok(vec!["CMD-SHELL".into(), literal(script)?])
         };
-        let argv = match self.test.as_ref().context("healthcheck requires test")? {
-            Test::Shell(script) => shell(script)?,
-            Test::List(list) => match list.as_slice() {
-                [mode, args @ ..] if mode == "CMD" => {
-                    args.iter().map(|arg| literal(arg)).collect::<Result<_>>()?
-                }
+        let test = match &self.test {
+            None => None,
+            Some(Test::Shell(script)) => Some(shell(script)?),
+            Some(Test::List(list)) => Some(match list.as_slice() {
+                [mode, args @ ..] if mode == "CMD" => std::iter::once(Ok(mode.clone()))
+                    .chain(args.iter().map(|arg| literal(arg)))
+                    .collect::<Result<_>>()?,
                 [mode, script] if mode == "CMD-SHELL" => shell(script)?,
                 _ => bail!("expected a healthcheck command, CMD, CMD-SHELL or NONE"),
+            }),
+        };
+        let time = |name: &str, value: &Option<String>, allow_zero| {
+            let parse = |text: &str| duration(text, allow_zero);
+            value
+                .as_deref()
+                .map(parse)
+                .transpose()
+                .with_context(|| format!("healthcheck {name}"))
+        };
+        ensure!(
+            self.retries != Some(0),
+            "healthcheck retries must be positive"
+        );
+        Declared::new(
+            test,
+            Times {
+                interval: time("interval", &self.interval, false)?,
+                timeout: time("timeout", &self.timeout, false)?,
+                start_period: time("start_period", &self.start_period, true)?,
+                start_interval: time("start_interval", &self.start_interval, false)?,
             },
-        };
-        let command = Options {
-            argv,
-            ..Options::default()
-        };
-        command.validate().context("invalid healthcheck command")?;
-        let retries = self.retries.unwrap_or(3);
-        ensure!(retries > 0, "healthcheck retries must be positive");
-        Ok(Some(Check {
-            command,
-            interval: duration(self.interval.as_deref().unwrap_or("30s"), false)
-                .context("healthcheck interval")?,
-            timeout: duration(self.timeout.as_deref().unwrap_or("30s"), false)
-                .context("healthcheck timeout")?,
-            retries,
-            start_period: duration(self.start_period.as_deref().unwrap_or("0s"), true)
-                .context("healthcheck start_period")?,
-            start_interval: duration(self.start_interval.as_deref().unwrap_or("5s"), false)
-                .context("healthcheck start_interval")?,
-        }))
+            self.retries,
+        )
     }
+}
+
+/// Times that the user chose.
+pub(crate) struct Times {
+    pub(crate) interval: Option<Duration>,
+    pub(crate) timeout: Option<Duration>,
+    pub(crate) start_period: Option<Duration>,
+    pub(crate) start_interval: Option<Duration>,
 }
 
 // The in-service reaper enforces the actual deadline. Give it a bounded
@@ -437,7 +452,7 @@ mod tests {
     fn compile(text: &str) -> Result<Option<Check>> {
         let yaml = yaml_serde::from_str(text)?;
         let config: Config = yaml_serde::from_value(yaml)?;
-        config.compile(|s| Ok(s.replace("$$", "$")))
+        config.declare(|s| Ok(s.replace("$$", "$")))?.complete(None)
     }
 
     #[test]
@@ -464,9 +479,39 @@ mod tests {
     }
 
     #[test]
+    fn an_image_completes_the_chosen_settings() -> Result<()> {
+        let image = serde_json::json!({
+            "Healthcheck":{"Test":["CMD","check"],"Interval":2_000_000_000u64,"Retries":7}
+        });
+        let image = crate::config::Defaults::from_oci(&image)?;
+        let complete = |config: Config| {
+            let own = config.declare(|s| Ok(s.to_owned()))?;
+            own.complete(image.metadata())
+        };
+        let check = complete(Config::default())?.unwrap();
+        assert_eq!(check.command.argv, ["check"]);
+        assert_eq!((check.interval.as_secs(), check.retries), (2, 7));
+        let check = complete(Config {
+            test: Some(Test::Shell("own".into())),
+            interval: Some("3s".into()),
+            ..Config::default()
+        })?
+        .unwrap();
+        assert_eq!(check.command.argv, ["/bin/sh", "-c", "own"]);
+        assert_eq!((check.interval.as_secs(), check.retries), (3, 7));
+        let off = Config {
+            disable: true,
+            ..Config::default()
+        };
+        assert!(complete(off)?.is_none());
+        assert!(Declared::default().complete(None)?.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn invalid_checks_fail_before_startup() {
         for text in [
-            "{}",
+            "{interval: 1s}",
             "test: []",
             "test: [CMD]",
             "test: [CMD, '']",

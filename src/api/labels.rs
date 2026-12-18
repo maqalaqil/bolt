@@ -62,6 +62,15 @@ impl Labels {
         Ok(Self(Some(Rc::new(map))))
     }
 
+    /// Add an image's labels. They are not subject to the limits for requests.
+    pub(super) fn inherit(&mut self, image: &Map) {
+        if !image.is_empty() {
+            let mut merged = image.clone();
+            merged.extend(self.map().clone());
+            self.0 = Some(Rc::new(merged));
+        }
+    }
+
     pub(super) fn map(&self) -> &Map {
         static EMPTY: Map = Map::new();
         self.0.as_deref().unwrap_or(&EMPTY)

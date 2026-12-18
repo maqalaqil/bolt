@@ -11,6 +11,8 @@
 - Bridges and outbound networks no longer use iproute2 or slirp4netns. Bolt configures them itself. Outbound networks need the kernel’s [nf_tables modules](docs/networking.md#enable-outbound-access) instead of TUN.
 - Mount [Mac folders](docs/macos.md#share-mac-folders) into containers. Files keep your account as owner and Linux file watchers see changes made on the Mac.
 - Pulls [wait and continue](docs/registry.md#request-limits) when a registry answers that it gets too many requests or is not available. If it asks for hours of patience, they fail at once and say so.
+- Services of `bolt run -d` and `bolt compose` run the [health check and use the stop signal](docs/services.md#health-checks-and-restarts) of their image. `--no-healthcheck`, `--stop-signal` and `stop_signal` change that.
+- Containers use the [volumes, health check, stop signal, labels and ports](docs/registry.md#volumes-ports-labels-and-checks-of-an-image) that their image declares. Pull or build images again to add them. Redis or PostgreSQL then keep their data in a volume of their own, also with a read-only root.
 
 ## 0.3.0-dev.22 · Prerelease
 

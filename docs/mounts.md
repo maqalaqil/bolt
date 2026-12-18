@@ -80,7 +80,7 @@ bolt run --rm -v site:/usr/share/nginx/html nginx ls /usr/share/nginx/html
 
 ## Let a container have its own volume
 
-Leave out the source, as in `-v /data` or `--mount type=volume,dst=/data`, to give a container a new volume under a generated name. It starts with the image's files like any other volume and keeps its data on disk instead of in memory.
+Leave out the source, as in `-v /data` or `--mount type=volume,dst=/data`, to give a container a new volume under a generated name. It starts with the image's files like any other volume and keeps its data on disk instead of in memory. An image can [declare such volumes](registry.md#volumes-ports-labels-and-checks-of-an-image) itself.
 
 - A native job or service deletes its anonymous volumes when it ends. A [pool](pool.md) refuses them, because its jobs would share one.
 - An API container keeps them while its record exists, also across restarts. `docker run --rm` and `docker rm -v` delete them with their data. `docker rm` without `-v` leaves them behind.

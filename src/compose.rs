@@ -14,10 +14,10 @@ mod template;
 mod units;
 mod variables;
 
-use crate::{build, mounts, registry, runtime, supervisor};
+use crate::{api::signals, build, health, image, mounts, registry, runtime, supervisor};
 use anyhow::{bail, ensure, Context, Result};
 use load::{Loaded, Options, Source};
-use plan::{Legacy, Notes, Project};
+use plan::{Legacy, Notes, Project, Step};
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
@@ -259,8 +259,10 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     // A missing executable in a later service must fail before the first
     // job can run, even in a sequential batch.
     for step in &mut steps {
-        images[&step.image]
+        let image = &images[&step.image];
+        image
             .apply(&mut step.job, false)
+            .and_then(|()| image.declare_volumes(&mut step.job))
             .with_context(|| format!("service {}", step.name))?;
     }
     for path in steps.iter().flat_map(|step| &step.create) {
@@ -273,14 +275,19 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         || up.exit_from.is_some()
         || loaded.explicit_start
         || steps.iter().any(|s| {
-            s.job.network.enabled() || s.health.is_some() || s.restart != supervisor::Restart::Never
+            s.job.network.enabled()
+                || s.health.chosen()
+                || !s.healthy.is_empty()
+                || s.restart != supervisor::Restart::Never
         });
     if services {
+        let controls = controls(&steps, &images)?;
         let (labels, jobs): (Vec<_>, Vec<_>) = steps
             .into_iter()
-            .map(|s| {
+            .zip(controls)
+            .map(|(s, control)| {
                 let label = (s.name, s.image, s.completed, s.healthy);
-                (label, (s.job, s.health, s.restart))
+                (label, (s.job, control, s.restart))
             })
             .unzip();
         fn names(list: &[String]) -> Vec<&str> {
@@ -290,20 +297,23 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
             .iter()
             .zip(jobs)
             .map(
-                |((name, image, completed, healthy), (job, health, restart))| supervisor::Task {
-                    name,
-                    identity: None,
-                    image: images[image].root.clone(),
-                    job,
-                    completed: names(completed),
-                    started: project.services[name]
-                        .depends_on
-                        .keys()
-                        .map(String::as_str)
-                        .collect(),
-                    healthy: names(healthy),
-                    health,
-                    restart,
+                |((name, image, completed, healthy), (job, (health, stop_signal), restart))| {
+                    supervisor::Task {
+                        name,
+                        identity: None,
+                        image: images[image].root.clone(),
+                        job,
+                        completed: names(completed),
+                        started: project.services[name]
+                            .depends_on
+                            .keys()
+                            .map(String::as_str)
+                            .collect(),
+                        healthy: names(healthy),
+                        health,
+                        stop_signal,
+                        restart,
+                    }
                 },
             )
             .collect();
@@ -334,6 +344,38 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// The health check and the stop signal of each step, completed by its image.
+fn controls(
+    steps: &[Step],
+    images: &BTreeMap<String, image::Resolved>,
+) -> Result<Vec<(Option<health::Check>, i32)>> {
+    let controls = steps
+        .iter()
+        .map(|step| {
+            let image = images[&step.image].metadata();
+            let at = || format!("service {}", step.name);
+            let health = step.health.complete(image).with_context(at)?;
+            let signal = signals::stop(step.stop_signal.as_deref(), image).with_context(at)?;
+            Ok((health, signal))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let checked: BTreeSet<_> = steps
+        .iter()
+        .zip(&controls)
+        .filter_map(|(step, (health, _))| health.as_ref().map(|_| &step.name))
+        .collect();
+    for step in steps {
+        for peer in &step.healthy {
+            ensure!(
+                checked.contains(peer),
+                "service {}: waiting for {peer} to be healthy requires a healthcheck on it or in its image",
+                step.name
+            );
+        }
+    }
+    Ok(controls)
 }
 
 /// A project under another name with `-p` starts with its own volumes. Call

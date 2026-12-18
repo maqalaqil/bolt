@@ -303,7 +303,12 @@ impl Registry {
     fn image(&self, repository: &str, tag: &str, layers: &[Vec<u8>]) -> String {
         let config = json!({
             "architecture": ARCH, "os": "linux", "created": "2024-01-02T03:04:05Z",
-            "config": {"Cmd": ["/bin/hello"], "Env": ["A=b"]},
+            "config": {
+                "Cmd": ["/bin/hello"], "Env": ["A=b"], "StopSignal": "SIGQUIT",
+                "Volumes": {"/data": {}}, "ExposedPorts": {"80/tcp": {}},
+                "Labels": {"tier": "web"},
+                "Healthcheck": {"Test": ["CMD", "/bin/hello"], "Interval": 5_000_000_000u64}
+            },
             "rootfs": {
                 "type": "layers",
                 "diff_ids": layers.iter().map(|l| sha(l)).collect::<Vec<_>>()
@@ -389,6 +394,19 @@ fn pull_stores_layers_settings_and_digests_once() {
     let details = store.inspect(&name);
     assert_eq!(details["Id"], id);
     assert_eq!(details["Config"]["Cmd"], json!(["/bin/hello"]));
+    let declared = [
+        ("StopSignal", json!("SIGQUIT")),
+        ("Volumes", json!({"/data": {}})),
+        ("ExposedPorts", json!({"80/tcp": {}})),
+        ("Labels", json!({"tier": "web"})),
+        (
+            "Healthcheck",
+            json!({"Test": ["CMD", "/bin/hello"], "Interval": 5_000_000_000u64}),
+        ),
+    ];
+    for (key, value) in declared {
+        assert_eq!(details["Config"][key], value, "{key}");
+    }
     assert_eq!(details["RootFS"]["Layers"].as_array().unwrap().len(), 4);
     let digest = details["RepoDigests"][0].as_str().unwrap().to_owned();
     assert!(digest.starts_with(&format!("{}/team/app@sha256:", registry.host)));

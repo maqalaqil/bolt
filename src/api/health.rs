@@ -2,8 +2,9 @@
 //! the probes, so a container without a check costs nothing.
 use super::{monitor::timestamp, Container};
 use crate::{
+    config::Metadata,
     exec::Options,
-    health::{Check, Monitor, State},
+    health::{Check, Monitor, State, Times},
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,75 @@ impl Config {
         let config: Self = serde_json::from_value(value.clone()).context("invalid Healthcheck")?;
         config.check()?;
         Ok(Some(config))
+    }
+
+    pub(crate) fn new(
+        test: Option<Vec<String>>,
+        times: Times,
+        retries: Option<u32>,
+    ) -> Result<Self> {
+        let nanoseconds = |time: Option<Duration>| {
+            let time = time.unwrap_or_default().as_nanos();
+            i64::try_from(time).context("a time of the healthcheck is too long")
+        };
+        let config = Self {
+            test,
+            interval: nanoseconds(times.interval)?,
+            timeout: nanoseconds(times.timeout)?,
+            start_period: nanoseconds(times.start_period)?,
+            start_interval: nanoseconds(times.start_interval)?,
+            retries: retries.unwrap_or_default().into(),
+        };
+        config.check()?;
+        Ok(config)
+    }
+
+    pub(crate) fn disabled() -> Self {
+        Self {
+            test: Some(vec!["NONE".into()]),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn off(&self) -> bool {
+        self.test.as_deref().is_some_and(|test| test == ["NONE"])
+    }
+
+    /// The user asked for a check, completely or in part.
+    pub(crate) fn chosen(&self) -> bool {
+        !self.off() && *self != Self::default()
+    }
+
+    /// The check of a service, with what the image declares in the gaps.
+    pub(crate) fn complete(&self, image: Option<&Metadata>) -> Result<Option<Check>> {
+        if self.off() {
+            return Ok(None);
+        }
+        let declared = image
+            .and_then(Metadata::healthcheck)
+            .map(Self::parse)
+            .transpose()
+            .context("the image declares an unusable health check")?
+            .flatten();
+        let check = self.clone().or(declared.unwrap_or_default()).check()?;
+        ensure!(
+            check.is_some() || !self.chosen(),
+            "the health check has no command, and the image declares none"
+        );
+        Ok(check)
+    }
+
+    /// Take from the image's check what this one leaves open, as Docker does.
+    pub(super) fn or(self, image: Self) -> Self {
+        let first = |own: i64, other: i64| if own == 0 { other } else { own };
+        Self {
+            test: self.test.filter(|test| !test.is_empty()).or(image.test),
+            interval: first(self.interval, image.interval),
+            timeout: first(self.timeout, image.timeout),
+            start_period: first(self.start_period, image.start_period),
+            start_interval: first(self.start_interval, image.start_interval),
+            retries: first(self.retries, image.retries),
+        }
     }
 
     /// The probe to run, or none if the check is off or was never defined.

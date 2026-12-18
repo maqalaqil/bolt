@@ -317,3 +317,50 @@ fn containers_starting_together_all_see_the_complete_copy() {
         assert_eq!(s.shell(&volume, &script), "2\n");
     }
 }
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS on Linux with mount_setattr"]
+fn volumes_of_an_image_are_writable_and_disappear_with_the_job() {
+    let s = Store::new("declared");
+    let tags = s.0.join("store/tags");
+    let root = fs::read_to_string(tags.join("seeded")).unwrap();
+    let record = format!(
+        r#"{{"version":1,"rootfs":"{}","config":{{"Entrypoint":[],"Cmd":[],"Env":[],"WorkingDir":"","User":"","Metadata":{{"Volumes":["/seed"]}}}}}}"#,
+        root.trim()
+    );
+    fs::write(tags.join("declared"), record).unwrap();
+    let script = "cat /seed/config; echo new >/seed/file; grep -c ' /seed ' /proc/self/mountinfo; ! touch /file";
+    let args = ["run", "--read-only", "declared", "/bin/sh", "-ec", script];
+    assert_eq!(s.run(&args, 0), "original\n1\n");
+    assert_eq!(s.run(&["volume", "ls"], 0), "");
+    // A mount of the user's own takes its place.
+    let args = [
+        "run",
+        "-v",
+        "own:/seed",
+        "declared",
+        "/bin/sh",
+        "-ec",
+        "echo kept >/seed/file",
+    ];
+    s.run(&args, 0);
+    assert_eq!(s.run(&["volume", "ls"], 0), "own\n");
+    assert_eq!(s.shell("own:/w", "cat /w/file"), "kept\n");
+    // Snapshots and pools have no volumes. Files belong to the new image.
+    s.run(
+        &[
+            "snapshot",
+            "declared",
+            "saved",
+            "/bin/sh",
+            "-ec",
+            "echo image >/seed/file",
+        ],
+        0,
+    );
+    assert_eq!(
+        s.run(&["run", "saved", "/bin/cat", "/seed/file"], 0),
+        "image\n"
+    );
+    assert_eq!(s.run(&["volume", "ls"], 0), "own\n");
+}

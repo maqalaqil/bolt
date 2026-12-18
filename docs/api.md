@@ -114,7 +114,7 @@ To leave an interactive container running, press Ctrl-P followed by Ctrl-Q. Reco
 
 Bolt defaults to `SIGTERM` and a ten-second grace period, as in Docker. A container that exits on the signal stops at once. Set different defaults at creation with `--stop-signal HUP --stop-timeout 3` or the `StopSignal` and `StopTimeout` fields. Inspect shows both settings in `Config`. The kill endpoint ignores these defaults.
 
-Use a Linux signal number from 1 to 31 or a case-insensitive name with an optional `SIG` prefix. Set `t` to an integer from 0 to 600 seconds on stop or restart. A zero timeout or an explicit `SIGKILL` forces immediate termination. Unknown, duplicate or invalid query parameters return 400 without signaling the job.
+Use a Linux signal number from 1 to 31 or 34 to 64, or a case-insensitive name with an optional `SIG` prefix, such as `INT` or `SIGRTMIN+3`. Set `t` to an integer from 0 to 600 seconds on stop or restart. A zero timeout or an explicit `SIGKILL` forces immediate termination. Unknown, duplicate or invalid query parameters return 400 without signaling the job.
 
 Stop and forced kill return 204 after the job exits and Bolt drains its final output. Other connections can continue to read logs or control jobs during shutdown. Disconnecting the caller leaves the stop deadline in place. Concurrent stops can shorten the deadline but cannot extend it. Programs running as PID 1 should install handlers for the signals they expect to receive.
 
@@ -294,6 +294,7 @@ client inspect -f '{{json .State.Health}}' web
 
 - `--health-interval` and `--health-timeout` default to 30 seconds and `--health-retries` to 3. The first check starts one interval after the container, and each further one an interval after the last has ended.
 - Failures during `--health-start-period` do not count. `--health-start-interval` sets the pace until the first success or the end of that period, 5 seconds by default. `--no-healthcheck` turns checks off.
+- A check that [the image declares](registry.md#volumes-ports-labels-and-checks-of-an-image) runs without any option. Each option replaces one of its values.
 - `docker ps` adds `(health: starting)`, `(healthy)` or `(unhealthy)` to the status. Inspect shows the last five results with up to 4096 bytes of output each. A check that exceeds its timeout is stopped and has exit code -1.
 - `health_status: healthy` and `health_status: unhealthy` appear in `docker events`. An unhealthy container keeps running. A stopped one counts as unhealthy until it starts again, as in Docker.
 - Containers without a check do no extra work. Unlike Docker, Bolt does not report the checks as exec events.

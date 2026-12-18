@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
+mod metadata;
+pub use metadata::{Metadata, MAX_BYTES as MAX_METADATA};
+
 // Bound the cost of parsing and retaining a tag, even in the daemon. Encoded
 // JSON size also accounts for escaping, environment values and empty arguments.
 pub const MAX_CONFIG: usize = 128 * 1024;
@@ -74,8 +77,10 @@ pub struct Defaults {
     entrypoint: Vec<String>,
     cmd: Vec<String>,
     env: Vec<String>,
-    working_dir: String,
+    working_dir: Box<str>,
     user: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metadata: Option<Box<Metadata>>,
 }
 
 impl Defaults {
@@ -113,8 +118,9 @@ impl Defaults {
             entrypoint: strings("Entrypoint")?,
             cmd: strings("Cmd")?,
             env: strings("Env")?,
-            working_dir: string("WorkingDir")?,
+            working_dir: string("WorkingDir")?.into(),
             user: string("User")?,
+            metadata: Metadata::from_oci(value)?,
         };
         // Docker represents an explicitly reset entrypoint as [""].
         if settings.entrypoint == [""] {
@@ -130,7 +136,7 @@ impl Defaults {
             "too many image arguments or variables"
         );
         ensure!(
-            self.working_dir.is_empty() || Path::new(&self.working_dir).is_absolute(),
+            self.working_dir.is_empty() || Path::new(&*self.working_dir).is_absolute(),
             "image WorkingDir must be absolute"
         );
         ensure!(
@@ -138,7 +144,8 @@ impl Defaults {
                 .iter()
                 .chain(&self.cmd)
                 .chain(&self.env)
-                .chain([&self.working_dir, &self.user])
+                .map(String::as_str)
+                .chain([&*self.working_dir, self.user.as_str()])
                 .all(|x| !x.contains('\0')),
             "NUL in image settings"
         );
@@ -155,11 +162,29 @@ impl Defaults {
                 "expected NAME=VALUE in image Env"
             );
         }
+        let metadata = self.metadata.as_ref().map_or(Ok(0), |m| m.validate())?;
         ensure!(
-            serde_json::to_vec(self)?.len() <= MAX_CONFIG,
+            serde_json::to_vec(self)?.len() <= MAX_CONFIG + metadata,
             "image settings exceed 128 KiB"
         );
         Ok(())
+    }
+
+    pub(crate) fn metadata(&self) -> Option<&Metadata> {
+        self.metadata.as_deref()
+    }
+
+    /// The `Config` object of `docker image inspect`.
+    pub(crate) fn describe(&self) -> Result<Value> {
+        let plain = Self {
+            metadata: None,
+            ..self.clone()
+        };
+        let mut config = serde_json::to_value(plain)?;
+        if let Some(metadata) = &self.metadata {
+            metadata.describe(&mut config);
+        }
+        Ok(config)
     }
 
     pub(crate) fn user(&self) -> &str {
@@ -190,7 +215,7 @@ pub fn apply(config: Option<&Defaults>, job: &mut Job, allow_shell: bool) -> Res
             job.args = config.cmd.iter().map(OsString::from).collect();
         }
         if job.cwd.is_empty() && !config.working_dir.is_empty() {
-            job.cwd = OsString::from(&config.working_dir);
+            job.cwd = OsString::from(&*config.working_dir);
         }
         if !config.env.is_empty() {
             let mut env = BTreeMap::<OsString, OsString>::new();

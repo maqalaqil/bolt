@@ -102,7 +102,7 @@ impl Container {
             },
             "Config":{
                 "Image":self.tag, "User":job.user.as_str(), "Hostname":job.hostname, "Env":env,
-                "ExposedPorts":self.options.ports.as_ref().map(|p|p.exposed()),
+                "ExposedPorts":self.options.exposed_ports(),
                 "AttachStdout":self.options.attach[0], "AttachStderr":self.options.attach[1], "AttachStdin":self.options.stdio.attach,
                 "OpenStdin":self.options.stdio.open, "StdinOnce":self.options.stdio.once,
                 "StopSignal":self.options.stop.signal.as_deref().unwrap_or_default(),
