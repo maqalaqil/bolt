@@ -10,6 +10,7 @@
 
 - A mount or image volume whose target resolves to the container's root is refused with a clear error, as Docker refuses `/`.
 - [Run one large model across three computers](mesh/README.md#run-a-large-model-on-three-computers) in Bolt Desktop. Import quantized GGUF files or download pinned Qwen models, verify devices with pairing codes, check available capacity and split layers automatically. GPU projections support Metal, OpenCL and CUDA. The optional [loopback API](mesh/docs/api.md) supports multi-turn chat and streaming.
+- `bolt scan` reads every layer again, and builds use every layer of their base images. In 0.3.0-dev.23 both could see an image with several layers as one layer, once the tree that starts use was ready: a scan then missed removed files, and a build could fail with "the image config does not match its layers".
 - The managed Mac VM runs [x86-64 Linux programs](docs/macos.md#run-x86-64-images) if Rosetta is installed.
 - Build Dockerfiles [without BuildKit or any daemon](docs/build.md). `bolt build` and `bolt compose build` run each step in a rootless container, keep unchanged steps in a cache and build independent stages at the same time. Dockerfiles that need more, such as `ADD` from a URL, still use BuildKit, and Bolt says why.
 - Lend cache directories, secrets, SSH agents and files to single build steps with [`RUN --mount`](docs/build.md#mounts-for-one-step). Secrets never reach the image, the cache or the history.

@@ -368,17 +368,24 @@ fn a_scan_receives_every_layer_with_its_removals() {
         std::os::unix::fs::PermissionsExt::from_mode(0o755),
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_bolt"))
-        .env("BOLT_HOME", store.0.join("store"))
-        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-        .args(["scan", "app:1"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let text = String::from_utf8(output.stdout).unwrap();
-    // Three layers and the configuration have a size in the manifest.
-    let expected = "etc/.wh.issue\netc/motd\netc/motd\netc/motd\nfull/.wh..wh..opq\n4\n";
-    assert_eq!(text, expected);
+    // The same with the flat tree that starts use, and without it.
+    store.flat();
+    for flat in [true, false] {
+        let output = Command::new(env!("CARGO_BIN_EXE_bolt"))
+            .env("BOLT_HOME", store.0.join("store"))
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .args(["scan", "app:1"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        // Three layers and the configuration have a size in the manifest.
+        let expected = "etc/.wh.issue\netc/motd\netc/motd\netc/motd\nfull/.wh..wh..opq\n4\n";
+        assert_eq!(text, expected, "flat tree: {flat}");
+        if flat {
+            store.layered();
+        }
+    }
 }
 
 /// A build reads images whose layers repeat, as a base and as a source.
@@ -390,6 +397,8 @@ fn builds_use_images_that_repeat_layers() {
     let one = layer(&[("data/", 0o755, 0, ""), ("data/a", 0o644, 0, "one")]);
     let layers = [alpine(), one.clone(), empty.clone(), empty, one];
     store.load("repeated", json!({}), &layers);
+    // Builds read the layers, also once starts use the flat tree.
+    store.flat();
     let context = store.0.join("ctx");
     fs::create_dir(&context).unwrap();
     fs::write(
@@ -402,4 +411,8 @@ fn builds_use_images_that_repeat_layers() {
     store.ok(&["build", "--builder", "native", "-t", "built", context]);
     let shown = store.ok(&["run", "--rm", "built", "/bin/cat", "/copied/a", "/seen"]);
     assert_eq!(shown, "oneone");
+    let details: serde_json::Value =
+        serde_json::from_str(&store.ok(&["image", "inspect", "built"])).unwrap();
+    let listed = details["RootFS"]["Layers"].as_array().unwrap();
+    assert_eq!(listed.len(), layers.len() + 2);
 }
