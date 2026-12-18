@@ -23,7 +23,9 @@ use std::{
     time::Duration,
 };
 
-const PARALLEL: usize = 5;
+/// Docker sends five at a time. A layer waits for a free slot, never for the
+/// slowest one of a group.
+const PARALLEL: usize = 8;
 
 struct Blob {
     hex: String,
@@ -178,7 +180,13 @@ impl Uploader<'_> {
         }
         let at = location(&reply, &asked.context("no upload request")?)?;
         drop(reply);
-        let reply = repository.follow(&at, &mut |client, url, headers| {
+        // One request with the content completes the upload, as the
+        // distribution specification allows, instead of PATCH and PUT.
+        let mut end = at;
+        end.path
+            .push(if end.path.contains('?') { '&' } else { '?' });
+        end.path.push_str(&format!("digest=sha256%3A{}", blob.hex));
+        let reply = repository.follow(&end, &mut |client, url, headers| {
             let mut source = Counted {
                 file: File::open(&blob.path)?,
                 blob,
@@ -188,18 +196,7 @@ impl Uploader<'_> {
             };
             let mut headers = headers.to_vec();
             headers.push(("Content-Type", "application/octet-stream"));
-            client.send("PATCH", url, &headers, Body::Stream(&mut source, blob.size))
-        })?;
-        if !matches!(reply.status, 201 | 202 | 204) {
-            return Err(repository.failure(reply, "upload"));
-        }
-        let mut end = location(&reply, &at)?;
-        drop(reply);
-        end.path
-            .push(if end.path.contains('?') { '&' } else { '?' });
-        end.path.push_str(&format!("digest=sha256%3A{}", blob.hex));
-        let reply = repository.follow(&end, &mut |client, url, headers| {
-            client.send("PUT", url, headers, Body::None)
+            client.send("PUT", url, &headers, Body::Stream(&mut source, blob.size))
         })?;
         if !matches!(reply.status, 201 | 204) {
             return Err(repository.failure(reply, "upload"));
@@ -208,13 +205,13 @@ impl Uploader<'_> {
         Ok(())
     }
 
-    fn all(&self, layers: &[Blob]) -> Result<()> {
+    fn all(&self, layers: &[&Blob]) -> Result<()> {
         let next = AtomicUsize::new(0);
         let failure = Mutex::new(None);
         thread::scope(|scope| {
             for _ in 0..layers.len().min(PARALLEL) {
                 scope.spawn(|| {
-                    while let Some(blob) = layers.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    while let Some(&blob) = layers.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let Err(e) = self.send(blob) else { continue };
                         // Later failures only follow from the first one.
                         if !self.stop.swap(true, Ordering::Relaxed) {
@@ -262,8 +259,10 @@ pub(crate) fn push(
     for layer in &parts.layers {
         progress.layer(layer.short(), "Preparing");
     }
-    uploader.all(&parts.layers)?;
-    uploader.send(&parts.config)?;
+    // The configuration goes with the layers. The largest start first.
+    let mut blobs: Vec<&Blob> = parts.layers.iter().chain([&parts.config]).collect();
+    blobs.sort_by_key(|blob| std::cmp::Reverse(blob.size));
+    uploader.all(&blobs)?;
     let reference = remote.reference();
     let reply = repository.request(&format!("manifests/{reference}"), |client, url, headers| {
         let mut headers = headers.to_vec();
