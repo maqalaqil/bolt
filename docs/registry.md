@@ -27,6 +27,20 @@ Bolt reads the credentials that `docker login` stores: `auths`, `credHelpers` an
 
 Credentials go only to the registry and to the token server that it names, never to the storage host that it redirects to. Bolt refuses a token server or a redirect without encryption if the registry itself uses HTTPS.
 
+### Request limits
+
+Docker Hub and other registries limit how many requests or pulls a client may make. If one answers with HTTP 429 or 503, Bolt says so, waits and continues the same pull.
+
+| Answer | What Bolt does |
+| --- | --- |
+| `Retry-After` of about a minute or less | Waits that long |
+| `Retry-After` of hours, or a used up quota such as Docker Hub's | Fails at once and tells when to try again |
+| Neither | Waits 50 milliseconds, then ¼, 1, 4, 16 and 30 seconds |
+
+Pauses that Bolt chooses vary a little, so that many machines do not return at the same moment. After seven attempts or 75 seconds the request fails. All layers of a pull wait together. A mirror that refuses is skipped without a pause. Log in to get the higher limits that many registries give to known users.
+
+Docker 29 repeats manifest and layer requests a few times without a pause and ignores `Retry-After`, so it fails sooner.
+
 ### Connections
 
 | Setting | Effect |

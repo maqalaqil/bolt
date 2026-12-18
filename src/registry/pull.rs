@@ -37,6 +37,10 @@ const MAX_LAYERS: usize = 512;
 pub(crate) trait Progress: Sync {
     /// A line about the whole image.
     fn message(&self, text: &str);
+    /// Why nothing happens for a while.
+    fn waiting(&self, reason: &str) {
+        self.message(reason);
+    }
     /// A layer, by the short form of its digest, reached a new state.
     fn layer(&self, id: &str, state: &str);
     fn bytes(&self, id: &str, done: u64, total: u64);
@@ -204,7 +208,9 @@ impl Fetcher<'_> {
             let Err(e) = result else { continue };
             ensure!(!self.stop.load(Ordering::Relaxed), "stopped");
             // A refused request will be refused again.
-            let permanent = e.is::<super::client::Denied>() || e.is::<super::client::NotFound>();
+            let permanent = e.is::<super::client::Denied>()
+                || e.is::<super::client::NotFound>()
+                || e.is::<super::patience::Limited>();
             attempt = if at > before { 1 } else { attempt + 1 };
             if permanent || attempt == ATTEMPTS {
                 return Err(e);
@@ -382,7 +388,7 @@ fn config(
 fn locate<'a>(
     client: &'a Client,
     request: &Request,
-    progress: &dyn Progress,
+    progress: &'a dyn Progress,
 ) -> Result<(Repository<'a>, Manifest)> {
     let reference = request.remote.reference();
     if request.remote.registry == "docker.io" {
@@ -390,12 +396,16 @@ fn locate<'a>(
             let found = Repository::mirror(client, address, request.remote)
                 .and_then(|mirror| Ok((mirror.manifest(reference)?, mirror)));
             match found {
-                Ok((manifest, mirror)) => return Ok((mirror, manifest)),
+                Ok((manifest, mut mirror)) => {
+                    mirror.patience.wait_with(progress);
+                    return Ok((mirror, manifest));
+                }
                 Err(e) => progress.message(&format!("Mirror {address} failed: {e:#}")),
             }
         }
     }
-    let repository = Repository::new(client, request.remote, "pull", request.credentials.clone())?;
+    let credentials = request.credentials.clone();
+    let repository = Repository::new(client, request.remote, "pull", credentials, progress)?;
     let manifest = repository.manifest(reference)?;
     Ok((repository, manifest))
 }
@@ -475,6 +485,7 @@ fn fetch(
                 // Later failures only follow from the first one.
                 if !stop.swap(true, Ordering::Relaxed) {
                     *failure.lock().unwrap() = Some(e);
+                    repository.patience.stop();
                 }
                 downloads[index].update(|s| s.failed = true);
             }
@@ -530,6 +541,7 @@ fn fetch(
         })();
         // After a success only downloads that nobody needs are left.
         stop.store(true, Ordering::Relaxed);
+        repository.patience.stop();
         result
     });
     if let Some(e) = failure.into_inner().unwrap() {

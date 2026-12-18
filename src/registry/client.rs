@@ -2,6 +2,8 @@
 use super::{
     auth::{self, Credentials},
     http::{Client, Origin, Response, Url},
+    patience::{self, Limited, Patience, Refusals},
+    pull::Progress,
     settings::Settings,
 };
 use crate::image::{digest, name::Remote};
@@ -60,6 +62,7 @@ pub(crate) struct Repository<'a> {
     actions: &'static str,
     credentials: Option<Credentials>,
     authorization: Mutex<Option<String>>,
+    pub(super) patience: Patience<'a>,
 }
 
 /// An encrypted connection first. Only registries that the settings call
@@ -82,8 +85,14 @@ impl<'a> Repository<'a> {
         remote: &Remote,
         actions: &'static str,
         credentials: Option<Credentials>,
+        progress: &'a dyn Progress,
     ) -> Result<Self> {
         Ok(Self {
+            patience: Patience::new(
+                remote.registry.clone(),
+                credentials.is_some(),
+                Some(progress),
+            ),
             client,
             origins: origins(client.settings(), &remote.registry)?,
             active: OnceLock::new(),
@@ -96,13 +105,16 @@ impl<'a> Repository<'a> {
         })
     }
 
-    /// A pull-through mirror of Docker Hub. Its own credentials apply.
+    /// A pull-through mirror of Docker Hub. Its own credentials apply. It only
+    /// waits for requests after `wait_with`, as others may answer at once.
     pub fn mirror(client: &'a Client, address: &Url, remote: &Remote) -> Result<Self> {
         ensure!(
             address.origin.secure || client.settings().insecure(&address.origin),
             "mirror {address} uses plain HTTP, list its host in insecure-registries"
         );
+        let credentials = auth::lookup(&address.origin.authority())?;
         Ok(Self {
+            patience: Patience::new(address.origin.authority(), credentials.is_some(), None),
             client,
             origins: vec![address.origin.clone()],
             active: OnceLock::new(),
@@ -110,7 +122,7 @@ impl<'a> Repository<'a> {
             path: remote.path.clone(),
             name: remote.familiar(),
             actions: "pull",
-            credentials: auth::lookup(&address.origin.authority())?,
+            credentials,
             authorization: Mutex::default(),
         })
     }
@@ -135,7 +147,7 @@ impl<'a> Repository<'a> {
                     let _ = self.active.set(origin.clone());
                     return Ok(reply);
                 }
-                Err(e) if e.is::<Denied>() => return Err(e),
+                Err(e) if e.is::<Denied>() || e.is::<Limited>() => return Err(e),
                 // A plain HTTP server cannot complete a TLS handshake.
                 Err(e) => failure = Some(e),
             }
@@ -143,7 +155,23 @@ impl<'a> Repository<'a> {
         Err(failure.context("no registry address")?)
     }
 
+    /// Send again while the registry asks for patience.
     pub fn authorized(
+        &self,
+        url: &Url,
+        send: &mut impl FnMut(&'a Client, &Url, &[(&str, &str)]) -> Result<Response<'a>>,
+    ) -> Result<Response<'a>> {
+        let mut refusals = Refusals::default();
+        loop {
+            self.patience.ready()?;
+            let reply = self.answered(url, send)?;
+            if let Some(reply) = self.patience.check(reply, &mut refusals)? {
+                return Ok(reply);
+            }
+        }
+    }
+
+    fn answered(
         &self,
         url: &Url,
         send: &mut impl FnMut(&'a Client, &Url, &[(&str, &str)]) -> Result<Response<'a>>,
@@ -168,7 +196,8 @@ impl<'a> Repository<'a> {
                 continue;
             }
             let scope = format!("repository:{}:{}", self.path, self.actions);
-            let answer = auth::answer(self.client, &reply, &scope, self.credentials.as_ref())?;
+            let credentials = self.credentials.as_ref();
+            let answer = auth::answer(self.client, &reply, &scope, credentials, &self.patience)?;
             let Some(answer) = answer else {
                 return Ok(reply);
             };
@@ -181,14 +210,7 @@ impl<'a> Repository<'a> {
     /// Turn a refused request into an error that names the image.
     pub fn failure(&self, mut reply: Response, what: &str) -> anyhow::Error {
         let body = reply.body(64 * 1024).unwrap_or_default();
-        let details: Value = serde_json::from_slice(&body).unwrap_or_default();
-        let message = details["errors"][0]["message"].as_str().unwrap_or_default();
-        // Registries are outside our control. Keep terminal codes out.
-        let message: String = message
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(300)
-            .collect();
+        let message = patience::message(&body);
         let name = &self.name;
         match reply.status {
             401 | 403 if self.actions == "pull" => Denied(format!(
@@ -205,9 +227,6 @@ impl<'a> Repository<'a> {
                 }
             ))
             .into(),
-            429 => anyhow::anyhow!(
-                "too many requests to the registry of {name}, log in or try again later"
-            ),
             status if message.is_empty() => {
                 anyhow::anyhow!("{what} of {name}: registry returned HTTP {status}")
             }

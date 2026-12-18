@@ -131,6 +131,15 @@ struct Content {
     cut: Option<usize>,
     /// Send requests for blobs to this host.
     elsewhere: Option<String>,
+    /// Refuse requests for paths with this text, so many times.
+    refuse: Option<Refuse>,
+}
+
+struct Refuse {
+    path: &'static str,
+    times: usize,
+    status: &'static str,
+    headers: &'static str,
 }
 
 #[derive(Clone)]
@@ -189,6 +198,15 @@ impl Registry {
             let text = format!("HTTP/1.1 {status}\r\n{extra}Content-Length: {size}\r\n\r\n{body}");
             (text.into_bytes(), false)
         };
+        if let Some(refuse) = content
+            .refuse
+            .as_mut()
+            .filter(|r| r.times > 0 && path.contains(r.path))
+        {
+            refuse.times -= 1;
+            let body = "{\"errors\":[{\"message\":\"Slow down.\"}]}";
+            return simple(refuse.status, refuse.headers, body);
+        }
         let auth = field("Authorization: ").unwrap_or_default();
         if let Some(password) = content.password {
             if path.starts_with("/token?") {
@@ -315,6 +333,21 @@ impl Registry {
         });
         self.manifest(repository, tag, &index);
         sha(config.to_string().as_bytes())
+    }
+
+    fn refuse(
+        &self,
+        path: &'static str,
+        times: usize,
+        status: &'static str,
+        headers: &'static str,
+    ) {
+        self.content.lock().unwrap().refuse = Some(Refuse {
+            path,
+            times,
+            status,
+            headers,
+        });
     }
 
     fn log(&self) -> Vec<String> {
@@ -729,4 +762,111 @@ fn api_pulls_stream_progress_and_use_only_the_given_credentials() {
     assert!(server
         .post("/images/create?fromSrc=-&repo=x", "")
         .starts_with("HTTP/1.1 400 "));
+}
+
+#[test]
+fn refused_requests_are_repeated_after_a_pause() {
+    let registry = Registry::new();
+    registry.image("app", "1", &[tar(&[("a", b"b")]), tar(&[("c", b"d")])]);
+    let name = format!("{}/app:1", registry.host);
+    Store::new().ok(&["pull", &name]);
+    let usual = registry.log().len();
+    let reasons = [
+        ("429 Too Many Requests", "allows no more requests"),
+        ("503 Service Unavailable", "is not available"),
+    ];
+    for path in ["/manifests/1", "/manifests/sha256", "/blobs/"] {
+        for (status, _) in reasons {
+            let store = Store::new();
+            registry.refuse(path, 1, status, "");
+            store.ok(&["pull", &name]);
+            // Nothing is asked for twice except the refused request.
+            assert_eq!(registry.log().len(), usual + 1, "{path}");
+        }
+    }
+
+    // A longer pause has an explanation.
+    for (status, text) in reasons {
+        registry.refuse("/manifests/1", 3, status, "");
+        let out = Store::new().run(&["pull", &name]);
+        let lines = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{lines}");
+        let wait = lines.lines().find(|line| line.contains("waiting"));
+        assert!(wait.is_some_and(|w| w.contains(text)), "{lines}");
+    }
+    registry.log();
+
+    // The token server has limits too.
+    let store = Store::new();
+    registry.content.lock().unwrap().password = Some("secret");
+    fs::create_dir(store.0.join("home/.docker")).unwrap();
+    let config = json!({"auths": {registry.host.clone(): {"auth": "bWU6c2VjcmV0"}}});
+    fs::write(store.0.join("home/.docker/config.json"), config.to_string()).unwrap();
+    registry.refuse("/token", 2, "429 Too Many Requests", "");
+    store.ok(&["pull", &name]);
+    let tokens = registry.log();
+    let tokens = tokens.iter().filter(|line| line.starts_with("/token"));
+    assert_eq!(tokens.count(), 3);
+}
+
+#[test]
+fn a_registry_chooses_the_pause_unless_it_is_very_long() {
+    let (store, registry) = (Store::new(), Registry::new());
+    registry.image("app", "1", &[tar(&[("a", b"b")])]);
+    let name = format!("{}/app:1", registry.host);
+    let limited = "429 Too Many Requests";
+    for (header, hint) in [
+        ("Retry-After: 7200\r\n", "2 hours"),
+        ("Retry-After: Fri, 01 Jan 2100 00:00:00 GMT\r\n", "hours"),
+        ("RateLimit-Remaining: 0;w=21600\r\n", "6 hours"),
+    ] {
+        registry.refuse("/manifests/", 99, limited, header);
+        let start = Instant::now();
+        let error = store.fails(&["pull", &name]);
+        assert!(start.elapsed() < Duration::from_secs(2), "{header}");
+        for part in [&registry.host, "Slow down", hint, "docker login"] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+        assert_eq!(registry.log().len(), 1, "{header}");
+    }
+
+    registry.refuse("/manifests/", 1, limited, "Retry-After: 2\r\n");
+    let start = Instant::now();
+    store.ok(&["pull", &name]);
+    assert!(start.elapsed() >= Duration::from_secs(2));
+}
+
+#[test]
+fn final_answers_are_not_asked_for_again() {
+    let (store, registry) = (Store::new(), Registry::new());
+    registry.image("app", "1", &[tar(&[("a", b"b")])]);
+    let name = format!("{}/app:1", registry.host);
+    for status in ["401 Unauthorized", "403 Forbidden", "404 Not Found"] {
+        registry.refuse("/manifests/", 99, status, "Retry-After: 1\r\n");
+        store.fails(&["pull", &name]);
+        assert_eq!(registry.log().len(), 1, "{status}");
+    }
+}
+
+#[test]
+fn a_waiting_api_pull_informs_its_client_and_ends_with_it() {
+    let (store, registry) = (Store::new(), Registry::new());
+    registry.image("app", "1", &[tar(&[("a", b"b")])]);
+    let server = Server::new(&store);
+    let limited = "429 Too Many Requests";
+    registry.refuse("/manifests/", 1, limited, "Retry-After: 2\r\n");
+    let mut stream = BufReader::new(UnixStream::connect(&server.1).unwrap());
+    let host = &registry.host;
+    let request = format!(
+        "POST /v1.44/images/create?fromImage={host}%2Fapp&tag=1 HTTP/1.1\r\nHost: x\r\n\r\n"
+    );
+    stream.get_mut().write_all(request.as_bytes()).unwrap();
+    let mut line = String::new();
+    while !line.contains("waiting") {
+        line.clear();
+        assert_ne!(stream.read_line(&mut line).unwrap(), 0, "no explanation");
+    }
+    drop(stream);
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(registry.log().len(), 1);
 }
