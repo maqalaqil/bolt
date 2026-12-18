@@ -148,44 +148,28 @@ fn listening(socket: &OwnedFd) -> bool {
     option(socket, libc::SOL_SOCKET, libc::SO_ACCEPTCONN) == Some(1)
 }
 
-/// A socket of the host's network never listens for a container; the
-/// container's own sockets do. As in the server, the checker owns the user
-/// namespace of the container's network but not the host's.
+/// A socket of the host's network never listens for a container, and a
+/// descriptor that is no socket is refused. The container's own sockets
+/// listen as asked: that needs the server's capabilities over the
+/// container's network, so tests/api/bypass.rs checks it ("own server").
 #[test]
-fn only_sockets_of_the_container_may_listen() {
+fn sockets_of_the_host_never_listen_for_a_container() {
     let host = fs::metadata("/proc/thread-self/ns/net").unwrap().ino();
     let swapped = open_tcp().unwrap();
     pin_port(&swapped).unwrap();
-    let code = in_child(&[], || {
-        // SAFETY: plain system call in a single-threaded child.
-        if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } < 0 {
-            return 10;
-        }
-        let Ok(own) = open_tcp() else { return 11 };
-        // The host's socket is refused and stays quiet.
-        if listen_for(&listen_request(swapped.as_raw_fd()), host) != libc::EOPNOTSUPP
-            || listening(&swapped)
-        {
-            return 1;
-        }
-        // The container's socket listens.
-        if listen_for(&listen_request(own.as_raw_fd()), host) != 0 || !listening(&own) {
-            return 2;
-        }
-        // A descriptor that is no socket is refused.
-        let Ok(file) = fs::File::open("/proc/self/status") else {
-            return 12;
-        };
-        if listen_for(&listen_request(file.as_raw_fd()), host) != libc::EOPNOTSUPP {
-            return 3;
-        }
-        0
-    });
-    if code == 10 {
-        assert!(std::env::var_os("CI").is_none(), "no user namespaces");
-        return;
+    let refused = listen_for(&listen_request(swapped.as_raw_fd()), host);
+    assert_eq!(refused, libc::EOPNOTSUPP);
+    assert!(!listening(&swapped));
+    // Also when the socket's network cannot be read, as for a server
+    // without rights over the host's network.
+    let unknown = listen_for(&listen_request(swapped.as_raw_fd()), host ^ 1);
+    if unknown != 0 {
+        assert_eq!(unknown, libc::EOPNOTSUPP);
+        assert!(!listening(&swapped));
     }
-    assert_eq!(code, 0);
+    let file = fs::File::open("/proc/self/status").unwrap();
+    let not_socket = listen_for(&listen_request(file.as_raw_fd()), host ^ 1);
+    assert_eq!(not_socket, libc::EOPNOTSUPP);
 }
 
 /// A refused attempt that ends before the handover reports its error, not
