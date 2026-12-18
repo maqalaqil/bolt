@@ -15,7 +15,7 @@ These are the target releases. ARM64 requires glibc 2.39. Your kernel must suppo
 
 ## Install or update
 
-Download the package and its checksum from the [Bolt dev.23 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.23). In their directory, run the following commands. A checksum detects corruption. Verify the release source before granting package installation privileges.
+Download the package and its checksum from the [Bolt dev.24 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.24). In their directory, run the following commands. A checksum detects corruption. Verify the release source before granting package installation privileges.
 
 ```sh
 file="Bolt-linux-$(uname -m).deb"
@@ -34,7 +34,7 @@ sudo apt remove bolt-desktop
 
 Select **Mesh** or press Ctrl+6 to run the included Stories model offline. Choose **Settings → Start on → Mesh** to open it directly and skip container setup. Use **Runtime → Connect** when you need the container engine.
 
-The [Mesh guide](../mesh/README.md) covers device pairing, model splitting and GPU requirements. Linux uses the vendor’s OpenCL driver or, in development builds after dev.23, the NVIDIA CUDA driver. See [three-computer setup](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md). CPU inference works without a GPU. The private helper and notices ship with the desktop app. There is no separate launcher or automatically started worker. Start a worker under **Share this device** only after reviewing the paired devices and incoming permissions. Quitting the app stops that worker. Upgrading or removing the app preserves the identity, permissions and model cache under `$XDG_CONFIG_HOME/BoltMesh` (normally `~/.config/BoltMesh`) or the absolute private directory set in `BOLT_MESH_HOME`. Review the [job policy and cgroup requirements](../mesh/docs/jobs.md) before enabling container jobs.
+The [Mesh guide](../mesh/README.md) covers device pairing, model splitting and GPU requirements. Linux uses the vendor’s OpenCL driver or the NVIDIA CUDA driver. See [three-computer setup](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md). CPU inference works without a GPU. The private helper and notices ship with the desktop app. There is no separate launcher or automatically started worker. Start a worker under **Share this device** only after reviewing the paired devices and incoming permissions. Quitting the app stops that worker. Upgrading or removing the app preserves the identity, permissions and model cache under `$XDG_CONFIG_HOME/BoltMesh` (normally `~/.config/BoltMesh`) or the absolute private directory set in `BOLT_MESH_HOME`. Review the [job policy and cgroup requirements](../mesh/docs/jobs.md) before enabling container jobs.
 
 ## What the installer changes
 

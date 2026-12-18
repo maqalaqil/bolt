@@ -2,7 +2,7 @@
 
 Open **Mesh** in the Bolt sidebar on macOS, Linux or Windows. Use Command+6 on a Mac or Ctrl+6 on Linux and Windows. The app includes the inference engine, its [small offline model](internal/builtin/README.md) and pairing controls. No second app, browser, cloud account, Python installation, Node.js installation or model download is needed. AI runs on the host, independently of the Linux container runtime.
 
-The cluster controls described below are in the development build after dev.23. Install the same build on every participant. The built-in sample works offline. Larger models need an explicit import, a download or a copy from a trusted peer.
+The cluster controls below ship in Bolt Desktop dev.24. Install the same build on every participant. The built-in sample works offline. Larger models need an explicit import, a download or a copy from a trusted peer.
 
 ## Run a large model on three computers
 

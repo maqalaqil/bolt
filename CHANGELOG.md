@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0-dev.24 · Unreleased
+## 0.3.0-dev.24 · Prerelease
 
 - A mount or image volume whose target resolves to the container's root is refused with a clear error, as Docker refuses `/`.
 - [Run one large model across three computers](mesh/README.md#run-a-large-model-on-three-computers) in Bolt Desktop. Import quantized GGUF files or download pinned Qwen models, verify devices with pairing codes, check available capacity and split layers automatically. GPU projections support Metal, OpenCL and CUDA. The optional [loopback API](mesh/docs/api.md) supports multi-turn chat and streaming.
@@ -13,6 +13,7 @@
 - On Btrfs, XFS and other file systems that share blocks, files of images with several layers show one link inside containers, as in Docker. On ext4 they show more, which [tar, rsync, dpkg, apk, pip, npm and git handle as in Docker](docs/registry.md#link-counts-differ-from-docker-on-some-file-systems).
 - Linux [sleeps when nothing uses it](docs/macos.md#sleep-when-unused) and wakes for the next command. Needs macOS 14 or later.
 - Publish [UDP ports, port ranges and addresses other than localhost](docs/api.md#publish-a-port), also with `-P`. **Through the Docker API, `-p 8080:80` now accepts connections from other machines, as with Docker.** Use `bolt serve --publish-ip 127.0.0.1` to keep such ports local. Native `bolt run` and `bolt compose` still publish on localhost unless you name an address.
+- Long command lines in Docker’s process list now show the beginning of the command. Linux guest ID mapping helpers match the distribution’s behavior.
 - Pausing a container with hundreds of processes no longer holds up other API clients. The kernel's work moves to a short-lived helper process.
 
 ## 0.3.0-dev.23 · Prerelease

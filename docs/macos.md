@@ -1,6 +1,6 @@
 # Bolt for macOS
 
-Open [Mesh](../mesh/README.md) with Command+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Development builds after dev.23 support [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
+Open [Mesh](../mesh/README.md) with Command+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.24 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
 
 Choose **Environments** in a dev.22 build to [manage a remote Linux host](remote.md) through the Mac’s system SSH client. This connection runs outside the private VM. Closing the app leaves remote workloads running.
 
@@ -8,7 +8,7 @@ The complete Apple silicon app includes the Linux engine, an Alpine image, a ker
 
 ## Start here
 
-The [Apple Silicon preview](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.23) is **ad-hoc signed and unnotarized**. macOS may block it. Only use the preview for trusted development work. If your Mac blocks the app, use the [local build instructions](#build-the-local-app) or wait for a notarized release. Leave macOS security checks enabled.
+Check the [Apple Silicon release notes](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.24) for signing and notarization status. macOS may block an unnotarized preview. Only use the preview for trusted development work. If your Mac blocks the app, use the [local build instructions](#build-the-local-app) or wait for a notarized release. Leave macOS security checks enabled.
 
 Download `Bolt-macOS-arm64.dmg` and its matching `.sha256` file. In the download directory run `shasum -a 256 -c Bolt-macOS-arm64.dmg.sha256`. After verifying the checksum, open the disk image, drag **Bolt** to **Applications**, then eject the disk image.
 

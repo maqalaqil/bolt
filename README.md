@@ -18,15 +18,15 @@ Bolt is an open-source container engine written in Rust. Run a database for a pr
 
 ## Desktop apps
 
-The [dev.23 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.23) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.23/SHA256SUMS) before installing.
+The [dev.24 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.24) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.24/SHA256SUMS) before installing.
 
 | Platform | Download | Runtime |
 | --- | --- | --- |
-| [macOS](docs/macos.md) | [Apple Silicon DMG](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.23/Bolt-macOS-arm64.dmg) | Built-in Linux VM |
-| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.23/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
-| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.23/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.23/Bolt-linux-aarch64.deb) | Native Linux |
+| [macOS](docs/macos.md) | [Apple Silicon DMG](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.24/Bolt-macOS-arm64.dmg) | Built-in Linux VM |
+| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.24/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
+| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.24/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.24/Bolt-linux-aarch64.deb) | Native Linux |
 
-The Mac preview is ad-hoc signed and **unnotarized**. macOS may block it. The Windows and Linux builds are unsigned.
+Check the Mac signing status in the release notes. macOS may block an unnotarized preview. The Windows and Linux builds are unsigned.
 
 **Try it offline.** Open **Containers → Run container**, keep `alpine:demo` and **Keep running**, then click **Run**. Select the row to watch the clock print a line every five seconds. Click **Stop** when you’re done.
 
@@ -34,15 +34,14 @@ The Mac preview is ad-hoc signed and **unnotarized**. macOS may block it. The Wi
 
 Closing the window leaves background services running while their Linux host stays up. Quitting the managed Mac app shuts down its VM and containers.
 
-## New in dev.23
+## New in dev.24
 
-- **Security fix.** dev.21 and dev.22 let a malicious image change the permissions of files you own when you pulled or loaded it. Upgrade to dev.23. See the [security advisory](https://github.com/maqalaqil/bolt/security/advisories/GHSA-24rv-jprh-pp9g).
-- **[Health checks](docs/api.md#check-the-health-of-a-container)** from Docker's `--health-*` options and Compose.
+- **[Run one model across three computers](mesh/README.md#run-a-large-model-on-three-computers)** with pinned Qwen downloads, GGUF imports, optional LAN discovery and automatic layer placement. Connect a client to the [local streaming API](mesh/docs/api.md).
+- **[Build Dockerfiles locally](docs/build.md)** with cached stages, parallel builds, secret mounts and SSH forwarding. BuildKit remains available for unsupported instructions.
+- **[Run x86-64 software on Apple Silicon](docs/macos.md#run-x86-64-images)** with Rosetta. The managed VM can [sleep when idle](docs/macos.md#sleep-when-unused).
+- **[Publish UDP ports and ranges](docs/api.md#publish-a-port)** through the Docker API. **An omitted host address now publishes on all host addresses.** Start the API with `bolt serve --publish-ip 127.0.0.1` for loopback-only defaults. Native Bolt CLI and Compose defaults remain local.
 
-## New in dev.22
-
-- **[Offline container starts](docs/api.md#standby-workers-for-sustained-offline-jobs)** can use up to four single-use workers when repeated setup gets expensive on loopback-only kernels. Every job keeps private namespaces. Use `bolt serve --no-standby` to disable preparation.
-- **[Scan history](docs/registry.md#scan-an-image-for-vulnerabilities)** shows earlier local results with `bolt scan --history IMAGE`. Add `--json` for machine-readable records.
+If you use dev.21 or dev.22, upgrade before pulling or loading images. This release includes the [permissions fix from dev.23](https://github.com/maqalaqil/bolt/security/advisories/GHSA-24rv-jprh-pp9g). See the [changelog](CHANGELOG.md) for all changes.
 
 ## What’s included
 
@@ -117,9 +116,9 @@ For the Docker row, [start the Bolt API and point the client at its private sock
 
 ## Mesh in Bolt Desktop
 
-Open [Mesh](mesh/README.md) to run the included story model offline, send approved jobs to Linux workers or [split inference across up to eight devices](mesh/docs/sharding.md). Pair devices by fingerprint and opt into [GPU sharing](mesh/docs/gpu.md) with Metal or OpenCL. No worker starts automatically. The included five-layer model supports up to five devices. Each device needs a matching model and tokenizer on disk.
+Open [Mesh](mesh/README.md) to run the included story model offline, send approved jobs to Linux workers or [split inference across up to eight devices](mesh/docs/sharding.md). Pair devices by fingerprint and opt into [GPU sharing](mesh/docs/gpu.md) with Metal, OpenCL or CUDA. No worker starts automatically. The included five-layer model supports up to five devices. Each device needs a matching model and tokenizer on disk.
 
-**After dev.23, in development** · [Run a large model on three computers](mesh/README.md#run-a-large-model-on-three-computers) with GGUF imports, verified Qwen downloads, opt-in discovery and automatic layer placement. Each computer loads its own layers into a separate memory budget. Use [Metal, OpenCL or CUDA](mesh/docs/gpu.md) where supported and connect a client through the [local chat API](mesh/docs/api.md).
+[Run a large model on three computers](mesh/README.md#run-a-large-model-on-three-computers) with GGUF imports, verified Qwen downloads, opt-in discovery and automatic layer placement. Each computer loads its own layers into a separate memory budget. Use [Metal, OpenCL or CUDA](mesh/docs/gpu.md) where supported and connect a client through the [local chat API](mesh/docs/api.md).
 
 ## MCP Code Mode
 
