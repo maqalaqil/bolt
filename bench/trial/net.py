@@ -86,7 +86,7 @@ try:
     if "kiri" in S: sh("docker","-H","unix://"+S["kiri"],"import",W+"/a.tar",I)
     for n,b in BOLTS.items():
         os.makedirs(W+"/store-"+n); env=dict(os.environ,BOLT_HOME=W+"/store-"+n)
-        sh(b,"import",I,W+"/a.tar",env=env); procs.append(subprocess.Popen([b,"serve","--socket",S[n]],env=env))
+        sh(b,"import",I,W+"/a.tar",env=env); procs.append(subprocess.Popen([b,"serve","--socket",S[n]]+os.environ.get("SERVE_OPTS","").split(),env=env))
         while not os.path.exists(S[n]): time.sleep(.01)
     if "run" in want:
         for e in S: life(con(e))
