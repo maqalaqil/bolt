@@ -20,7 +20,7 @@ jobs:
     env:
       BASE: 8dca90e
       GROUPED: 45c29a2
-      BRANCH: 43dfb1e
+      BRANCH: c78eab0
       KIRI: /run/kiri/docker.sock
       MIRROR: public.ecr.aws/docker/library
     steps:
@@ -114,3 +114,11 @@ jobs:
           python3 bench/unique.py 127.0.0.1:21050 images/redis:7-alpine pushsrc/redis:7 1
           "$HOME/bin/crane" pull --insecure 127.0.0.1:21050/pushsrc/redis:7-0 "$RUNNER_TEMP/push.tar"
           CRANE=$HOME/bin/crane ARCHIVE=$RUNNER_TEMP/push.tar IMAGE=127.0.0.1:21050/pushsrc/redis:7-0 BOLT=$HOME/bin/bolt-BRANCH KIRI_SOCKET=$KIRI RUNS=10 RESULT=$RUNNER_TEMP/push.json python3 bench/push.py
+      - name: Start order list for this branch
+        if: always() && runner.arch == 'ARM64'
+        run: |
+          export BOLT_HOME=$RUNNER_TEMP/order
+          for i in alpine:3.22 redis:7-alpine; do "$HOME/bin/bolt-BRANCH" pull 127.0.0.1:21050/images/$i $i > /dev/null; done
+          sleep 3
+          bash bench/start-order/update.sh alpine:3.22 redis:7-alpine > /dev/null 2>&1 || echo "update failed $?"
+          echo "START.LD BEGIN"; cat bench/start-order/start.ld; echo "START.LD END"
