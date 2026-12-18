@@ -15,6 +15,8 @@ mod health;
 mod image_list;
 #[path = "api/image_metadata.rs"]
 mod image_metadata;
+#[path = "api/import.rs"]
+mod import;
 #[path = "api/info.rs"]
 mod info;
 #[path = "api/init.rs"]

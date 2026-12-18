@@ -8,6 +8,7 @@ mod exec;
 mod filters;
 pub(crate) mod health;
 mod images;
+mod import;
 mod info;
 mod inherit;
 pub(crate) mod labels;
