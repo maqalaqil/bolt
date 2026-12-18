@@ -5,7 +5,7 @@ from contextlib import closing
 G=os.path.expanduser("~/gates/limits"); sys.path.insert(0,G+"/src/bench")
 import api_control,throughput as t
 W=tempfile.mkdtemp(prefix="limitsN-"); BOLT=os.environ["BOLT"]; BASE=os.environ["BASE"]; env=dict(os.environ,BOLT_HOME=W+"/store")
-shutil.copy2(BASE,W+"/bolt-copy"); P={"base":BASE,"control":W+"/bolt-copy","new":BOLT,"helper":BOLT,"no join":BOLT}; D=[]; SETS={"helper":"BOLT_TRIAL_HELPER","no join":"BOLT_TRIAL_NO_JOIN"}
+shutil.copy2(BOLT,W+"/bolt-copy"); P={"base":BOLT,"control":W+"/bolt-copy","new":BOLT,"helper":BOLT,"no join":BOLT}; D=[]; SETS={"base":"BOLT_TRIAL_OFF","control":"BOLT_TRIAL_OFF","helper":"BOLT_TRIAL_HELPER","no join":"BOLT_TRIAL_NO_JOIN"}
 atexit.register(lambda:([(d.terminate(),d.wait()) for d in D],subprocess.run([BOLT,"unshare","rm","-rf",W+"/store"],env=env),subprocess.run(["rm","-rf",W])))
 I="public.ecr.aws/docker/library/alpine:3.22"
 for _ in range(6):
@@ -14,7 +14,7 @@ for _ in range(6):
     print("docker create:",r.stderr.strip(),flush=True); time.sleep(10)
 c=r.stdout.strip()
 subprocess.run(["docker","export","-o",W+"/fs.tar",c],check=True); subprocess.run(["docker","rm",c],check=True,stdout=subprocess.DEVNULL)
-subprocess.run([BASE,"import",t.IMAGE,W+"/fs.tar"],env=env,check=True,stdout=subprocess.DEVNULL)
+subprocess.run([BOLT,"import",t.IMAGE,W+"/fs.tar"],env=env,check=True,stdout=subprocess.DEVNULL)
 S={}
 for i,(e,p) in enumerate(P.items()):
     S[e]=f"{W}/{i}.sock"; D.append(subprocess.Popen([p,"serve","--socket",S[e]],env=dict(env,**{SETS[e]:"1"}) if e in SETS else env,stdin=subprocess.DEVNULL))

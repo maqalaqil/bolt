@@ -90,7 +90,7 @@ pub(super) fn enabled() -> bool {
 /// A cgroup for a container without limits, if this host offers any. The
 /// container starts without one otherwise.
 pub(crate) fn take() -> Option<Group> {
-    if !enabled() {
+    if !enabled() || std::env::var_os("BOLT_TRIAL_OFF").is_some() {
         return None;
     }
     if std::env::var_os("BOLT_TRIAL_NO_JOIN").is_some() {
