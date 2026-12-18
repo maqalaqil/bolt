@@ -2,7 +2,9 @@
 //! saved digest counts while inode, size and both times stay the same.
 //!
 //! A file can change twice within one tick of the filesystem's clock. Digests
-//! of files that changed just before a scan are therefore never saved.
+//! of files that changed just before a scan are therefore never saved, except
+//! in a context that only Bolt writes: it replaces a file only in a later
+//! build, never within the same tick.
 use super::{
     beneath,
     tree::{Entry, Item, Type},
@@ -52,6 +54,8 @@ pub struct Hashes {
     saved: HashMap<Key, [u8; 32]>,
     used: HashMap<Key, [u8; 32]>,
     changed: bool,
+    /// Save digests of new files too.
+    private: bool,
 }
 
 impl Hashes {
@@ -89,6 +93,11 @@ impl Hashes {
             hashes.saved.insert(key, digest);
         }
         hashes
+    }
+
+    /// For a context that only Bolt writes.
+    pub fn private(self, private: bool) -> Self {
+        Self { private, ..self }
     }
 
     /// Set the content of every regular file.
@@ -150,7 +159,7 @@ impl Hashes {
         for (at, key, digest) in digests.into_iter().flatten() {
             work[at].content = digest.to_vec();
             // The times in the key come from the open file itself.
-            if key[3].max(key[5]) < now - SETTLE {
+            if self.private || key[3].max(key[5]) < now - SETTLE {
                 self.used.insert(key, digest);
                 self.changed = true;
             }

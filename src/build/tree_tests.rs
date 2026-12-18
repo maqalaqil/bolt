@@ -141,6 +141,32 @@ fn saved_digests_never_hide_a_change() {
 }
 
 #[test]
+fn bolts_own_contexts_keep_digests_of_new_files() {
+    let (dir, tree) = sample("private", "");
+    let sources = ["a.txt".to_string()];
+    let record = |name: &str, private: bool| {
+        let path = dir.0.join(name);
+        let mut hashes = Hashes::load(&path).private(private);
+        tree.select(&sources, &Filter::default(), &mut hashes)
+            .unwrap();
+        hashes.store().unwrap();
+        path.exists()
+    };
+    // a.txt was written just now: a scan of the user's directory keeps no
+    // digest of it, a context that only Bolt writes does.
+    assert!(!record("user", false));
+    assert!(record("own", true));
+    let mut hashes = Hashes::load(&dir.0.join("own"));
+    let entries = &tree
+        .select(&sources, &Filter::default(), &mut hashes)
+        .unwrap()[0]
+        .entries;
+    let mut digest = Hasher::new();
+    digest.update(b"a");
+    assert_eq!(entries[0].content, digest.bytes().to_vec());
+}
+
+#[test]
 fn parents_and_exclusions_follow_docker() {
     let dir = Dir::new("parents");
     for path in [

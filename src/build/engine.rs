@@ -77,6 +77,9 @@ pub struct Request<'a> {
     pub cache_to: Option<&'a transfer::Place>,
     /// The same directory will be built again, so remember its file digests.
     pub lasting: bool,
+    /// Only Bolt writes the context, never twice in one tick of the clock,
+    /// so digests of files it has just written count at once.
+    pub private: bool,
 }
 
 /// A finished stage, or one that is being built.
@@ -244,7 +247,7 @@ pub fn build(base: &Path, request: &Request) -> Result<Built> {
         request,
         plan: &plan,
         hashes: if request.lasting {
-            Hashes::load(&cache.hashes(request.context))
+            Hashes::load(&cache.hashes(request.context)).private(request.private)
         } else {
             Hashes::none()
         },
