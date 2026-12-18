@@ -93,6 +93,14 @@ pub(crate) fn take() -> Option<Group> {
     if !enabled() {
         return None;
     }
+    if std::env::var_os("BOLT_TRIAL_NO_JOIN").is_some() {
+        let mut pool = pool();
+        pool.taken = Some(Instant::now());
+        let group = pool.ready.pop().or_else(|| Group::shared().ok())?;
+        let number = group.forget();
+        pool.ended.push_back(number);
+        return None;
+    }
     let ready = {
         let mut pool = pool();
         pool.taken = Some(Instant::now());
@@ -193,6 +201,18 @@ pub(crate) fn refill(quiet: bool) -> Option<Duration> {
     }
     let mut pool = pool();
     pool.collect();
+    if std::env::var_os("BOLT_TRIAL_HELPER").is_some() {
+        if pool.maker.is_none() {
+            pool.maker = parent::path().ok().and_then(|p| Maker::start(p).ok());
+        }
+        if pool.maker.is_some() {
+            pool.delegate();
+            let busy = pool.maker.as_ref().is_some_and(|m| !m.idle());
+            let _ = quiet;
+            return (busy || pool.ended.len() >= MOST_ENDED || pool.ready.len() < BUSY_READY)
+                .then_some(QUIET);
+        }
+    }
     if !quiet {
         if pool.maker.is_some() {
             pool.delegate();
