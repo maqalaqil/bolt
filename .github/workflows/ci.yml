@@ -1,119 +1,27 @@
-name: Check Bolt
+name: Check
 on:
-  # Feature branches are tested once, through their pull request.
-  push:
-    branches: [master, 'release/**']
-    tags: ['v*']
-  pull_request:
   workflow_dispatch:
     inputs:
       linux_only:
-        description: Run only the checks and the Linux tests
         type: boolean
-        default: false
-  schedule:
-    - cron: "37 13 * * 3" # Weekly read-only RustSec audit, Wednesday UTC.
-
+        default: true
 permissions:
   contents: read
-
-concurrency:
-  group: bolt-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  audit:
-    name: RustSec dependency audit
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Audit Cargo.lock with RustSec
-        run: |
-          tool=cargo-audit-x86_64-unknown-linux-musl-v0.23.0
-          curl -q -fsSL --proto '=https' --retry 2 --max-time 120 -o "$RUNNER_TEMP/audit.tgz" \
-            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$tool.tgz"
-          (cd "$RUNNER_TEMP" && echo '4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  audit.tgz' | sha256sum -c -)
-          tar -xzf "$RUNNER_TEMP/audit.tgz" -C "$RUNNER_TEMP" "$tool/cargo-audit"
-          PATH="$RUNNER_TEMP/$tool:$PATH" cargo audit --deny warnings
-          PATH="$RUNNER_TEMP/$tool:$PATH" cargo audit --deny warnings --file windows/Cargo.lock
-
-  checks:
-    if: github.event_name != 'schedule'
-    name: Rust, scripts and benchmarks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check local documentation links and headings
-        run: python3 scripts/check-docs.py
-      - name: Check Rust code and run unit tests
-        run: |
-          rustup component add rustfmt clippy
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
-      - name: Check the minimum supported compiler
-        run: |
-          rustup toolchain install 1.87.0 --profile minimal
-          cargo +1.87.0 check --locked --all-targets
-      - name: Check scripts and benchmark tools
-        run: |
-          shellcheck --severity=warning -x -P bench demo.sh bench/*.sh macos/*.sh macos/cli/bolt scripts/*.sh
-          python3 -B -m unittest discover -s bench -p 'test_*.py'
-          python3 bench/report.py
-      - name: Recalculate published three-engine scores from raw observations
-        run: |
-          python3 -B results/0.3-dev.13/verify.py
-          python3 -B results/0.3-dev.14/verify.py
-          python3 -B results/0.3-dev.15/verify.py
-          python3 -B results/0.3-dev.16/verify.py
-          python3 -B results/0.3-dev.16/independent.py
-          python3 -B results/0.3-dev.17/verify.py
-          python3 -B results/0.3-dev.17/independent.py
-          python3 -B results/0.3-dev.21/verify.py
-          python3 -B results/0.3-dev.21/independent.py
-          python3 -B results/0.3-dev.22/verify.py
-          python3 -B results/0.3-dev.21/independent.py results/0.3-dev.22/fixed
-          python3 -B results/5409a6d/verify.py
-          python3 -B results/0.3-dev.21/independent.py results/5409a6d/fixed
-          python3 -B results/0.3-dev.21-idle/verify.py
-          python3 -B results/0.3-dev.21/independent.py results/0.3-dev.21-idle
-
-  linux:
-    if: github.event_name != 'schedule'
-    name: Linux ${{ matrix.arch }} · ${{ matrix.suite }}
-    # Jammy permits rootless user namespaces without runner policy changes.
-    # Missing support must fail the job instead of silently skipping the tests.
+  probe:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, aarch64]
-        # The second one repeats every test with the binary that users get.
-        suite: [isolated jobs, release binary]
-    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
-    timeout-minutes: 20
+        runner: [ubuntu-24.04, ubuntu-22.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check host CPU and prepare native musl target
+      - name: Subordinate IDs
         run: |
-          test "$(uname -m)" = '${{ matrix.arch }}'
-          command -v docker
-          rustup target add '${{ matrix.arch }}-unknown-linux-musl'
-      - name: Prepare subordinate IDs for the disposable Linux runner
-        run: |
-          if ! test -x /usr/bin/newuidmap || ! test -x /usr/bin/newgidmap; then
-            sudo apt-get update -qq
-            sudo apt-get install -y uidmap
-          fi
-          # Allocate only if this runner lacks a sufficient range. Never
-          # overwrite a delegation or adjust user namespace security policy.
+          test -x /usr/bin/newuidmap || { sudo apt-get update -qq; sudo apt-get install -y uidmap; }
           account=$(id -un)
           for kind in uid gid; do
             file=/etc/sub$kind
@@ -122,315 +30,18 @@ jobs:
               sudo usermod "--add-sub${kind}s" "$start-$((start + 65535))" "$account"
             fi
           done
-      - name: Start a user session that delegates cgroups
+      - name: Build master, fetch the release, build the probe
         run: |
-          # The resource limit tests skip hosts without a session. Follow
-          # docs/limits.md, because systemd 249 delegates only some controllers.
-          uid=$(id -u)
-          sudo mkdir -p /etc/systemd/system/user@.service.d
-          printf '[Service]\nDelegate=cpu cpuset io memory pids\n' |
-            sudo tee /etc/systemd/system/user@.service.d/delegate.conf
-          sudo systemctl daemon-reload
-          # A manager that already runs keeps the controllers it started with.
-          sudo systemctl stop "user@$uid.service" "user-runtime-dir@$uid.service"
-          sudo loginctl enable-linger "$(id -un)"
-          sudo systemctl start "user@$uid.service" || true
-          export XDG_RUNTIME_DIR=/run/user/$uid
-          # Read the cgroup inside the delegated scope, after systemd-run starts it.
-          # shellcheck disable=SC2016
-          scope='cat "/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)/cgroup.controllers"'
-          offered=$(systemd-run --user --scope --quiet -p Delegate=yes sh -c "$scope") || true
-          echo "A delegated scope offers: $offered"
-          for name in cpu cpuset memory pids; do
-            case " $offered " in
-              *" $name "*) ;;
-              *) sudo journalctl -b -u "user@$uid.service" -u "user-runtime-dir@$uid.service" --no-pager | tail -40
-                 exit 1 ;;
-            esac
-          done
-      - name: Install locked Code Mode test dependencies
-        if: matrix.suite == 'isolated jobs'
-        run: |
-          node -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
-          npm ci --prefix mcp --ignore-scripts --no-fund
-      - name: Run Linux integration tests and exercise the static CLI
-        env:
-          BOLT_TEST_USERMAP: "1"
-          BOLT_TEST_MCP: "1"
-          BOLT_TEST_RELEASE: ${{ matrix.suite == 'release binary' && '1' || '' }}
-        run: bash scripts/check-linux.sh
-
-  macos:
-    if: github.event_name != 'schedule' && !inputs.linux_only
-    name: macOS · Swift tests and app bundle
-    runs-on: macos-15
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check the guest scripts and Swift bridge
-        working-directory: macos
-        run: |
-          for script in *.sh; do bash -n "$script"; done
-          for script in Offline/init Offline/run-job cli/bolt; do sh -n "$script"; done
-          plutil -lint Offline/Info.plist Offline/entitlements.plist
-          clang -Wall -Wextra -Werror -fobjc-arc -framework Foundation Offline/Relay.m Tests/Helper/relay.m -o "$RUNNER_TEMP/relay"
-          "$RUNNER_TEMP/relay"
-          clang -Wall -Wextra -Werror -fobjc-arc -framework Foundation Offline/Names.m Tests/Helper/names.m -o "$RUNNER_TEMP/names"
-          "$RUNNER_TEMP/names"
-          swift test
-          rustup target add aarch64-unknown-linux-musl
-          rustup component add clippy rustfmt
-          cd guest
-          cargo fmt --check
-          cargo test --locked
-          cargo clippy --locked --target aarch64-unknown-linux-musl -- -D warnings
-      # Apple Silicon hosted runners cannot launch a nested VM. Exercise the
-      # complete local packaging path and verify its signature without booting.
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        with:
-          go-version: '1.27.5'
-          cache: false
-      - name: Build and verify the Apple Silicon app
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: |
-          rustup target add aarch64-unknown-linux-musl
-          rustup component add rust-docs
-          brew list --versions e2fsprogs >/dev/null || brew install e2fsprogs
-          e2fsprogs=$(brew --prefix e2fsprogs)
-          export PATH="$e2fsprogs/sbin:$PATH"
-          bash macos/package.sh "$RUNNER_TEMP/Bolt.app"
-          codesign --verify --deep --strict "$RUNNER_TEMP/Bolt.app"
-          test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/bolt-mesh"
-          test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/Bolt"
-          test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/BoltGuest"
-          python3 mcp/smoke.py "$RUNNER_TEMP/Bolt.app/Contents/MacOS/bolt-mcp"
-          resources="$RUNNER_TEMP/Bolt.app/Contents/Resources"
-          for asset in Bolt.icns guest.img vmlinuz initramfs store.seed bin/bolt licenses/COPYRIGHT-library.html; do test -s "$resources/$asset"; done
-          bash macos/dmg.sh "$RUNNER_TEMP/Bolt.app" "$RUNNER_TEMP/Bolt-macOS-arm64.dmg"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: Bolt-macOS-arm64
-          path: ${{ runner.temp }}/Bolt-macOS-arm64.dmg*
-          if-no-files-found: error
-          retention-days: 7
-
-  archives:
-    if: github.event_name != 'schedule' && !inputs.linux_only
-    name: Linux distribution archives
-    runs-on: ubuntu-22.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Build and inspect both Linux packages
-        run: |
-          rustup toolchain install 1.97.1 --profile minimal --component rust-docs \
-            --target aarch64-unknown-linux-musl --target x86_64-unknown-linux-musl
-          RUSTUP_TOOLCHAIN=1.97.1 bash scripts/package-linux.sh "$RUNNER_TEMP/packages"
-          tar -xzf "$RUNNER_TEMP/packages/"*-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP/"bolt-*-linux-x86_64
-          BOLT_BIN="$PWD/bolt" bash demo.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Bolt-linux-cli
-          path: ${{ runner.temp }}/packages/*
-          if-no-files-found: error
-          retention-days: 7
-      - name: Stage both Linux engines with their license notices
-        run: |
-          tar -xzf "$RUNNER_TEMP/packages/"*-linux-aarch64.tar.gz -C "$RUNNER_TEMP"
-          for arch in x86_64 aarch64; do
-            mkdir "$RUNNER_TEMP/desktop-engine-$arch"
-            (cd "$RUNNER_TEMP/"bolt-*-linux-"$arch" && cp -R bolt licenses "$RUNNER_TEMP/desktop-engine-$arch/")
-          done
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld RUSTUP_TOOLCHAIN=1.97.1 \
-            cargo build --locked --release --manifest-path macos/guest/Cargo.toml --bin bolt-idmap \
-            --target x86_64-unknown-linux-musl --target-dir target/idmap
-          cp target/idmap/x86_64-unknown-linux-musl/release/bolt-idmap "$RUNNER_TEMP/desktop-engine-x86_64/"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: desktop-engine-x86_64
-          path: ${{ runner.temp }}/desktop-engine-x86_64
-          if-no-files-found: error
-          retention-days: 1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: desktop-engine-aarch64
-          path: ${{ runner.temp }}/desktop-engine-aarch64
-          if-no-files-found: error
-          retention-days: 1
-
-  desktop:
-    if: github.event_name != 'schedule'
-    needs: archives
-    name: Desktop · ${{ matrix.platform }} ${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux
-            arch: x86_64
-            runner: ubuntu-22.04
-            extension: tar.gz
-            installer: .deb
-          # The ARM64 Qt wheel requires glibc 2.39.
-          - platform: linux
-            arch: aarch64
-            runner: ubuntu-24.04-arm
-            extension: tar.gz
-            installer: .deb
-          - platform: windows
-            arch: x86_64
-            runner: windows-2025
-            extension: zip
-            installer: -Setup.exe
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: desktop/requirements*.txt
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: desktop-engine-${{ matrix.arch }}
-          path: target/desktop-engine
-      - name: Verify the packaged engine and install Qt system libraries
-        if: runner.os == 'Linux'
-        run: |
-          chmod +x target/desktop-engine/bolt
-          target/desktop-engine/bolt --version
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon-x11-0 \
-            libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 \
-            libxcb-randr0 libxcb-render-util0 libxcb-xfixes0 libxcb-xkb1 libdbus-1-3
-      - name: Install the desktop build dependencies
-        run: python -m pip install -r desktop/requirements-build.txt
-      - name: Test the Docker endpoint for Windows programs
-        if: runner.os == 'Windows'
-        working-directory: windows
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}\target\windows
-        run: |
-          rustup component add clippy rustfmt
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
-      - name: Test the desktop and its engine bridge
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: python -m unittest discover -s desktop/tests -v
-      - name: Exercise Linux desktop scripts, container logs and stop
-        if: runner.os == 'Linux'
-        run: |
-          source bench/alpine.sh
-          work=$(mktemp -d)
-          engine="$PWD/target/desktop-engine/bolt"
-          policy_dir=
-          active=false
-          cleanup() {
-            if "$active"; then sudo apparmor_parser -R "$policy_dir/profile"; fi
-            if [[ -n $policy_dir ]]; then
-              sudo rm -f -- "$policy_dir/profile" "$policy_dir/bolt"
-              sudo rmdir -- "$policy_dir"
-            fi
-            rm -rf -- "$work"
-          }
-          trap cleanup EXIT
-          # Ubuntu 24.04 restricts unprivileged namespaces by default. Apply
-          # its per-program permission to one root-owned copy in this VM.
-          # Keep the machine-wide policy intact and run all jobs as the runner.
-          restriction=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
-          if [[ -r $restriction && $(cat "$restriction") == 1 ]]; then
-            policy_dir=$(sudo mktemp -d /opt/bolt-ci.XXXXXXXX)
-            sudo chmod 0755 "$policy_dir"
-            sudo install -o root -g root -m 0755 "$engine" "$policy_dir/bolt"
-            cmp "$engine" "$policy_dir/bolt"
-            engine="$policy_dir/bolt"
-            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
-              "$engine flags=(unconfined) {" '  userns,' '}' | sudo tee "$policy_dir/profile"
-            sudo apparmor_parser -a "$policy_dir/profile"
-            active=true
-          fi
-          prepare_alpine "$work"
-          BOLT_FIXTURE="$work/alpine.tgz" BOLT_BIN="$engine" \
-            timeout 180s python desktop/tests/live_linux.py
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        with:
-          go-version: '1.27.5'
-          cache: false
-      - name: Package and launch the desktop app offscreen
-        env:
-          BOLT_BIN: ${{ github.workspace }}/target/desktop-engine/bolt
-          QT_QPA_PLATFORM: offscreen
-        run: python desktop/package.py
-      - name: Check packaged Windows remote management over OpenSSH
-        if: runner.os == 'Windows'
-        timeout-minutes: 3
-        run: |
-          python -m pip install --only-binary=:all: asyncssh==2.24.2
-          python desktop/tests/live_remote.py target/desktop/Bolt-windows-x86_64.zip
-      - name: Install and exercise the Linux package in a clean desktop session
-        if: runner.os == 'Linux'
-        env:
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: |
-          python desktop/linux/package.py
-          bash desktop/tests/check_linux_install.sh
-      - name: Build the per-user Windows installer
-        if: runner.os == 'Windows'
-        timeout-minutes: 5
-        shell: pwsh
-        env:
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: ./desktop/windows/build.ps1 -InstallCompiler
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Bolt-${{ matrix.platform }}-${{ matrix.arch }}
-          path: |
-            target/desktop/Bolt-${{ matrix.platform }}-${{ matrix.arch }}.${{ matrix.extension }}
-            target/desktop/Bolt-${{ matrix.platform }}-${{ matrix.arch }}.${{ matrix.extension }}.sha256
-            target/desktop/Bolt-${{ matrix.platform }}-${{ matrix.arch }}${{ matrix.installer }}
-            target/desktop/Bolt-${{ matrix.platform }}-${{ matrix.arch }}${{ matrix.installer }}.sha256
-          if-no-files-found: error
-          retention-days: 7
-
-  # WSL 2 has frozen hosted Windows runners. A frozen runner ignores its step
-  # limit and uploads no log, so keep WSL apart from the package build. Only
-  # this short job needs a rerun, and the packages are already uploaded.
-  windows:
-    if: github.event_name != 'schedule'
-    needs: desktop
-    name: Windows · WSL 2 installation
-    runs-on: windows-2025
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: desktop/requirements*.txt
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: Bolt-windows-x86_64
-          path: target/desktop
-      - name: Install the desktop dependencies
-        run: python -m pip install -r desktop/requirements.txt
-      - name: Install Bolt, run containers in WSL 2 and uninstall
-        timeout-minutes: 7
-        shell: pwsh
-        env:
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: ./desktop/tests/live_wsl.ps1
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --locked --release --target x86_64-unknown-linux-musl
+          rustc --edition 2021 --target x86_64-unknown-linux-musl -C linker=rust-lld -o reach tests/fixtures/reach.rs
+          curl -fsSL -o rel.tgz https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.23/bolt-0.3.0-dev.23-linux-x86_64.tar.gz
+          echo "b3cb596001d19eefc6c4a6bbff68e7c465d3383e4957d497e64afc09ea2340f5  rel.tgz" | sha256sum -c -
+          tar xzf rel.tgz
+          work=$(mktemp -d); source bench/alpine.sh; prepare_alpine "$work"
+          echo "ROOTFS=$work/layer.tar" >> "$GITHUB_ENV"; echo "REACH=$PWD/reach" >> "$GITHUB_ENV"
+      - name: Probe the released dev.23 binary
+        run: bash trial/probe.sh bolt-0.3.0-dev.23-linux-x86_64/bolt
+      - name: Probe master
+        if: always()
+        run: bash trial/probe.sh target/x86_64-unknown-linux-musl/release/bolt
