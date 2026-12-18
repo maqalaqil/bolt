@@ -19,8 +19,8 @@ jobs:
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
     timeout-minutes: 100
     env:
-      BASE: aab339b
-      BRANCH: c80c2d3
+      BASE: e918fb1
+      BRANCH: 2f6f357
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,45 +78,45 @@ jobs:
       - name: Starts on the default bridge
         if: ${{ !cancelled() && matrix.part == 'near' }}
         run: |
-          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12 SERVE_OPTS=--tcp-bypass
+          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12
           python3 bench/trial/net.py 40 run
       - name: Starts on an internal network, with master
         if: ${{ !cancelled() && matrix.part == 'near' }}
         run: |
-          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12 SERVE_OPTS=--tcp-bypass
+          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12
           python3 bench/trial/startall.py 40 branch=$HOME/bin/bolt-BRANCH base=$HOME/bin/bolt-BASE copy=$HOME/bin/bolt-COPY
       - name: Offline starts, with master
         if: ${{ !cancelled() && matrix.part == 'near' }}
         run: |
-          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12 SERVE_OPTS=--tcp-bypass
+          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12
           python3 bench/trial/pauses.py "$RUNNER_TEMP/kept" 40 400 40 branch=$HOME/bin/bolt-BRANCH base=$HOME/bin/bolt-BASE copy=$HOME/bin/bolt-COPY docker=@/var/run/docker.sock kiri=@/run/kiri/docker.sock
       - name: Container to host address
         if: ${{ !cancelled() && matrix.part == 'near' }}
         run: |
-          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12 SERVE_OPTS=--tcp-bypass
+          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12
           python3 bench/trial/net.py 2 out
       - name: Published ports
         if: ${{ !cancelled() && matrix.part == 'near' }}
         run: |
-          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12 SERVE_OPTS=--tcp-bypass
+          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12
           python3 bench/trial/net.py 2 port
       - name: Processor time
         if: ${{ !cancelled() && matrix.part == 'near' }}
         run: |
-          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12 SERVE_OPTS=--tcp-bypass
+          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12
           python3 bench/trial/net.py 2 cpu
       - name: Container to container
         if: ${{ !cancelled() && matrix.part == 'far' }}
         run: |
-          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12 SERVE_OPTS=--tcp-bypass
+          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12
           python3 bench/trial/net.py 2 c2c
       - name: Peer outside the host
         if: ${{ !cancelled() && matrix.part == 'far' }}
         run: |
-          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12 SERVE_OPTS=--tcp-bypass
+          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12
           python3 bench/trial/net.py 2 far
       - name: DNS
         if: ${{ !cancelled() && matrix.part == 'far' }}
         run: |
-          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12 SERVE_OPTS=--tcp-bypass
+          export LAYER=$RUNNER_TEMP/fix/layer.tar BOLT=$HOME/bin/bolt-BRANCH COPY=$HOME/bin/bolt-TWIN K=24 SECS=0.5 CPU=12
           python3 bench/trial/net.py 2 dns
