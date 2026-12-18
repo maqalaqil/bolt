@@ -25,9 +25,6 @@
 - Pausing a container with hundreds of processes no longer holds up other API clients. The kernel's work moves to a short-lived helper process.
 - Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`. Commands in a privileged container that divides its own cgroup no longer fail with "Device or resource busy".
 - Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`.
-- [Limit memory, swap, CPU and processes](docs/limits.md) without host setup on systemd distributions. Docker's options also cover CPU sets, weights, `--ulimit` and `--shm-size`. Jobs see their own limits in `/sys/fs/cgroup`, and API inspect reports `OOMKilled`. Privileged containers can manage cgroups below their own.
-- [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits.
-- Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`.
 
 ## 0.3.0-dev.23 · Prerelease
 
@@ -43,13 +40,11 @@
 - Services of `bolt run -d` and `bolt compose` run the [health check and use the stop signal](docs/services.md#health-checks-and-restarts) of their image. `--no-healthcheck`, `--stop-signal` and `stop_signal` change that.
 - Containers use the [volumes, health check, stop signal, labels and ports](docs/registry.md#volumes-ports-labels-and-checks-of-an-image) that their image declares. Pull or build images again to add them. Redis or PostgreSQL then keep their data in a volume of their own, also with a read-only root.
 - [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits. Each API container gets a cgroup of its own with the memory and io controllers, which costs 5.3 to 13.4 percent of `bolt serve`'s container starts per second ([why](docs/limits.md)).
-- Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`.
 
 ## 0.3.0-dev.22 · Prerelease
 
 - Bring images and volumes from Docker Desktop, OrbStack or Kiri with [`bolt import`](docs/registry.md#copy-images-from-docker-orbstack-or-kiri). The other engine keeps its copy.
 - Images share [equal layers](docs/registry.md#check-image-compatibility-offline) on disk, and their layers extract in parallel. Images from earlier versions keep working unchanged. **If you go back to an earlier version**, it still runs its own images, but you must [load or pull again](docs/operations.md#images-after-a-rollback) what this version stored.
-- Bring images and volumes from Docker Desktop, OrbStack or Kiri with [`bolt import`](docs/registry.md#copy-images-from-docker-orbstack-or-kiri). The other engine keeps its copy.
 
 ## 0.3.0-dev.22 · Prerelease
 
@@ -101,8 +96,6 @@
 - A container that started on a [project network](docs/networking.md) right after another one had ended, or that restarted, could lose its connections. Other containers got “Connection refused”, or connections timed out, mostly on busy machines. All releases since dev.17 are affected.
 - Run OCI bundles with [`bolt oci`](docs/oci.md), which has the commands `create`, `start`, `state`, `kill`, `delete` and `run` for tools that call runc.
 - Connect to a running container with [`bolt attach`](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli), with terminal size, signals, detach keys and the container's exit status.
-- Docker clients always see why Bolt refuses an upload such as `docker import`, `docker load` or `docker build`. `docker import` could end with "broken pipe" instead.
-- [Pause, update and monitor](docs/api.md#pause-a-container) API containers with `docker pause`, `unpause`, `update`, `stats` and `top`. They also work for containers that started without limits. Each API container gets a cgroup of its own with the memory and io controllers, which costs 5.3 to 13.4 percent of `bolt serve`'s container starts per second ([why](docs/limits.md)).
 
 ## 0.3.0-dev.20 · Prerelease
 
