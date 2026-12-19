@@ -3,6 +3,7 @@ compile_error!("Bolt needs a Linux kernel. On other hosts, build and run inside 
 mod api;
 mod bench;
 mod build;
+mod builder;
 mod cli;
 mod client;
 mod compose;
@@ -51,6 +52,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
              [--secret id=ID,src=FILE] [--ssh default] [--label NAME=VALUE] [--network default|none]
              [--cache-from type=local,src=DIR] [--cache-to type=local,dest=DIR] [--pull]
              [--no-cache] [-q] [--iidfile FILE] [--builder auto|native|buildkit] CONTEXT
+  bolt builder status | start | stop | install [ARCHIVE]
   bolt volume create [--label KEY[=VALUE]]... [-o KEY=VALUE]... NAME | ls [--filter label=KEY[=VALUE]]...
   bolt volume inspect NAME | rm [-f] NAME... | prune [-a] [-f] [--filter label[!]=KEY[=VALUE]]...
   bolt pull [--lazy | --platform linux/ARCH] IMAGE [TAG] | docker-archive:FILE TAG
@@ -471,6 +473,8 @@ fn execute() -> Result<i32> {
             registry::resolve_in(&store()?, &tag, Path::new(&scratch))?;
         }
         Some("build") => return build::execute(&store()?, args.collect()),
+        Some("builder") => return builder::execute(&store()?, args.collect()),
+        Some("__builder") if args.next().is_none() => return builder::serve(&store()?),
         Some("volume") => return mounts::execute(&store()?, args.collect()),
         Some("load") => return registry::load(&store()?, args.collect()),
         Some("pull") => return registry::execute(&store()?, args.collect()),

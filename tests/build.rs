@@ -361,3 +361,67 @@ FROM scratch AS other
     }
     p.check_cleanup();
 }
+
+#[test]
+#[ignore = "Set BOLT_TEST_BUILDKIT_ARCHIVE to the pinned release, BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn managed_buildkit_starts_builds_and_stops() {
+    let Some(archive) = std::env::var_os("BOLT_TEST_BUILDKIT_ARCHIVE") else {
+        eprintln!("skipping, set BOLT_TEST_BUILDKIT_ARCHIVE to a BuildKit release");
+        return;
+    };
+    let done = |out: Output| {
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let p = Project::new("managed");
+    let context = p.0.join("app source");
+    let rootfs = std::env::var_os("BOLT_TEST_ROOTFS").expect("set BOLT_TEST_ROOTFS");
+    fs::copy(rootfs, context.join("rootfs.tar")).unwrap();
+    fs::write(
+        context.join("Dockerfile"),
+        "FROM scratch\nADD rootfs.tar /\nRUN id -u > /id; chown 5:6 /id; ! (echo h > /proc/sysrq-trigger) 2> /dev/null\n",
+    )
+    .unwrap();
+    let bolt = |args: &[&str]| p.cli().args(args).output().unwrap();
+    let wrong = p.0.join("wrong.tar.gz");
+    fs::write(&wrong, "x").unwrap();
+    assert!(!bolt(&["builder", "install", "wrong.tar.gz"])
+        .status
+        .success());
+    done(
+        p.cli()
+            .args(["builder", "install"])
+            .arg(archive)
+            .output()
+            .unwrap(),
+    );
+    let build = || {
+        let args = ["build", "--builder", "buildkit", "-t", "demo", "app source"];
+        done(
+            p.cli()
+                .env_remove("BUILDKIT_HOST")
+                .args(args)
+                .output()
+                .unwrap(),
+        );
+    };
+    build();
+    let shown = done(bolt(&[
+        "run",
+        "demo",
+        "/bin/sh",
+        "-c",
+        "cat /id; stat -c %u:%g /id",
+    ]));
+    assert_eq!(shown, "0\n5:6\n");
+    let status = |expected: &str| {
+        let text = done(bolt(&["builder", "status"]));
+        assert!(text.contains(expected), "{text}");
+    };
+    status("running");
+    done(bolt(&["builder", "stop"]));
+    status("stopped");
+    build();
+    done(bolt(&["builder", "stop"]));
+    done(bolt(&["unshare", "rm", "-rf", "store/builder"]));
+}

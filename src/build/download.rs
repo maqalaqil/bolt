@@ -8,7 +8,7 @@ use super::{
     tree::{Filter, Item, Tree},
 };
 use crate::{
-    image::digest::Hasher,
+    image::digest,
     registry::{
         http::{Client, Response, Url},
         settings::Settings,
@@ -18,7 +18,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, DirBuilder, File},
-    io::{self, Read, Write},
+    io::{self, Read},
     os::{
         fd::AsRawFd,
         unix::fs::{DirBuilderExt, PermissionsExt},
@@ -109,7 +109,7 @@ impl Download {
             return boot().is_ok_and(|boot| boot == record.boot);
         };
         File::open(self.data().join(name))
-            .and_then(|file| digest(file, &mut io::sink()))
+            .and_then(|file| digest::copy(file, &mut io::sink()))
             .is_ok_and(|digest| digest == record.digest)
     }
 
@@ -207,7 +207,7 @@ impl Download {
     fn receive(&self, name: &str, reply: &mut Response, checksum: Option<&str>) -> Result<Record> {
         let staged = self.directory.join("new");
         let mut file = File::create(&staged)?;
-        let digest = digest(&mut *reply, &mut file)?;
+        let digest = digest::copy(&mut *reply, &mut file)?;
         if let Some(wanted) = checksum {
             if wanted != digest {
                 fs::remove_file(&staged)?;
@@ -284,19 +284,6 @@ pub fn build_id() -> String {
     format!("{}-{now}", std::process::id())
 }
 
-fn digest(mut from: impl Read, to: &mut impl Write) -> io::Result<String> {
-    let mut hash = Hasher::new();
-    let mut buffer = vec![0; 128 * 1024];
-    loop {
-        let count = from.read(&mut buffer)?;
-        if count == 0 {
-            return Ok(hash.finish());
-        }
-        hash.update(&buffer[..count]);
-        to.write_all(&buffer[..count])?;
-    }
-}
-
 // The last name of the path, as Docker takes it.
 fn file_name(path: &str) -> String {
     let path = path.split('?').next().unwrap_or_default();
@@ -350,7 +337,7 @@ fn timestamp(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::digest;
+    use std::io::Write;
 
     #[test]
     fn names_and_times_are_read_like_docker() {
