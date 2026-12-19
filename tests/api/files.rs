@@ -144,12 +144,18 @@ impl Server {
 
     /// Whether the server has a helper process for any file request.
     fn copying(&self) -> bool {
+        self.copier().is_some()
+    }
+
+    /// The process of a file request.
+    fn copier(&self) -> Option<i32> {
         let pid = self.process.id();
         let children = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap();
-        children.split_whitespace().any(|child| {
+        let found = children.split_whitespace().find(|child| {
             fs::read(format!("/proc/{child}/cmdline"))
                 .is_ok_and(|line| String::from_utf8_lossy(&line).contains("__files"))
-        })
+        });
+        found.map(|child| child.parse().unwrap())
     }
 
     fn diff(&self, job: &str) -> BTreeMap<String, u64> {
@@ -275,7 +281,7 @@ fn uploads_reach_created_running_and_stopped_containers() {
     let mut server = Server::with_demo("files-write");
     let script =
         "cat /srv/in/a; stat -c '%a %Y' /srv/in/a; stat -c %Y /srv/in; cat /srv/h; readlink /srv/s
-        while ! test -e /srv/go; do sleep 0.01; done; cat /srv/go";
+        while ! test -s /srv/go; do sleep 0.01; done; cat /srv/go";
     let tar = archive(&[
         ("in/", DIR, ""),
         ("in/a", FILE, "first\n"),
@@ -826,5 +832,107 @@ fn a_cut_off_copy_never_keeps_a_container_from_starting() {
     let [out, err] = server.logs(&job, "stdout=1&stderr=1", false);
     assert_eq!(exit["StatusCode"], 0, "{}", String::from_utf8_lossy(&err));
     assert_eq!(out, b"kept\n");
+    server.call("DELETE", &job, 204);
+}
+
+/// The kernel makes the work directory of a layer inaccessible.
+fn volatile_mark(layer: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let work = layer.join("work/work");
+    let mode = fs::metadata(&work).unwrap().permissions();
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o700)).unwrap();
+    // The kernel makes the mark inaccessible, too.
+    let marked = fs::read_dir(&work)
+        .unwrap()
+        .any(|entry| entry.unwrap().file_name() == "incompat");
+    fs::set_permissions(&work, mode).unwrap();
+    marked
+}
+
+/// Killed in the middle of a copy into a stopped container whose files no
+/// server holds mounted, its helper leaves a marked volatile mount. The container starts again with its own files.
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn a_copy_killed_midway_leaves_the_container_and_its_files_intact() {
+    let mut server = Server::with_demo("files-killed");
+    let script = "test -e /srv/e || { mkdir -p /srv; echo earlier >/srv/e; exit 0; }; cat /srv/e";
+    let job = server.run_script(script, offline());
+    // A new server holds no mount of the stopped container, so the copy
+    // mounts its files itself.
+    server.shutdown();
+    server.process = Server::spawn(&server.base, &[]);
+    server.await_socket();
+    let layers = server.entries("writable");
+    assert_eq!(layers.len(), 1, "{layers:?}");
+    let layer = server.base.join("writable").join(&layers[0]);
+    let data = archive(&[("big", FILE, &"x".repeat(8 << 20))]);
+    let mut client = server.connect();
+    write!(
+        client,
+        "PUT {job}/archive?path=/srv HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+        data.len()
+    )
+    .unwrap();
+    client.write_all(&data[..1 << 20]).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    let helper = loop {
+        // Some of the file has reached the layer.
+        let written = fs::metadata(layer.join("upper/srv/big")).is_ok_and(|m| m.len() > 0);
+        if let (Some(helper), true) = (server.copier(), written) {
+            break helper;
+        }
+        assert!(Instant::now() < deadline, "the copy never started");
+        thread::sleep(Duration::from_millis(5));
+    };
+    // SAFETY: a plain signal to a child of the test's server.
+    assert_eq!(unsafe { libc::kill(helper, libc::SIGKILL) }, 0);
+    // Until its server collects it, the helper counts as a copy.
+    while Path::new(&format!("/proc/{helper}")).exists() {
+        assert!(Instant::now() < deadline, "the helper was never collected");
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(client);
+    assert!(
+        volatile_mark(&layer),
+        "the copy did not use a volatile mount"
+    );
+    server.call("POST", &format!("{job}/start"), 204);
+    let exit = server.call("POST", &format!("{job}/wait"), 200);
+    let [out, err] = server.logs(&job, "stdout=1&stderr=1", false);
+    assert_eq!(exit["StatusCode"], 0, "{}", String::from_utf8_lossy(&err));
+    assert_eq!(out, b"earlier\n");
+    assert!(!volatile_mark(&layer));
+    server.call("DELETE", &job, 204);
+}
+
+/// Only stopped and created containers get a volatile mount for a copy, and
+/// only while no server holds their files mounted. A copy into a running
+/// container goes through its own mount, which is not volatile.
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn a_running_container_never_gets_a_volatile_mount() {
+    let server = Server::with_demo("files-running");
+    let script = "while ! test -s /srv/go; do sleep 0.01; done
+        printf '%s\n%s\n' \"$(cat /srv/go)\" \"$(grep ' / / ' /proc/self/mountinfo)\"";
+    let job = server.create(
+        &["sh", "-ec", &format!("mkdir -p /srv; {script}")],
+        offline(),
+    );
+    server.call("POST", &format!("{job}/start"), 204);
+    let go = archive(&[("go", FILE, "go\n")]);
+    assert_eq!(server.write_files(&job, "/srv", &go).status, 200);
+    let exit = server.call("POST", &format!("{job}/wait"), 200);
+    let [out, err] = server.logs(&job, "stdout=1&stderr=1", false);
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(exit["StatusCode"], 0, "{}", String::from_utf8_lossy(&err));
+    let (copied, root) = out.split_once('\n').unwrap();
+    assert_eq!(copied, "go");
+    assert!(
+        root.contains(" overlay ") && !root.contains("volatile"),
+        "{root}"
+    );
+    let layers = server.entries("writable");
+    let layer = server.base.join("writable").join(&layers[0]);
+    assert!(!volatile_mark(&layer));
     server.call("DELETE", &job, 204);
 }

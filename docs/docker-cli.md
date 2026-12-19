@@ -60,6 +60,7 @@ docker -H "unix://$socket" export -o web.tar web
 - A copy keeps the numeric owner from the archive. `docker cp -a` uses your own user and group IDs. If the container has no mapping for an owner, the copy fails with an error.
 - Copying into a read-only root or a read-only mount fails.
 - A container cannot start while files are being copied into it. The request returns 409.
+- Files copied into a created or stopped container are not synced to disk, as with Docker. After a power cut right after the copy, those files can be missing or incomplete; the container and its other files are not affected.
 - A container with a [writable layer limit](limits.md#limit-the-writable-layer) keeps its files in memory. Start it before you copy files into it.
 - Sockets are left out of copies and exports. File capabilities are included. Other extended attributes are applied when you copy into a container, but left out when you copy out of it or export it.
 - At most 32 of these requests run at the same time. Each one runs in its own process, so that a large copy does not delay other requests. A client that stops reading or sending for 30 seconds is disconnected.

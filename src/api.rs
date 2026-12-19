@@ -1840,13 +1840,14 @@ fn run_loop(base: &Path, listener: &UnixListener, state: &mut State) -> Result<(
         state.claim_cgroups(&mut timeout);
         state.wake_restarts(now, &mut timeout);
         reaper::collect(&mut timeout);
+        state.files.tick(&mut timeout);
+        state.note_created_files();
         state.save_records(now, &mut timeout);
         state.settle_records(now, &mut timeout);
         for files in state.standby.discarded.drain(..) {
             state.reclaimer.submit(files);
         }
         state.reclaimer.tick(now, &mut timeout);
-        state.files.tick(&mut timeout);
         state.standby.tick(
             now,
             clients.iter().filter_map(|c| c.ticket.as_ref()),
