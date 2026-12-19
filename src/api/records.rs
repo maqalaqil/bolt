@@ -592,6 +592,9 @@ impl State {
 
     /// Delete what the store still has of a container that was removed.
     pub(super) fn discard(&mut self, id: &str, mut container: Container) {
+        if container.started.is_some() && !container.job.network.enabled() {
+            self.retirement.removed_offline();
+        }
         container.logs.remove();
         self.files.cancel(id);
         if let Some(entry) = container.record.as_ref().filter(|entry| entry.stored()) {

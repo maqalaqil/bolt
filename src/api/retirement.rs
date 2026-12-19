@@ -29,7 +29,7 @@ const LOOKAHEAD: usize = 8;
 // Loopback-only kernels need no tunnel drain. Keep a small reserve across
 // intermittent requests without changing tunnel pacing or rearm behavior.
 const LOOPBACK_STARTS: u8 = 4;
-pub(super) const LOOPBACK_IDLE: Duration = Duration::from_millis(350);
+pub(super) const LOOPBACK_IDLE: Duration = Duration::from_millis(180);
 const SETUP_COST: Duration = Duration::from_micros(100);
 const TUNNEL_SETUP_COST: Duration = Duration::from_micros(350);
 
@@ -42,6 +42,7 @@ pub(super) struct Retirement {
     draining: bool,
     deferred: u8,
     starts: u8,
+    turnover: bool,
     discarded: bool,
     slow_launches: u8,
 }
@@ -266,10 +267,23 @@ impl Retirement {
         self.budget.is_some_and(|b| b.loopback_only)
     }
 
+    // A series of long-lived services may start together without needing
+    // replacement workers. Only shorten the warm-up after actual turnover.
+    pub(super) fn removed_offline(&mut self) {
+        self.turnover = true;
+    }
+
     // Called for every admission. Only the refill path probes the OS.
     pub(super) fn standby_capacity(&self, now: Instant) -> usize {
         let (starts, idle) = if self.loopback_only() {
-            (LOOPBACK_STARTS, LOOPBACK_IDLE)
+            (
+                if self.turnover {
+                    LOOPBACK_STARTS
+                } else {
+                    MIN_STARTS
+                },
+                LOOPBACK_IDLE,
+            )
         } else {
             (MIN_STARTS, QUIET)
         };
@@ -310,6 +324,7 @@ impl Retirement {
             self.draining = false;
             self.deferred = 0;
             self.starts = 0;
+            self.turnover = false;
             self.discarded = false;
             self.slow_launches = 0;
         }
@@ -494,6 +509,8 @@ mod tests {
         assert_eq!(q.standby_capacity(now), 0);
         q.record_start(now);
         q.observe_launch(SETUP_COST);
+        assert_eq!(q.standby_capacity(now), 0);
+        q.removed_offline();
         assert_eq!(q.standby_capacity(now), LOOKAHEAD);
         assert!(q.held.is_empty() && q.next.is_none());
         assert_eq!(
@@ -505,7 +522,7 @@ mod tests {
         assert_eq!(q.standby_capacity(now), 0);
         q.record_start(now + LOOPBACK_IDLE);
         assert_eq!(q.standby_capacity(now + LOOPBACK_IDLE), 0);
-        assert!(!q.discarded && !q.draining);
+        assert!(!q.discarded && !q.draining && !q.turnover);
     }
 
     #[test]

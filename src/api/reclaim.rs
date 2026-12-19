@@ -23,7 +23,7 @@ use std::{
 };
 
 pub(crate) const COMMAND: &str = "__reclaim";
-const IDLE: Duration = Duration::from_millis(320);
+const IDLE: Duration = Duration::from_millis(180);
 const REAP: Duration = Duration::from_millis(5);
 /// For deleting files.
 const THREADS: usize = 4;
@@ -33,7 +33,7 @@ const CLOSERS: usize = 64;
 /// A group is complete after this time or with this many mounts.
 const GATHER: Duration = Duration::from_secs(5);
 const GROUP: usize = 2048;
-const QUIET: Duration = Duration::from_millis(75);
+const QUIET: Duration = Duration::from_millis(150);
 /// Enough to close files.
 const STACK: usize = 64 << 10;
 /// Sent in place of a directory if only the mount has to go.
@@ -205,6 +205,30 @@ fn remove(discarded: Discarded) -> Option<File> {
     discarded.root
 }
 
+/// Request a commit of the changed parent directory while other workers
+/// continue deleting. The kernel can start a new journal transaction
+/// before metadata from a long burst fills the current one. This is a
+/// scheduling hint only: deletion and persistence never depend on it.
+fn remove_and_flush(discarded: Discarded) -> Option<File> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static REMOVED: AtomicUsize = AtomicUsize::new(1);
+    const INTERVAL: usize = 192;
+    let shelf = if discarded.root.is_some()
+        && REMOVED
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(INTERVAL)
+    {
+        discarded.path.parent().and_then(|dir| File::open(dir).ok())
+    } else {
+        None
+    };
+    let mount = remove(discarded);
+    if let Some(shelf) = shelf {
+        let _ = shelf.sync_all();
+    }
+    mount
+}
+
 // Reserve room for incoming SCM_RIGHTS descriptors and the deletion queues.
 // Fall back to immediate close when any of the limits cannot be determined.
 fn group_limit(files: usize, free_mib: usize, users: usize) -> usize {
@@ -306,7 +330,7 @@ pub(crate) fn run() -> Result<i32> {
                 };
                 match next {
                     Ok(discarded) => {
-                        if let Some(mount) = remove(discarded) {
+                        if let Some(mount) = remove_and_flush(discarded) {
                             // Without a receiver it closes right here.
                             let _ = closing.send(mount);
                         }
