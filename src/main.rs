@@ -6,6 +6,7 @@ mod build;
 mod builder;
 mod cli;
 mod client;
+mod cluster;
 mod compose;
 mod config;
 mod doctor;
@@ -76,6 +77,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt kill [-s SIGNAL] NAME... | wait NAME... | rename NAME NEW_NAME | rm [-f] [-v] NAME...
   bolt container prune -f [--filter KEY=VALUE]...
   bolt network create [--internal] [--label KEY[=VALUE]]... NAME | ls [-q] | inspect NAME... | rm NAME...
+  bolt k8s start [options] | stop | status [--json] | kubectl [args...] | kubeconfig | delete --force
+                             Run a local Kubernetes cluster
   bolt events [--since TIME] [--until TIME] [--filter KEY=VALUE]... | info [-f FORMAT]
                              Manage containers of the Docker API server (bolt serve)
   bolt scan [--json] [--only-fixed] [--fail-on SEVERITY] IMAGE | scan --history [--json] IMAGE
@@ -618,6 +621,7 @@ fn execute() -> Result<i32> {
         }
         Some("help" | "--help" | "-h") | None => println!("{HELP}"),
         Some("domains") => return domains::execute(&store()?, args.collect()),
+        Some("k8s") => return cluster::execute(&store()?, args.collect()),
         Some("scan") => return scan::execute(&store()?, args.collect()),
         Some(cmd) if cli::handles(cmd) => return cli::execute(&store()?, cmd, args.collect()),
         Some(cmd) => bail!("unknown command {cmd:?}. Try bolt --help"),
