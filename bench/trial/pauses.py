@@ -163,7 +163,7 @@ for engine in engines:
             continue
         shown.append((start, ms))
         machine = max([g for t, g in gaps if t < start + ms / 1e3 and start < t + g / 1e3], default=0)
-        print(f"{engine['name']}: {ms:.0f} ms {parts}, another process stood still for {machine:.0f} ms meanwhile")
+        print(f"{engine['name']}: {ms:.0f} ms {parts} at {start * 1e3:.0f}, another process stood still for {machine:.0f} ms meanwhile")
         near = sorted((b for b in blocked if b["at"] < start + ms / 1e3 and start < b["at"] + b["ms"] / 1e3), key=lambda b: -b["ms"])
         for b in near[:7]:
             print(f"    {b['ms']:.0f} ms {b['who']} | {b['stack'][:420]}")

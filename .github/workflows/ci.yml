@@ -83,7 +83,27 @@ jobs:
         run: |
           export LAYER=$RUNNER_TEMP/fix/layer.tar
           AUTO=1 python3 bench/trial/pauses.py "$RUNNER_TEMP/auto" 40 800 40 "branch=$HOME/bin/bolt-BRANCH" "base=$HOME/bin/bolt-BASE" "copy=$HOME/bin/bolt-COPY"
+      - name: Trace pauses of kept containers
+        run: |
+          export LAYER=$RUNNER_TEMP/fix/layer.tar
+          sudo apt-get install -y -qq bpftrace > /dev/null
+          cat > "$RUNNER_TEMP/t.bt" <<'BT'
+          kprobe:sync_filesystem { @s[tid] = nsecs; @k[tid] = kstack(8); }
+          kretprobe:sync_filesystem /@s[tid]/ { $d = (nsecs - @s[tid]) / 1000000; if ($d >= 5) { printf("%llu SYNC %d ms %s pid %d%s\n", nsecs / 1000000, $d, comm, pid, @k[tid]); } @sync = hist($d); delete(@s[tid]); delete(@k[tid]); }
+          kprobe:jbd2_log_wait_commit { @w[tid] = nsecs; }
+          kretprobe:jbd2_log_wait_commit /@w[tid]/ { $d = (nsecs - @w[tid]) / 1000000; if ($d >= 5) { printf("%llu JWAIT %d ms %s pid %d\n", nsecs / 1000000, $d, comm, pid); } delete(@w[tid]); }
+          BT
+          sudo bpftrace "$RUNNER_TEMP/t.bt" > "$RUNNER_TEMP/bpf.log" 2>&1 &
+          sleep 5
+          python3 bench/trial/pauses.py "$RUNNER_TEMP/kept" 40 800 40 "branch=$HOME/bin/bolt-BRANCH"
+          sudo pkill -INT -x bpftrace || true
+          sleep 2
+          echo "SLOW SYNCS AND JOURNAL WAITS"
+          grep -cE " SYNC " "$RUNNER_TEMP/bpf.log" || true
+          grep -A9 -E "^[0-9]+ (SYNC|JWAIT)" "$RUNNER_TEMP/bpf.log" | head -400
+          sed -n '/^@sync/,/^$/p' "$RUNNER_TEMP/bpf.log"
       - name: Disk space of a large layer
+        if: false
         run: |
           export LAYER=$RUNNER_TEMP/fix/layer.tar
           BUSY_ROUNDS=10 python3 bench/trial/space.py "$HOME/bin/bolt-BRANCH" 10 1024
