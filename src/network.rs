@@ -9,6 +9,7 @@ mod control;
 mod datagram;
 mod dial;
 mod dns;
+pub(crate) mod doorway;
 mod forward;
 mod host;
 mod hosts;

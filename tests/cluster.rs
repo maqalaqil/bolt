@@ -37,12 +37,25 @@ YAML
 printf '#!/bin/sh\nprintf "HTTP/1.0 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok"\n' >/tmp/ok
 chmod +x /tmp/ok
 (sleep 1; touch /tmp/kubelet; exec nc -lk -p 10248 -e /tmp/ok) &
+# The service that the balancer test publishes.
+[ ! -f /etc/rancher/service ] || nc -lk -p "$(cat /etc/rancher/service)" -e echo service &
 exec nc -lk -p 6443 -e echo hello
 "#;
 const KUBECTL: &str = r#"#!/bin/sh
 case "$1" in
   wait) nc -z 127.0.0.1 6443 ;;
-  get) [ "$2" != --raw ] || test -e /tmp/kubelet || exit 1; echo "$@" ;;
+  get)
+    [ "$2" != --raw ] || test -e /tmp/kubelet || exit 1
+    if [ "$2" = services ] && [ -f /etc/rancher/service ]; then
+      spec='"type":"LoadBalancer","clusterIP":"127.0.0.1","ports":[{"port":'$(cat /etc/rancher/service)'}]'
+      web='{"metadata":{"namespace":"default","name":"web"},"spec":{'$spec'},"status":{}}'
+      case "$*" in
+        *--watch*) echo '{"type":"ADDED","object":'"$web"'}'; exec sleep 100000 ;;
+        *) echo '{"items":['"$web"']}'; exit ;;
+      esac
+    fi
+    echo "$@" ;;
+  patch) echo "$@" >>/etc/rancher/patches ;;
   *) echo "$@" ;;
 esac
 "#;
@@ -286,4 +299,66 @@ fn local_images_reach_the_node() {
     let full = cluster.refused(&["k8s", "load", "team/app:v1"]);
     assert!(full.contains("no space left"), "{full}");
     assert!(cluster.refused(&["k8s", "load"]).contains("usage"));
+}
+
+fn answer(port: u16) -> Option<String> {
+    let mut client = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    let timeout = Some(Duration::from_secs(5));
+    client.set_read_timeout(timeout).unwrap();
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).ok()?;
+    Some(answer)
+}
+
+fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..300 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("{what} did not happen in 30 s");
+}
+
+#[test]
+#[ignore = "requires slirp4netns, a systemd user session and BOLT_TEST_ROOTFS"]
+fn load_balancer_services_answer_on_localhost() {
+    if !session() {
+        eprintln!("skipped: no systemd user session");
+        return;
+    }
+    let cluster = Cluster::new("balance");
+    // Another program holds the port at first. Holding it from the start also
+    // keeps tests that run in parallel away from it.
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let service = taken.local_addr().unwrap().port();
+    cluster.call(&["volume", "create", "bolt-k8s-config"], 0);
+    let config = cluster.0.join("store/volumes/bolt-k8s-config");
+    fs::write(config.join("service"), service.to_string()).unwrap();
+    let listen = format!("--port={}", free_port());
+    cluster.call(&["k8s", "start", "--image=node", &listen], 0);
+    let problem = format!("service default/web, port {service}: ");
+    eventually("the report of a taken port", || {
+        cluster.text(&["k8s", "status"]).contains(&problem)
+    });
+    let status = cluster.text(&["k8s", "status"]);
+    assert!(status.contains("already allocated"), "{status}");
+
+    drop(taken);
+    eventually("the answer of the service", || {
+        answer(service).as_deref() == Some("service\n")
+    });
+    let patches = cluster.node_file("patches");
+    let last = patches.lines().last().unwrap();
+    assert!(
+        last.contains("service web --namespace default"),
+        "{patches}"
+    );
+    assert!(last.contains(r#""hostname":"localhost""#), "{patches}");
+    assert!(!cluster.text(&["k8s", "status"]).contains(&problem));
+
+    cluster.call(&["k8s", "stop"], 0);
+    eventually("the end of the port", || {
+        TcpStream::connect(("127.0.0.1", service)).is_err()
+    });
 }
