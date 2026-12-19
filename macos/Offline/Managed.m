@@ -6,6 +6,7 @@
 #import <Virtualization/Virtualization.h>
 #import "Engine.h"
 #import "Names.h"
+#import "Ports.h"
 #import "Relay.h"
 #import "Settings.h"
 #import "Share.h"
@@ -20,7 +21,7 @@
 #include <sys/mount.h>
 #include <unistd.h>
 
-enum { readyPort = 4220, port = 4221, dockerPort = 4222, namePort = 4227, changePort = 4224, clockPort = 4225, sshPort = 4226, limitPort = 4228, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
+enum { readyPort = 4220, port = 4221, dockerPort = 4222, namePort = 4227, dialPort = 4223, changePort = 4224, clockPort = 4225, sshPort = 4226, limitPort = 4228, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
 static const off_t diskBytes = 4LL << 30; // The size of the template, and the least.
 static const off_t largeDiskBytes = (off_t)newDiskGiB << 30; // The other template.
 // Linux must never meet a full Mac disk: data it has accepted could not be
@@ -252,10 +253,10 @@ static void release(void) {
 
 // Closing the user-side pipe (including on Cancel) closes its individual VZ
 // connection. No command is replayed on failure.
-static void forward(int client, uint32_t destination) {
+static void forward(int client, uint32_t destination, NSData *prefix) {
     lastUse = CFAbsoluteTimeGetCurrent();
     if (rest != awake) {
-        [whenAwake addObject:^{ forward(client, destination); }];
+        [whenAwake addObject:^{ forward(client, destination, prefix); }];
         wake();
         return;
     }
@@ -265,7 +266,8 @@ static void forward(int client, uint32_t destination) {
         // A relay blocks its thread for the life of the connection. Dispatch
         // caps its pool at 64, which open event streams would use up.
         NSThread *thread = [[NSThread alloc] initWithBlock:^{
-            joinStreams(client, conn.fileDescriptor);
+            if (!prefix || transfer(conn.fileDescriptor, (void *)prefix.bytes, prefix.length, YES))
+                joinStreams(client, conn.fileDescriptor);
             close(client);
             dispatch_async(dispatch_get_main_queue(), ^{ [conn close]; release(); });
         }];
@@ -519,8 +521,8 @@ static void listenForClients(void) {
     if (stopping) return;
     bootTime = CFAbsoluteTimeGetCurrent();
     ready = YES;
-    accepting(0, ^(int client) { forward(client, port); });
-    accepting(1, ^(int client) { forward(client, dockerPort); });
+    accepting(0, ^(int client) { forward(client, port, nil); });
+    accepting(1, ^(int client) { forward(client, dockerPort, nil); });
     lastUse = bootTime;
     sendChanges();
     startWatching();
@@ -549,7 +551,29 @@ static void listenForClients(void) {
     return YES; // Releasing the connection closes it.
 }
 @end
+// The guest keeps one connection open per published port.
+@interface PortListener : NSObject <VZVirtioSocketListenerDelegate>
+@end
+@implementation PortListener
+- (BOOL)listener:(VZVirtioSocketListener *)socket
+    shouldAcceptNewConnection:(VZVirtioSocketConnection *)connection
+               fromSocketDevice:(VZVirtioSocketDevice *)source {
+    (void)socket; (void)source;
+    if (stopping) return NO;
+    ++busy; // An open port keeps Linux awake.
+    NSThread *thread = [[NSThread alloc] initWithBlock:^{
+        servePortClaim(connection.fileDescriptor, ^(int client, NSData *greeting) {
+            dispatch_async(dispatch_get_main_queue(), ^{ forward(client, dialPort, greeting); });
+        });
+        dispatch_async(dispatch_get_main_queue(), ^{ [connection close]; release(); });
+    }];
+    thread.stackSize = 64 * 1024;
+    [thread start];
+    return YES;
+}
+@end
 static ReadyListener *readyDelegate;
+static PortListener *portDelegate;
 
 // Containers that mount the guest's SSH agent socket reach the agent of the Mac
 // user here. Keys stay on the Mac. Only signatures cross over.
@@ -615,6 +639,10 @@ static void awaitBoot(void) {
     nameDelegate = [NameListener new];
     names.delegate = nameDelegate;
     [device setSocketListener:names forPort:namePort];
+    VZVirtioSocketListener *ports = [VZVirtioSocketListener new];
+    portDelegate = [PortListener new];
+    ports.delegate = portDelegate;
+    [device setSocketListener:ports forPort:dialPort];
     VZVirtioSocketListener *agents = [VZVirtioSocketListener new];
     agentDelegate = [AgentListener new];
     agents.delegate = agentDelegate;

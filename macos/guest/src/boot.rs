@@ -1,5 +1,5 @@
 //! Stages from the kernel handing over control to the engine accepting work.
-use crate::{account, agent, names, rosetta, shares, ssh, storage, sys};
+use crate::{account, agent, names, ports, rosetta, shares, ssh, storage, sys};
 use std::{
     fs, io,
     os::unix::{fs::PermissionsExt, process::CommandExt},
@@ -184,6 +184,7 @@ pub fn engine() -> Command {
         .env("TMPDIR", GUEST_TMP)
         .env("BOLT_HOME", "/store")
         .env("BOLT_CGROUP_PARENT", CGROUP)
+        .env("BOLT_PORT_HOOK", ports::HOOK)
         .stdin(Stdio::null());
     command
 }

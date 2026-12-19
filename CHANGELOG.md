@@ -32,6 +32,7 @@
 - More real Docker clients work unchanged: Testcontainers for Java, Node.js and Go, dockerode, the Python and Go SDKs. Bolt accepts the empty or obsolete fields they send (`PortSpecs`, `DiskQuota`, `LxcConf`, an empty `authconfig`, an empty or negative log `tail`, `limit=-1`, `trunc_cmd`, exec requests with nulls, a repeated network ID). `docker version` reports Docker Engine 25.0.0, the release of API 1.44, so that clients which compare versions accept Bolt; Bolt's own version stays in `BoltVersion` and the components. An exec started with a different `Tty` than it was created with keeps its terminal and frames its output as the start asked, as in Docker.
 - The Mac app shows [Docker containers by Compose project, images, volumes and networks](docs/macos.md#docker-containers-in-the-app), with start, stop, restart, remove and recent output. A menu bar item shows the state of Bolt Linux and starts or stops it.
 - Push images with `bolt push`, save credentials with `bolt login` and find images with `bolt search`. Docker clients can [do the same](docs/registry.md#push-an-image) through the API.
+- [Published ports of the Mac engine](docs/macos.md#publish-ports) open on the Mac: TCP and UDP, IPv4 and IPv6, ranges and `-P`. A port that another Mac program uses fails the start, as with Docker.
 
 ## 0.3.0-dev.24 · Prerelease
 
