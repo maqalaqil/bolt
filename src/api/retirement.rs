@@ -23,9 +23,6 @@ const MIN_STANDBY: usize = 8;
 // Leave a small queue of ready roots beyond the eight in-flight
 // preparations. Large batches also cause a burst of teardown on expiry.
 const MAX_STANDBY: usize = 12;
-// Without tunnel teardown, only overlap foreground namespace creation.
-// Still require the full minimum safety budget before doing any work.
-const LOOKAHEAD: usize = 8;
 // Loopback-only kernels need no tunnel drain. Keep a small reserve across
 // intermittent requests without changing tunnel pacing or rearm behavior.
 const LOOPBACK_STARTS: u8 = 4;
@@ -304,7 +301,9 @@ impl Retirement {
             return 0;
         }
         if self.loopback_only() {
-            return LOOKAHEAD;
+            // Keep a few ready roots beyond the in-flight preparations
+            // while a directory sync briefly holds up new mounts.
+            return MAX_STANDBY;
         }
         self.budget.map_or(0, |b| standby_cap(b.count / 4))
     }
@@ -523,11 +522,11 @@ mod tests {
         q.observe_launch(SETUP_COST);
         assert_eq!(q.standby_capacity(now), 0);
         q.removed_offline();
-        assert_eq!(q.standby_capacity(now), LOOKAHEAD);
+        assert_eq!(q.standby_capacity(now), MAX_STANDBY);
         assert!(q.held.is_empty() && q.next.is_none());
         assert_eq!(
             q.standby_capacity(now + Duration::from_millis(150)),
-            LOOKAHEAD
+            MAX_STANDBY
         );
         assert_eq!(q.standby_capacity(now + LOOPBACK_IDLE), 0);
         q.discard();

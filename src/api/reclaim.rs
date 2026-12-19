@@ -29,10 +29,13 @@ const REAP: Duration = Duration::from_millis(5);
 const THREADS: usize = 4;
 /// For closing mounts. They only wait, and those that wait together share one
 /// write.
-const CLOSERS: usize = 64;
+const CLOSERS: usize = 128;
 /// A group is complete after this time or with this many mounts.
 const GATHER: Duration = Duration::from_secs(5);
-const GROUP: usize = 2048;
+const GROUP: usize = 12 * CLOSERS;
+// Once a burst exceeds the initial budget, limit each drain to four
+// closes per thread until there is time to catch up.
+const STEADY: usize = 4 * CLOSERS;
 const QUIET: Duration = Duration::from_millis(75);
 /// Enough to close files.
 const STACK: usize = 64 << 10;
@@ -214,7 +217,7 @@ fn remove_and_flush(discarded: Discarded) -> Option<File> {
     static REMOVED: AtomicUsize = AtomicUsize::new(1);
     // Bound the dirty metadata per transaction. Let the other deletion
     // workers make progress even when the disk takes longer than a batch.
-    const INTERVAL: usize = 48;
+    const INTERVAL: usize = 24;
     static SYNC: Mutex<()> = Mutex::new(());
     let shelf = if discarded.root.is_some()
         && REMOVED
@@ -258,10 +261,11 @@ fn capacity() -> usize {
 /// Prefer a quiet interval for disk writeback. A continuous stream must
 /// still drain at the resource cap or time limit, even with a full queue.
 fn release(mounts: &mpsc::Receiver<File>) {
+    let mut ceiling = GROUP;
     while let Ok(first) = mounts.recv() {
         let complete = Instant::now() + GATHER;
         let mut group = vec![first];
-        let limit = capacity();
+        let limit = capacity().min(ceiling);
         while group.len() < limit {
             let left = complete.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -272,7 +276,18 @@ fn release(mounts: &mpsc::Receiver<File>) {
             };
             group.push(mount);
         }
+        ceiling = next_ceiling(group.len(), limit, Instant::now() >= complete);
         unmount(group);
+    }
+}
+
+// Reset after a quiet drain. A timeout under continuous traffic is also
+// pressure, even if the system cannot produce a full batch in five seconds.
+fn next_ceiling(count: usize, limit: usize, expired: bool) -> usize {
+    if count >= limit || expired {
+        STEADY
+    } else {
+        GROUP
     }
 }
 
@@ -367,6 +382,15 @@ mod tests {
         assert_eq!(group_limit(65536, 256, 65536), 64);
         assert_eq!(group_limit(65536, 8192, 128), 16);
         assert_eq!(group_limit(0, 0, 0), 1);
+    }
+
+    #[test]
+    fn sustained_drains_shrink_until_traffic_subsides() {
+        assert_eq!(next_ceiling(GROUP, GROUP, false), STEADY);
+        assert_eq!(next_ceiling(STEADY, STEADY, false), STEADY);
+        assert_eq!(next_ceiling(3, STEADY, true), STEADY);
+        assert_eq!(next_ceiling(3, STEADY, false), GROUP);
+        assert_eq!(next_ceiling(1, 1, false).min(1), 1);
     }
 
     #[test]

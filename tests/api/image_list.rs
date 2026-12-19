@@ -22,6 +22,8 @@ fn published_tags_group_by_configured_id_and_never_start_pulls() {
     assert_eq!(list(""), json!([]));
     let digest = seed(&server, "local:demo");
     seed(&server, "alias:test");
+    let root = server.base.join("images").join(&digest);
+    fs::write(root.join("payload"), vec![1; 65536]).unwrap();
     let tags = server.base.join("tags");
     let job = server.create_body(&json!({
         "Image":"local:demo", "Cmd":["true"], "HostConfig":{"NetworkMode":"none"}
@@ -32,7 +34,12 @@ fn published_tags_group_by_configured_id_and_never_start_pulls() {
     assert_eq!(rows[0]["RepoTags"], json!(["alias:test", "local:demo"]));
     assert_eq!(rows[0]["Containers"], 1);
     assert_eq!(rows[0]["SharedSize"], -1);
-    for field in ["Created", "Size", "Config"] {
+    let size = rows[0]["Size"].as_u64().unwrap();
+    assert!(size >= 65536);
+    let cached = server.base.join("sizes").join(&digest);
+    assert_eq!(fs::read_to_string(&cached).unwrap(), size.to_string());
+    assert_eq!(list("")[0]["Size"], size);
+    for field in ["Created", "Config"] {
         assert!(rows[0].get(field).is_none());
     }
     assert_eq!(

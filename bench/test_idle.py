@@ -1,7 +1,10 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from idle.phases import TimedEngine
+from idle.phases import measure, TimedEngine
 
 from idle.quiet import idle
 
@@ -31,3 +34,19 @@ class IdleTests(unittest.TestCase):
         with patch("api_control.Engine.call", side_effect=responses):
             with self.assertRaisesRegex(RuntimeError, "failed"):
                 client.measure(b"{}")
+
+    @patch("idle.phases.time.sleep")
+    @patch("idle.phases.server")
+    def test_long_pairs_reverse_order_and_preserve_samples(self, server, sleep):
+        server.return_value.__enter__.return_value.measure.return_value = [10, 1, 2, 3, 4]
+        with tempfile.TemporaryDirectory() as work, patch("builtins.print"):
+            output = Path(work) / "long.json"
+            measure(output, {"old": "a", "new": "b"}, pairs=2, runs=6400, rest=4)
+            blocks = json.loads(output.read_text())["blocks"]
+        self.assertEqual([b["build"] for b in blocks], ["old", "new", "new", "old"])
+        self.assertEqual([b["pair"] for b in blocks], [0, 0, 1, 1])
+        self.assertEqual(server.call_count, 4)
+        self.assertEqual(sleep.call_count, 4)
+        for block in blocks:
+            self.assertEqual(len(block["warmups"]), 5)
+            self.assertEqual(len(block["samples"]), 6400)

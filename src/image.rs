@@ -247,6 +247,10 @@ impl Resolved {
         digest.flat_map(one).collect()
     }
 
+    pub(crate) fn measure_size(&self, base: &Path) -> Result<u64> {
+        usage::measure(base, &self.reference)
+    }
+
     pub(crate) fn facts(&self, base: &Path) -> Result<Facts> {
         let document = self.reference.document(base)?;
         let labels = &document["config"]["Labels"];

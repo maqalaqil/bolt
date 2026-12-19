@@ -523,6 +523,16 @@ pub(crate) fn run(base: &Path) -> Result<i32> {
     // The API process has already dropped its copy of this shared flag.
     stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+    // The daemon already validated the filters and took a snapshot of
+    // the tags and container counts. No client request is parsed twice.
+    if input.is_empty() && state.is_array() {
+        let reply = Reply::new(stream);
+        return Ok(i32::from(
+            reply
+                .document(super::images::measure_missing(base, state))
+                .is_err(),
+        ));
+    }
     if imports(input) {
         return super::import::run(base, input, stream);
     }

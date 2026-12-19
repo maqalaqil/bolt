@@ -27,7 +27,7 @@ const FEWEST: usize = 2;
 const MOST_ENDED: usize = 64;
 /// After this many made without a quiet moment, a helper process takes over.
 /// That costs less than starting the helper did.
-const PRESSED: usize = 32;
+const PRESSED: usize = BATCH;
 /// What the helper keeps ready, and how many requests it gets at once.
 const BUSY_READY: usize = 16;
 const BATCH: usize = 8;
@@ -160,7 +160,8 @@ impl Pool {
         }
         let mut remove = Vec::new();
         if self.ended.len() >= MOST_ENDED && maker.idle_removal() {
-            remove.extend(self.ended.drain(..MOST_ENDED / 2));
+            // Keep a long sequence of rmdir calls from starving refills.
+            remove.extend(self.ended.drain(..BATCH));
         }
         if !(make.is_empty() && remove.is_empty()) && maker.ask(&make, &remove).is_err() {
             self.dismiss();
@@ -193,6 +194,16 @@ pub(crate) fn refill(quiet: bool) -> Option<Duration> {
     }
     let mut pool = pool();
     pool.collect();
+    let calm = pool.taken.map_or(CALM, |at| at.elapsed());
+    // A short poll timeout between requests is not the end of the
+    // burst. Keep potentially blocking cgroup removal off the API loop.
+    if quiet && calm < CALM && pool.maker.is_some() {
+        pool.delegate();
+        if pool.maker.as_ref().is_some_and(Maker::idle) {
+            return Some((CALM - calm).max(QUIET));
+        }
+        return Some(QUIET);
+    }
     if !quiet {
         if pool.maker.is_some() {
             pool.delegate();
@@ -216,7 +227,6 @@ pub(crate) fn refill(quiet: bool) -> Option<Duration> {
     if pool.ready.len() < READY && !pool.make() {
         return None;
     }
-    let calm = pool.taken.map_or(CALM, |at| at.elapsed());
     if calm >= CALM {
         if pool.maker.as_ref().is_some_and(Maker::idle) {
             pool.dismiss();

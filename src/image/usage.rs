@@ -74,6 +74,31 @@ pub(crate) fn known(base: &Path, reference: &Reference) -> Result<Option<u64>> {
     Ok(keys.iter().map(|key| recorded(base, key)).sum())
 }
 
+/// Backfill missing records under the caller's layer lease. A read-only
+/// cache should not prevent us from reporting the measured size.
+pub(super) fn measure(base: &Path, reference: &Reference) -> Result<u64> {
+    let mut keys = keys(base, reference)?;
+    keys.sort_unstable();
+    keys.dedup();
+    let mut total = 0;
+    for key in keys {
+        let size = match recorded(base, &key) {
+            Some(size) => size,
+            None => {
+                let root = base.join("images").join(&key);
+                root.symlink_metadata()?;
+                let bytes = space(&root)?;
+                if let Ok(stage) = super::store::stage(base) {
+                    let _ = record(base, &stage.0, &key, bytes);
+                }
+                bytes
+            }
+        };
+        total += size;
+    }
+    Ok(total)
+}
+
 /// Measures every layer once.
 #[derive(Default)]
 struct Sizes(HashMap<String, u64>);

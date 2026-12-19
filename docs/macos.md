@@ -144,6 +144,8 @@ Containers reach the internet through the Mac, also while a VPN is connected: Li
 | `--swap` | 0 | 0 to 64 GiB |
 | `--disk` | 64 GiB | 4 to 2048 GiB. It can only grow. |
 
+For a larger local build, for example, use `bolt engine set --cpus 4 --memory 6 --disk 64` and then `bolt engine restart` when it is safe to stop all containers. An older 4 GiB disk keeps its original limit until you expand it. A sparse 64 GiB disk does not reserve that much space. Check `storageRoomBytes` in `bolt engine status --json` for the current host storage budget.
+
 Give any of the options. The others keep their values. `status --json` lists the saved values under `settings` and the sizes in use beside them. When the app starts Linux, the CPUs and memory come from the app's settings. Swap and disk size are shared. You can also change them under **Settings → Resources**.
 
 Both disks are sparse files, so the Mac only stores what Linux has written. Space that images, containers and volumes leave behind returns to the Mac within seconds.

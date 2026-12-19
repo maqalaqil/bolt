@@ -1834,6 +1834,26 @@ impl Client {
                             .dispatch_http(base, r.method, target, r.body, r.upgrade)
                             .unwrap_or_else(|e| error(400, &e.to_string()))
                     };
+                    // A legacy store can lack size records. Only that slow
+                    // path needs a transfer worker to walk the layers.
+                    if route == "/images/json" && r.method == "GET" {
+                        if let Http(200, rows @ Value::Array(images)) = &reply {
+                            if images.iter().any(|row| row.get("Size").is_none()) {
+                                if let Err(e) = state.transfers.start(
+                                    base,
+                                    &[],
+                                    &self.stream,
+                                    transfer::COMMAND,
+                                    rows,
+                                ) {
+                                    self.refuse();
+                                    self.respond(error(503, &format!("{e:#}")))?;
+                                    return Ok(true);
+                                }
+                                return Ok(false);
+                            }
+                        }
+                    }
                     // A wait, stop, exec check or failed start can also
                     // observe an exit. Free the name before the next request.
                     state.remove_exited(base);

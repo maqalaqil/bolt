@@ -980,6 +980,12 @@ impl Frontend {
                 }
                 // Names a directory for the cache. Bolt looks at its files.
                 _ if name.starts_with("sharedkey:localdir:") => {}
+                // Buildx automatically describes Git checkouts. These are
+                // provenance hints, never local paths for Bolt to open.
+                "vcs:source" | "vcs:revision" => {}
+                _ if name
+                    .strip_prefix("vcs:localdir:")
+                    .is_some_and(|key| !key.is_empty()) => {}
                 _ if name.starts_with("context:") => {
                     let name = &name["context:".len()..];
                     let source = match value.strip_prefix("local:") {
@@ -1169,7 +1175,7 @@ mod tests {
     }
 
     #[test]
-    fn docker_options_reach_the_engine_and_nothing_is_ignored() {
+    fn docker_options_reach_the_engine_without_provenance_hints() {
         let parse = |options: &[(&str, &str)]| {
             let message = options.iter().fold(
                 Message::default().bytes(2, b"dockerfile.v0"),
@@ -1179,6 +1185,11 @@ mod tests {
         };
         let options = parse(&[
             ("filename", "x.Dockerfile"),
+            ("vcs:source", "https://example.com/repo.git"),
+            ("vcs:revision", "abc-dirty"),
+            ("vcs:localdir:context", "."),
+            ("vcs:localdir:dockerfile", "subdir"),
+            ("vcs:localdir:docs", "../../unused"),
             ("build-arg:V", "7"),
             ("label:a", "b"),
             ("image-resolve-mode", "pull"),
@@ -1206,6 +1217,8 @@ mod tests {
         assert_eq!(options.remote.as_deref(), Some(address));
         assert!(options.pull && options.no_cache && options.offline);
         for bad in [
+            ("vcs:localdir:", "."),
+            ("vcs:unknown", "x"),
             ("context:other", "oci-layout://x"),
             ("no-cache", "stage"),
             ("force-network-mode", "host"),

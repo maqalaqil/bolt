@@ -201,8 +201,8 @@ impl State {
                 "Id": id, "RepoDigests": record.digests(&tags), "RepoTags": tags, "ParentId": "",
                 "Containers": containers, "SharedSize": -1, "Labels": facts.labels
             });
-            // Imports and stores of earlier versions lack these. Leave them
-            // out instead of inventing a date or a size.
+            // An imported root may have no creation date. A transfer
+            // worker fills missing legacy sizes outside the API loop.
             if let Some(created) = facts.created {
                 row["Created"] = json!(created);
             }
@@ -213,6 +213,31 @@ impl State {
         }
         Ok(Http(200, Value::Array(rows)))
     }
+}
+
+/// Only the transfer process walks old trees. A concurrent retag must
+/// never cause a different image's size to appear in this snapshot.
+pub(super) fn measure_missing(base: &Path, mut rows: Value) -> Result<Value> {
+    crate::runtime::identity::enter(base)?;
+    let _lease = image::layers::lease(base)?;
+    for row in rows.as_array_mut().context("missing image rows")? {
+        if row.get("Size").is_some() {
+            continue;
+        }
+        let tags = row["RepoTags"].as_array().context("missing image tags")?;
+        let record = tags
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|tag| image::resolve(base, tag).ok())
+            .find(|record| row["Id"] == format!("sha256:{}", record.id()));
+        if let Some(record) = record {
+            match record.measure_size(base) {
+                Ok(size) => row["Size"] = json!(size),
+                Err(e) => eprintln!("bolt: measuring image {}: {e:#}", record.id()),
+            }
+        }
+    }
+    Ok(rows)
 }
 
 pub(super) fn tag(base: &Path, path: &str, query: &str) -> Result<Reply> {

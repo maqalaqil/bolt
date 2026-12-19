@@ -46,8 +46,8 @@ if [[ $SERIES == phases ]]; then
     if [[ $BUILD == dev.22 || $BUILD == dev.25 ]]; then bins+=("$released"); fi
     sha256sum "${bins[@]}" >"$RESULT_DIR/bolt.sha256"
     python3 bench/idle/quiet.py
-    PYTHONPATH=bench python3 bench/idle/phases.py "$RESULT_DIR/phases.json" "$work/fixture/layer.tar" "${bins[@]}"
     mv preflight.json "$RESULT_DIR/"
+    PYTHONPATH=bench python3 bench/idle/phases.py "$RESULT_DIR/phases.json" "$work/fixture/layer.tar" "${bins[@]}"
     exit 0
 fi
 if [[ $BUILD == source ]]; then cp target/aarch64-unknown-linux-musl/release/bolt "$BOLT_BIN"; fi

@@ -560,7 +560,7 @@ In the current source build, `bolt serve` can prepare single-use workers when of
 
 | Interfaces | When preparation can start | Maximum unused workers |
 | --- | --- | ---: |
-| Loopback only | At least eight starts, or four if a started offline container was removed during the burst. The latest start was less than 350 ms ago. Two of the last eight eligible foreground launches took at least 100 microseconds each. | 8 |
+| Loopback only | At least eight starts, or four if a started offline container was removed during the burst. The latest start was less than 350 ms ago. Two of the last eight eligible foreground launches took at least 100 microseconds each. | 12 |
 | Fallback tunnels | At least eight starts, the latest less than 32 ms ago. Network cleanup has started. Two of the last eight eligible foreground launches taking at least 350 microseconds each can start cleanup early. | 12 |
 
 Loopback-only jobs have no admission pacing or deferred network cleanup. A failed probe cannot enable that policy. The published dev.22 binary waits for at least 64 starts and uses thresholds of 250 and 760 microseconds, with up to four and 32 workers respectively.
