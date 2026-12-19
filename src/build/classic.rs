@@ -1,12 +1,14 @@
 //! A build whose context arrives as a tar stream, for Docker's classic
 //! `POST /build`. The engine is the same one that `bolt build` uses.
+pub(crate) use super::git::AGENT as GIT_AGENT;
 use super::{
     beneath,
     cache::Key,
     contexts::Named,
-    dockerfile::{self, Dockerfile},
+    dockerfile::{self, Dockerfile, Kind},
     engine,
     expand::Env,
+    git,
     hosts::Host,
     ignore::{clean, Ignore},
     mount::{self, Loan},
@@ -83,6 +85,17 @@ pub(crate) fn wants(text: &str, options: &Options) -> Result<Wants> {
     let file = Dockerfile::parse(text)?;
     let (mut secrets, mut agents) = (Vec::new(), Vec::new());
     for instruction in &file.instructions {
+        // The address can be a variable, so this may ask for an agent in vain.
+        if let Kind::Copy {
+            add: true, sources, ..
+        } = &instruction.kind
+        {
+            let mut sources = sources.iter();
+            let ssh = sources.any(|source| git::over_ssh(source) || source.starts_with('$'));
+            if ssh && !agents.iter().any(|id| id == git::AGENT) {
+                agents.push(git::AGENT.to_owned());
+            }
+        }
         for (_, text) in instruction.flags.iter().filter(|(flag, _)| flag == "mount") {
             let (list, id) = match mount::loan(text.as_deref().unwrap_or_default()) {
                 Some(Loan::Secret(id)) => (&mut secrets, id),
@@ -324,7 +337,9 @@ impl Options {
     /// Get a context from an address that the client sent. It is complete
     /// once the worker has ended.
     pub fn fetch(&self, base: &Path, address: &str, files: &Files) -> Result<(Address, Worker)> {
-        Address::start(base, &Source::address(address)?, files, self.keeps_git())
+        let source = Source::address(address)?;
+        // This API has no way to lend an SSH agent.
+        Address::start(base, &source, files, self.keeps_git(), None)
     }
 
     pub fn keeps_git(&self) -> bool {
@@ -342,7 +357,7 @@ const KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
 /// A private directory for one uploaded context. The lock tells later builds
 /// whether its owner is still alive.
 pub(super) struct Upload {
-    base: PathBuf,
+    pub base: PathBuf,
     pub(super) path: PathBuf,
     _lock: File,
     keep: bool,
@@ -808,6 +823,15 @@ mod tests {
         assert_eq!(found.registries, ["reg.lan:5000", "docker.io"]);
         assert_eq!(found.secrets, ["key", ".token"]);
         assert_eq!(found.agents, ["default", "deploy"]);
+        for (source, asks) in [
+            ("git@h:r.git", true),
+            ("$FROM", true),
+            ("https://h/r.git", false),
+        ] {
+            let text = format!("FROM a\nADD {source} /\nADD {source} /b/\n");
+            let found = wants(&text, &Options::default()).unwrap();
+            assert_eq!(found.agents == ["default"], asks, "{source}");
+        }
         let variable = "FROM a\nRUN --mount=type=secret,id=$X x\n";
         assert!(wants(variable, &Options::default()).is_err());
     }

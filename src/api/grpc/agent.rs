@@ -6,7 +6,10 @@ use super::{
 };
 use anyhow::{ensure, Context, Result};
 use bytes::Bytes;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
@@ -44,7 +47,9 @@ impl Agents {
     }
 
     fn add(&mut self, session: &Session, id: &str) -> Result<()> {
-        let name = format!("agent-{}-{}", std::process::id(), self.sockets.len());
+        static NUMBER: AtomicU64 = AtomicU64::new(0);
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let name = format!("agent-{}-{number}", std::process::id());
         let path = self.directory.join(name);
         // A path that is too long for a socket is reachable through the
         // descriptor of its directory.

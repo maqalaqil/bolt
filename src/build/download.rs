@@ -54,10 +54,11 @@ enum Kind {
 }
 
 impl Download {
-    pub fn new(base: &Path, address: &str, keep_git: bool) -> Result<Self> {
+    /// `agent` is for repositories over SSH.
+    pub fn new(base: &Path, address: &str, keep_git: bool, agent: Option<&Path>) -> Result<Self> {
         let kind = if is_repository(address) {
             Kind::Repository {
-                address: git::Address::parse(address)?,
+                address: git::Address::parse(base, address, agent)?,
                 keep: keep_git,
             }
         } else {
@@ -402,7 +403,7 @@ mod tests {
             full("two"),
             "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".into(),
         ]);
-        let download = Download::new(&base, &address, false)?;
+        let download = Download::new(&base, &address, false, None)?;
         let content = || fs::read_to_string(download.data().join("f.txt")).unwrap();
         download.refresh(None, "a")?;
         download.refresh(None, "a")?;

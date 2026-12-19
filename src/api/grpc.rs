@@ -267,7 +267,7 @@ impl Server {
             "/moby.buildkit.v1.frontend.LLBBridge/Ping" => capabilities(),
             "/moby.buildkit.v1.frontend.LLBBridge/Solve" => {
                 match Frontend::graph(input).map_err(|e| failure(&e))? {
-                    Some(graph) => self.open(graph).await.map_err(|e| failure(&e))?,
+                    Some(graph) => self.open(build, graph).await.map_err(|e| failure(&e))?,
                     None => self.build(build, input).await?,
                 }
             }
@@ -378,9 +378,20 @@ impl Server {
     }
 
     /// Fetch a context that the client wants to look into.
-    async fn open(&self, graph: Graph) -> Result<Message> {
+    async fn open(&self, build: &str, graph: Graph) -> Result<Message> {
+        let solve = self.entry(build);
+        let control = solve.wait(|| solve.request.borrow().clone()).await;
+        let session = match graph.source.over_ssh() {
+            true => Some(Session::open(&self.base, &control.session).await?),
+            false => None,
+        };
         let remote = self
-            .download(&graph.source, &Files::Undecided, graph.keep_git)
+            .download(
+                session.as_ref(),
+                &graph.source,
+                &Files::Undecided,
+                graph.keep_git,
+            )
             .await?;
         let mut opened = self.opened.borrow_mut();
         opened.push(Some((graph, Rc::new(remote))));
@@ -515,7 +526,9 @@ impl Server {
         for (index, address) in &options.wanted {
             let source = Source::address(address)?;
             let keep = options.keeps_git();
-            let context = self.download(&source, &Files::Any, keep).await?;
+            let context = self
+                .download(Some(session), &source, &Files::Any, keep)
+                .await?;
             fetched.push((*index, context));
         }
         for (index, (_, source)) in options.contexts.iter().enumerate() {
@@ -623,7 +636,7 @@ impl Server {
                     remote.choose(&files)?;
                     return Ok(Some(remote));
                 }
-                self.download(&wanted.source, &files, wanted.keep_git)
+                self.download(Some(session), &wanted.source, &files, wanted.keep_git)
                     .await
                     .map(Some)
             }
@@ -640,8 +653,23 @@ impl Server {
     }
 
     /// The client can cancel this like any other part of the build.
-    async fn download(&self, source: &Source, files: &Files, keep_git: bool) -> Result<Remote> {
-        let (remote, worker) = Remote::start(&self.base, source, files, keep_git)?;
+    async fn download(
+        &self,
+        session: Option<&Session>,
+        source: &Source,
+        files: &Files,
+        keep_git: bool,
+    ) -> Result<Remote> {
+        let lent = match session.filter(|_| source.over_ssh()) {
+            Some(session) => {
+                let wanted = [classic::GIT_AGENT.to_owned()];
+                Some(Agents::open(&self.base, session, &wanted).await?)
+            }
+            None => None,
+        };
+        let sockets = lent.as_ref().and_then(|agents| agents.sockets.first());
+        let agent = sockets.map(|(_, path)| path.as_path());
+        let (remote, worker) = Remote::start(&self.base, source, files, keep_git, agent)?;
         while !worker.ended() {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
@@ -745,6 +773,8 @@ fn capabilities() -> Message {
             "source.git",
             "source.git.fullurl",
             "source.git.keepgitdir",
+            "source.git.knownsshhosts",
+            "source.git.mountsshsock",
             "file.base",
         ],
     );

@@ -7,6 +7,7 @@ use super::{
     dockerfile::{self, Dockerfile, Instruction},
     download::{self, Download},
     expand::Env,
+    git,
     hashes::Hashes,
     hosts::Host,
     ignore::Ignore,
@@ -856,8 +857,9 @@ impl Engine<'_> {
             return Ok(HashMap::new());
         }
         let mut found = HashMap::new();
+        let agent = git::lent(self.request.ssh);
         for source in copy.sources.iter().filter(|s| state::is_remote(s)) {
-            let download = Download::new(self.base, source, copy.keep_git)?;
+            let download = Download::new(self.base, source, copy.keep_git, agent)?;
             download.refresh(copy.checksum.as_deref(), &self.id)?;
             found.insert(source.clone(), download);
         }

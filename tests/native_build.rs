@@ -11,6 +11,9 @@ use std::{
     process::{Command, Output},
 };
 
+#[path = "common/ssh.rs"]
+mod ssh;
+
 struct Project(PathBuf);
 
 impl Project {
@@ -1079,6 +1082,47 @@ fn sources_come_from_git_repositories() {
     let group = format!("-{}", server.id());
     let _ = Command::new("kill").args(["--", &group]).status();
     let _ = server.wait();
+}
+
+#[test]
+#[ignore = "needs git, sshd, BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn private_repositories_open_with_a_lent_agent() {
+    let Some(p) = Project::new("git-ssh") else {
+        return;
+    };
+    let mut server = ssh::Ssh::start(p.0.join("ssh"));
+    let repository = p.0.join("private");
+    fs::create_dir(&repository).unwrap();
+    fs::write(repository.join("a"), "private").unwrap();
+    fs::write(repository.join("Dockerfile"), "FROM base\nCOPY a /ctx\n").unwrap();
+    ssh::commit(&repository);
+    let address = format!("{}{}", server.address, repository.display());
+    p.write(
+        "Dockerfile",
+        &format!("FROM base\nADD {address}#main /new/\n"),
+    );
+    let refused = |output: Output, reason: &str| {
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && text.contains(reason), "{text}");
+    };
+    refused(p.build(&[]), "--ssh default");
+    let agent = format!("default={}", server.agent.display());
+    ok(p.build(&["--ssh", &agent]));
+    assert_eq!(p.sh("cat /new/a"), "private");
+    assert_eq!(cached(&p.build(&["--ssh", &agent])), 1);
+
+    // As the context, with the agent of the environment.
+    let build = |agent: &std::path::Path| {
+        let args = ["build", "--builder=native", "-t", "app", &address];
+        let mut command = p.command(&args);
+        command.env("SSH_AUTH_SOCK", agent).output().unwrap()
+    };
+    ok(build(&server.agent));
+    assert_eq!(p.sh("cat /ctx"), "private");
+    refused(build(&p.0.join("nothing")), "opening the SSH agent");
+    // A known host must keep its key.
+    server.change_host_key();
+    refused(build(&server.agent), "Host key verification failed");
 }
 
 #[test]

@@ -24,6 +24,7 @@
 - Fix: volumes sent through the [import routes](docs/api.md#import-images-and-volumes) failed with "joining the mapped user namespace: Invalid argument" when the server kept its namespace record in the store, as on the Mac and on Linux hosts without `/run/user/UID`. Files of other container users now keep their owners there.
 - `bolt build -o DIR` and `docker build -o DIR` [store the files of a build](docs/build.md#get-files-instead-of-an-image) in a directory or a tar archive instead of an image.
 - `build` in a Compose file supports [remote contexts, inline Dockerfiles, secrets, SSH agents, labels, more tags, extra contexts and hosts](docs/compose.md#compose-file-format), and images of other services as contexts.
+- Builds open private Git repositories over SSH [with your agent](docs/build.md#files-from-an-address), as the context and in `ADD`.
 
 ## 0.3.0-dev.24 · Prerelease
 
