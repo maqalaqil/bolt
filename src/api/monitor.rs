@@ -45,7 +45,9 @@ impl Container {
     }
 
     fn state(&self) -> &'static str {
-        if self.exit.get().is_some() {
+        if self.restarting() {
+            "restarting"
+        } else if self.exit.get().is_some() {
             "exited"
         } else if self.paused {
             "paused"
@@ -59,7 +61,12 @@ impl Container {
     fn status(&self) -> String {
         let elapsed = |t: SystemTime| t.elapsed().unwrap_or_default().as_secs();
         if let (Some(code), Some(finished)) = (self.exit.get(), self.finished) {
-            format!("Exited ({code}) {} seconds ago", elapsed(finished))
+            let state = if self.restarting() {
+                "Restarting"
+            } else {
+                "Exited"
+            };
+            format!("{state} ({code}) {} seconds ago", elapsed(finished))
         } else if let Some(started) = self.started {
             // Docker leaves out the health of a paused container.
             let suffix = if self.paused {
@@ -104,7 +111,7 @@ impl Container {
             "Id":id, "Name":self.name(id), "Created":timestamp(Some(self.created)),
             "Image":self.image_id, "Path":argv[0], "Args":&argv[1..],
             "State":{
-                "Status":self.state(), "Running":running, "Paused":self.paused, "Pid":pid, "ExitCode":self.exit.get().unwrap_or(0),
+                "Status":self.state(), "Running":running || self.restarting(), "Restarting":self.restarting(), "Paused":self.paused, "Pid":pid, "ExitCode":self.exit.get().unwrap_or(0),
                 "OOMKilled":self.child.as_ref().is_some_and(|c| c.out_of_memory()),
                 "StartedAt":timestamp(self.started), "FinishedAt":timestamp(self.finished)
             },
@@ -140,10 +147,12 @@ impl Container {
                 "ReadonlyPaths":crate::runtime::paths::read_only(&job.privileges),
                 "AutoRemove":self.options.auto_remove,
                 "ConsoleSize":self.options.stdio.terminal.unwrap_or_default(),
-                "LogConfig":{"Type":"local","Config":{}}
+                "RestartPolicy":self.options.restart.inspect(),
+                "LogConfig":self.options.log.inspect()
             },
             "Mounts":self.mount_points(), "NetworkSettings":{"Ports":self.port_map(),"Networks":self.network_settings(id)},
-            "BoltLogsTruncated":self.logs.truncated
+            "RestartCount":self.retry.count,
+            "BoltLogsTruncated":self.logs.lost()
         });
         if let Some(host) = details["HostConfig"].as_object_mut() {
             job.limits.describe(host);

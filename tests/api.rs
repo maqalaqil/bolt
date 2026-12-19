@@ -11,8 +11,12 @@ mod common;
 mod connect;
 #[path = "api/docker_flow.rs"]
 mod docker_flow;
+#[path = "api/durable.rs"]
+mod durable;
 #[path = "api/events.rs"]
 mod events;
+#[path = "api/files.rs"]
+mod files;
 #[path = "api/filters.rs"]
 mod filters;
 #[path = "api/health.rs"]
@@ -49,6 +53,8 @@ mod networks;
 mod offline;
 #[path = "api/outbound.rs"]
 mod outbound;
+#[path = "api/policy.rs"]
+mod policy;
 #[path = "common/port.rs"]
 mod port;
 #[path = "api/ports.rs"]
@@ -71,6 +77,8 @@ mod security;
 mod share;
 #[path = "api/signals.rs"]
 mod signals;
+#[path = "api/stored_logs.rs"]
+mod stored_logs;
 #[path = "api/terminal.rs"]
 mod terminal;
 #[path = "common/tty.rs"]
@@ -109,6 +117,48 @@ fn docker_command(server: &Server, args: &[&str]) -> Option<Command> {
     Some(cli)
 }
 
+/// Tell whether the server or the client, with its plugins, does not go on.
+/// The server's own helpers: one writes the container records once there is
+/// one to write and then stays, another deletes files and waits for the disk.
+/// Neither is a container.
+fn server_helper(pid: &str) -> bool {
+    let command = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let command = String::from_utf8_lossy(&command);
+    command.contains("__records") || command.contains("__reclaim")
+}
+
+fn stalled(server: &Server, client: &Child) -> String {
+    let describe = |pid: &str| {
+        let read = |name| fs::read_to_string(format!("/proc/{pid}/{name}")).unwrap_or_default();
+        let command = read("cmdline").replace('\0', " ");
+        format!("{pid} {command}: {} {}\n", read("wchan"), read("syscall"))
+    };
+    let answers = UnixStream::connect(server.base.join("api.sock")).and_then(|mut stream| {
+        stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+        stream.write_all(b"GET /_ping HTTP/1.1\r\n\r\n")?;
+        stream.read(&mut [0; 64])
+    });
+    let mut report = format!(
+        "ping: {answers:?}\n{}",
+        describe(&server.process.id().to_string())
+    );
+    let client = client.id().to_string();
+    report += &describe(&client);
+    for task in fs::read_dir(format!("/proc/{client}/task"))
+        .into_iter()
+        .flatten()
+    {
+        let children = task.unwrap().path().join("children");
+        for pid in fs::read_to_string(children)
+            .unwrap_or_default()
+            .split_whitespace()
+        {
+            report += &describe(pid);
+        }
+    }
+    report
+}
+
 // These commands produce only a few lines. Bound the wait so a failed
 // foreground attach cannot leave the test runner blocked on Docker.
 fn docker(server: &Server, args: &[&str]) -> String {
@@ -123,7 +173,7 @@ fn docker(server: &Server, args: &[&str]) -> String {
     );
     let status = child
         .wait()
-        .unwrap_or_else(|| panic!("Docker stalled: {args:?}"));
+        .unwrap_or_else(|| panic!("Docker stalled: {args:?}\n{}", stalled(server, &child.0)));
     let mut err = String::new();
     child
         .0
@@ -161,22 +211,35 @@ impl Server {
         SWEEP.call_once(remove_abandoned_stores);
         let base = env::temp_dir().join(format!("bolt-api-{name}-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
-        let socket = base.join("api.sock");
-        let process = Command::new(env!("CARGO_BIN_EXE_bolt"))
-            .env("BOLT_HOME", &base)
+        let mut command = Self::command(&base, options);
+        let process = command.envs(environment.iter().copied()).spawn().unwrap();
+        let mut server = Server { base, process };
+        server.await_socket();
+        server
+    }
+
+    fn spawn(base: &Path, options: &[&str]) -> Child {
+        Self::command(base, options).spawn().unwrap()
+    }
+
+    fn command(base: &Path, options: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bolt"));
+        command
+            .env("BOLT_HOME", base)
             .env_remove("BOLT_CGROUP_PARENT")
             .args(["serve", "--socket"])
-            .arg(&socket)
+            .arg(base.join("api.sock"))
             .args(options)
-            .envs(environment.iter().copied())
-            .stdin(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut server = Server { base, process };
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn await_socket(&mut self) {
+        let socket = self.base.join("api.sock");
         let deadline = Instant::now() + TIMEOUT;
         while UnixStream::connect(&socket).is_err() {
             assert!(
-                server.process.try_wait().unwrap().is_none(),
+                self.process.try_wait().unwrap().is_none(),
                 "daemon exited early"
             );
             assert!(Instant::now() < deadline, "daemon did not start");
@@ -186,7 +249,6 @@ impl Server {
             fs::metadata(socket).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        server
     }
 
     fn connect(&self) -> UnixStream {
@@ -208,6 +270,8 @@ impl Server {
     }
 
     fn call(&self, method: &str, path: &str, code: u16) -> Value {
+        // Shown only if the test fails.
+        println!("{method} {path}");
         read_reply(self.request(method, path, ""), code)
     }
 
@@ -246,7 +310,7 @@ impl Server {
     }
 
     fn shutdown(&mut self) {
-        let deadline = Instant::now() + TIMEOUT;
+        let started = Instant::now();
         loop {
             // A repeated signal ends the time that containers have to stop.
             // SAFETY: the server child remains ours until try_wait below.
@@ -256,9 +320,10 @@ impl Server {
             );
             if let Some(status) = self.process.try_wait().unwrap() {
                 assert!(status.success(), "{status}");
+                println!("the daemon stopped after {:?}", started.elapsed());
                 break;
             }
-            assert!(Instant::now() < deadline, "daemon did not shut down");
+            assert!(started.elapsed() < TIMEOUT, "daemon did not shut down");
             thread::sleep(Duration::from_millis(5));
         }
     }
@@ -275,15 +340,20 @@ impl Drop for Server {
 /// Delete a test store, also the parts that only the kernel can read, such
 /// as the `work/work` folder of an overlay. Each store holds about 27 MB.
 fn remove_store(base: &Path) {
-    for attempt in 0..3 {
+    // A helper of the server may still delete or create files here, so that
+    // both come across entries that the other one has just changed.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
         match fs::remove_dir_all(base) {
             Ok(()) => return,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Err(e) if attempt == 2 => eprintln!("cannot delete {base:?}: {e}"),
-            // A helper of the server can still be creating files there.
+            Err(e) if Instant::now() >= deadline => {
+                eprintln!("cannot delete {base:?}: {e}");
+                return;
+            }
             Err(_) => {
                 open_folders(base);
-                thread::sleep(Duration::from_millis(50));
+                thread::sleep(Duration::from_millis(5));
             }
         }
     }
@@ -468,7 +538,8 @@ fn concurrent_wait_stop_and_remove() {
     server.call("POST", &path, 503);
     // No speculative success header may escape for a refused early wait.
     server.call("POST", &format!("{path}?condition=next-exit"), 503);
-    server.call("GET", &format!("{long}/logs?stdout=1&follow=true"), 503);
+    // Log followers have a process and a limit of their own.
+    drop(server.follow(&long, "stdout=1"));
     server.call("POST", &format!("{long}/stop?t=1"), 204);
     for waiter in waiters {
         assert_eq!(read_reply(waiter, 200)["StatusCode"], 137);
@@ -1385,13 +1456,14 @@ fn output_larger_than_a_pipe_drains_without_a_log_client() {
             0
         );
         assert_eq!(read_reply(wait, 200)["StatusCode"], 0);
-        let data = server.logs(&job, "stdout=1&stderr=1", true);
-        assert_eq!(data[stream].len(), 256 * 1024);
-        assert!(data[stream].ends_with(b"end\n"));
+        // Nothing is lost, although memory holds only a part of it.
+        let data = server.history(&job, "stdout=1&stderr=1");
+        assert_eq!(data[stream].len(), 1024 * 1024 + 4);
+        assert!(data[stream].ends_with("end\n"));
         assert!(data[1 - stream].is_empty());
         assert_eq!(
             server.call("GET", &format!("{job}/json"), 200)["BoltLogsTruncated"],
-            true
+            false
         );
     }
     server.shutdown();

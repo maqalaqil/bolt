@@ -39,7 +39,7 @@ curl --fail --silent --show-error --unix-socket "$socket" http://localhost/v1.44
 Both `GET /info` and `GET /v1.44/info` accept no query parameters or request body. The response describes this Bolt server.
 
 - `Containers` counts records in this server’s job table. `ContainersStopped` includes created jobs awaiting their first start and exited jobs still retained. Bolt reports zero paused jobs. Standby workers and exec processes do not count as containers.
-- `Images` counts distinct materialized image IDs using the same scan as `GET /images/json`. Multiple tags can share an ID. Discovery never starts a pull or walks a root filesystem. Invalid references, more than 256 tags or over 2 MiB of references return HTTP 500 to avoid presenting partial counts.
+- `Images` counts distinct materialized image IDs using the same scan as `GET /images/json`. Multiple tags can share an ID. Discovery never starts a pull or walks a root filesystem. Invalid references, more than 1024 tags or over 8 MiB of references return HTTP 500 to avoid presenting partial counts.
 - `ServerVersion` is the Bolt version. `OSType`, `Architecture` and `KernelVersion` describe the Linux runtime. `NCPU` and `MemTotal` give the online CPU count and physical memory in bytes reported by Linux. In a VM these values describe the guest. Job limits can be lower. Unavailable measurements are omitted.
 
 Bolt uses overlay filesystems for writable jobs and reports Swarm as inactive. The API omits the hostname, daemon ID, storage path, registry configuration and image settings. Docker clients may render empty or zero defaults for omitted fields. Use the raw response above to see exactly which fields Bolt supplied.
@@ -67,6 +67,27 @@ Bolt refuses the rest by name instead of ignoring it: `--output` to anything but
 
 SDKs and test tools that build images use `POST /build`, and so does the Docker CLI with `DOCKER_BUILDKIT=0`. The client sends the context as a plain or gzip-compressed tar archive. The endpoint accepts `t`, `dockerfile`, `buildargs`, `labels`, `target`, `platform`, `nocache`, `pull`, `q`, `networkmode` with `default` or `none`, and registry credentials in `X-Registry-Config`. It ignores `rm` and `forcerm`, because there are no intermediate containers, and says so when it does not use a `cachefrom` source. Any other option with a value is an error. A build stops when its client disconnects. There is no fallback to BuildKit here, so a Dockerfile that [needs it](build.md#what-buildkit-is-still-used-for) fails with the reason.
 
+## Copy files and compare a container
+
+`docker cp`, `docker diff` and `docker export` work on created, running and stopped containers of a [running Bolt API server](api.md#run-a-job). Replace `web` with a container name or ID.
+
+```bash
+socket="${BOLT_HOME:-$HOME/.local/share/bolt}/run/bolt.sock"
+docker -H "unix://$socket" cp ./site web:/srv
+docker -H "unix://$socket" cp web:/var/log/app.log .
+docker -H "unix://$socket" diff web
+docker -H "unix://$socket" export -o web.tar web
+```
+
+- Copies see the container’s volumes and shared directories, and follow links only inside the container. `diff` and `export` leave the content of volumes out, as in Docker.
+- A copy keeps the numeric owner from the archive. `docker cp -a` uses your own user and group IDs. If the container has no mapping for an owner, the copy fails with an error.
+- Copying into a read-only root or a read-only mount fails.
+- A container cannot start while files are being copied into it. The request returns 409.
+- Files copied into a created or stopped container are not synced to disk, as with Docker. After a power cut right after the copy, those files can be missing or incomplete; the container and its other files are not affected.
+- A container with a [writable layer limit](limits.md#limit-the-writable-layer) keeps its files in memory. Start it before you copy files into it.
+- Sockets are left out of copies and exports. File capabilities are included. Other extended attributes are applied when you copy into a container, but left out when you copy out of it or export it.
+- At most 32 of these requests run at the same time. Each one runs in its own process, so that a large copy does not delay other requests. A client that stops reading or sending for 30 seconds is disconnected.
+
 ## List and tag local images through the Docker CLI
 
 With [Bolt serving a private socket](api.md#use-the-docker-cli), list downloaded and imported tags without pulling anything.
@@ -83,9 +104,9 @@ docker -H "unix://$socket" image ls --filter 'reference=local:*' --quiet --no-tr
 - `dangling=true` returns an empty array. Only tagged images are available. `all=1` lists the same images because Bolt has no intermediate build stages.
 - Use the [same filter encoding as container lists](api.md#names-and-list-filters). Unknown filters, invalid patterns and requests for shared byte counts return HTTP 400.
 
-The store does not record upstream creation dates or image sizes. These fields are absent in the response. Docker may show a default date or zero bytes in unformatted output. The example above displays only known fields.
+`Created` is the date that the image itself states. `Size` is the disk space of its extracted layers, including those shared with other images. Imported root filesystems have no date, and images stored by earlier versions have no size. These fields are absent then, and Docker may show a default date or zero bytes.
 
-To bound work on the API thread, the list request scans at most 256 tag files and allows up to 2 MiB of matching reference metadata. Exceeding either limit returns HTTP 500 without a partial list. Use `bolt images` for larger stores or inspect an individual tag.
+To bound work on the API thread, the list request scans at most 1024 tag files and allows up to 8 MiB of matching reference metadata. Exceeding either limit returns HTTP 500 without a partial list. Use `bolt images` for larger stores or inspect an individual tag.
 
 ### Tag a local image
 
@@ -98,7 +119,7 @@ docker -H "unix://$socket" image inspect --format '{{.Id}}' worker:review
 docker -H "unix://$socket" run --rm --pull never --network none worker /bin/echo tagged
 ```
 
-Both new names pin the same image ID, files and startup settings. Replacing `local:demo` later leaves both aliases unchanged. Tagging stays offline and never overwrites an existing tag or a pending download.
+Both new names pin the same image ID, files and startup settings. Replacing `local:demo` later leaves both aliases unchanged. Tagging stays offline. As in Docker, an existing destination tag moves to the new image. A pending download is never replaced.
 
 When the Docker API receives a bare name such as `worker` for inspect, container creation, tagging or an `ancestor` filter, an exact local name takes precedence. An exact pending download also blocks fallback. Otherwise Bolt can use an already downloaded `worker:latest`. Specify `worker:latest` explicitly to select it when both names exist. [Native Bolt tagging](registry.md#tag-a-local-image) uses the exact names you supply.
 
@@ -106,7 +127,7 @@ When the Docker API receives a bare name such as `worker` for inspect, container
 
 Tagging, inspecting and creating a container also accept a local image ID or an unambiguous prefix of 12 to 64 hexadecimal digits, optionally prefixed with `sha256:`. An ID lookup scans all local tags under the same limits as the list request. Multiple tags for one ID count as one match. Inspecting by ID returns all matching local names in `RepoTags`. Inspecting by name returns the matched name, including an implicit `:latest` when applicable.
 
-Invalid names or options return HTTP 400. A missing or pending source returns 404. An ambiguous ID or occupied destination returns 409. If another writer holds the destination lock, Bolt returns 503 so the client can retry.
+Invalid names or options return HTTP 400. A missing or pending source returns 404. An ambiguous ID or a destination with a pending download returns 409. If another writer holds the destination lock, Bolt returns 503 so the client can retry.
 
 ## Container log timestamps
 
@@ -139,18 +160,41 @@ GET /v1.44/containers/report-job/logs?stdout=1&stderr=1&timestamps=1&since=17802
 - Select at least one of `stdout` and `stderr`. With a TTY, select `stdout=1` to read both streams as raw terminal bytes.
 - `timestamps`, `follow`, `stdout` and `stderr` accept `1` or `true` to enable and `0` or `false` to disable. All default to disabled. Without `timestamps`, the payload contains the original output.
 - `since` and `until` accept nonnegative Unix seconds with up to nine fractional digits. Both are optional. A future `since` suppresses earlier output during follow. A past `until` limits the snapshot and ends the stream immediately.
-- `tail` accepts `all` (the default) or a nonnegative integer. It counts lines after stream and time filtering, in daemon read order, before adding prefixes. It applies only to the initial snapshot.
-- Invalid times, a `since` later than `until`, unknown options and repeated options produce HTTP 400. Bolt does not support `details`.
+- `details=1` prints the [labels and variables selected at create](#log-options) before each line.
+- `tail` accepts `all` (the default) or an integer. A negative number means all lines. It counts lines after stream and time filtering, in daemon read order, before adding prefixes. It applies only to the initial snapshot.
+- Invalid times, a `since` later than `until`, unknown options and repeated options produce HTTP 400.
 
 For a live response, decode HTTP chunks first. Without a TTY, decode [Docker’s multiplexed frames](api.md#inspect-jobs-and-retrieve-output) and reassemble each stream separately. A frame can contain several lines or just part of a line. The frame length includes the prefixes. Attach streams do not add timestamps.
 
 ### Retention and delivery
 
-Bolt retains up to 256 KiB of raw output and 1,024 consecutive runs of a single stream per job in memory. Timestamps and time filters cover the most recent 1,024 daemon reads. The encoded history, including prefixes and frame headers, has a separate 264 KiB limit. A timestamped or time-filtered request can therefore return less history than a plain request. Bolt keeps the newest bytes that fit.
+Bolt stores the output of each container in `containers/` in the store and keeps it until you remove the container. It [survives a server restart](api.md#containers-after-a-server-restart) and covers every run of a container that was started again. By default, up to five files of 20 MiB are kept per container, and the oldest one is deleted first. These are the defaults of Docker's `local` driver.
 
-Check `X-Bolt-Logs-Truncated` on the response. It is true if raw history was lost or the timestamp limits omitted requested output. Inspect’s `BoltLogsTruncated` describes raw history only. Choosing a shorter tail by itself does not mark the response truncated.
+- The newest 256 KiB are also in memory. Short jobs whose records are removed at once never write to the disk.
+- Output reaches the disk within a fraction of a second. If the server is killed or the machine loses power, the last lines can be missing.
+- Each follower has its own process and reads from the disk, so that a slow one misses nothing unless the files are rotated past it. Up to 96 can run at the same time. A client that stops reading for 30 seconds is disconnected.
+- `X-Bolt-Logs-Truncated` on the response and `BoltLogsTruncated` in inspect are true once older files were deleted or output could not be written.
+- If the disk is full, the container goes on and the server reports the problem once. New output is missing from the log until there is room.
 
-The header describes the snapshot at subscription time. Each follower has a separate 264 KiB queue in addition to the batch in transit. If encoded output overflows that queue, Bolt closes the response without a final HTTP chunk. One read containing many short lines can overflow the queue once each line has a timestamp, even when the follower reads promptly. Treat an incomplete transfer as a gap in the live stream.
+`docker run --rm` containers use the same limits while they run.
+
+### Log options
+
+```bash
+docker -H "unix://$socket" run -d --name web --network none \
+  --log-opt max-size=10m --log-opt max-file=3 --log-opt labels=team --label team=shop local:demo
+docker -H "unix://$socket" logs --details web
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--log-driver` | `json-file` and `local` both use Bolt's own format. `none` stores nothing, and `docker logs` fails as in Docker. Other drivers are rejected. |
+| `max-size` | Start a new file at this size, for example `10m`. `-1` means no limit. |
+| `max-file` | Keep this many files, at least 1. |
+| `labels`, `env` | Comma-separated names of labels and variables to print with `docker logs --details`. |
+| `mode`, `compress` | Accepted without effect. Output never blocks on the log, and files are not compressed. |
+
+Any other option is an error. Docker's own log files are not read or written, so tools that collect `*-json.log` files do not find the output of Bolt containers.
 
 ## MCP Code Mode
 

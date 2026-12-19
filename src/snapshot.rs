@@ -33,6 +33,7 @@ pub fn branch(base: &Path, args: Vec<OsString>) -> Result<i32> {
         available(base, tag)?;
     }
     let resolved = registry::resolve(base, src)?;
+    let _lease = image::layers::lease(base)?;
     let digest = resolved.id();
     // Only hard-link the tiny metadata file. An import replaces a reference
     // via rename rather than modifying the shared inode.

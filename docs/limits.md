@@ -32,7 +32,7 @@ This has a cost. Each container's cgroup has the `memory` and `io` controllers, 
 
 Files that a container writes outside volumes have no fixed limit. Set one with `--scratch-mb N` for `bolt run`.
 
-On Linux 6.6 and later the writable layer is kept in memory, where it can grow to half of the machine's RAM. Put large outputs on a [volume](mounts.md), and set `--scratch-mb` or `--memory` when several jobs write a lot at once. On earlier kernels, such as the one in Ubuntu 22.04, the layer is a temporary directory in the Bolt store and can use its free disk space. An explicit `--scratch-mb` always selects memory. On those kernels it then cannot remove or replace directories that came with the image.
+On Linux 6.6 and later the writable layer is kept in memory, where it can grow to half of the machine's RAM. Put large outputs on a [volume](mounts.md), and set `--scratch-mb` or `--memory` when several jobs write a lot at once. On earlier kernels, such as the one in Ubuntu 22.04, the layer is a temporary directory in the Bolt store and can use its free disk space. The same applies on every kernel to a container that the [API server](api.md#containers-after-a-server-restart) keeps after its exit, so its memory limit does not cover these files. An explicit `--scratch-mb` always selects memory. On those kernels it then cannot remove or replace directories that came with the image.
 
 `/dev/shm` is writable by every user of the container and holds up to 64 MiB. Choose another size with `--shm-size`.
 

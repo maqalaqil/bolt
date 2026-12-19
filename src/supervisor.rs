@@ -15,6 +15,7 @@ use anyhow::{ensure, Context, Result};
 pub use earlier::check_earlier;
 pub use logs::compose_logs;
 pub use project::{path_key, project_key, select, vacant, Key};
+pub(crate) use service::backoff;
 pub use service::Restart;
 use service::Service;
 use shutdown::Shutdown;
@@ -42,7 +43,7 @@ use std::{
 pub struct Task<'a> {
     pub name: &'a str,
     pub identity: Option<Identity<'a>>,
-    pub image: PathBuf,
+    pub image: crate::image::Root,
     pub job: runtime::Job,
     pub completed: Vec<&'a str>,
     pub started: Vec<&'a str>,
@@ -269,6 +270,10 @@ pub(crate) struct Startup {
     pub(crate) ready: bool,
     /// Told when this attempt has started or failed, whichever comes first.
     pub(crate) waiter: Option<Rc<Cell<Option<bool>>>>,
+    /// The launcher waits for files that an earlier server still holds.
+    pub(crate) waits: bool,
+    /// By now, people can notice that wait.
+    pub(crate) noticeable: bool,
 }
 
 impl Drop for Startup {
@@ -279,6 +284,16 @@ impl Drop for Startup {
     }
 }
 impl Startup {
+    pub(crate) fn new(ack: File) -> Self {
+        Self {
+            ack,
+            ready: false,
+            waiter: None,
+            waits: false,
+            noticeable: false,
+        }
+    }
+
     pub(crate) fn executed(&mut self) -> Result<bool> {
         let mut byte = [0];
         loop {
@@ -288,6 +303,10 @@ impl Startup {
                     return Ok(true);
                 }
                 Ok(_) if byte[0] == b'R' && !self.ready => self.ready = true,
+                Ok(_) if byte[0] == b'W' && !self.ready => {
+                    self.noticeable = self.waits;
+                    self.waits = true;
+                }
                 Ok(_) => anyhow::bail!("service could not execute its command"),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
@@ -869,21 +888,10 @@ pub fn start(
             }
             drop(null);
             // A detached job must not hold its caller's files or locks open.
-            // Only the startup socket is live in this branch above stderr.
-            let fd = child.as_raw_fd() as u32;
-            ensure!(fd >= 3, "expected open standard descriptors");
-            unsafe {
-                if fd > 3 {
-                    ensure!(
-                        libc::syscall(libc::SYS_close_range, 3u32, fd - 1, 0u32) == 0,
-                        "closing inherited descriptors"
-                    );
-                }
-                ensure!(
-                    libc::syscall(libc::SYS_close_range, fd + 1, u32::MAX, 0u32) == 0,
-                    "closing inherited descriptors"
-                );
-            }
+            // Only the startup socket and the images of its services stay.
+            let images = tasks.iter().map(|task| task.image.descriptor());
+            let keep: BTreeSet<_> = images.chain([child.as_raw_fd()]).collect();
+            runtime::close_except(keep.into_iter().map(|fd| fd as u32))?;
             run(base, key, tasks, Some(&mut child), None, wait, Vec::new())
         })();
         let code = match result {

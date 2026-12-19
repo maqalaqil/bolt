@@ -12,11 +12,13 @@ mod config;
 mod doctor;
 mod domains;
 mod exec;
+mod files;
 #[cfg(test)]
 mod fuzz;
 mod health;
 mod image;
 mod limits;
+mod logfile;
 mod migrate;
 mod mounts;
 mod network;
@@ -49,6 +51,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt image inspect TAG
   bolt image check TAG [TAG ...]
   bolt [image] tag SOURCE TARGET
+  bolt rmi [-f] IMAGE... | image prune [-a]
+  bolt save [-o FILE] IMAGE... | history IMAGE
   bolt build {-t TAG | -o DIR} [-f FILE] [--build-arg NAME[=VALUE]] [--target STAGE] [--platform linux/ARCH]
              [--secret id=ID,src=FILE] [--ssh default] [--label NAME=VALUE] [--network default|none]
              [--cache-from type=local,src=DIR] [--cache-to type=local,dest=DIR] [--pull]
@@ -476,10 +480,16 @@ fn execute() -> Result<i32> {
             }
         }
         Some("__mount-cleanup") if args.next().is_none() => return api::cleanup::run(),
+        Some("__empty-trash") => {
+            return image::remove::run_empty(args.map(|a| a.into_string().unwrap_or_default()))
+        }
         Some("__view") => {
             return image::view::run(args.map(|a| a.into_string().unwrap_or_default()))
         }
         Some("__purge-volumes") => return mounts::trash::run(&store()?, args.collect()),
+        Some(api::writer::COMMAND) if args.next().is_none() => return api::writer::run(),
+        Some(files::COMMAND) if args.next().is_none() => return files::run(),
+        Some(api::reclaim::COMMAND) if args.next().is_none() => return api::reclaim::run(),
         Some("--resolve-pending") => {
             let tag = args
                 .next()
@@ -543,8 +553,12 @@ fn execute() -> Result<i32> {
             }
         }
         Some("image") => return registry::image_command(&store()?, args.collect()),
-        Some(command @ ("tag" | "images")) => {
-            let op = if command == "images" { "ls" } else { command };
+        Some(command @ ("tag" | "images" | "rmi" | "save" | "history")) => {
+            let op = match command {
+                "images" => "ls",
+                "rmi" => "rm",
+                other => other,
+            };
             return registry::image_command(
                 &store()?,
                 std::iter::once(OsString::from(op)).chain(args).collect(),

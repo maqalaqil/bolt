@@ -7,6 +7,7 @@ use super::{
     Mount,
 };
 use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
     io::{self, ErrorKind},
@@ -18,7 +19,7 @@ use std::{
 };
 
 /// What happens to mounts that the host has inside the source.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Inner {
     /// They come along, and a read-only mount covers them too.
     #[default]
@@ -29,7 +30,7 @@ pub(crate) enum Inner {
     Skip,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Options {
     pub(crate) inner: Inner,
     /// Show what the host mounts inside the source later.

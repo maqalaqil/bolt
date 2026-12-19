@@ -1,6 +1,8 @@
 //! Docker's exec instances are single-use. Every record pins a container ID,
 //! never a caller-supplied PID. An attached stream follows one command only.
-use super::{error, logs, pollfd, ChildWatch, Container, Exit, Http, Pending, Reply, State};
+use super::{
+    error, logs, policy, pollfd, ChildWatch, Container, Exit, Http, Pending, Reply, State,
+};
 use crate::{exec::Options, runtime};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
@@ -299,6 +301,9 @@ impl State {
             return Ok(Reply::Wait(pending));
         }
         if !container.can_exec()? {
+            if container.restarting() {
+                return Ok(policy::denied(&owner, "use"));
+            }
             return Ok(error(409, "container is not running"));
         }
         if self.execs.len() >= MAX_RECORDS {

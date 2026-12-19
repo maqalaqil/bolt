@@ -160,6 +160,10 @@ fn options(config: &Config, stop: bool, query: &str) -> Result<(i32, Duration)> 
 impl Container {
     pub(super) fn control(&mut self, stop: bool, query: &str) -> Result<Reply> {
         let (sig, grace) = options(&self.options.stop, stop, query)?;
+        if self.restarting() && (stop || self.ends_with(sig)) {
+            self.cancel_retry();
+            return Ok(Http(204, Value::Null));
+        }
         if self.child.is_none() || self.reap(false)?.is_some() {
             return Ok(if stop {
                 Http(304, Value::Null)
@@ -167,6 +171,7 @@ impl Container {
                 error(409, "container is not running")
             });
         }
+        let manual = stop || self.ends_with(sig);
         let child = self.child.as_ref().unwrap();
         let force = sig == libc::SIGKILL || (stop && grace.is_zero());
         // A signal other than KILL need not end the process. Never attach a
@@ -174,6 +179,7 @@ impl Container {
         if !stop && !force {
             return Ok(match child.signal(sig) {
                 Ok(()) => {
+                    self.retry.manual |= manual;
                     self.events.signal(sig);
                     self.resume()?;
                     Http(204, Value::Null)
@@ -190,6 +196,7 @@ impl Container {
             self.events.signal(signal);
             self.resume()?;
         }
+        self.retry.manual |= manual;
         let active = self.stopping.get_or_insert_with(|| Stop {
             requested: stop,
             deadline,
@@ -202,6 +209,14 @@ impl Container {
         Ok(Reply::Wait(Pending::Stopped(active.done.clone())))
     }
 
+    /// Docker takes these signals as the wish to stop the container. After
+    /// any other one, the restart policy still applies.
+    fn ends_with(&self, sig: i32) -> bool {
+        let own = self.options.stop.signal.as_deref().map(signal);
+        let own = own.and_then(Result::ok).unwrap_or(libc::SIGTERM);
+        sig == libc::SIGKILL || sig == own
+    }
+
     pub(super) fn check_stop(&mut self, timeout: &mut i32) {
         let Some(active) = &mut self.stopping else {
             return;
@@ -209,7 +224,11 @@ impl Container {
         let Some(deadline) = active.deadline else {
             return;
         };
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        // A program that does not run yet cannot react to its stop signal. Its
+        // launcher may wait for files much longer than the stop may take.
+        let waits = self.startup.as_ref().is_some_and(|s| s.waits);
+        let deadline = deadline.checked_duration_since(Instant::now());
+        let remaining = deadline.filter(|_| !waits).unwrap_or_default();
         if !remaining.is_zero() {
             // Round up to milliseconds to avoid spinning near the deadline.
             *timeout = (*timeout).min(remaining.as_nanos().div_ceil(1_000_000) as i32);

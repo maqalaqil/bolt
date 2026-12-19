@@ -67,7 +67,7 @@ impl Rest {
 }
 
 /// The same for a process of its own, which may wait for its client.
-pub(super) fn close(stream: &UnixStream) -> io::Result<()> {
+pub(crate) fn close(stream: &UnixStream) -> io::Result<()> {
     stream.shutdown(Shutdown::Write)?;
     let mut rest = Rest::default();
     loop {

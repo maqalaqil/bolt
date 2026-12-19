@@ -342,8 +342,8 @@ impl Endpoint {
     }
 
     /// Resolve a new container name in place of the old one. Aliases stay.
-    pub(crate) fn rename(&mut self, container: &str) -> Result<()> {
-        self.names = self.resolve_names(Some(container))?;
+    pub(crate) fn rename(&mut self, container: Option<&str>) -> Result<()> {
+        self.names = self.resolve_names(container)?;
         let Some(binding) = &self.binding else {
             return Ok(());
         };

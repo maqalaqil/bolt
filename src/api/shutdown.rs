@@ -26,9 +26,17 @@ impl State {
     /// the slowest one.
     pub(super) fn stop_containers(&mut self) -> Result<()> {
         for (id, container) in self.jobs.iter_mut().filter(|(_, c)| c.running()) {
+            // A running probe is in the container's PID namespace, and its
+            // init cannot end before somebody collects the probe.
+            if let Some(health) = &mut container.health {
+                health.cancel();
+            }
+            // Nobody stopped this container. It can start with the next server.
+            let manual = container.retry.manual;
             if let Err(error) = container.control(true, "") {
                 eprintln!("bolt: stopping container {id}: {error:#}");
             }
+            container.retry.manual = manual;
         }
         let mut fds = Vec::new();
         loop {
@@ -38,6 +46,7 @@ impl State {
             fds.clear();
             for container in self.jobs.values_mut().filter(|c| c.running()) {
                 running = true;
+                container.refresh_startup()?;
                 container.check_stop(&mut timeout);
                 container.watch = ChildWatch::register(
                     &mut fds,

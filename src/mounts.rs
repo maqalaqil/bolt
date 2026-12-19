@@ -2,6 +2,7 @@
 //! reap. Only the child, inside its private mount namespace, attaches them.
 use crate::api::labels;
 use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read},
@@ -23,7 +24,7 @@ mod metadata;
 mod spec;
 mod tmpfs;
 pub(crate) mod trash;
-pub(crate) use attach::{attach, install, present, walk};
+pub(crate) use attach::{attach, fill_volumes, install, present, walk};
 pub(crate) use bind::{locate, source as bind_source, Options as BindOptions};
 pub use command::execute;
 use metadata::Kind;
@@ -32,7 +33,7 @@ pub(crate) use spec::without_effect;
 pub use spec::{parse, parse_cli, parse_long, parse_tmpfs};
 pub(crate) use tmpfs::Tmpfs;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mount {
     source: String,
     target: PathBuf,
@@ -55,6 +56,19 @@ pub struct Mount {
 }
 
 impl Mount {
+    /// Open what this mounts, unless it is in memory. The store must be a
+    /// canonical path.
+    pub(crate) fn open(&self, store: &Path) -> Result<Option<File>> {
+        if self.tmpfs.is_some() {
+            return Ok(None);
+        }
+        let file = match self.bind() {
+            Some(_) => bind::open(self, store)?.0,
+            None => attach::open_volume(store, self)?.0,
+        };
+        Ok(Some(file))
+    }
+
     pub(crate) fn volume_name(&self) -> Option<&str> {
         (!self.source.starts_with('/') && self.tmpfs.is_none()).then_some(self.source.as_str())
     }
@@ -108,8 +122,13 @@ impl Mount {
         self.bind.engine = true;
     }
 
+    pub(crate) fn pinned(&self) -> bool {
+        self.bind.pinned
+    }
+
+    /// Only once. The data of a container is gone if its folder is.
     pub(crate) fn creates_source(&self) -> bool {
-        self.bind.create
+        self.bind.create && !self.bind.pinned
     }
 
     /// Whether mounts of the host have to reach this one.

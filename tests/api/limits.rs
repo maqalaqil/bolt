@@ -314,10 +314,14 @@ fn limits_apply_and_appear_in_inspect() {
             "67108864\n0\n8\n37500 100000\n64\n2048\n"
         );
 
-        // Scratch files count as memory, so the kernel ends this job.
+        // Files in /dev/shm count as memory, so the kernel ends this job. The
+        // writable layer of a kept container is on disk.
         let hungry = server.create(
-            &["/bin/sh", "-c", "head -c 64m /dev/zero >/tmp/big"],
-            json!({"NetworkMode":"none", "Memory":16 << 20, "MemorySwap":16 << 20}),
+            &["/bin/sh", "-c", "head -c 64m /dev/zero >/dev/shm/big"],
+            json!({
+                "NetworkMode":"none", "Memory":16 << 20, "MemorySwap":16 << 20,
+                "ShmSize":128 << 20
+            }),
         );
         server.call("POST", &format!("{hungry}/start"), 204);
         let exit = server.call("POST", &format!("{hungry}/wait"), 200);

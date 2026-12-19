@@ -1,11 +1,13 @@
 //! Image transfers last for minutes and need blocking network access. The API
 //! process only recognizes such a request and passes its connection to a
 //! child, which answers the client directly. Other clients never wait.
+mod body;
+mod local;
 mod routes;
 pub(crate) mod warm;
 use super::{build, filters::decode_query_value, grpc, query_args, refusal};
 use crate::{
-    image::{name::Remote, store::Platform},
+    image::{find::Conflict, name::Remote, store::Platform},
     registry::{self, client, pull, Credentials},
 };
 use anyhow::{ensure, Context, Result};
@@ -23,6 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use local::Local;
 use routes::Route;
 
 pub(super) const COMMAND: &str = "__transfer";
@@ -36,11 +39,16 @@ struct Head {
     path: String,
     query: String,
     auth: Option<String>,
+    /// All of it, or the beginning of an archive.
     body: Vec<u8>,
+    length: u64,
+    chunked: bool,
+    /// The client wants to be asked for its body.
+    waits: bool,
 }
 
 impl Head {
-    /// None while any part of the request is missing.
+    /// None while any part of the request is missing, except an archive.
     fn parse(input: &[u8]) -> Option<Self> {
         let mut fields = [httparse::EMPTY_HEADER; 48];
         let mut request = httparse::Request::new(&mut fields);
@@ -57,26 +65,37 @@ impl Head {
             std::str::from_utf8(header.value).ok()
         };
         let auth = field("x-registry-auth");
-        let size = field("content-length").map_or(Some(0), |size| size.trim().parse().ok())?;
-        let method = request.method?;
-        let path = path.strip_prefix("/v1.44").unwrap_or(path);
-        // A pull reads no body. `docker import` sends one, which the transfer
-        // process refuses without waiting for it.
-        let body = match Route::find(method, path) {
-            Some(Route::Create) => Vec::new(),
-            _ => input[start..].get(..size)?.to_vec(),
-        };
-        Some(Self {
-            method: method.to_owned(),
-            path: path.to_owned(),
+        let length = field("content-length").map_or(Some(0), |size| size.trim().parse().ok())?;
+        let is = |name, value| field(name).is_some_and(|v| v.trim().eq_ignore_ascii_case(value));
+        let head = Self {
+            method: request.method?.to_owned(),
+            path: path.strip_prefix("/v1.44").unwrap_or(path).to_owned(),
             query: query.to_owned(),
             auth: auth.map(str::to_owned),
-            body,
-        })
+            body: input[start..].to_vec(),
+            length,
+            chunked: is("transfer-encoding", "chunked"),
+            waits: is("expect", "100-continue"),
+        };
+        if head.route().is_some_and(|route| route.streams()) {
+            return Some(head);
+        }
+        let body = head.body.get(..usize::try_from(length).ok()?)?.to_vec();
+        (!head.chunked).then_some(Self { body, ..head })
     }
 
     fn route(&self) -> Option<Route> {
-        Route::find(&self.method, &self.path)
+        let route = Route::find(&self.method, &self.path)?;
+        let imports = route == Route::Create
+            && self
+                .query
+                .split('&')
+                .any(|pair| pair.starts_with("fromSrc=") && pair.len() > 8);
+        Some(if imports {
+            Route::Local(Local::Import)
+        } else {
+            route
+        })
     }
 }
 
@@ -92,20 +111,13 @@ fn start_line(input: &[u8]) -> Option<(String, String)> {
     Some((request.method?.to_owned(), path.to_owned()))
 }
 
-/// The child that serves a request, once enough of it is here. Builds and
-/// imports stream their bodies, so they go as soon as their header is complete.
-fn command(input: &[u8]) -> Option<&'static str> {
-    if imports(input) {
-        return start_line(input).map(|_| COMMAND);
-    }
-    let (method, path) = start_line(input)?;
-    if build::accepts(&method, &path) {
-        return Some(build::COMMAND);
-    }
-    if grpc::accepts(&method, &path) {
-        return Some(grpc::COMMAND);
-    }
-    Head::parse(input)?.route().map(|_| COMMAND)
+/// What serves a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Found {
+    /// An image request, which may need the containers and volumes of the server.
+    Transfer { stateful: bool },
+    /// A build, in a child of its own.
+    Build(&'static str),
 }
 
 /// Children that currently own a client connection.
@@ -117,36 +129,55 @@ pub(super) struct Transfers {
 }
 
 impl Transfers {
-    /// Returns false if the buffered request is something else or incomplete.
-    /// After true the caller closes its copy of the connection.
-    pub(super) fn take(&mut self, base: &Path, input: &[u8], stream: &UnixStream) -> Result<bool> {
+    /// Returns None if the buffered request is something else or incomplete.
+    pub(super) fn find(input: &[u8]) -> Option<Found> {
         // Nearly every request stops here, without parsing it twice.
         let start = &input[..input.len().min(32)];
         let has = |text: &[u8]| start.windows(text.len()).any(|w| w == text);
-        let possible = if start.starts_with(b"POST /") {
-            [
-                &b"/images/"[..],
-                b"/auth",
-                b"/import/",
-                b"/build",
-                b"/grpc",
-                b"/session",
-            ]
-            .into_iter()
-            .any(has)
-        } else {
-            has(b"/images/search") || has(b"/distribution/")
-        };
-        let Some(command) = possible.then(|| command(input)).flatten() else {
-            return Ok(false);
-        };
+        if imports(input) {
+            let complete = input.windows(4).any(|w| w == b"\r\n\r\n");
+            return complete.then_some(Found::Transfer { stateful: false });
+        }
+        let builds = [&b"/build"[..], b"/grpc", b"/session"];
+        if start.starts_with(b"POST /") && builds.into_iter().any(has) {
+            let (method, path) = start_line(input)?;
+            if build::accepts(&method, &path) {
+                return Some(Found::Build(build::COMMAND));
+            }
+            if grpc::accepts(&method, &path) {
+                return Some(Found::Build(grpc::COMMAND));
+            }
+        }
+        let possible =
+            has(b"/images/") || has(b"/auth") || has(b"/distribution/") || has(b"/system/df");
+        if !possible {
+            return None;
+        }
+        let route = Head::parse(input)?.route()?;
+        Some(Found::Transfer {
+            stateful: route.needs_state(),
+        })
+    }
+
+    /// The caller closes its copy of the connection afterwards.
+    pub(super) fn start(
+        &mut self,
+        base: &Path,
+        input: &[u8],
+        stream: &UnixStream,
+        command: &str,
+        state: &Value,
+    ) -> Result<()> {
         self.reap();
         ensure!(
             self.running.len() < MAX_TRANSFERS,
             "too many image transfers and builds"
         );
-        self.launch(base, command, memory(input)?, stream)?;
-        Ok(true)
+        let request = match command {
+            COMMAND => memory(Some(state), input)?,
+            _ => memory(None, input)?,
+        };
+        self.launch(base, command, request, stream)
     }
 
     /// Only image transfers have a process waiting. Builds start their own.
@@ -187,6 +218,35 @@ impl Transfers {
     }
 }
 
+impl super::State {
+    pub(super) fn transfer(
+        &mut self,
+        base: &Path,
+        input: &[u8],
+        stream: &UnixStream,
+        found: Found,
+    ) -> Result<()> {
+        let (command, stateful) = match found {
+            Found::Transfer { stateful } => (COMMAND, stateful),
+            Found::Build(command) => (command, false),
+        };
+        let state = if stateful {
+            // Idle prepared containers are no reason to keep an image.
+            self.standby.clear();
+            let super::Http(200, containers) = self.list(base, "all=1")? else {
+                anyhow::bail!("could not list containers");
+            };
+            let super::Http(200, volumes) = super::volumes::list(base, "")? else {
+                anyhow::bail!("could not list volumes");
+            };
+            json!({"containers": containers, "volumes": volumes})
+        } else {
+            Value::Null
+        };
+        self.transfers.start(base, input, stream, command, &state)
+    }
+}
+
 impl Drop for Transfers {
     fn drop(&mut self) {
         for child in &mut self.running {
@@ -197,9 +257,10 @@ impl Drop for Transfers {
     }
 }
 
-/// The request so far. Registry credentials must not touch a disk or the
+/// The state in one line, then the request so far. Registry credentials must not touch a disk or the
 /// process list.
-fn memory(input: &[u8]) -> Result<File> {
+/// Image transfers read the state of the server first, builds only the request.
+fn memory(state: Option<&Value>, input: &[u8]) -> Result<File> {
     // SAFETY: a terminated name, and the new descriptor gets a single owner.
     let mut file = unsafe {
         let fd = libc::memfd_create(c"bolt-request".as_ptr(), libc::MFD_CLOEXEC);
@@ -208,6 +269,9 @@ fn memory(input: &[u8]) -> Result<File> {
         }
         File::from_raw_fd(fd)
     };
+    if let Some(state) = state {
+        writeln!(file, "{state}")?;
+    }
     file.write_all(input)?;
     file.rewind()?;
     Ok(file)
@@ -266,6 +330,8 @@ impl Reply {
             Err(e) => {
                 let status = if e.is::<client::NotFound>() || e.is::<client::Denied>() {
                     "404 Not Found"
+                } else if e.is::<Conflict>() {
+                    "409 Conflict"
                 } else if e.is::<Invalid>() {
                     "400 Bad Request"
                 } else {
@@ -450,18 +516,22 @@ pub(crate) fn run_warm(base: &Path) -> Result<i32> {
 pub(crate) fn run(base: &Path) -> Result<i32> {
     let mut input = Vec::new();
     io::stdin().lock().read_to_end(&mut input)?;
+    let end = input.iter().position(|byte| *byte == b'\n');
+    let (state, input) = input.split_at(end.context("missing server state")? + 1);
+    let state: Value = serde_json::from_slice(state)?;
     let stream = UnixStream::from(io::stdout().as_fd().try_clone_to_owned()?);
     // The API process has already dropped its copy of this shared flag.
     stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-    if imports(&input) {
-        return super::import::run(base, &input, stream);
+    if imports(input) {
+        return super::import::run(base, input, stream);
     }
-    let head = Head::parse(&input).context("invalid transfer request")?;
-    let reply = Reply::new(stream);
+    let head = Head::parse(input).context("invalid transfer request")?;
+    let reply = Reply::new(stream.try_clone()?);
     let result = match head.route().context("invalid transfer request")? {
         Route::Create => reply.finish(create(base, &head, &reply)),
         Route::Push(name) => reply.finish(routes::push(base, &head, &name, &reply)),
+        Route::Local(route) => local::run(base, &head, &route, &state, &reply, &stream),
         Route::Auth => reply.document(routes::auth(&head.body)),
         Route::Search => reply.document(routes::search(&head)),
         Route::Distribution(name) => reply.document(routes::distribution(&head, &name, &reply)),
@@ -503,7 +573,6 @@ mod tests {
         assert_eq!(request.remote.local(), "alpine:3");
         for bad in [
             "fromImage=alpine&tag=3&authconfig=e30%3D",
-            "fromSrc=-&repo=x",
             "fromImage=alpine",
             "fromImage=alpine&tag=3&changes=x",
             "fromImage=alpine&tag=3&platform=windows/amd64",
@@ -511,6 +580,8 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+        let import = head("/v1.44/images/create?fromSrc=-&repo=x", "").route();
+        assert_eq!(import, Some(Route::Local(local::Local::Import)));
         assert_eq!(head("/images/a/b/tag?repo=c", "").route(), None);
         // A login waits for its whole body.
         let login = b"POST /v1.44/auth HTTP/1.1\r\nContent-Length: 4\r\n\r\n{\"a\"";

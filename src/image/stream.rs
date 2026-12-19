@@ -15,14 +15,22 @@ const BUFFERS: usize = 8;
 /// do not always label it correctly.
 pub(crate) fn decompress<'a>(input: impl Read + Send + 'a) -> Result<Box<dyn Read + Send + 'a>> {
     let mut input = BufReader::with_capacity(BUFFER, input);
-    let head = input.fill_buf()?;
+    Ok(match suffix(input.fill_buf()?) {
+        "+gzip" => Box::new(flate2::bufread::MultiGzDecoder::new(input)),
+        "+zstd" => Box::new(Zstd { input, frame: None }),
+        _ => Box::new(input),
+    })
+}
+
+/// What OCI media types append for the compression of data that starts so.
+pub(crate) fn suffix(head: &[u8]) -> &'static str {
     if head.starts_with(&[0x1f, 0x8b]) {
-        return Ok(Box::new(flate2::bufread::MultiGzDecoder::new(input)));
+        "+gzip"
+    } else if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        "+zstd"
+    } else {
+        ""
     }
-    if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-        return Ok(Box::new(Zstd { input, frame: None }));
-    }
-    Ok(Box::new(input))
 }
 
 /// All frames of a zstd stream. Chunked layers have many, and skippable ones.

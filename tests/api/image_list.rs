@@ -102,7 +102,7 @@ fn reject_unknown_filters_and_oversized_or_invalid_stores() {
     symlink("demo", tags.join("bad")).unwrap();
     server.call("GET", "/images/json", 500);
     fs::remove_file(tags.join("bad")).unwrap();
-    for i in 0..256 {
+    for i in 0..1024 {
         fs::write(tags.join(format!("alias-{i}")), &digest).unwrap();
     }
     server.call("GET", "/images/json", 500);
@@ -121,7 +121,7 @@ fn metadata_limit_applies_to_selected_references_only() {
         }
     })
     .to_string();
-    for i in 0..17 {
+    for i in 0..67 {
         fs::write(server.base.join(format!("tags/app:{i}")), &data).unwrap();
     }
     let selected = server.call(
@@ -243,8 +243,10 @@ fn tag_pins_execution_defaults_and_accepts_docker_repository_names() {
     assert_eq!(inspect("byname")["Id"], inspect("app:v1")["Id"]);
     assert_eq!(inspect("release")["Id"], old["Id"]);
     assert_eq!(fs::read_dir(server.base.join("images")).unwrap().count(), 1);
-    server.call("POST", "/images/app:v1/tag?repo=worker&tag=V1", 409);
-    assert_eq!(inspect("worker:V1")["Id"], old["Id"]);
+    // As in Docker, a tag moves to another image. Its other names stay.
+    server.call("POST", "/images/app:v1/tag?repo=worker&tag=V1", 201);
+    assert_eq!(inspect("worker:V1")["Id"], inspect("app:v1")["Id"]);
+    assert_eq!(inspect("release")["Id"], old["Id"]);
     server.shutdown();
 }
 

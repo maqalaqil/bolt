@@ -582,7 +582,8 @@ pub fn publish(base: &Path, config: &[u8], layers: &[Layer], names: &[&str]) -> 
     let defaults = crate::config::Defaults::from_oci(&value["config"])?;
     let root = stack(base, layers)?;
     store::prepare(base)?;
-    let stage = store::stage(base)?;
+    let work = store::work(base, base)?;
+    let stage = &work.stage;
     let id = store::write_blob(base, &stage.0, config)?;
     let reference = Reference {
         version: 2,
@@ -621,10 +622,24 @@ pub fn unpin(base: &Path, name: &str) -> Result<()> {
     }
 }
 
-/// Held while layers are used without a name that protects them.
+/// Held while files are used without a name that protects them.
 pub struct Lease(#[allow(dead_code)] File);
 
 pub fn lease(base: &Path) -> Result<Lease> {
+    lease_with(base, libc::LOCK_SH)?.context("protecting image layers")
+}
+
+/// The same, but None instead of waiting for a removal to finish.
+pub(crate) fn try_lease(base: &Path) -> Result<Option<Lease>> {
+    lease_with(base, libc::LOCK_SH | libc::LOCK_NB)
+}
+
+/// None while anybody has a lease.
+pub(super) fn exclusive(base: &Path) -> Result<Option<Lease>> {
+    lease_with(base, libc::LOCK_EX | libc::LOCK_NB)
+}
+
+fn lease_with(base: &Path, kind: i32) -> Result<Option<Lease>> {
     let file = File::options()
         .read(true)
         .write(true)
@@ -632,10 +647,14 @@ pub fn lease(base: &Path) -> Result<Lease> {
         .truncate(false)
         .open(base.join("layers.lock"))?;
     // SAFETY: the descriptor stays open in the returned value.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH) } < 0 {
-        return Err(io::Error::last_os_error()).context("protecting image layers");
+    if unsafe { libc::flock(file.as_raw_fd(), kind) } < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::WouldBlock {
+            return Ok(None);
+        }
+        return Err(error).context("protecting image layers");
     }
-    Ok(Lease(file))
+    Ok(Some(Lease(file)))
 }
 
 #[cfg(test)]

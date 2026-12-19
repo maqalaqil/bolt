@@ -375,7 +375,7 @@ impl Filters {
     pub(super) fn matches(&self, id: &str, name: &str, state: &str, all: bool) -> bool {
         // A status filter explicitly selects non-running records as well.
         let visible = if self.states.is_empty() {
-            all || matches!(state, "running" | "paused")
+            all || matches!(state, "running" | "paused" | "restarting")
         } else {
             self.states.iter().any(|s| s == state)
         };

@@ -46,6 +46,7 @@ fn source_name(raw: &str) -> Result<String> {
 
 // CLI writers may wait for another process. A local API request must never
 // hold up the daemon behind an importer or a deferred network pull.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TagLock {
     Wait,
     Try,
@@ -219,8 +220,18 @@ pub(crate) fn tag_local(
     mode: TagLock,
 ) -> Result<()> {
     image::name::validate_new(target)?;
+    let _lease = match mode {
+        TagLock::Wait => Some(image::layers::lease(base)?),
+        TagLock::Try => image::layers::try_lease(base)?,
+    }
+    .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))?;
     let _lock = lock_with(base, target, mode)?;
-    if claimed(base, target)? {
+    // Docker clients expect that a tag moves. Deferred pulls and damaged
+    // entries stay, as nobody can tell what they stand for.
+    let moves = mode == TagLock::Try
+        && !image::present(base, "pending", target)?
+        && image::entry_is_file(base, target)?;
+    if !moves && claimed(base, target)? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!("tag {target} already exists"),
@@ -230,9 +241,12 @@ pub(crate) fn tag_local(
     let temp = Temp::new(base)?;
     let reference = temp.0.join("reference");
     pinned.write_reference(&reference)?;
+    let entry = image::name::entry(base, "tags", target)?;
+    if moves {
+        return fs::rename(reference, entry).with_context(|| format!("moving tag {target}"));
+    }
     // Publish a complete record without overwriting even a racing entry.
-    fs::hard_link(reference, image::name::entry(base, "tags", target)?)
-        .with_context(|| format!("creating tag {target}"))?;
+    fs::hard_link(reference, entry).with_context(|| format!("creating tag {target}"))?;
     Ok(())
 }
 
@@ -316,7 +330,11 @@ pub fn image_command(base: &Path, args: Vec<OsString>) -> Result<i32> {
             tag_local(base, &pinned, target, TagLock::Wait)?;
             println!("{target} sha256:{}", pinned.id());
         }
-        _ => bail!("usage: bolt image ls | inspect TAG | check TAG [TAG ...] | tag SOURCE TARGET"),
+        ["rm", images @ ..] => return image::remove::command(base, false, images),
+        ["save", args @ ..] => return image::save::command(base, args),
+        ["history", name] => return image::usage::command(base, name),
+        ["prune", options @ ..] => return image::remove::command(base, true, options),
+        _ => bail!("usage: bolt image ls | inspect TAG | check TAG [TAG ...] | tag SOURCE TARGET | rm [-f] IMAGE... | prune [-a] | save [-o FILE] IMAGE... | history IMAGE"),
     }
     Ok(0)
 }

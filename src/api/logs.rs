@@ -2,6 +2,7 @@
 //! Only the daemon's pipe ends are nonblocking. Applications keep normal
 //! blocking stdio and never have to wait for a client to request their logs.
 use super::{exec, pollfd, runtime, stdio, Exit, Pending, Reply};
+use crate::{files::logs::Selection, logfile::Writer};
 use anyhow::{ensure, Context, Result};
 use std::{
     cell::RefCell,
@@ -9,9 +10,10 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::unix::net::UnixStream,
     path::Path,
     rc::{Rc, Weak},
-    time::SystemTime,
+    time::{Instant, SystemTime},
 };
 
 const MAX_BYTES: usize = 256 * 1024;
@@ -363,6 +365,14 @@ fn pipe(daemon: usize) -> io::Result<(File, OwnedFd)> {
     }
 }
 
+/// Docker's clients use "all" or a negative number for all lines.
+fn tail(value: Option<&str>) -> Result<Option<u64>> {
+    match value {
+        None | Some("all" | "") => Ok(None),
+        Some(text) => Ok(u64::try_from(text.parse::<i64>()?).ok()),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Logs {
     readers: [Option<Reader>; 2],
@@ -374,9 +384,127 @@ pub(crate) struct Logs {
     observations: VecDeque<Observation>,
     bytes: VecDeque<u8>,
     pub(crate) truncated: bool,
+    /// All output, including what no longer fits into memory.
+    disk: Option<Writer>,
+    /// An earlier server wrote output that this one never had in memory.
+    older: bool,
+    /// Helpers that send new output from the disk as soon as it is there.
+    helpers: Vec<UnixStream>,
 }
 
 impl Logs {
+    pub(super) fn store(&mut self, writer: Writer) {
+        self.older = writer.stored();
+        self.disk = Some(writer);
+    }
+
+    /// Select what a helper should send, if memory is not enough.
+    pub(super) fn stored(
+        &mut self,
+        query: &str,
+        running: bool,
+        details: impl FnOnce() -> String,
+    ) -> Result<Option<Selection>> {
+        let mut args = super::query_args_with_limit(query, 8)?;
+        let detailed = super::boolean(args.remove("details"))?;
+        let Some(disk) = &mut self.disk else {
+            return Ok(None);
+        };
+        let follow = super::boolean(args.remove("follow"))? && running;
+        let timestamps = super::boolean(args.remove("timestamps"))?;
+        let window = Window::parse(args.remove("since"), args.remove("until"))?;
+        // Times are in memory for the latest reads only, and prefixes can
+        // need more room than there is. A follower on disk never misses
+        // output, however slowly it reads.
+        let timed = (timestamps || window.active())
+            && (self.observations.len() == MAX_SPANS || self.bytes.len() > MAX_BYTES / 8);
+        if !(detailed || follow || timed || self.truncated || self.older) {
+            return Ok(None);
+        }
+        let streams = [
+            super::boolean(args.remove("stdout"))?,
+            super::boolean(args.remove("stderr"))?,
+        ];
+        ensure!(streams.contains(&true), "select stdout or stderr");
+        let selection = Selection {
+            base: disk.base().to_owned(),
+            streams,
+            follow,
+            timestamps,
+            details: detailed.then(details),
+            since: window.since,
+            until: window.until,
+            tail: tail(args.remove("tail"))?,
+            raw: self.terminal.is_some(),
+            truncated: false,
+        };
+        ensure!(args.is_empty(), "unsupported logs query");
+        disk.flush();
+        if follow {
+            disk.create()?;
+        }
+        let truncated = disk.lost();
+        Ok(Some(Selection {
+            truncated,
+            ..selection
+        }))
+    }
+
+    /// Whether output is missing from everything that is kept.
+    pub(super) fn lost(&self) -> bool {
+        self.disk.as_ref().map_or(self.truncated, Writer::lost)
+    }
+
+    pub(super) fn follow(&mut self, helper: UnixStream) {
+        self.helpers.push(helper);
+    }
+
+    /// Write collected output, at once if a client waits for it.
+    pub(super) fn save(&mut self, now: Instant, timeout: &mut i32) {
+        let Some(disk) = &mut self.disk else { return };
+        let Some(due) = disk.due() else { return };
+        if due > now && self.helpers.is_empty() {
+            let wait = (due - now).as_nanos().div_ceil(1_000_000) as i32;
+            *timeout = (*timeout).min(wait);
+            return;
+        }
+        disk.flush();
+        self.helpers.retain_mut(|helper| match helper.write(b"W") {
+            Ok(_) => true,
+            // It has not read the last signal yet, which is enough.
+            Err(e) => e.kind() == io::ErrorKind::WouldBlock,
+        });
+    }
+
+    /// No more output follows from this attempt.
+    pub(super) fn finish(&mut self) {
+        if self.helpers.is_empty() {
+            return;
+        }
+        if let Some(disk) = &mut self.disk {
+            disk.flush();
+        }
+        for helper in self.helpers.drain(..) {
+            let _ = helper.shutdown(std::net::Shutdown::Write);
+        }
+    }
+
+    /// Keep everything for the next server.
+    pub(super) fn close(&mut self) {
+        self.finish();
+        if let Some(disk) = &mut self.disk {
+            disk.flush();
+        }
+    }
+
+    /// The container was removed.
+    pub(super) fn remove(&mut self) {
+        self.finish();
+        if let Some(disk) = self.disk.take().filter(Writer::stored) {
+            crate::logfile::remove(disk.base());
+        }
+    }
+
     pub(super) fn new(config: stdio::Config) -> Self {
         Self {
             terminal: config.terminal,
@@ -391,6 +519,7 @@ impl Logs {
     pub(super) fn reset_attempt(&mut self, config: stdio::Config) {
         self.readers = [None, None];
         self.subscribers.clear();
+        self.finish();
         if let Some(input) = self.input.take() {
             input.finish();
         }
@@ -553,6 +682,9 @@ impl Logs {
             at: SystemTime::now(),
         };
         self.subscribers.retain_mut(|s| s.push(&read, data));
+        if let Some(disk) = &mut self.disk {
+            disk.append(stream, read.at, data);
+        }
         if self.observations.len() == MAX_SPANS {
             self.observations.pop_front();
         }
@@ -608,7 +740,11 @@ impl Logs {
     }
 
     pub(super) fn reply(&mut self, query: &str, running: Option<&Exit>) -> Result<Reply> {
-        let mut args = super::query_args_with_limit(query, 7)?;
+        let mut args = super::query_args_with_limit(query, 8)?;
+        ensure!(
+            !super::boolean(args.remove("details"))?,
+            "details need stored logs"
+        );
         let enabled = [
             super::boolean(args.remove("stdout"))?,
             super::boolean(args.remove("stderr"))?,
@@ -622,12 +758,7 @@ impl Logs {
             timestamps,
             partial: [false; 2],
         });
-        // The Docker Go SDK always sends tail, empty unless the caller set it.
-        // Testcontainers for Node.js sends -1. Docker reads both as all.
-        let tail = match args.remove("tail") {
-            None | Some("all" | "") => None,
-            Some(n) => usize::try_from(n.parse::<i64>()?).ok(),
-        };
+        let tail = tail(args.remove("tail"))?.map(|n| usize::try_from(n).unwrap_or(usize::MAX));
         ensure!(args.is_empty(), "unsupported logs query");
         let data = self.bytes.make_contiguous();
         let skip = if tail == Some(0) {

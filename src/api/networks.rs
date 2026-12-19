@@ -5,7 +5,9 @@ use super::{
     bridges::{self, Create, Options},
     error,
     filters::{decode_query_value, values},
-    is_id_prefix, labels, query_args, Container, Http, Reply, State,
+    is_id_prefix, labels, query_args,
+    saving::Step,
+    Container, Http, Reply, State,
 };
 use crate::network::{
     self, Addresses, Endpoint, Lender, NetworkRequest, Plan, Project, Refused, Share,
@@ -42,7 +44,7 @@ fn driver(mode: &str) -> &str {
 
 pub(super) type Bridges = BTreeMap<String, Internal>;
 pub(super) struct Internal {
-    id: String,
+    pub(super) id: String,
     labels: labels::Labels,
     project: Rc<Project>,
     options: Options,
@@ -405,7 +407,7 @@ fn link_list(links: &[(String, String)]) -> Vec<String> {
 }
 
 /// Follow a container's new name. The default bridge resolves no names.
-pub(super) fn rename(mode: &mut crate::network::Mode, name: &str) -> Result<()> {
+pub(super) fn rename(mode: &mut crate::network::Mode, name: Option<&str>) -> Result<()> {
     // Only the new name can be invalid, so the first network finds out.
     let mut named = mode.networks_mut().iter_mut();
     named.try_for_each(|endpoint| match endpoint.network() {
@@ -455,7 +457,7 @@ impl State {
         let mut request = Create::parse(body)?;
         let (labels, options) = (request.labels()?, request.options()?);
         let addresses = request.addresses()?;
-        if self.bridges.contains_key(&request.name) {
+        if self.bridges.contains_key(&request.name) || self.network_name_reserved(&request.name) {
             return Ok(error(409, "a network with this name already exists"));
         }
         if self.bridges.keys().filter(|name| *name != DEFAULT).count() >= 16 {
@@ -486,18 +488,38 @@ impl State {
             }
         };
         let id = self.new_id(std::time::SystemTime::now());
-        self.bridges.insert(
-            request.name,
-            Internal {
-                id: id.clone(),
-                labels,
-                project,
-                options,
-                internal,
-                unavailable: false,
-            },
-        );
-        Ok(Http(201, json!({"Id":id,"Warning":""})))
+        // The record names the subnet, so that a restored network keeps the
+        // addresses of its containers.
+        let stored = stored_request(body, &project.plan().addresses)?;
+        let network = Internal {
+            id: id.clone(),
+            labels,
+            project,
+            options,
+            internal,
+            unavailable: false,
+        };
+        let ticket = self.records.add_network(&id, &stored)?;
+        Ok(self.after_saving(ticket, Step::AddNetwork(request.name, network)))
+    }
+
+    /// Start a network again after another server has created it.
+    pub(super) fn restore_network(&mut self, id: &str, request: &[u8]) -> Result<()> {
+        let mut request = Create::parse(request)?;
+        let (labels, options) = (request.labels()?, request.options()?);
+        let addresses = request.addresses()?;
+        let internal = request.internal;
+        let project = self.start_project(addresses, |a| options.plan(a, internal))?;
+        let network = Internal {
+            id: id.to_owned(),
+            labels,
+            project,
+            options,
+            internal,
+            unavailable: false,
+        };
+        self.bridges.insert(request.name, network);
+        Ok(())
     }
 
     fn bridge_lookup(&self, key: &str) -> Result<Option<(&str, &Internal)>> {
@@ -707,8 +729,11 @@ impl State {
             return Ok(error(409, "remove containers using this network first"));
         }
         let name = name.to_owned();
-        self.bridges.remove(&name);
-        Ok(Http(204, Value::Null))
+        let Some(network) = self.bridges.remove(&name) else {
+            return Ok(error(404, "network not found"));
+        };
+        let ticket = self.records.remove_network(&network.id);
+        Ok(self.after_saving(ticket, Step::RemoveNetwork(name, network)))
     }
 
     fn network_record(&self, mode: &str) -> Value {
@@ -794,4 +819,12 @@ impl State {
         }
         Ok(error(404, "network not found"))
     }
+}
+
+/// The creation request of a network as its record keeps it: with the subnet
+/// that the server chose.
+fn stored_request(body: &[u8], addresses: &Addresses) -> Result<Vec<u8>> {
+    let mut request: serde_json::Value = serde_json::from_slice(body)?;
+    request["IPAM"] = json!({ "Config": bridges::inspect(addresses, true) });
+    Ok(serde_json::to_vec(&request)?)
 }
