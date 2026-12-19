@@ -192,7 +192,17 @@ fn link(index: u32, up: Option<bool>) -> [u8; 16] {
 
 const IFLA_INFO_KIND: u16 = 1;
 const IFLA_INFO_DATA: u16 = 2;
+const IFLA_INFO_SLAVE_KIND: u16 = 4;
+const IFLA_INFO_SLAVE_DATA: u16 = 5;
+const IFLA_BRPORT_ISOLATED: u16 = 33;
 const VETH_INFO_PEER: u16 = 1;
+
+/// The container's end of a cable.
+pub(super) struct Peer<'a> {
+    pub(super) pid: libc::pid_t,
+    pub(super) device: &'a str,
+    pub(super) mac: [u8; 6],
+}
 
 /// Routes that a namespace needs besides its connected subnet.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -206,17 +216,23 @@ pub(super) enum Route {
 }
 
 impl Batch {
-    pub(super) fn bridge(&mut self, name: &str, mac: [u8; 6]) {
+    fn size(&mut self, mtu: Option<u32>) {
+        if let Some(mtu) = mtu {
+            self.attribute(libc::IFLA_MTU, &mtu.to_ne_bytes());
+        }
+    }
+
+    pub(super) fn bridge(&mut self, name: &str, mac: [u8; 6], mtu: Option<u32>) {
         let flags = CREATE | EXCLUSIVE | ACK;
         self.message(libc::RTM_NEWLINK, flags, &link(BRIDGE_INDEX, Some(true)));
         self.text(libc::IFLA_IFNAME, name);
         self.attribute(libc::IFLA_ADDRESS, &mac);
+        self.size(mtu);
         self.nest(libc::IFLA_LINKINFO, |b| b.text(IFLA_INFO_KIND, "bridge"));
     }
 
-    /// Create one end on the bridge and the other, named `peer`, in the
-    /// network namespace of `pid`.
-    pub(super) fn cable(&mut self, name: &str, pid: libc::pid_t, peer: &str, mac: [u8; 6]) {
+    /// Create one end on the bridge and the other in the peer's namespace.
+    pub(super) fn cable(&mut self, name: &str, peer: &Peer, mtu: Option<u32>) {
         self.message(
             libc::RTM_NEWLINK,
             CREATE | EXCLUSIVE | ACK,
@@ -224,15 +240,29 @@ impl Batch {
         );
         self.text(libc::IFLA_IFNAME, name);
         self.attribute(libc::IFLA_MASTER, &BRIDGE_INDEX.to_ne_bytes());
+        self.size(mtu);
         self.nest(libc::IFLA_LINKINFO, |b| {
             b.text(IFLA_INFO_KIND, "veth");
             b.nest(IFLA_INFO_DATA, |b| {
                 b.nest(VETH_INFO_PEER, |b| {
                     b.bytes.extend(link(0, None));
-                    b.text(libc::IFLA_IFNAME, peer);
-                    b.attribute(libc::IFLA_ADDRESS, &mac);
-                    b.attribute(libc::IFLA_NET_NS_PID, &pid.to_ne_bytes());
+                    b.text(libc::IFLA_IFNAME, peer.device);
+                    b.attribute(libc::IFLA_ADDRESS, &peer.mac);
+                    b.size(mtu);
+                    b.attribute(libc::IFLA_NET_NS_PID, &peer.pid.to_ne_bytes());
                 });
+            });
+        });
+    }
+
+    /// Isolated ports reach the bridge itself but never each other.
+    pub(super) fn isolate(&mut self, name: &str) {
+        self.message(libc::RTM_NEWLINK, ACK, &link(0, None));
+        self.text(libc::IFLA_IFNAME, name);
+        self.nest(libc::IFLA_LINKINFO, |b| {
+            b.text(IFLA_INFO_SLAVE_KIND, "bridge");
+            b.nest(IFLA_INFO_SLAVE_DATA, |b| {
+                b.attribute(IFLA_BRPORT_ISOLATED, &[1]);
             });
         });
     }
@@ -257,11 +287,13 @@ impl Batch {
         self.message(libc::RTM_DELLINK, ACK, &link(index, None));
     }
 
-    pub(super) fn forget_host_route(&mut self, to: Ipv4Addr) {
-        let scope = libc::RT_SCOPE_NOWHERE;
-        let header = [libc::AF_INET as u8, 32, 0, 0, 254, 0, scope, 0, 0, 0, 0, 0];
+    pub(super) fn forget_route(&mut self, to: Ipv4Addr, prefix: u8) {
+        let (family, scope) = (libc::AF_INET as u8, libc::RT_SCOPE_NOWHERE);
+        let header = [family, prefix, 0, 0, 254, 0, scope, 0, 0, 0, 0, 0];
         self.message(libc::RTM_DELROUTE, ACK, &header);
-        self.attribute(libc::RTA_DST, &to.octets());
+        if prefix != 0 {
+            self.attribute(libc::RTA_DST, &to.octets());
+        }
     }
 
     /// Reach one address through a neighbor.
@@ -351,12 +383,12 @@ fn silence(socket: &Socket, index: u32, rename: bool) -> Result<()> {
 /// Names for interfaces of one address. Usually the first is free.
 const NAMES: u32 = 16;
 
-/// Connect the network namespace of `pid` to the bridge, with an interface
-/// called eth0. `name` belongs to the container's address. If an interface
-/// has it already, the container that had this address has ended, but the
-/// kernel has not removed its namespace yet. That interface has the same IP
-/// and MAC, would answer for the new one and receive its traffic.
-pub(super) fn plug(name: &str, pid: libc::pid_t, peer: &str, mac: [u8; 6]) -> Result<()> {
+/// Connect a container's network namespace to the bridge. `name` belongs to
+/// the container's address. If an interface has it already, the container
+/// that had this address has ended, but the kernel has not removed its
+/// namespace yet. That interface has the same IP and MAC, would answer for
+/// the new one and receive its traffic.
+pub(super) fn plug(name: &str, peer: &Peer, mtu: Option<u32>, isolated: bool) -> Result<()> {
     let failed = "connecting the container to its bridge";
     for _ in 0..8 {
         let mut free = None;
@@ -378,7 +410,11 @@ pub(super) fn plug(name: &str, pid: libc::pid_t, peer: &str, mac: [u8; 6]) -> Re
         }
         let socket = Socket::open(libc::NETLINK_ROUTE).context(failed)?;
         let mut batch = Batch::new();
-        batch.cable(&free.unwrap_or_default(), pid, peer, mac);
+        let name = free.unwrap_or_default();
+        batch.cable(&name, peer, mtu);
+        if isolated {
+            batch.isolate(&name);
+        }
         match socket.run(&batch) {
             Err(error) if error.raw_os_error() == Some(libc::EEXIST) => (),
             result => return result.context(failed),
@@ -526,7 +562,7 @@ impl Batch {
     }
 
     /// A prerouting chain. Chains with a lower priority number run first.
-    fn chain(&mut self, name: &str, priority: i32, rules: &[&[Rule]]) {
+    fn chain(&mut self, name: &str, priority: i32, rules: &[Vec<Rule>]) {
         self.message(NFT | 3, CREATE | ACK, &family(0));
         self.text(1, "bolt");
         self.text(3, name);
@@ -545,7 +581,7 @@ impl Batch {
 }
 
 /// Install packet rules for traffic that leaves the bridge's own subnet.
-pub(super) fn install_rules(chains: &[(&str, i32, &[&[Rule]])]) -> io::Result<()> {
+pub(super) fn install_rules(chains: &[(&str, i32, Vec<Vec<Rule>>)]) -> io::Result<()> {
     let mut batch = Batch::new();
     batch.message(16, 0, &family(NFT >> 8));
     batch.message(NFT, CREATE | ACK, &family(0));

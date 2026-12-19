@@ -10,6 +10,7 @@ mod dial;
 mod dns;
 mod forward;
 mod host;
+mod hosts;
 mod live;
 mod names;
 mod netlink;
@@ -23,13 +24,15 @@ mod stream;
 mod subnet;
 use anyhow::{bail, ensure, Context, Result};
 pub(crate) use api::{bind_api_ports, Bindings};
+pub(crate) use bridge::probe;
 pub use bridge::Link;
-pub(crate) use bridge::{mac, probe};
 pub(crate) use dial::dial;
 pub(crate) use live::Target;
+pub(crate) use packet::routable;
 pub(crate) use ports::Refused;
 use ports::{Protocol, Request};
-pub(crate) use project::{Endpoint, Project, Request as NetworkRequest};
+pub(crate) use project::{dns_name, Endpoint, Plan, Project, Request as NetworkRequest};
+pub(crate) use resolv::Dns;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -38,7 +41,7 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
 use subnet::NATIVE;
-pub(crate) use subnet::{free as free_subnet, Subnet};
+pub(crate) use subnet::{free as free_subnet, Addresses, Range};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -59,6 +62,7 @@ pub struct Mode {
     networks: Vec<Endpoint>,
     /// The one that a container was created with.
     named: Option<String>,
+    dns: Dns,
 }
 
 struct Port {
@@ -152,20 +156,20 @@ impl Mode {
         } else {
             NATIVE.gateway
         };
-        match self.kind() {
-            Kind::Bridge => Some(resolv::Config::default().render(server)),
-            Kind::Outbound => Some(resolv::Config::host().render(server)),
-            _ => None,
-        }
+        let config = match self.kind() {
+            Kind::Bridge => resolv::Config::default(),
+            Kind::Outbound => resolv::Config::host(),
+            _ => return None,
+        };
+        Some(config.adjust(&self.dns).render(server))
     }
 
-    /// The address under which a connected container knows itself.
-    pub(crate) fn host_address(&self) -> Option<Ipv4Addr> {
-        match self.kind() {
-            Kind::None => None,
-            Kind::Loopback | Kind::ApiLoopback => Some(Ipv4Addr::LOCALHOST),
-            Kind::Bridge | Kind::Outbound => self.main_address().or(self.address),
-        }
+    pub(crate) fn set_dns(&mut self, dns: Dns) {
+        self.dns = dns;
+    }
+
+    pub(crate) fn dns(&self) -> &Dns {
+        &self.dns
     }
 
     pub fn link(&self) -> Result<Option<Link>> {
@@ -178,8 +182,12 @@ impl Mode {
         let cable = bridge::Cable {
             subnet: NATIVE,
             address: self.address.context("private network is not initialized")?,
+            mac: bridge::mac(self.address.context("private network is not initialized")?),
             outbound: self.kind() == Kind::Outbound,
-            number: 0,
+            device: "eth0".to_owned(),
+            mtu: None,
+            isolated: false,
+            priority: 0,
             owner: None,
         };
         Link::new(vec![cable], false).map(Some)

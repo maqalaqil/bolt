@@ -67,7 +67,7 @@ fn binding(value: &Value, (target, protocol): Port) -> Result<(Request, Value)> 
     let (ip, port) = (field("HostIp")?, field("HostPort")?);
     let request = Request {
         address: match ip {
-            "" => PUBLISH_IP.get().copied(),
+            "" => None,
             ip => Some(
                 ip.parse()
                     .with_context(|| format!("invalid HostIp {ip:?}"))?,
@@ -93,7 +93,9 @@ impl Config {
         let loopback = mode == MODE;
         let networks = if loopback || mode == "none" {
             ensure!(
-                body.get("NetworkingConfig").is_none(),
+                body.get("NetworkingConfig").is_none()
+                    && matches!(body["MacAddress"].as_str(), None | Some(""))
+                    && super::networks::empty(&host["Links"]),
                 "built-in modes have no configurable endpoints"
             );
             Vec::new()
@@ -181,8 +183,12 @@ impl Config {
     }
 
     /// The bindings of the client and those that it asked Bolt to add.
-    fn requests(&self) -> Vec<Request> {
+    fn requests(&self, mode: &network::Mode) -> Vec<Request> {
+        let usual = mode.publish_address().or(PUBLISH_IP.get().copied());
         let mut requests = self.requested.clone();
+        for request in &mut requests {
+            request.address = request.address.or(usual);
+        }
         if self.all {
             let published = |port: &Port| {
                 let own = |r: &Request| (r.target, r.protocol) == *port;
@@ -190,7 +196,7 @@ impl Config {
             };
             let free = self.exposed.iter().filter(|port| !published(port));
             requests.extend(free.map(|&(target, protocol)| Request {
-                address: PUBLISH_IP.get().copied(),
+                address: usual,
                 host: (0, 0),
                 target,
                 protocol,
@@ -247,7 +253,7 @@ impl Active {
         config: Option<&Config>,
         mode: &network::Mode,
     ) -> Result<Option<Box<Self>>> {
-        let requests = config.map(Config::requests).unwrap_or_default();
+        let requests = config.map(|c| c.requests(mode)).unwrap_or_default();
         let alone = mode.api_network().is_some() && mode.networks().is_empty();
         if requests.is_empty() || alone {
             return Ok(None);
@@ -444,7 +450,8 @@ mod tests {
                 "PortBindings":{"80/tcp":[{"HostPort":"8080"}]}
             }
         });
-        let requests = Config::parse(&body).unwrap().unwrap().requests();
+        let requests = Config::parse(&body).unwrap().unwrap();
+        let requests = requests.requests(&network::Mode::default());
         assert_eq!(requests.len(), 2);
         assert_eq!((requests[0].target, requests[0].host.0), (80, 8080));
         assert_eq!((requests[1].target, requests[1].host.0), (53, 0));

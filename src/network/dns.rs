@@ -12,7 +12,6 @@ use super::{
 };
 use anyhow::{Context, Result};
 use std::{
-    collections::BTreeMap,
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     os::{fd::AsRawFd, unix::net::UnixStream},
@@ -138,9 +137,9 @@ impl Query {
     }
 
     /// Ask over TCP on a worker thread.
-    fn forward(&self, upstream: &Upstream) -> Vec<u8> {
-        for server in upstream.servers() {
-            match exchange(&self.wire, upstream, server) {
+    fn forward(&self, upstream: &Upstream, servers: &[SocketAddr]) -> Vec<u8> {
+        for server in servers {
+            match exchange(&self.wire, upstream, *server) {
                 Ok(answer) if self.answered_by(&answer) => return answer,
                 _ => (),
             }
@@ -200,7 +199,14 @@ impl Server {
             return None;
         };
         let names = self.names.read().unwrap();
-        query.local(&names, client, self.upstream.is_some())
+        let outbound = self.upstream.as_ref().is_some_and(Upstream::outbound);
+        let forwards = outbound || names.servers(client.into()).is_some();
+        query.local(&names, client, forwards)
+    }
+
+    /// The servers that a member chose for itself.
+    fn chosen(&self, client: SocketAddr) -> Option<Arc<[SocketAddr]>> {
+        self.names.read().unwrap().servers(client.ip())
     }
 
     fn send(&self, reply: Option<Reply>) {
@@ -222,7 +228,7 @@ impl Server {
             };
             self.send(match (self.lookup(&query, client), &mut *forwarder) {
                 (Some(reply), _) => Some((reply, client)),
-                (None, Some(forwarder)) => forwarder.ask(query, client),
+                (None, Some(forwarder)) => forwarder.ask(query, client, self.chosen(client)),
                 (None, None) => None,
             });
         }
@@ -236,6 +242,8 @@ impl Server {
         let names = || self.names.write().unwrap();
         match order {
             Order::Name(ip, entries, viewer) => names().set(ip, entries, viewer),
+            Order::Link(ip, entries, viewer) => names().link(ip, entries, viewer),
+            Order::Servers(ip, servers) => names().serve(ip, servers),
             Order::Blind(ip) => names().blind(ip),
             Order::Open(ip, ports) => {
                 anyhow::ensure!(ports.len() == sockets.len(), "missing port sockets");
@@ -281,7 +289,9 @@ impl Server {
             if let Some(reply) = self.lookup(&query, client) {
                 send(&mut stream, &reply)?;
             } else if let Some(upstream) = &self.upstream {
-                send(&mut stream, &query.forward(upstream))?;
+                let servers = self.chosen(client);
+                let servers = servers.unwrap_or_else(|| upstream.servers().into());
+                send(&mut stream, &query.forward(upstream, &servers))?;
             }
         }
         Ok(())
@@ -301,7 +311,7 @@ fn transient(error: &io::Error) -> bool {
 
 pub(super) fn serve(
     address: Ipv4Addr,
-    names: BTreeMap<String, Ipv4Addr>,
+    names: Names,
     upstream: Option<Upstream>,
     mut ready: UnixStream,
     mut publisher: Option<Publisher>,
@@ -318,7 +328,7 @@ pub(super) fn serve(
         watch(&poll, ready.as_raw_fd(), CONTROL, libc::EPOLLIN)?;
     }
     let server = Arc::new(Server {
-        names: RwLock::new(Names::new(names)),
+        names: RwLock::new(names),
         upstream,
         udp,
     });
@@ -452,9 +462,10 @@ mod tests {
             }
         });
         let query = Query::parse(WEB).unwrap();
-        assert!(query.forward(&peer).ends_with(&IP.octets()));
+        let servers = peer.servers();
+        assert!(query.forward(&peer, &servers).ends_with(&IP.octets()));
         for _ in 0..3 {
-            assert_eq!(query.forward(&peer)[3] & 15, 2);
+            assert_eq!(query.forward(&peer, &servers)[3] & 15, 2);
         }
         worker.join().unwrap();
     }

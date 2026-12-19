@@ -1,6 +1,6 @@
 //! Address ranges of private networks.
-use anyhow::{Context, Result};
-use std::{fmt, fs, net::Ipv4Addr};
+use anyhow::{ensure, Context, Result};
+use std::{collections::BTreeMap, fmt, fs, net::Ipv4Addr};
 
 /// An IPv4 range and the address of the bridge in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,13 +24,134 @@ pub(crate) struct Range {
 }
 
 impl Range {
+    /// Read `172.28.0.0/16`. Bits after the prefix have to be zero.
+    pub(crate) fn parse(text: &str) -> Result<Self> {
+        let parts = text.split_once('/').and_then(|(ip, prefix)| {
+            let ip: Ipv4Addr = ip.parse().ok()?;
+            let prefix: u8 = prefix.parse().ok()?;
+            (prefix <= 32).then_some((ip, prefix))
+        });
+        let (ip, prefix) = parts.with_context(|| format!("invalid IPv4 subnet {text:?}"))?;
+        let gateway = ip;
+        let range = Subnet { gateway, prefix }.range();
+        ensure!(
+            u32::from(ip) == range.network,
+            "invalid subnet {text}: it should be {range}"
+        );
+        Ok(range)
+    }
+
+    pub(crate) fn prefix(self) -> u8 {
+        self.mask.leading_ones() as u8
+    }
+
+    pub(crate) fn contains(self, address: Ipv4Addr) -> bool {
+        u32::from(address) & self.mask == self.network
+    }
+
+    fn within(self, other: Self) -> bool {
+        self.mask >= other.mask && self.overlaps(other)
+    }
+
     fn overlaps(self, other: Self) -> bool {
         let common = self.mask & other.mask;
         self.network & common == other.network & common
     }
 }
 
+impl fmt::Display for Range {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", Ipv4Addr::from(self.network), self.prefix())
+    }
+}
+
+/// The addresses of one network, as its creator chose them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Addresses {
+    pub(crate) subnet: Subnet,
+    /// Containers without an address of their own get one from here.
+    pub(crate) pool: Option<Range>,
+    /// Addresses of other devices, which no container may take.
+    pub(crate) reserved: BTreeMap<String, Ipv4Addr>,
+    /// Only a subnet that was chosen on purpose can have fixed addresses.
+    pub(crate) chosen: bool,
+}
+
+impl Addresses {
+    pub(crate) fn automatic(subnet: Subnet) -> Self {
+        Self {
+            subnet,
+            pool: None,
+            reserved: BTreeMap::new(),
+            chosen: false,
+        }
+    }
+
+    pub(crate) fn chosen(
+        range: Range,
+        pool: Option<Range>,
+        gateway: Option<Ipv4Addr>,
+        reserved: BTreeMap<String, Ipv4Addr>,
+    ) -> Result<Self> {
+        ensure!(
+            (8..=30).contains(&range.prefix()),
+            "subnet {range} needs a prefix from 8 to 30"
+        );
+        ensure!(
+            pool.is_none_or(|pool| pool.within(range)),
+            "no matching subnet for the IP range"
+        );
+        let inside = |ip: &Ipv4Addr| range.contains(*ip);
+        ensure!(
+            gateway.iter().chain(reserved.values()).all(inside),
+            "no matching subnet for a gateway or auxiliary address"
+        );
+        // Docker's bridge takes the first address of the range.
+        let first = pool.map_or(range.network, |pool| pool.network);
+        let first = Ipv4Addr::from(first.max(range.network + 1));
+        let subnet = Subnet {
+            gateway: gateway.unwrap_or(first),
+            prefix: range.prefix(),
+        };
+        ensure!(
+            subnet.usable(subnet.gateway) && !reserved.values().any(|ip| *ip == subnet.gateway),
+            "the gateway address {} is not free",
+            subnet.gateway
+        );
+        Ok(Self {
+            subnet,
+            pool,
+            reserved,
+            chosen: true,
+        })
+    }
+
+    /// The lowest address that no one uses.
+    pub(crate) fn free(&self, taken: impl Fn(Ipv4Addr) -> bool) -> Option<Ipv4Addr> {
+        let Range { network, mask } = self.pool.unwrap_or(self.subnet.range());
+        (network..=network | !mask)
+            .map(Ipv4Addr::from)
+            .find(|ip| self.available(*ip) && !taken(*ip))
+    }
+
+    pub(crate) fn available(&self, ip: Ipv4Addr) -> bool {
+        self.subnet.usable(ip)
+            && ip != self.subnet.gateway
+            && !self.reserved.values().any(|other| *other == ip)
+    }
+}
+
 impl Subnet {
+    pub(crate) fn overlaps(self, other: Self) -> bool {
+        self.range().overlaps(other.range())
+    }
+
+    /// Neither the network's own address nor its broadcast address.
+    fn usable(self, ip: Ipv4Addr) -> bool {
+        let Range { network, mask } = self.range();
+        self.contains(ip) && u32::from(ip) != network && u32::from(ip) != network | !mask
+    }
+
     pub(crate) fn range(self) -> Range {
         let mask = u32::MAX
             .checked_shl(32 - u32::from(self.prefix))
@@ -42,23 +163,13 @@ impl Subnet {
     }
 
     pub(crate) fn contains(self, address: Ipv4Addr) -> bool {
-        let Range { network, mask } = self.range();
-        u32::from(address) & mask == network
-    }
-
-    /// Addresses for containers, lowest first.
-    pub(crate) fn members(self) -> impl Iterator<Item = Ipv4Addr> {
-        let Range { network, mask } = self.range();
-        (network + 1..network | !mask)
-            .map(Ipv4Addr::from)
-            .filter(move |ip| *ip != self.gateway)
+        self.range().contains(address)
     }
 }
 
 impl fmt::Display for Subnet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let network = Ipv4Addr::from(self.range().network);
-        write!(f, "{network}/{}", self.prefix)
+        self.range().fmt(f)
     }
 }
 
@@ -138,15 +249,48 @@ mod tests {
     }
 
     #[test]
-    fn members_exclude_the_bridge_and_both_ends() {
-        let small = Subnet {
-            gateway: Ipv4Addr::new(192, 168, 7, 10),
-            prefix: 29,
-        };
-        assert_eq!(small.to_string(), "192.168.7.8/29");
-        let members: Vec<u8> = small.members().map(|ip| ip.octets()[3]).collect();
-        assert_eq!(members, [9, 11, 12, 13, 14]);
-        assert!(small.contains(Ipv4Addr::new(192, 168, 7, 15)));
-        assert!(!small.contains(Ipv4Addr::new(192, 168, 7, 16)));
+    fn containers_never_get_an_address_with_another_use() {
+        let range = |text| Range::parse(text).unwrap();
+        let aux = BTreeMap::from([("nas".to_owned(), Ipv4Addr::new(192, 168, 7, 11))]);
+        let gateway = Some(Ipv4Addr::new(192, 168, 7, 10));
+        let small = Addresses::chosen(range("192.168.7.8/29"), None, gateway, aux).unwrap();
+        assert_eq!(small.subnet.to_string(), "192.168.7.8/29");
+        let mut taken = Vec::new();
+        while let Some(ip) = small.free(|ip| taken.contains(&ip)) {
+            taken.push(ip);
+        }
+        let last: Vec<u8> = taken.iter().map(|ip| ip.octets()[3]).collect();
+        assert_eq!(last, [9, 12, 13, 14]);
+        assert!(small.subnet.contains(Ipv4Addr::new(192, 168, 7, 15)));
+        assert!(!small.subnet.contains(Ipv4Addr::new(192, 168, 7, 16)));
+    }
+
+    #[test]
+    fn ranges_follow_dockers_rules() {
+        let range = |text| Range::parse(text).unwrap();
+        let none = BTreeMap::new;
+        let pool = Some(range("172.28.5.0/24"));
+        let net = Addresses::chosen(range("172.28.0.0/16"), pool, None, none()).unwrap();
+        assert_eq!(net.subnet.gateway, Ipv4Addr::new(172, 28, 5, 0));
+        assert_eq!(net.free(|_| false), Some(Ipv4Addr::new(172, 28, 5, 1)));
+        assert!(net.available(Ipv4Addr::new(172, 28, 200, 1)));
+        let plain = Addresses::chosen(range("172.28.0.0/16"), None, None, none()).unwrap();
+        assert_eq!(plain.subnet.gateway, Ipv4Addr::new(172, 28, 0, 1));
+        for bad in [
+            "172.28.5.1/16",
+            "172.28.0.0",
+            "172.28.0.0/33",
+            "fd00::/64",
+            "/8",
+        ] {
+            assert!(Range::parse(bad).is_err(), "{bad}");
+        }
+        let outside = Some(range("172.30.0.0/24"));
+        assert!(Addresses::chosen(range("172.28.0.0/16"), outside, None, none()).is_err());
+        assert!(Addresses::chosen(range("10.0.0.0/31"), None, None, none()).is_err());
+        let wide = Some(range("172.0.0.0/8"));
+        assert!(Addresses::chosen(range("172.28.0.0/16"), wide, None, none()).is_err());
+        let end = Some(Ipv4Addr::new(172, 28, 255, 255));
+        assert!(Addresses::chosen(range("172.28.0.0/16"), None, end, none()).is_err());
     }
 }

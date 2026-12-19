@@ -1,5 +1,7 @@
 //! The socket tests run without user namespaces. Lifecycle tests additionally
 //! need BOLT_TEST_ROOTFS and support for launching rootless containers.
+#[path = "api/addresses.rs"]
+mod addresses;
 #[path = "api/build.rs"]
 mod build;
 #[path = "api/clients.rs"]

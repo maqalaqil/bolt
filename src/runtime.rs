@@ -216,14 +216,14 @@ fn setup_root(
     };
     let nameserver = job.network.resolver();
     let mut restored = false;
-    let address = job.network.host_address();
+    let names = job.network.hosts_file(&job.hostname);
     let tree = Path::new("images").join(digest);
     // A missing mount target needs a layer of the job's own to be created in.
     // Never create it in the shared image.
     let shared = job.read_only
         && !stacked
         && nameserver.is_none()
-        && (address.is_none() || hosts::targets_exist(&tree))
+        && (names.is_none() || hosts::targets_exist(&tree))
         && (job.mounts.is_empty() || crate::mounts::present(&tree, &job.mounts));
     if shared {
         // A non-recursive private bind needs no tmpfs upper, work directories
@@ -292,7 +292,7 @@ fn setup_root(
             resolver::install(contents, &job.mounts)
                 .context("installing private /etc/resolv.conf")?;
         }
-        if address.is_some() && job.read_only {
+        if names.is_some() && job.read_only {
             hosts::prepare(Path::new("launch/root"))?;
         }
         std::env::set_current_dir("launch/root")?;
@@ -337,8 +337,8 @@ fn setup_root(
     fs::create_dir("dev/shm")?;
     fs::set_permissions("dev/shm", fs::Permissions::from_mode(0o1777))?;
     // A snapshot contains only files of the image and the job.
-    if let Some(address) = address.filter(|_| job.snapshot.is_none()) {
-        hosts::install(job, address)?;
+    if let Some(names) = names.filter(|_| job.snapshot.is_none()) {
+        hosts::install(job, &names)?;
     }
     // /dev/tty resolves to the calling process's controlling terminal. Only
     // expose it in sessions that cannot inherit the launcher's terminal. An
@@ -457,6 +457,7 @@ fn child(
     // SAFETY: umask has no failure mode.
     unsafe { libc::umask(0o022) };
     set_hostname(&job.hostname)?;
+    job.network.set_domain()?;
     if !identity::mapped() {
         map_identity(uid, gid)?;
     }
