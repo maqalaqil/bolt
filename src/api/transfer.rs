@@ -58,10 +58,17 @@ impl Head {
         };
         let auth = field("x-registry-auth");
         let size = field("content-length").map_or(Some(0), |size| size.trim().parse().ok())?;
-        let body = input[start..].get(..size)?.to_vec();
+        let method = request.method?;
+        let path = path.strip_prefix("/v1.44").unwrap_or(path);
+        // A pull reads no body. `docker import` sends one, which the transfer
+        // process refuses without waiting for it.
+        let body = match Route::find(method, path) {
+            Some(Route::Create) => Vec::new(),
+            _ => input[start..].get(..size)?.to_vec(),
+        };
         Some(Self {
-            method: request.method?.to_owned(),
-            path: path.strip_prefix("/v1.44").unwrap_or(path).to_owned(),
+            method: method.to_owned(),
+            path: path.to_owned(),
             query: query.to_owned(),
             auth: auth.map(str::to_owned),
             body,
