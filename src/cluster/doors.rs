@@ -58,7 +58,7 @@ impl Ports for Doors {
         if let Ok(more) = ports::bind(&[request(Ipv6Addr::LOCALHOST.into(), port)]) {
             bound.extend(more.into_iter().flatten());
         }
-        self.0.serve(service, &bound).map_err(message)
+        self.0.serve(service, bound).map_err(message)
     }
 
     fn close(&mut self, service: Ipv4Addr) {

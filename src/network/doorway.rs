@@ -4,6 +4,7 @@
 //! LoadBalancer services of `bolt k8s`.
 use super::{
     api::enter,
+    claim::Claim,
     control::{self, Order},
     guard_parent, isolate,
     ports::{Bound, Protocol},
@@ -12,6 +13,7 @@ use super::{
 };
 use anyhow::{Context, Result};
 use std::{
+    collections::HashMap,
     io::{self, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     os::{
@@ -28,6 +30,9 @@ const PROBE_LIMIT: Duration = Duration::from_secs(5);
 pub(crate) struct Doorway {
     control: UnixStream,
     helper: libc::pid_t,
+    // The child receives sockets only. Keep external host reservations here
+    // until it acknowledges withdrawal of all ports for the service.
+    claims: HashMap<Ipv4Addr, Vec<Claim>>,
 }
 
 impl Doorway {
@@ -58,18 +63,25 @@ impl Doorway {
         Ok(Self {
             control: ours,
             helper: pid,
+            claims: HashMap::new(),
         })
     }
 
     /// Serve these host sockets toward `service` inside the container. The
     /// target port of each socket is the port there.
-    pub(crate) fn serve(&mut self, service: Ipv4Addr, ports: &[Bound]) -> Result<()> {
-        control::open(&mut self.control, service, ports)
+    pub(crate) fn serve(&mut self, service: Ipv4Addr, ports: Vec<Bound>) -> Result<()> {
+        control::open(&mut self.control, service, &ports)?;
+        for claim in ports.into_iter().filter_map(|port| port.claim) {
+            self.claims.entry(service).or_default().push(claim);
+        }
+        Ok(())
     }
 
     /// Close every port toward `service`.
     pub(crate) fn release(&mut self, service: Ipv4Addr) -> Result<()> {
-        control::give(&mut self.control, &Order::Withdraw(service), &[])
+        control::give(&mut self.control, &Order::Withdraw(service), &[])?;
+        self.claims.remove(&service);
+        Ok(())
     }
 }
 
@@ -113,6 +125,7 @@ fn serve(parent: u32, target: OwnedFd, mut control: UnixStream) -> Result<()> {
                     target,
                     protocol,
                     socket,
+                    claim: None,
                 });
                 publisher.open(service, bound.collect())?;
             }
