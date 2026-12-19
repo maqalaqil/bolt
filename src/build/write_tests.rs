@@ -174,6 +174,57 @@ fn archives_unpack_only_below_the_target() {
 }
 
 #[test]
+fn many_files_are_written_by_several_threads_with_their_own_attributes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("many");
+    let count = PARALLEL_FILES * 4;
+    for i in 0..count {
+        let place = dir.path(&format!("ctx/d/s{}/f{i}", i % 7));
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(&place, i.to_string().repeat(i % 50 + 1)).unwrap();
+        let mode = [0o600, 0o644, 0o755, 0o4711][i % 4];
+        fs::set_permissions(&place, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    fs::set_permissions(dir.path("ctx/d/s3"), fs::Permissions::from_mode(0o750)).unwrap();
+    // A hard link and a symlink between them keep their order.
+    fs::hard_link(dir.path("ctx/d/s0/f0"), dir.path("ctx/d/s1/hard")).unwrap();
+    symlink("../s0/f0", dir.path("ctx/d/s2/soft")).unwrap();
+    dir.copy(false, &["d"], "/x").unwrap();
+    for i in 0..count {
+        let name = format!("d/s{}/f{i}", i % 7);
+        let (from, to) = (
+            dir.path(&format!("ctx/{name}")),
+            dir.path(&format!("out/root/x/{}", &name[2..])),
+        );
+        assert_eq!(fs::read(&from).unwrap(), fs::read(&to).unwrap(), "{name}");
+        let (a, b) = (fs::metadata(&from).unwrap(), fs::metadata(&to).unwrap());
+        assert_eq!(a.mode(), b.mode(), "{name}");
+        assert_eq!(
+            (a.mtime(), a.mtime_nsec()),
+            (b.mtime(), b.mtime_nsec()),
+            "{name}"
+        );
+    }
+    let (s3, copied) = (
+        fs::metadata(dir.path("ctx/d/s3")).unwrap(),
+        fs::metadata(dir.path("out/root/x/s3")).unwrap(),
+    );
+    assert_eq!(copied.mode() & 0o7777, 0o750);
+    assert_eq!(copied.mtime_nsec(), s3.mtime_nsec());
+    let hard = fs::metadata(dir.path("out/root/x/s1/hard")).unwrap();
+    assert_eq!(
+        hard.ino(),
+        fs::metadata(dir.path("out/root/x/s0/f0")).unwrap().ino()
+    );
+    assert!(dir.path("out/root/x/s2/soft").is_file());
+    // A file that cannot be written stops the copy with its name.
+    fs::remove_dir_all(dir.path("out/root/x")).unwrap();
+    fs::create_dir_all(dir.path("out/root/x/s4/f4")).unwrap();
+    let error = dir.copy(false, &["d"], "/x").unwrap_err();
+    assert!(format!("{error:#}").contains("/x/s4/f4"), "{error:#}");
+}
+
+#[test]
 fn a_file_that_changes_after_the_scan_is_an_error() {
     let dir = Dir::new("race");
     fs::write(dir.path("ctx/f"), "old").unwrap();

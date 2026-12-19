@@ -17,7 +17,13 @@ use std::{
     os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Component, Path},
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
 };
+
+/// Below this, starting threads costs more than they save.
+const PARALLEL_FILES: usize = 64;
+const PARALLEL_BYTES: u64 = 8 << 20;
+const MAX_THREADS: usize = 8;
 
 const NOW: libc::timespec = libc::timespec {
     tv_sec: 0,
@@ -255,9 +261,23 @@ impl<'a> Writer<'a> {
         for (Part { tree, unpack, .. }, item) in all {
             if item.directory {
                 self.directories(&target)?;
-                for entry in &item.entries {
-                    self.entry(tree, entry, &target)?;
+                // Directories, links and devices first, in their order. A file
+                // counts as a hard link only if this copy has its twin: the
+                // store links image files into flat trees at any time.
+                let mut seen: HashMap<(u64, u64), usize> = HashMap::new();
+                for entry in item.entries.iter().filter(|e| e.links > 1) {
+                    *seen.entry(entry.inode).or_default() += 1;
                 }
+                let mut files = Vec::new();
+                for entry in &item.entries {
+                    let twin = entry.links > 1 && seen.get(&entry.inode) > Some(&1);
+                    if entry.kind == Type::File && !twin {
+                        files.push(entry);
+                    } else {
+                        self.entry(tree, entry, &target)?;
+                    }
+                }
+                self.files(tree, &files, &target)?;
                 continue;
             }
             let entry = &item.entries[0];
@@ -316,6 +336,71 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// Files with one link do not depend on each other once their
+    /// directories exist, so several threads write them. All threads end
+    /// before this returns, so the caller can fork again.
+    fn files(&self, tree: &Tree, files: &[&Entry], target: &OsStr) -> Result<()> {
+        let bytes: u64 = files.iter().map(|entry| entry.size).sum();
+        let threads = if files.len() < PARALLEL_FILES && bytes < PARALLEL_BYTES {
+            1
+        } else {
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(MAX_THREADS)
+                .min(files.len())
+        };
+        let next = AtomicUsize::new(0);
+        let run = || -> Result<()> {
+            loop {
+                let Some(entry) = files.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                    return Ok(());
+                };
+                let path = join(target, &entry.name);
+                let written = self
+                    .file_entry(tree, entry, &path)
+                    .with_context(|| format!("copying to {:?}", Path::new("/").join(&path)));
+                if written.is_err() {
+                    // The others stop at their next file.
+                    next.store(files.len(), Ordering::Relaxed);
+                }
+                written?;
+            }
+        };
+        std::thread::scope(|scope| {
+            let others: Vec<_> = (1..threads).map(|_| scope.spawn(run)).collect();
+            let mine = run();
+            let theirs = others
+                .into_iter()
+                .map(|thread| thread.join().expect("copy worker panicked"));
+            [mine].into_iter().chain(theirs).collect()
+        })
+    }
+
+    fn file_entry(&self, tree: &Tree, entry: &Entry, path: &OsStr) -> Result<()> {
+        let from = Owner {
+            uid: entry.uid,
+            gid: entry.gid,
+        };
+        let mut source = beneath::open(
+            &tree.root,
+            &entry.source,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        )?
+        .context("the source changed during the build")?;
+        let made = self.create(path)?;
+        io::copy(&mut source, &mut &made.2).context("copying the content")?;
+        // The cache key describes the content that was scanned.
+        ensure!(
+            !tree.context || unchanged(entry, &source.metadata()?),
+            "{:?} changed during the build",
+            entry.source
+        );
+        if !tree.context {
+            attributes(&source, &made.2)?;
+        }
+        self.complete(made, entry.mode, from, Some(entry.mtime))
+    }
+
     fn entry(&mut self, tree: &Tree, entry: &Entry, target: &OsStr) -> Result<()> {
         let path = join(target, &entry.name);
         let path = path.as_os_str();
@@ -355,24 +440,7 @@ impl<'a> Writer<'a> {
                         }
                         self.linked.insert(entry.inode, path.to_owned());
                     }
-                    let mut source = beneath::open(
-                        &tree.root,
-                        &entry.source,
-                        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
-                    )?
-                    .context("the source changed during the build")?;
-                    let made = self.create(path)?;
-                    io::copy(&mut source, &mut &made.2).context("copying the content")?;
-                    // The cache key describes the content that was scanned.
-                    ensure!(
-                        !tree.context || unchanged(entry, &source.metadata()?),
-                        "{:?} changed during the build",
-                        entry.source
-                    );
-                    if !tree.context {
-                        attributes(&source, &made.2)?;
-                    }
-                    self.complete(made, entry.mode, from, Some(entry.mtime))
+                    self.file_entry(tree, entry, path)
                 }
             }
         })()
