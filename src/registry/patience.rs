@@ -94,7 +94,9 @@ impl<'a> Patience<'a> {
                 bail!("stopped");
             }
             if self.progress.is_some_and(Progress::cancelled) {
-                return Err(super::client::Denied("the client cancelled the pull".into()).into());
+                return Err(
+                    super::client::Denied("the client cancelled the request".into()).into(),
+                );
             }
             state = self.changed.wait_timeout(state, left.min(CHECK)).unwrap().0;
         }
@@ -162,7 +164,7 @@ impl<'a> Patience<'a> {
             text.push_str(if self.known {
                 ". The limit of the account that you are logged in with applies"
             } else {
-                ", or log in with `docker login`, as many registries allow more to known users"
+                ", or log in with `bolt login`, as many registries allow more to known users"
             });
         }
         Limited(text)

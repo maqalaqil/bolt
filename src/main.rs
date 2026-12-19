@@ -57,6 +57,9 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt volume create [--label KEY[=VALUE]]... [-o KEY=VALUE]... NAME | ls [--filter label=KEY[=VALUE]]...
   bolt volume inspect NAME | rm [-f] NAME... | prune [-a] [-f] [--filter label[!]=KEY[=VALUE]]...
   bolt pull [--lazy | --platform linux/ARCH] IMAGE [TAG] | docker-archive:FILE TAG
+  bolt push IMAGE
+  bolt search [--limit N] [--filter KEY=VALUE]... TERM
+  bolt login [-u USER] [--password-stdin] [REGISTRY] | logout [REGISTRY]
   bolt load [-i FILE]        Load images from a docker save or OCI archive
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
   bolt clone SOURCE NEW_TAG [--count N]
@@ -463,7 +466,15 @@ fn execute() -> Result<i32> {
         Some("unshare") => return runtime::identity::unshare(&store()?, args),
         Some("__build") if args.next().is_none() => return api::build::run(&store()?),
         Some("__grpc") if args.next().is_none() => return api::grpc::run(&store()?),
-        Some("__transfer") if args.next().is_none() => return api::transfer::run(&store()?),
+        Some("__transfer") => {
+            return match (args.next(), args.next()) {
+                (None, _) => api::transfer::run(&store()?),
+                (Some(w), None) if w == api::transfer::warm::WAIT => {
+                    api::transfer::run_warm(&store()?)
+                }
+                _ => anyhow::bail!("usage: bolt __transfer [--wait]"),
+            }
+        }
         Some("__mount-cleanup") if args.next().is_none() => return api::cleanup::run(),
         Some("__view") => {
             return image::view::run(args.map(|a| a.into_string().unwrap_or_default()))
@@ -483,6 +494,10 @@ fn execute() -> Result<i32> {
         Some("__builder") if args.next().is_none() => return builder::serve(&store()?),
         Some("volume") => return mounts::execute(&store()?, args.collect()),
         Some("load") => return registry::load(&store()?, args.collect()),
+        Some("push") => return registry::push(&store()?, args.collect()),
+        Some("search") => return registry::search::command(&args.collect::<Vec<_>>()),
+        Some("login") => return registry::login::login(args.collect()),
+        Some("logout") => return registry::login::logout(args.collect()),
         Some("pull") => return registry::execute(&store()?, args.collect()),
         Some("compose") => return compose::execute(&store()?, args.collect()),
         Some("pool") => return pool::execute(&store()?, args.collect()),
