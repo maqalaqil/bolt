@@ -1822,3 +1822,17 @@ fn api_exec_forwards_binary_input_and_output_concurrently() {
     server.call("DELETE", &format!("{owner}?force=1"), 204);
     server.shutdown();
 }
+
+/// Direct children of a server, without the helper that makes network
+/// namespaces ahead of starts: it lives as long as the server.
+fn server_children(pid: u32) -> Vec<u32> {
+    fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+        .expect("Linux procfs child enumeration")
+        .split_whitespace()
+        .filter_map(|word| word.parse::<u32>().ok())
+        .filter(|child| {
+            let name = fs::read_to_string(format!("/proc/{child}/comm")).unwrap_or_default();
+            name.trim_end() != "bolt-netns"
+        })
+        .collect()
+}

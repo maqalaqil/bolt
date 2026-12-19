@@ -102,8 +102,12 @@ mod tests {
         let pid = unsafe { libc::fork() };
         assert!(pid >= 0);
         if pid == 0 {
-            // SAFETY: plain system call; needs a user namespace of its own.
-            if unsafe { libc::unshare(libc::CLONE_NEWUSER) } < 0 {
+            // SAFETY: plain system calls; a user namespace of its own gives
+            // the right to make network namespaces, where the system allows.
+            let allowed = unsafe {
+                libc::unshare(libc::CLONE_NEWUSER) == 0 && libc::unshare(libc::CLONE_NEWNET) == 0
+            };
+            if !allowed {
                 // SAFETY: end the child at once.
                 unsafe { libc::_exit(2) }
             }
@@ -119,10 +123,13 @@ mod tests {
                 let mut status = 0;
                 // SAFETY: our own child.
                 unsafe { libc::waitpid(pid, &mut status, 0) };
+                // Some systems refuse network namespaces to unprivileged user
+                // namespaces. tests/api/networks.rs checks the helper there.
                 assert!(
-                    std::env::var_os("CI").is_none(),
-                    "no user namespaces: {status}"
+                    libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 2,
+                    "{status}"
                 );
+                eprintln!("no network namespaces for unprivileged users here");
                 return;
             };
             let inode = File::from(namespace).metadata().unwrap().ino();
