@@ -7,7 +7,7 @@
 mod agent;
 mod graph;
 mod session;
-mod wire;
+pub(crate) mod wire;
 use crate::{
     build::{
         self,
