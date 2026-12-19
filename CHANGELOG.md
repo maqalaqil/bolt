@@ -2,6 +2,7 @@
 
 ## 0.3.0-dev.25 · Unreleased
 
+- Copy images from Bolt's store into the cluster with [`bolt k8s load`](docs/kubernetes.md#use-images-from-bolt), straight into the node without an archive on disk.
 - Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`.
 - Copy images and volumes from Docker Desktop, OrbStack or Kiri on a Mac with [`bolt import`](docs/registry.md#copy-from-an-engine-on-a-mac), which reads them on the Mac and streams them into Bolt's Linux engine.
 - Bolt's API socket accepts images and volumes for [`bolt import` on a Mac](docs/api.md#import-images-and-volumes), through its own routes under `/bolt/import/`.

@@ -25,6 +25,7 @@ The node runs with [`--privileged`](registry.md#change-capabilities) inside your
 | `start` | Create the cluster, or start it again with its data. |
 | `stop` | Stop the node. Deployments and volumes stay. |
 | `status` | Print the address. Exit with 0 only if the node is ready. `--json` suits scripts. |
+| `load IMAGE...` | [Copy images](#use-images-from-bolt) from Bolt's store into the cluster. |
 | `kubectl ARGS...` | Run the node's own `kubectl`. |
 | `kubeconfig` | Print the access file for the cluster. |
 | `delete --force` | Delete the cluster with all its data. |
@@ -42,6 +43,20 @@ The node runs with [`--privileged`](registry.md#change-capabilities) inside your
 
 `--timeout SECONDS` limits the wait for this start. The default is 180.
 
+## Use images from Bolt
+
+Build or pull an image with Bolt, copy it into the running cluster and start it.
+
+```sh
+bolt build -t shop:v1 .
+bolt k8s load shop:v1
+bolt k8s kubectl create deployment shop --image=shop:v1
+```
+
+The image goes straight into the node, without an archive on disk. The cluster keeps its own copy, so load the image again after each build. Running pods keep the old copy until you restart them, for example with `bolt k8s kubectl rollout restart deployment shop`. The node gets the image as one layer with its owners and modes. File capabilities, such as those of `ping` in some images, are not copied.
+
+Kubernetes always asks the registry for images without a tag or with the tag `latest`. Use another tag, or set `imagePullPolicy: IfNotPresent` in the pod.
+
 ## Use your own kubectl
 
 `start` adds a context named `bolt` to the first file in `KUBECONFIG`, or to `~/.kube/config`. Use it with `kubectl --context bolt`. Only `bolt k8s start --use` makes it the current context. Everything else in the file stays, except comments. If the file already has a `bolt` entry of your own, Bolt warns and changes nothing.
@@ -58,7 +73,6 @@ bolt k8s kubectl apply -f - < app.yaml
 
 - The cluster has one node.
 - Services of type `LoadBalancer` get no address yet. Use `bolt k8s kubectl exec`, or `kubectl port-forward` with your own kubectl.
-- The cluster cannot use images from Bolt's local store. Push them to a registry that the node can reach.
 - Traefik, the metrics server and the Gateway API definitions are not installed.
 
 ## If the node does not start

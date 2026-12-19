@@ -46,6 +46,12 @@ case "$1" in
   *) echo "$@" ;;
 esac
 "#;
+/// Stands in for containerd's importer, which reads an archive.
+const CTR: &str = r#"#!/bin/sh
+[ ! -e /etc/rancher/full ] || { echo "no space left" >&2; exit 1; }
+echo "$@" >/etc/rancher/import
+tar -xOf - manifest.json >/etc/rancher/manifest.json
+"#;
 
 struct Cluster(PathBuf);
 
@@ -58,7 +64,8 @@ impl Cluster {
         cluster.call(&["import", "demo", &rootfs], 0);
         let setup = format!(
             "cat >/usr/bin/k3s <<'END'\n{K3S}END\ncat >/usr/bin/kubectl <<'END'\n{KUBECTL}END\n\
-             chmod +x /usr/bin/k3s /usr/bin/kubectl"
+             cat >/usr/bin/ctr <<'END'\n{CTR}END\n\
+             chmod +x /usr/bin/k3s /usr/bin/kubectl /usr/bin/ctr"
         );
         cluster.call(&["snapshot", "demo", "node", "/bin/sh", "-ec", &setup], 0);
         cluster
@@ -242,4 +249,41 @@ fn a_node_that_fails_says_why_and_keeps_no_options() {
     assert!(error.contains("no network address"), "{error}");
     cluster.call(&["k8s", "delete", "--force"], 0);
     assert_eq!(cluster.text(&["volume", "ls"]), "");
+}
+
+#[test]
+#[ignore = "requires slirp4netns, a systemd user session and BOLT_TEST_ROOTFS"]
+fn local_images_reach_the_node() {
+    if !session() {
+        eprintln!("skipped: no systemd user session");
+        return;
+    }
+    let cluster = Cluster::new("load");
+    assert!(cluster
+        .refused(&["k8s", "load", "demo"])
+        .contains("not running"));
+    let listen = format!("--port={}", free_port());
+    cluster.call(&["tag", "demo", "team/app:v1"], 0);
+    cluster.call(&["k8s", "start", "--image=node", &listen], 0);
+
+    let loaded = cluster.call(&["k8s", "load", "team/app:v1"], 0);
+    assert_eq!(loaded.stdout, b"Loaded team/app:v1\n");
+    assert_eq!(loaded.stderr, b"");
+    assert_eq!(
+        cluster.node_file("import"),
+        "--namespace k8s.io images import -\n"
+    );
+    let index = cluster.node_file("manifest.json");
+    assert!(index.contains("docker.io/team/app:v1"), "{index}");
+    // Kubernetes would ask a registry for this tag.
+    let latest = cluster.call(&["k8s", "load", "demo"], 0);
+    let notice = String::from_utf8(latest.stderr).unwrap();
+    assert!(notice.contains("imagePullPolicy"), "{notice}");
+
+    let missing = cluster.refused(&["k8s", "load", "team/app:v1", "absent:v1"]);
+    assert!(missing.contains("absent"), "{missing}");
+    cluster.call(&["exec", "bolt-k8s", "touch", "/etc/rancher/full"], 0);
+    let full = cluster.refused(&["k8s", "load", "team/app:v1"]);
+    assert!(full.contains("no space left"), "{full}");
+    assert!(cluster.refused(&["k8s", "load"]).contains("usage"));
 }
