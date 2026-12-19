@@ -84,6 +84,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
                              Run OCI bundles for tools that call runc (bolt oci --help)
   bolt domains serve [--http PORT] [--https PORT | --no-https]
                              Open containers at http://NAME.bolt.localhost
+  bolt domains set [--http PORT] [--https PORT] | reset
+                             Save the ports for bolt domains serve, or show them with no argument
   bolt domains certificate   Print the certificate that browsers need to trust for https
   bolt unshare PROGRAM [args...]         Run a host command with the container ID mapping
   bolt bench [--runs N] [--warmups N] [--network MODE] [--compare SOCKET]... [--json]

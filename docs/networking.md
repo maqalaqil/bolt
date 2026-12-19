@@ -247,10 +247,11 @@ http://NAME.bolt.localhost:8080
 https://NAME.bolt.localhost:8443
 ```
 
-Replace `NAME` with the container name. A Compose service also answers to `SERVICE.PROJECT.bolt.localhost`. The router runs until you press Ctrl+C and listens on 127.0.0.1 only. Nothing runs and nothing changes on your system unless you start it.
+Replace `NAME` with the container name. A Compose service also answers to `SERVICE.PROJECT.bolt.localhost`. The label `bolt.domain=shop` adds `shop.bolt.localhost`, and commas separate several names. If two running containers ask for the same name, the router says so instead of choosing one. The router runs until you press Ctrl+C and listens on 127.0.0.1 only. Nothing runs and nothing changes on your system unless you start it.
 
 - The container must publish its web port. With several published ports Bolt uses port 80, or the one in the label `bolt.domain.port`.
 - Bolt tries ports 80 and 443 first. Most Linux systems reserve them, so it falls back to 8080 and 8443. `--http PORT` and `--https PORT` choose a port without a fallback. `--no-https` turns HTTPS off.
+- `bolt domains set --http PORT --https PORT` saves the ports for later starts, `bolt domains` shows them and `bolt domains reset` removes them. A running router keeps its ports. Options of `serve` win over saved ports.
 - Chrome, Firefox and curl resolve names below `localhost` themselves. Other programs need a system resolver that does, such as systemd-resolved.
 - The container receives `X-Forwarded-Proto` and `X-Forwarded-Host`. Values that a client sends for these headers are dropped. WebSockets work. HTTP/2 does not.
 - Requests for any other host name are refused, so a website cannot reach your containers through its own domain name.
