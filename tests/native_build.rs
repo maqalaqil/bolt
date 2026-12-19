@@ -518,20 +518,30 @@ fn steps_move_to_another_store() {
 
     ok(p.build(&[&format!("{to},mode=max")]));
     // A build flushes its cache in the background and then leaves a marker.
+    // It writes the marker as synced-KEY.PID first and renames it when the
+    // flush is complete, so only the final name means that it is done.
     let records = p.0.join("other/build");
     let flushed = (0..3000).any(|_| {
         std::thread::sleep(std::time::Duration::from_millis(10));
         fs::read_dir(&records).unwrap().any(|entry| {
             let name = entry.unwrap().file_name();
-            name.to_string_lossy().starts_with("synced-")
+            let name = name.to_string_lossy();
+            name.starts_with("synced-") && !name.contains('.')
         })
     });
     assert!(flushed);
-    // The flush can still be writing there for a moment.
+    // The flush process may not have exited yet.
     for attempt in 0.. {
         match fs::remove_dir_all(&records) {
-            Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty && attempt < 100 => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !records.exists() => break,
+            // A file it renames can also vanish during the walk.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
+                ) && attempt < 1500 =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
             result => {
                 result.unwrap();
