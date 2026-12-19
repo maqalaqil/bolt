@@ -414,7 +414,7 @@ mod tests {
     }
 
     /// Reads one chunked upload and answers with how many bytes arrived.
-    fn receiver(name: &str) -> (PathBuf, thread::JoinHandle<Vec<u8>>) {
+    fn receiver(name: &str) -> (PathBuf, thread::JoinHandle<(Vec<u8>, bool)>) {
         let path = std::env::temp_dir().join(format!("bolt-upload-{name}-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
@@ -437,22 +437,23 @@ mod tests {
                     break false;
                 }
             };
-            let reply = match complete {
-                true => format!("{{\"Bytes\":{}}}", body.len()),
-                false => "{\"message\":\"incomplete upload\"}".to_owned(),
-            };
-            let status = if complete {
-                "200 OK"
+            if complete {
+                let reply = format!("{{\"Bytes\":{}}}", body.len());
+                write!(
+                    stream.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
             } else {
-                "400 Bad Request"
-            };
-            write!(
-                stream.get_mut(),
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{reply}",
-                reply.len()
-            )
-            .unwrap();
-            body
+                // A failed source closes the client after it reads the
+                // headers. Sending a body after that can race its close.
+                stream
+                    .get_mut()
+                    .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+                    .unwrap();
+            }
+            (body, complete)
         });
         (path, server)
     }
@@ -470,7 +471,7 @@ mod tests {
         let mut text = String::new();
         reply.read_to_string(&mut text).unwrap();
         assert_eq!(text, format!("{{\"Bytes\":{}}}", data.len()));
-        assert_eq!(server.join().unwrap(), data);
+        assert_eq!(server.join().unwrap(), (data, true));
 
         struct Broken(usize);
         impl Read for Broken {
@@ -494,6 +495,6 @@ mod tests {
             format!("{error:#}").contains("source went away"),
             "{error:#}"
         );
-        assert_eq!(server.join().unwrap().len(), 1000);
+        assert_eq!(server.join().unwrap(), (vec![1; 1000], false));
     }
 }

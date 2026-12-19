@@ -76,9 +76,17 @@ fn tty_exec_is_raw_resizable_and_scoped_to_its_owner() {
         .request("POST", &format!("{framed}/start"), r#"{"Tty":false}"#)
         .read_to_end(&mut reply)
         .unwrap();
-    let reply = String::from_utf8_lossy(&reply);
-    assert!(reply.contains("multiplexed-stream"), "{reply}");
-    assert!(reply.ends_with("\x01\0\0\0\0\0\0\x04hi\r\n"), "{reply:?}");
+    let split = reply.windows(4).position(|s| s == b"\r\n\r\n").unwrap();
+    let header = std::str::from_utf8(&reply[..split]).unwrap();
+    assert!(header.starts_with("HTTP/1.1 200 "), "{header}");
+    assert!(
+        header.contains("application/vnd.docker.multiplexed-stream"),
+        "{header}"
+    );
+    // The terminal can deliver the line ending in a separate read.
+    let [stdout, stderr] = super::demux(&reply[split + 4..]);
+    assert_eq!(stdout, b"hi\r\n");
+    assert!(stderr.is_empty());
     assert_eq!(server.exec_wait(&framed)["ExitCode"], 0);
     assert_eq!(
         server.call("GET", &format!("{owner}/json"), 200)["State"]["Running"],
