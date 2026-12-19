@@ -1,5 +1,11 @@
 # Benchmark results
 
+## Source build 9afd6ac
+
+[Bolt source build 9afd6ac](https://github.com/maqalaqil/bolt/commit/9afd6ac019c6b9956f7d8466019362cc2539a11a) led **84/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Bolt led every comparison in **4/6 rounds** against Kiri Lite and **6/6** against Docker. It led on the same **83/84 metrics against Kiri Lite** and **84/84 against Docker** in all six rounds.
+
+[All 14 previous losses, per-round scores and verification](./9afd6ac/). These changes are in the source build. The downloadable dev.25 packages still use the earlier cleanup policy.
+
 ## Source build 566c137
 
 [Bolt source build 566c137](https://github.com/maqalaqil/bolt/commit/566c1375b45b989faeafb9511ba14eb1125cf975) led **83/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Bolt led every comparison in **4/6 rounds** against Kiri Lite and **6/6** against Docker. It led on the same **82/84 metrics against Kiri Lite** and **84/84 against Docker** in all six rounds.

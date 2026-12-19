@@ -30,8 +30,8 @@ const THREADS: usize = 4;
 /// For closing mounts. They only wait, and those that wait together share one
 /// write.
 const CLOSERS: usize = 128;
-/// During uninterrupted traffic, share each blocking write across more
-/// closes. Keep the smaller pool for quiet drains and server shutdown.
+/// Once pressure persists, let each thread make at most two closes
+/// in a small group. Keep the large initial drain and idle work narrower.
 const BUSY_CLOSERS: usize = 256;
 /// A group is complete after this time or with this many mounts.
 const GATHER: Duration = Duration::from_secs(5);
@@ -283,15 +283,19 @@ fn release(mounts: &mpsc::Receiver<File>) {
             };
             group.push(mount);
         }
-        ceiling = next_ceiling(group.len(), limit, Instant::now() >= complete);
-        close_group(
-            group,
-            if ceiling == STEADY {
-                BUSY_CLOSERS
-            } else {
-                CLOSERS
-            },
-        );
+        let next = next_ceiling(group.len(), limit, Instant::now() >= complete);
+        close_group(group, closing_threads(ceiling, next));
+        ceiling = next;
+    }
+}
+
+// Do not double the thread count at the same time as we release the
+// largest group. A quiet interval switches back immediately.
+fn closing_threads(current: usize, next: usize) -> usize {
+    if current == STEADY && next == STEADY {
+        BUSY_CLOSERS
+    } else {
+        CLOSERS
     }
 }
 
@@ -404,7 +408,10 @@ mod tests {
         assert_eq!(next_ceiling(STEADY, STEADY, false), STEADY);
         assert_eq!(next_ceiling(3, STEADY, true), STEADY);
         assert_eq!(next_ceiling(3, STEADY, false), GROUP);
-        assert_eq!(next_ceiling(1, 1, false).min(1), 1);
+        assert_eq!(closing_threads(GROUP, STEADY), CLOSERS);
+        assert_eq!(closing_threads(STEADY, STEADY), BUSY_CLOSERS);
+        assert_eq!(closing_threads(STEADY, GROUP), CLOSERS);
+        assert_eq!(closing_threads(GROUP, GROUP), CLOSERS);
     }
 
     #[test]

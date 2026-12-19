@@ -23,9 +23,6 @@ const MIN_STANDBY: usize = 8;
 // Leave a small queue of ready roots beyond the eight in-flight
 // preparations. Large batches also cause a burst of teardown on expiry.
 const MAX_STANDBY: usize = 12;
-// Loopback-only jobs have no tunnel teardown. Under repeated turnover
-// keep extra ready roots, without increasing parallel preparation.
-const MAX_LOOPBACK: usize = 32;
 // Loopback-only kernels need no tunnel drain. Keep a small reserve across
 // intermittent requests without changing tunnel pacing or rearm behavior.
 const LOOPBACK_STARTS: u8 = 4;
@@ -115,11 +112,11 @@ fn memory_cap(slots: usize, mib: usize) -> usize {
     }
 }
 
-fn standby_cap(slots: usize, ceiling: usize) -> usize {
+fn standby_cap(slots: usize) -> usize {
     if slots < MIN_STANDBY {
         0
     } else {
-        slots.min(ceiling)
+        slots.min(MAX_STANDBY)
     }
 }
 
@@ -197,7 +194,6 @@ impl StandbyLimits {
                 .min(self.nproc / 8)
                 .min(self.free_pids / 4)
                 .min(self.free_mib.saturating_sub(256) / 24),
-            MAX_LOOPBACK,
         )
     }
 }
@@ -307,14 +303,9 @@ impl Retirement {
         if self.loopback_only() {
             // Keep a few ready roots beyond the in-flight preparations
             // while a directory sync briefly holds up new mounts.
-            return if self.turnover {
-                MAX_LOOPBACK
-            } else {
-                MAX_STANDBY
-            };
+            return MAX_STANDBY;
         }
-        self.budget
-            .map_or(0, |b| standby_cap(b.count / 4, MAX_STANDBY))
+        self.budget.map_or(0, |b| standby_cap(b.count / 4))
     }
 
     pub(super) fn refresh_standby_budget(&self) -> usize {
@@ -370,9 +361,7 @@ impl Retirement {
         }
         if self.draining
             || self.held.is_empty()
-            || self
-                .budget
-                .is_none_or(|b| standby_cap(b.count / 4, MAX_STANDBY) == 0)
+            || self.budget.is_none_or(|b| standby_cap(b.count / 4) == 0)
         {
             return;
         }
@@ -533,11 +522,11 @@ mod tests {
         q.observe_launch(SETUP_COST);
         assert_eq!(q.standby_capacity(now), 0);
         q.removed_offline();
-        assert_eq!(q.standby_capacity(now), MAX_LOOPBACK);
+        assert_eq!(q.standby_capacity(now), MAX_STANDBY);
         assert!(q.held.is_empty() && q.next.is_none());
         assert_eq!(
             q.standby_capacity(now + Duration::from_millis(150)),
-            MAX_LOOPBACK
+            MAX_STANDBY
         );
         assert_eq!(q.standby_capacity(now + LOOPBACK_IDLE), 0);
         q.discard();
@@ -789,9 +778,7 @@ mod tests {
             free_mib: 2048,
         };
         // Make each resource the tightest bound in turn.
-        assert_eq!(limits.capacity(), MAX_LOOPBACK);
-        limits.free_mib = 256 + 24 * 18;
-        assert_eq!(limits.capacity(), 18);
+        assert_eq!(limits.capacity(), MAX_STANDBY);
         limits.free_mib = 256 + 24 * 11;
         assert_eq!(limits.capacity(), 11);
         limits.namespaces = 64 * 10;
