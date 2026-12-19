@@ -2,6 +2,7 @@
 //! Bolt cannot honor stops `up` here. Settings without any effect on a local
 //! run become warnings.
 use super::{
+    build::{Build, Builds, Secret},
     dotenv::{self, Variables},
     load::{Loaded, Source},
     storage::{self, Mount},
@@ -17,7 +18,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
-use yaml_serde::{Mapping, Value};
+use yaml_serde::Value;
 
 pub(super) type Environments = BTreeMap<String, Variables>;
 pub(super) type Rest = BTreeMap<String, Value>;
@@ -29,6 +30,10 @@ pub(super) struct Project {
     pub volumes: BTreeMap<String, Resource>,
     #[serde(default)]
     networks: BTreeMap<String, Resource>,
+    #[serde(default)]
+    secrets: BTreeMap<String, Secret>,
+    #[serde(skip)]
+    pub builds: Builds,
 }
 
 #[derive(Deserialize)]
@@ -47,21 +52,6 @@ pub(super) struct Dependency {
     pub condition: String,
     #[serde(default)]
     restart: bool,
-}
-
-#[derive(Deserialize)]
-pub(super) struct Build {
-    context: String,
-    dockerfile: Option<String>,
-    #[serde(default)]
-    args: BTreeMap<String, String>,
-    target: Option<String>,
-    #[serde(default)]
-    no_cache: bool,
-    #[serde(default)]
-    pull: bool,
-    #[serde(flatten)]
-    rest: Rest,
 }
 
 #[derive(Deserialize)]
@@ -168,12 +158,16 @@ pub(super) struct Service {
 pub(super) struct Notes(RefCell<BTreeSet<String>>);
 
 impl Notes {
-    fn add(&self, text: String) {
+    pub fn add(&self, text: String) {
         self.0.borrow_mut().insert(text);
     }
 
+    pub fn take(&self) -> BTreeSet<String> {
+        self.0.take()
+    }
+
     pub fn print(&self) {
-        for note in self.0.take() {
+        for note in self.take() {
             eprintln!("bolt: warning: {note}");
         }
     }
@@ -234,34 +228,6 @@ fn arguments(field: &str, values: &[String]) -> Result<Vec<OsString>> {
         "{field} must start with a nonempty string"
     );
     Ok(values.iter().map(OsString::from).collect())
-}
-
-impl Build {
-    /// Arguments for `bolt build`, or an error for options it lacks.
-    pub fn arguments(&self, tag: &str) -> Result<Vec<OsString>> {
-        ensure!(
-            !self.context.contains("://") && self.context.starts_with('/'),
-            "expected a local build context"
-        );
-        Notes::default().check("build", &self.rest, &[])?;
-        let mut args: Vec<OsString> = vec!["-t".into(), tag.into()];
-        if let Some(file) = self.dockerfile.as_deref().filter(|f| *f != "Dockerfile") {
-            args.extend(["-f".into(), Path::new(&self.context).join(file).into()]);
-        }
-        for (name, value) in &self.args {
-            args.extend(["--build-arg".into(), format!("{name}={value}").into()]);
-        }
-        if let Some(target) = &self.target {
-            args.extend(["--target".into(), target.into()]);
-        }
-        for (flag, on) in [("--no-cache", self.no_cache), ("--pull", self.pull)] {
-            if on {
-                args.push(flag.into());
-            }
-        }
-        args.push(self.context.clone().into());
-        Ok(args)
-    }
 }
 
 impl Service {
@@ -457,9 +423,6 @@ impl Service {
             self.scale.or(self.deploy.replicas).unwrap_or(1) == 1,
             "Bolt runs one replica per service"
         );
-        if let Some(build) = &self.build {
-            build.arguments("check")?;
-        }
         let command = self.command.as_deref().unwrap_or_default();
         ensure!(
             !self.entrypoint.as_ref().is_some_and(Vec::is_empty) || !command.is_empty(),
@@ -546,9 +509,11 @@ struct Job {
 }
 
 impl Project {
-    pub fn new(root: &Mapping) -> Result<Self> {
-        let mut project: Self = yaml_serde::from_value(Value::Mapping(super::load::used(root)))
-            .context("unexpected Compose structure")?;
+    pub fn new(loaded: &Loaded) -> Result<Self> {
+        let root = super::load::used(&loaded.root);
+        let mut project: Self =
+            yaml_serde::from_value(Value::Mapping(root)).context("unexpected Compose structure")?;
+        project.builds = Builds::new(&project.services, &project.secrets, loaded);
         // Optional dependencies may belong to an inactive profile.
         let names: BTreeSet<String> = project.services.keys().cloned().collect();
         for service in project.services.values_mut() {
@@ -664,21 +629,7 @@ impl Project {
                 "unknown or nested network service {peer}"
             );
         }
-        let mut built = BTreeMap::new();
-        for (name, service) in &self.services {
-            if let Some(build) = &service.build {
-                let image = service.image(&loaded.name, name);
-                let args = build
-                    .arguments(&image)
-                    .with_context(|| format!("service {name}"))?;
-                ensure!(
-                    built
-                        .insert(image, args.clone())
-                        .is_none_or(|old| old == args),
-                    "different builds for the same image"
-                );
-            }
-        }
+        self.builds.check(self.services.keys(), notes)?;
         ensure!(!self.services.is_empty(), "no active service");
         ensure!(
             self.services.len() <= 256,

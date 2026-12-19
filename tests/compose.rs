@@ -438,8 +438,13 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
         "volumes: [{type: bind, source: ., target: /data, tmpfs: {size: 1m}}]",
         "ports: ['127.0.0.1:9000:80/sctp']",
         "ports: ['9000:80'], network_mode: none",
-        "build: https://example.com/context",
-        "build: {context: ., ssh: [default]}",
+        "build: {context: ., network: host}",
+        "build: {context: ., privileged: true}",
+        "build: {context: ., shm_size: 1m}",
+        "build: {context: ., platforms: [linux/amd64, linux/arm64]}",
+        "build: {context: ., cache_to: ['type=registry,ref=x']}",
+        "build: {context: ., additional_contexts: {a: 'service:job'}}",
+        "build: {context: ., additional_contexts: {a: 'service:none'}}",
         "network_mode: host",
         "cap_add: [NET]",
         "cap_drop: [CAP_UNKNOWN]",
@@ -458,6 +463,15 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
         "deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}",
     ] {
         store.refuse(&job(refused));
+    }
+    for accepted in [
+        "build: https://example.com/context.git#v1:app",
+        "build: {context: ., ssh: [default], labels: {a: b}, tags: [x:1], provenance: false}",
+        "build: {dockerfile_inline: FROM demo, extra_hosts: ['db:10.0.0.1'], network: none}",
+        "build: {context: ., platforms: [linux/arm64], cache_from: [x, 'type=local,src=c']}",
+        "build: {context: ., additional_contexts: {docs: ../docs, b: 'docker-image://busybox'}}",
+    ] {
+        store.accept(&job(accepted));
     }
     // Paths are cleaned by name, as Docker Compose does.
     store.compose(&job("volumes: ['./a/../b:/data']"), &["config"], 0);

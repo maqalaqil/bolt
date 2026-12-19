@@ -52,6 +52,8 @@ use std::{
 struct Build {
     options: Options,
     dockerfile: PathBuf,
+    /// How many of the secrets come from options. The others follow.
+    own: usize,
 }
 
 impl Build {
@@ -159,6 +161,13 @@ impl Build {
                 .arg(format!("add-hosts={}", hosts.join(",")));
         }
         build.args(&options.passed);
+        // The scratch directory is private and goes away after the build.
+        for (index, (id, value)) in options.secrets.iter().enumerate().skip(self.own) {
+            let path = scratch.join(format!("secret-{index}"));
+            fs::write(&path, value)?;
+            let path = path.to_str().context("expected UTF-8 store path")?;
+            build.arg("--secret").arg(format!("id={id},src={path}"));
+        }
         if let Some(stage) = &options.target {
             build.arg("--opt").arg(format!("target={stage}"));
         }
@@ -215,8 +224,23 @@ fn replace(from: BorrowedFd, to: i32) -> io::Result<()> {
     Ok(())
 }
 
+/// What other commands give to a build, but not as arguments.
+#[derive(Default)]
+pub(crate) struct Lent {
+    /// Takes the place of standard input.
+    pub dockerfile: Option<String>,
+    /// Values by ID.
+    pub secrets: Vec<(String, Vec<u8>)>,
+}
+
 pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
+    execute_with(base, args, Lent::default())
+}
+
+pub(crate) fn execute_with(base: &Path, args: Vec<OsString>, lent: Lent) -> Result<i32> {
     let mut options = Options::parse(args)?;
+    let own = options.secrets.len();
+    options.secrets.extend(lent.secrets);
     DirBuilder::new().recursive(true).mode(0o700).create(base)?;
     let store = fs::canonicalize(base)?;
     let apart = |path: &Path| !store.starts_with(path) && !path.starts_with(&store);
@@ -238,14 +262,20 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         Some(path) => path.clone(),
         None => {
             let path = scratch.0.join("stdin");
-            let mut input = io::stdin().lock().take(dockerfile::MAX_FILE + 1);
-            io::copy(&mut input, &mut File::create_new(&path)?)?;
+            match lent.dockerfile {
+                Some(text) => fs::write(&path, text)?,
+                None => {
+                    let mut input = io::stdin().lock().take(dockerfile::MAX_FILE + 1);
+                    io::copy(&mut input, &mut File::create_new(&path)?)?;
+                }
+            }
             path
         }
     };
     let build = Build {
         options,
         dockerfile,
+        own,
     };
     // A quiet build shows its output only if it fails.
     let mut log = match build.options.quiet {

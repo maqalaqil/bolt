@@ -1,0 +1,313 @@
+//! The `build` settings of services, as arguments for `bolt build`.
+use super::{
+    load::{Loaded, Source},
+    plan::{Notes, Rest, Service},
+};
+use crate::build::Lent;
+use anyhow::{bail, ensure, Context, Result};
+use serde::Deserialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+/// BuildKit's limit for one secret.
+const MAX_SECRET: u64 = 500 * 1024;
+
+#[derive(Deserialize)]
+pub(super) struct Build {
+    context: String,
+    dockerfile: Option<String>,
+    dockerfile_inline: Option<String>,
+    #[serde(default)]
+    args: BTreeMap<String, String>,
+    #[serde(default)]
+    labels: BTreeMap<String, String>,
+    #[serde(default)]
+    additional_contexts: BTreeMap<String, String>,
+    #[serde(default)]
+    extra_hosts: Vec<String>,
+    #[serde(default)]
+    secrets: Vec<Reference>,
+    #[serde(default)]
+    ssh: Vec<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    platforms: Vec<String>,
+    #[serde(default)]
+    cache_from: Vec<String>,
+    #[serde(default)]
+    cache_to: Vec<String>,
+    network: Option<String>,
+    target: Option<String>,
+    #[serde(default)]
+    no_cache: bool,
+    #[serde(default)]
+    pull: bool,
+    #[serde(default)]
+    privileged: bool,
+    #[serde(flatten)]
+    rest: Rest,
+}
+
+#[derive(Deserialize)]
+struct Reference {
+    source: String,
+    target: Option<String>,
+    #[serde(flatten)]
+    rest: Rest,
+}
+
+/// A secret as the project declares it.
+#[derive(Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub(super) struct Secret {
+    file: Option<PathBuf>,
+    environment: Option<String>,
+    content: Option<String>,
+}
+
+impl Secret {
+    fn read(&self, source: &Source) -> Result<Vec<u8>> {
+        if let Some(text) = &self.content {
+            return Ok(text.clone().into_bytes());
+        }
+        if let Some(name) = &self.environment {
+            let value = source.lookup(name);
+            return Ok(value
+                .with_context(|| format!("{name} is not set"))?
+                .into_bytes());
+        }
+        let path = self.file.as_ref().context("it has no value here")?;
+        let file = File::open(path).with_context(|| format!("opening {path:?}"))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_SECRET + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 <= MAX_SECRET, "{path:?} is too large");
+        Ok(bytes)
+    }
+}
+
+/// One image that the project can build.
+#[derive(PartialEq)]
+pub(super) struct Ready {
+    pub image: String,
+    pub arguments: Vec<OsString>,
+    dockerfile: Option<String>,
+    secrets: Vec<(String, Secret)>,
+    /// Services whose images this one copies from.
+    needs: Vec<String>,
+    notes: Vec<String>,
+}
+
+impl Ready {
+    /// What does not belong on a command line.
+    pub fn lent(&self, source: &Source) -> Result<Lent> {
+        let secret = |(id, secret): &(String, Secret)| {
+            let value = secret.read(source);
+            Ok((id.clone(), value.with_context(|| format!("secret {id}"))?))
+        };
+        Ok(Lent {
+            dockerfile: self.dockerfile.clone(),
+            secrets: self.secrets.iter().map(secret).collect::<Result<_>>()?,
+        })
+    }
+}
+
+/// Every build of the project, also of services that are not selected,
+/// because others can use their images.
+#[derive(Default)]
+pub(super) struct Builds(BTreeMap<String, Result<Ready, String>>);
+
+impl Builds {
+    pub fn new(
+        services: &BTreeMap<String, Service>,
+        secrets: &BTreeMap<String, Secret>,
+        loaded: &Loaded,
+    ) -> Self {
+        let image = |name: &str| {
+            let service = services.get(name).filter(|service| service.build.is_some());
+            service.map(|service| service.image(&loaded.name, name))
+        };
+        let ready = |name: &String, service: &Service| {
+            let build = service
+                .build
+                .as_ref()?
+                .ready(&image(name)?, &image, secrets);
+            Some((name.clone(), build.map_err(|error| format!("{error:#}"))))
+        };
+        Self(services.iter().filter_map(|(n, s)| ready(n, s)).collect())
+    }
+
+    /// The builds for these services in an order that has every image before
+    /// the ones that use it. Services can share one build.
+    pub fn order<'a>(&self, names: impl Iterator<Item = &'a String>) -> Result<Vec<&Ready>> {
+        let mut order = Vec::new();
+        for name in names.filter(|name| self.0.contains_key(*name)) {
+            self.add(name, &mut Vec::new(), &mut order)?;
+        }
+        Ok(order)
+    }
+
+    fn add<'a>(
+        &'a self,
+        name: &str,
+        open: &mut Vec<String>,
+        order: &mut Vec<&'a Ready>,
+    ) -> Result<()> {
+        let ready = match self.0.get(name) {
+            Some(Ok(ready)) => ready,
+            Some(Err(reason)) => bail!("service {name}: {reason}"),
+            None => bail!("service {name} has no build"),
+        };
+        if let Some(same) = order.iter().find(|known| known.image == ready.image) {
+            ensure!(*same == ready, "different builds for the same image");
+            return Ok(());
+        }
+        ensure!(
+            !open.iter().any(|waiting| waiting == name),
+            "the builds of {} need each other",
+            open.join(", ")
+        );
+        open.push(name.to_owned());
+        for needed in &ready.needs {
+            self.add(needed, open, order)?;
+        }
+        open.pop();
+        order.push(ready);
+        Ok(())
+    }
+
+    /// Check the builds of these services without running them.
+    pub fn check<'a>(&self, names: impl Iterator<Item = &'a String>, notes: &Notes) -> Result<()> {
+        for note in self.order(names)?.iter().flat_map(|ready| &ready.notes) {
+            notes.add(note.clone());
+        }
+        Ok(())
+    }
+}
+
+/// An option with its value.
+fn pair(arguments: &mut Vec<OsString>, flag: &str, value: impl Into<OsString>) {
+    arguments.extend([flag.into(), value.into()]);
+}
+
+impl Build {
+    fn ready(
+        &self,
+        tag: &str,
+        image: &dyn Fn(&str) -> Option<String>,
+        declared: &BTreeMap<String, Secret>,
+    ) -> Result<Ready> {
+        let mut notes = Vec::new();
+        let unused = Notes::default();
+        unused.check("build", &self.rest, &["provenance", "sbom"])?;
+        ensure!(!self.privileged, "Bolt does not support build.privileged");
+        let mut arguments: Vec<OsString> = Vec::new();
+        pair(&mut arguments, "-t", tag);
+        for tag in &self.tags {
+            pair(&mut arguments, "-t", tag);
+        }
+        match (&self.dockerfile_inline, self.dockerfile.as_deref()) {
+            (Some(_), _) => pair(&mut arguments, "-f", "-"),
+            (None, None | Some("Dockerfile")) => {}
+            // In a remote context, the builder looks for it there.
+            (None, Some(file)) if self.context.starts_with('/') => {
+                pair(&mut arguments, "-f", Path::new(&self.context).join(file));
+            }
+            (None, Some(file)) => pair(&mut arguments, "-f", file),
+        }
+        for (flag, values) in [("--build-arg", &self.args), ("--label", &self.labels)] {
+            for (name, value) in values {
+                pair(&mut arguments, flag, format!("{name}={value}"));
+            }
+        }
+        let mut needs = Vec::new();
+        for (name, source) in &self.additional_contexts {
+            let source = match source.strip_prefix("service:") {
+                Some(service) => {
+                    let image = image(service)
+                        .with_context(|| format!("service {service} has no build to copy from"))?;
+                    needs.push(service.to_owned());
+                    format!("docker-image://{image}")
+                }
+                None => source.clone(),
+            };
+            pair(
+                &mut arguments,
+                "--build-context",
+                format!("{name}={source}"),
+            );
+        }
+        for (flag, values) in [("--add-host", &self.extra_hosts), ("--ssh", &self.ssh)] {
+            for value in values {
+                pair(&mut arguments, flag, value);
+            }
+        }
+        match self.network.as_deref() {
+            None | Some("default") => {}
+            Some("none") => pair(&mut arguments, "--network", "none"),
+            Some(other) => bail!("build.network is default or none, not {other:?}"),
+        }
+        if let Some(target) = &self.target {
+            pair(&mut arguments, "--target", target);
+        }
+        match &self.platforms[..] {
+            [] => {}
+            [platform] => pair(&mut arguments, "--platform", platform),
+            _ => bail!("Bolt builds one of build.platforms at a time"),
+        }
+        let local = |cache: &str| cache.split(',').any(|part| part == "type=local");
+        for cache in &self.cache_from {
+            if local(cache) {
+                pair(&mut arguments, "--cache-from", cache);
+            } else {
+                notes.push(format!(
+                    "build.cache_from {cache} is not used, only directories are"
+                ));
+            }
+        }
+        for cache in &self.cache_to {
+            ensure!(
+                local(cache),
+                "Bolt writes a build cache to a directory, not to {cache}"
+            );
+            pair(&mut arguments, "--cache-to", cache);
+        }
+        for (flag, on) in [("--no-cache", self.no_cache), ("--pull", self.pull)] {
+            if on {
+                arguments.push(flag.into());
+            }
+        }
+        arguments.push(self.context.clone().into());
+        let mut ids = BTreeSet::new();
+        let mut secrets = Vec::new();
+        for secret in &self.secrets {
+            let name = &secret.source;
+            // Dockerfiles set the owner and the mode where they mount it.
+            unused.check("build.secrets", &secret.rest, &["uid", "gid", "mode"])?;
+            let value = declared
+                .get(name)
+                .with_context(|| format!("undeclared secret {name}"))?;
+            ensure!(
+                *value != Secret::default(),
+                "secret {name} is external, and Bolt has no store for those"
+            );
+            let id = secret.target.as_ref().unwrap_or(name);
+            ensure!(ids.insert(id), "duplicate secret {id}");
+            secrets.push((id.clone(), value.clone()));
+        }
+        notes.extend(unused.take());
+        Ok(Ready {
+            image: tag.to_owned(),
+            arguments,
+            dockerfile: self.dockerfile_inline.clone(),
+            secrets,
+            needs,
+            notes,
+        })
+    }
+}

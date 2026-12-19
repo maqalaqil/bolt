@@ -1,6 +1,7 @@
 //! Compose projects. `load` reads a file exactly like Docker Compose, `plan`
 //! maps it to the runtime, and this module runs the commands. Batch jobs keep
 //! their sequential behavior. Service stacks use the supervisor.
+mod build;
 mod document;
 mod dotenv;
 mod files;
@@ -14,7 +15,7 @@ mod template;
 mod units;
 mod variables;
 
-use crate::{api::signals, build, health, image, mounts, registry, runtime, supervisor};
+use crate::{api::signals, build as builder, health, image, mounts, registry, runtime, supervisor};
 use anyhow::{bail, ensure, Context, Result};
 use load::{Loaded, Options, Source};
 use plan::{Legacy, Notes, Project, Step};
@@ -183,7 +184,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     };
     let legacy = legacy(base, &source, &options)?;
     let loaded = source.load(&options)?;
-    let mut project = Project::new(&loaded.root)?;
+    let mut project = Project::new(&loaded)?;
     // Only `up` starts dependencies, so only `up` needs their images.
     let alone = up.as_ref().is_none_or(|up| up.alone);
     project.select(&options.named, alone);
@@ -220,21 +221,20 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
 
     if action != "pull" {
         let rebuild = up.as_ref().is_none_or(|up| up.rebuild);
-        let mut built = BTreeSet::new();
+        let missing = |image: &str| -> Result<bool> {
+            let name = crate::image::stored_name(base, image)?;
+            Ok(!crate::image::present(base, "tags", &name)?)
+        };
+        let mut wanted = Vec::new();
         for step in &steps {
-            let Some(build) = &project.services[&step.name].build else {
-                continue;
-            };
-            // Services may share one build under one image name.
-            if built.insert(&step.image)
-                && (rebuild
-                    || !crate::image::present(
-                        base,
-                        "tags",
-                        &crate::image::stored_name(base, &step.image)?,
-                    )?)
-            {
-                build::execute(base, build.arguments(&step.image)?)?;
+            if rebuild || missing(&step.image)? {
+                wanted.push(&step.name);
+            }
+        }
+        for build in project.builds.order(wanted.into_iter())? {
+            if rebuild || missing(&build.image)? {
+                let lent = build.lent(&source)?;
+                builder::execute_with(base, build.arguments.clone(), lent)?;
             }
         }
         if action == "build" {
@@ -427,7 +427,7 @@ fn config(
     }
     let legacy = legacy(base, source, options)?;
     let loaded = source.load(options)?;
-    let project = Project::new(&loaded.root)?;
+    let project = Project::new(&loaded)?;
     let environments = project.environments(source)?;
     // Docker would accept this file. Say what `up` cannot run, since this
     // command is the way to check a project before moving it.
@@ -489,7 +489,7 @@ pub(crate) fn fuzz(base: &Path, file: &Path) -> Result<()> {
     let mut source = Source::locate(base, &options)?;
     let legacy = legacy(base, &source, &options)?;
     let loaded = source.load(&options)?;
-    let project = Project::new(&loaded.root)?;
+    let project = Project::new(&loaded)?;
     let environments = project.environments(&source)?;
     let notes = Notes::default();
     project.plan(&loaded, &environments, &legacy, &notes)?;
