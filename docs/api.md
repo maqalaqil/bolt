@@ -150,6 +150,12 @@ docker -H "unix://$socket" inspect -f '{{.State.Status}} {{.RestartCount}}' work
 - `--rm` cannot be combined with a policy.
 - Policies apply while a Bolt server runs. Bolt does not start its server after a reboot. Let your service manager do that.
 
+### Clean up unused networks
+
+`POST /networks/prune` removes unused custom bridges. For example, `docker network prune --filter label=project=lab` asks for confirmation before removing unused networks with that label. Without a filter it selects all unused custom networks on that server. The API accepts `label` and `label!` filters. It rejects unknown filters and age filters before making any changes.
+
+A created or stopped container still protects its networks. Built-in networks are permanent. The server returns `NetworksDeleted` after the store confirms deletion. If the store reports an error, check the remaining networks before retrying. Some removals may already have completed.
+
 ### Pause a container
 
 ```bash

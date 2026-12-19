@@ -6,8 +6,8 @@ use super::{
     error,
     filters::{decode_query_value, values},
     is_id_prefix, labels, query_args,
-    saving::Step,
-    Container, Http, Reply, State,
+    saving::{Later, Step},
+    Container, Http, Pending, Reply, State,
 };
 use crate::network::{
     self, Addresses, Endpoint, Lender, NetworkRequest, Plan, Project, Refused, Share,
@@ -22,6 +22,18 @@ use std::{collections::BTreeMap, rc::Rc};
 pub(super) const DEFAULT: &str = "bridge";
 const MODES: [&str; 4] = [DEFAULT, "host", "none", "bolt-loopback"];
 const MAX_ENDPOINTS: usize = 32;
+
+/// Each removal uses the same store acknowledgement and rollback as DELETE.
+pub(super) fn prune_result(items: &[(String, Later)]) -> Reply {
+    if !items
+        .iter()
+        .all(|(_, reply)| matches!(*reply.borrow(), Some(Http(204, _))))
+    {
+        return error(500, "network prune incomplete, check remaining networks");
+    }
+    let deleted: Vec<_> = items.iter().map(|(name, _)| name).collect();
+    Http(200, json!({"NetworksDeleted":deleted}))
+}
 
 fn network_id(mode: &str) -> String {
     format!("{:x}", Sha256::digest(format!("bolt:network:{mode}")))
@@ -715,6 +727,38 @@ impl State {
         Ok(())
     }
 
+    fn network_in_use(&self, name: &str) -> bool {
+        self.jobs
+            .values()
+            .any(|c| c.job.network.networks().iter().any(|e| e.network() == name))
+    }
+
+    pub(super) fn prune_networks(&mut self, query: &str) -> Result<Reply> {
+        let filters = super::prune::Filters::for_networks(query)?;
+        let names: Vec<_> = self
+            .bridges
+            .iter()
+            .filter(|(name, bridge)| {
+                !MODES.contains(&name.as_str())
+                    && filters.accepts(bridge.labels.map())
+                    && !self.network_in_use(name)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        let mut items = Vec::with_capacity(names.len());
+        for name in names {
+            let reply = match self.remove_network(&name, "")? {
+                Reply::Wait(Pending::Saved(answer)) => answer,
+                immediate => Later::new(std::cell::RefCell::new(Some(immediate))),
+            };
+            items.push((name, reply));
+        }
+        if items.iter().all(|(_, reply)| reply.borrow().is_some()) {
+            return Ok(prune_result(&items));
+        }
+        Ok(Reply::Wait(Pending::PrunedNetworks(items)))
+    }
+
     pub(super) fn remove_network(&mut self, key: &str, query: &str) -> Result<Reply> {
         ensure!(query.is_empty(), "unsupported network removal option");
         crate::mounts::validate_name(key)?;
@@ -724,8 +768,7 @@ impl State {
         let Some((name, _)) = self.bridge_lookup(key)? else {
             return Ok(error(404, "network not found"));
         };
-        let uses = |c: &Container| c.job.network.networks().iter().any(|e| e.network() == name);
-        if self.jobs.values().any(uses) {
+        if self.network_in_use(name) {
             return Ok(error(409, "remove containers using this network first"));
         }
         let name = name.to_owned();

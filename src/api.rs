@@ -308,6 +308,7 @@ enum Pending {
     Events(Box<events::Stream>),
     Stats(Box<stats::Stream>),
     Saved(saving::Later),
+    PrunedNetworks(Vec<(String, saving::Later)>),
 }
 
 impl Pending {
@@ -332,6 +333,7 @@ impl Pending {
             }
             Self::Stats(stream) => return stream.wake(timeout),
             Self::Saved(answer) => answer.borrow().is_some(),
+            Self::PrunedNetworks(items) => items.iter().all(|(_, reply)| reply.borrow().is_some()),
         };
         if ready {
             *timeout = 0;
@@ -944,6 +946,13 @@ impl State {
         }
         if method == "POST" && path == "networks/create" {
             return self.create_network(body, query);
+        }
+        if method == "POST" && path == "networks/prune" {
+            ensure!(
+                body.is_empty() || docker::repeats_query(body, query)?,
+                "unexpected prune body"
+            );
+            return self.prune_networks(query);
         }
         if let ("POST", Some(tail)) = (method, path.strip_prefix("networks/")) {
             ensure!(query.is_empty(), "unsupported network query");
@@ -1652,6 +1661,13 @@ impl Client {
             };
             self.waiting = None;
             self.respond(outcome.reply())?;
+        } else if let Some(Pending::PrunedNetworks(items)) = &self.waiting {
+            if items.iter().any(|(_, reply)| reply.borrow().is_none()) {
+                return Ok(true);
+            }
+            let reply = networks::prune_result(items);
+            self.waiting = None;
+            self.respond(reply)?;
         } else if let Some(Pending::Saved(answer)) = &self.waiting {
             let Some(reply) = answer.take() else {
                 return Ok(true);
@@ -2067,6 +2083,7 @@ fn run_loop(base: &Path, listener: &UnixListener, state: &mut State) -> Result<(
                                 | Pending::Restarted(_)
                                 | Pending::Report(_)
                                 | Pending::Saved(_)
+                                | Pending::PrunedNetworks(_)
                         )
                     )
                 {

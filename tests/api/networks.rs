@@ -556,3 +556,66 @@ fn loss_of_bridge_helper_stops_only_its_own_members() {
     assert!(children().is_empty());
     server.shutdown();
 }
+
+#[test]
+#[ignore = "requires rootless Linux bridges and BOLT_TEST_ROOTFS"]
+fn prune_removes_only_unused_matching_networks_and_waits_for_the_store() {
+    let mut server = Server::with_demo("prune-labeled-networks");
+    for name in ["keep", "one", "two", "attached", "other"] {
+        let mut labels = json!({"session":"test"});
+        if name == "other" {
+            labels = json!({"session":"other"});
+        }
+        if name == "keep" {
+            labels["keep"] = json!("true");
+        }
+        let body = json!({"Name":name, "Internal":true, "Labels":labels});
+        read_reply(
+            server.request("POST", "/networks/create", &body.to_string()),
+            201,
+        );
+    }
+    server.create(&["true"], json!({"NetworkMode":"attached"}));
+    for invalid in [
+        "[]",
+        r#"{"label":[]}"#,
+        r#"{"label":{"session=test":false}}"#,
+        r#"{"until":["1"]}"#,
+        r#"{"dangling":["true"]}"#,
+    ] {
+        server.call("POST", &format!("/networks/prune?filters={invalid}"), 400);
+    }
+    read_reply(
+        server.request(
+            "POST",
+            "/networks/prune",
+            r#"{"filters":{"label":["session=test"]}}"#,
+        ),
+        400,
+    );
+    let filters = json!({"label":{"session=test":true},"label!":["keep"]});
+    let path = format!("/networks/prune?filters={filters}");
+    assert_eq!(
+        server.call("POST", &path, 200),
+        json!({"NetworksDeleted":["one","two"]})
+    );
+    assert_eq!(
+        server.call("POST", &path, 200),
+        json!({"NetworksDeleted":[]})
+    );
+    server.replace(false, &[]);
+    for name in ["one", "two"] {
+        server.call("GET", &format!("/networks/{name}"), 404);
+    }
+    for name in [
+        "keep",
+        "other",
+        "attached",
+        "bridge",
+        "none",
+        "host",
+        "bolt-loopback",
+    ] {
+        server.call("GET", &format!("/networks/{name}"), 200);
+    }
+}

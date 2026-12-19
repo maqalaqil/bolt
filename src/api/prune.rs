@@ -35,6 +35,15 @@ impl Filters {
         Ok(serde_json::from_str(&raw)?)
     }
 
+    pub(super) fn for_networks(query: &str) -> Result<Self> {
+        let filters = Self::parse(query)?;
+        ensure!(
+            filters.until.is_empty() && filters.dangling.is_empty(),
+            "network prune only accepts label filters"
+        );
+        Ok(filters)
+    }
+
     /// Whether the labels match, and no excluded one does.
     pub(super) fn accepts(&self, labels: &labels::Map) -> bool {
         self.label.matches(labels) && (self.exclude.is_empty() || !self.exclude.matches(labels))
