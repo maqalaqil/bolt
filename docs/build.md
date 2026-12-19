@@ -56,7 +56,7 @@ The three runs print `hello from Bolt`, the Alpine release and `/app`, respectiv
 | `-o DEST`, `--output DEST` | [Store the files](#get-files-instead-of-an-image) of the last stage in a directory or a tar archive. No image is created. |
 | `-q`, `--quiet` | Print only the image ID. A failed build still shows its output. |
 | `--iidfile FILE` | Write the image ID to a file. |
-| `--builder NAME` | `auto` is the default. `native` never hands the build to BuildKit. `buildkit` always does. |
+| `--builder NAME` | `auto` is the default. `native` never hands the build to BuildKit. `buildkit` always does. Without this option, `bolt build` uses the [saved choice](#choose-the-builder). |
 | `CONTEXT` | One local directory. Keep the store and the context separate. Neither can contain the other. |
 
 Use `bolt build --pull --no-cache -t app:dev .` to [refresh base images and rebuild the stages](https://docs.docker.com/build/building/best-practices/#rebuild-your-images-often). Each switch defaults to off and accepts an explicit value such as `--pull=false`. The last setting for each switch wins.
@@ -154,6 +154,15 @@ bolt builder stop
 Bolt manages this BuildKit. The first build that needs it downloads a pinned [release](https://github.com/moby/buildkit/releases) of about 95 MB and checks its digest. `bolt builder install` does that in advance, or takes a downloaded archive: `bolt builder install buildkit-v0.35.2.linux-arm64.tar.gz`. BuildKit runs without root, in Bolt's [user mapping](registry.md#run-as-a-non-root-user) and a private network with outbound access. It stops when no build has used it for five minutes. Until then it takes about 70 MB of memory. Its programs and its cache are in `BOLT_HOME/builder`. After `bolt builder stop` you can delete that directory.
 
 If `buildctl` is in `PATH` or `BUILDKIT_HOST` is set, Bolt uses your own daemon instead.
+
+### Choose the builder
+
+```sh
+bolt builder use native
+bolt builder status
+```
+
+`bolt builder use auto|native|buildkit` saves the builder that `bolt build` and native Compose builds use without `--builder`. The choice is kept in `BOLT_HOME/build/builder`. `bolt builder status` shows it, and `--builder` on one build overrides it. Docker clients always build with Bolt's own engine through the socket. To use BuildKit from them, connect Buildx to it as shown below.
 
 For features that Bolt's endpoint for Docker clients refuses, start the builder and connect Buildx to it:
 

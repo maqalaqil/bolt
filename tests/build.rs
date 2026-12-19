@@ -442,3 +442,53 @@ fn managed_buildkit_starts_builds_and_stops() {
     done(bolt(&["builder", "stop"]));
     done(bolt(&["unshare", "rm", "-rf", "store/builder"]));
 }
+
+#[test]
+fn a_saved_builder_choice_applies_until_an_option_overrides_it() {
+    let p = Project::new("choice");
+    p.helper("buildctl", "echo called >> calls; exit 23");
+    let builder = |args: &[&str]| {
+        let out = p.cli().arg("builder").args(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let calls = || {
+        fs::read_to_string(p.0.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    // Bolt's own engine refuses this empty image, so its message shows
+    // which builder ran.
+    let native = |args: &[&str]| {
+        let out = p.build(args).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(text.contains("an image without files"), "{out:?}");
+    };
+    assert!(builder(&["status"]).contains("bolt build uses: auto"));
+    assert!(!p
+        .cli()
+        .args(["builder", "use", "forge"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    assert_eq!(builder(&["use", "buildkit"]), "bolt build uses: buildkit\n");
+    assert!(builder(&["status"]).contains("bolt build uses: buildkit"));
+    let out = p.build(&["-t", "demo", "app source"]).output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(calls(), 1, "the saved choice hands the build to BuildKit");
+    native(&["--builder", "native", "-t", "demo", "app source"]);
+    assert_eq!(calls(), 1, "--builder overrides the saved choice");
+
+    builder(&["use", "native"]);
+    native(&["-t", "demo", "app source"]);
+    assert_eq!(calls(), 1);
+    let out = p
+        .build(&["--builder=buildkit", "-t", "demo", "app source"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(calls(), 2);
+}

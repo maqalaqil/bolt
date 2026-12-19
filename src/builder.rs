@@ -23,7 +23,8 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "usage: bolt builder status | start | stop | install [ARCHIVE]";
+const USAGE: &str =
+    "usage: bolt builder status | use auto|native|buildkit | start | stop | install [ARCHIVE]";
 
 /// `data` holds the programs and BuildKit's cache. `run` is for sockets and
 /// locks, because the path of a socket may only have about 100 bytes.
@@ -221,6 +222,10 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
                 (false, false) => "not installed, downloaded by the first build that needs it",
             };
             println!("BuildKit {}: {state}", release::VERSION);
+            println!("bolt build uses: {}", crate::build::chosen_name(base)?);
+        }
+        [Some("use"), Some(name)] => {
+            println!("bolt build uses: {}", crate::build::choose(base, name)?);
         }
         [Some("start")] => {
             let lease = Lease::new(base, false)?;
