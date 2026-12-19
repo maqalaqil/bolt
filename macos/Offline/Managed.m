@@ -7,6 +7,7 @@
 #import "Engine.h"
 #import "Names.h"
 #import "Relay.h"
+#import "Settings.h"
 #import "Share.h"
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -16,15 +17,20 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/mount.h>
 #include <unistd.h>
 
-enum { readyPort = 4220, port = 4221, dockerPort = 4222, namePort = 4227, changePort = 4224, clockPort = 4225, sshPort = 4226, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
-static const off_t diskBytes = 4LL << 30;
+enum { readyPort = 4220, port = 4221, dockerPort = 4222, namePort = 4227, changePort = 4224, clockPort = 4225, sshPort = 4226, limitPort = 4228, maxRequest = 131072, maxArchive = 512 * 1024 * 1024 };
+static const off_t diskBytes = 4LL << 30; // The size of the template, and the least.
+static const off_t largeDiskBytes = (off_t)newDiskGiB << 30; // The other template.
+// Linux must never meet a full Mac disk: data it has accepted could not be
+// stored. It stops accepting data while this much is still free.
+static const int64_t spareBytes = 2LL << 30, leastStart = 512LL << 20;
 static const double diskSeconds = 10;
 static const rlim_t openFiles = 65536;
 static const char *socketName = "control.sock";
 static const char *sockets[] = {"control.sock", "docker.sock", "engine.sock"};
-static const char *storeName = "images.ext4";
+static const char *storeName = "images.ext4", *swapName = "swap.img";
 static VZVirtualMachine *vm;
 static VZVirtualMachineConfiguration *vmConfiguration;
 static VZVirtioSocketDevice *device;
@@ -65,37 +71,77 @@ static void privateDirectory(const char *path) {
     close(fd);
 }
 
+static int64_t freeBytes(void) {
+    struct statfs volume;
+    return statfs(".", &volume) ? 0 : (int64_t)volume.f_bavail * volume.f_bsize;
+}
+
+static int64_t storedBytes(const char *name) {
+    struct stat s;
+    return lstat(name, &s) ? 0 : (int64_t)s.st_blocks * 512;
+}
+
+// What Linux may still write, after the part that swap can claim.
+static int64_t roomBytes(void) {
+    struct stat swap;
+    int64_t unused = lstat(swapName, &swap) ? 0 : MAX(0, swap.st_size - (int64_t)swap.st_blocks * 512);
+    return MAX(0, freeBytes() - spareBytes - unused);
+}
+
+// The most that the Linux disk may take of the Mac, with what it has already.
+static int64_t diskLimit(void) { return storedBytes(storeName) + roomBytes(); }
+
 static void provision(NSURL *resources) {
     stateLock = open("vm.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     struct stat s;
     if (stateLock < 0 || fstat(stateLock, &s) || !S_ISREG(s.st_mode) || s.st_uid != geteuid()
         || s.st_nlink != 1 || flock(stateLock, LOCK_EX | LOCK_NB))
         fatal(@"The Linux store is busy. Quit the other copy of Bolt and try again.");
+    off_t wanted = (off_t)engineSettings().diskGiB << 30;
     if (lstat(storeName, &s) == 0) {
-        if (!S_ISREG(s.st_mode) || s.st_size != diskBytes || s.st_nlink != 1
+        if (!S_ISREG(s.st_mode) || s.st_size < diskBytes || s.st_size % (1 << 30) || s.st_nlink != 1
             || s.st_uid != geteuid() || (s.st_mode & 077))
             fatal(@"The existing Linux disk is invalid or not private. It was left untouched.");
+        // The file is sparse. Linux extends its filesystem once, before it serves.
+        if (wanted > s.st_size && truncate(storeName, wanted)) fatal(@"Cannot enlarge the Linux disk.");
         return;
     }
     if (errno != ENOENT) fatal(@"Cannot open the existing Linux disk.");
-    NSData *seed = [NSData dataWithContentsOfURL:[resources URLByAppendingPathComponent:@"store.seed"]];
+    if (freeBytes() < spareBytes + leastStart)
+        fatal(@"This Mac is low on storage. Linux needs 2.5 GiB of free space to start the first time.");
+    // The filesystem of a new disk has its final size when it matches a template.
+    // Otherwise Linux grows it once while it boots, before it serves anything.
+    off_t seedBytes = wanted >= largeDiskBytes ? largeDiskBytes : diskBytes;
+    NSString *seedName = seedBytes == largeDiskBytes ? @"store-64.seed" : @"store.seed";
+    NSData *seed = [NSData dataWithContentsOfURL:[resources URLByAppendingPathComponent:seedName]];
     if (seed.length < 4108 || (seed.length - 8) % 4100 || memcmp(seed.bytes, "BOLTFS01", 8))
         fatal(@"The Linux disk template is missing or damaged. Reinstall Bolt.");
     char tmp[] = ".store-XXXXXX";
     int fd = mkstemp(tmp);
-    BOOL ok = fd >= 0 && !ftruncate(fd, diskBytes);
+    BOOL ok = fd >= 0 && !ftruncate(fd, wanted);
     off_t last = -1;
     for (NSUInteger i = 8; ok && i < seed.length; i += 4100) {
         const uint8_t *record = (const uint8_t *)seed.bytes + i;
         uint32_t index;
         memcpy(&index, record, 4);
         off_t offset = (off_t)ntohl(index) * 4096;
-        ok = offset > last && offset < diskBytes && pwrite(fd, record + 4, 4096, offset) == 4096;
+        ok = offset > last && offset < seedBytes && pwrite(fd, record + 4, 4096, offset) == 4096;
         last = offset;
     }
     ok = ok && !fsync(fd) && !renamex_np(tmp, storeName, RENAME_EXCL);
     if (fd >= 0) { close(fd); if (!ok) unlink(tmp); }
     if (!ok) fatal(@"Cannot create the Linux disk. Check available storage and folder permissions.");
+}
+
+// Swap holds nothing of value between starts, so its sparse file starts empty.
+static BOOL swapFile(NSInteger gib) {
+    unlink(swapName);
+    if (!gib) return NO;
+    int fd = open(swapName, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    BOOL ok = fd >= 0 && !ftruncate(fd, (off_t)gib << 30);
+    if (fd >= 0) close(fd);
+    if (!ok) fatal(@"Cannot create the swap file. Check available storage.");
+    return YES;
 }
 
 static BOOL transfer(int fd, void *buffer, size_t size, BOOL send) {
@@ -229,12 +275,19 @@ static void forward(int client, uint32_t destination) {
     }];
 }
 
+static off_t diskSize(void) {
+    struct stat s;
+    return lstat(storeName, &s) ? 0 : s.st_size;
+}
+
 static NSDictionary *status(void) {
     return @{@"state": stopping ? @"stopping" : !ready ? @"starting" : rest == awake ? @"running" : @"sleeping",
              @"wakeMilliseconds": @(lastWake),
              @"pid": @(getpid()), @"bootMilliseconds": @((long)((bootTime - launched) * 1000)),
              @"rosetta": @(rosettaReady()), @"cpus": @(vmConfiguration ? vmConfiguration.CPUCount : 0),
-             @"memoryBytes": @(vmConfiguration ? vmConfiguration.memorySize : 0)};
+             @"memoryBytes": @(vmConfiguration ? vmConfiguration.memorySize : 0),
+             @"diskBytes": @(diskSize()), @"diskStoredBytes": @(storedBytes(storeName)),
+             @"storageRoomBytes": @(roomBytes())};
 }
 
 // One connection carries all file changes: a length, then paths that each end
@@ -273,6 +326,33 @@ static void setClock(void) {
         (void)!write(conn.fileDescriptor, &nanoseconds, sizeof nanoseconds);
         [conn close];
     }];
+}
+
+// Other programs fill and empty the Mac's disk too, so keep Linux up to date.
+static void watchStorage(void) {
+    static dispatch_source_t timer;
+    static VZVirtioSocketDevice *informed; // A restored or new VM starts over.
+    static int64_t sent;
+    static BOOL low;
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
+    dispatch_source_set_event_handler(timer, ^{
+        if (!ready || stopping || rest != awake) return;
+        int64_t limit = diskLimit();
+        BOOL nowLow = roomBytes() == 0;
+        if (nowLow && !low)
+            fprintf(stderr, "Bolt Linux: this Mac is low on storage. Containers cannot store more until you free some space.\n");
+        low = nowLow;
+        if (informed == device && llabs(limit - sent) < 128LL << 20) return;
+        VZVirtioSocketDevice *current = device;
+        [current connectToPort:limitPort completionHandler:^(VZVirtioSocketConnection *conn, NSError *error) {
+            if (error || !conn) return;
+            uint64_t bytes = CFSwapInt64HostToBig((uint64_t)limit);
+            if (write(conn.fileDescriptor, &bytes, sizeof bytes) == sizeof bytes) { informed = current; sent = limit; }
+            [conn close];
+        }];
+    });
+    dispatch_resume(timer);
 }
 
 static void awakeAgain(void) {
@@ -424,6 +504,7 @@ static void listenForClients(void) {
     sendChanges();
     startWatching();
     watchIdleness();
+    watchStorage();
     puts("READY");
     fflush(stdout);
 }
@@ -631,11 +712,12 @@ int managedMain(int argc, char **argv) {
     // Without a console the kernel skips printing thousands of boot messages.
     loader.commandLine = [debug ? @"console=hvc0 panic=1 rdinit=/init fb_tunnels=initns bolt.managed"
                                : @"panic=1 quiet loglevel=0 rdinit=/init fb_tunnels=initns bolt.managed"
-                                stringByAppendingString:shareArguments()];
+                                stringByAppendingFormat:@" bolt.disk_limit=%lld%@", diskLimit(), shareArguments()];
     VZVirtualMachineConfiguration *config = vmConfiguration = [VZVirtualMachineConfiguration new];
     config.bootLoader = loader;
-    NSInteger cpus = argc == 5 ? [@(argv[3]) integerValue] : 2;
-    NSInteger gib = argc == 5 ? [@(argv[4]) integerValue] : 1;
+    EngineSettings sizes = engineSettings();
+    NSInteger cpus = argc == 5 ? [@(argv[3]) integerValue] : sizes.cpus ?: 2;
+    NSInteger gib = argc == 5 ? [@(argv[4]) integerValue] : sizes.memoryGiB ?: 1;
     if (cpus < 1 || cpus > 16 || gib < 1 || gib > 32 ||
         (NSUInteger)cpus > VZVirtualMachineConfiguration.maximumAllowedCPUCount ||
         ((uint64_t)gib << 30) > VZVirtualMachineConfiguration.maximumAllowedMemorySize)
@@ -644,6 +726,8 @@ int managedMain(int argc, char **argv) {
     config.memorySize = (uint64_t)gib << 30;
     config.storageDevices = @[drive([resources URLByAppendingPathComponent:@"guest.img"], YES),
                               drive([NSURL fileURLWithPath:@(storeName)], NO)];
+    if (swapFile(sizes.swapGiB))
+        config.storageDevices = [config.storageDevices arrayByAddingObject:drive([NSURL fileURLWithPath:@(swapName)], NO)];
     config.entropyDevices = @[[[VZVirtioEntropyDeviceConfiguration alloc] init]];
     VZVirtioNetworkDeviceConfiguration *network = [[VZVirtioNetworkDeviceConfiguration alloc] init];
     network.attachment = [[VZNATNetworkDeviceAttachment alloc] init];

@@ -12,6 +12,7 @@
 - `ADD` in a Dockerfile downloads from [addresses and Git repositories](docs/build.md), with `--checksum`, `--unpack` and `--keep-git-dir`, and unpacks zstd, xz and bzip2 archives. `COPY` supports `--parents` and `--exclude`.
 - Bolt downloads, starts and stops [BuildKit](docs/build.md#what-buildkit-is-still-used-for) on its own for the few builds that still need it. It runs without root and stops after five idle minutes.
 - `bolt build` takes its context [from standard input, an address or a Git repository](docs/build.md#build-without-a-local-directory) too.
+- Set the CPUs, memory, swap and disk size of the Mac engine with [`bolt engine set`](docs/macos.md#size-of-the-linux-vm). New Linux disks are sparse 64 GiB files that keep 2 GiB of the Mac free; existing disks grow when you choose a larger size.
 
 ## 0.3.0-dev.24 · Prerelease
 

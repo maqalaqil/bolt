@@ -1,5 +1,6 @@
 #import "Engine.h"
 #import "Relay.h"
+#import "Settings.h"
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <poll.h>
@@ -77,6 +78,7 @@ static NSString *dockerEndpoint(void) {
 static int show(NSDictionary *status, BOOL json) {
     NSMutableDictionary *result = [NSMutableDictionary dictionaryWithDictionary:status ?: @{@"state": @"stopped"}];
     result[@"dockerHost"] = dockerEndpoint();
+    result[@"settings"] = describeSettings();
     if (json) {
         NSData *data = [NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingSortedKeys
                         | NSJSONWritingWithoutEscapingSlashes error:nil];
@@ -86,6 +88,15 @@ static int show(NSDictionary *status, BOOL json) {
         if (status) printf("DOCKER_HOST=%s\n", [result[@"dockerHost"] UTF8String]);
     }
     return 0;
+}
+
+// A disk from before large disks were the default stays as it is, because older
+// versions of Bolt could not open it any more.
+static void offerLargerDisk(void) {
+    NSInteger size = [describeSettings()[@"diskGiB"] integerValue];
+    if (size < newDiskGiB)
+        printf("The Linux disk is limited to %ld GiB. To allow %d GiB and keep all data, run:\n"
+               "  bolt engine set --disk %d && bolt engine restart\n", (long)size, newDiskGiB, newDiskGiB);
 }
 
 static int start(const char *folder) {
@@ -123,7 +134,7 @@ static int start(const char *folder) {
         length += (size_t)n;
     }
     close(output[0]);
-    if (!strcmp(line, "READY\n")) return 0;
+    if (!strcmp(line, "READY\n")) { offerLargerDisk(); return 0; }
     NSString *reason = [NSString stringWithContentsOfFile:@"engine.log" encoding:NSUTF8StringEncoding error:nil];
     reason = [reason stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return fail(reason.length ? reason : @"Linux did not start.");
@@ -147,9 +158,18 @@ int engineCommand(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     BOOL json = argc == 5 && !strcmp(argv[3], "--json");
     const char *command = argc >= 4 ? argv[2] : "", *folder = argc >= 4 ? argv[argc - 1] : "";
-    BOOL isStatus = !strcmp(command, "status");
+    BOOL isStatus = !strcmp(command, "status"), isSet = !strcmp(command, "set");
+    if (isSet) {
+        if (folder[0] != '/' || !enterFolder(folder, YES))
+            return fail(@"Choose a private data folder owned by the current user.");
+        NSString *problem = saveEngineSettings(argc - 4, argv + 3);
+        if (problem) return fail(problem);
+        puts(askEngine("status") ? "Saved. Run \"bolt engine restart\" to apply the change. This stops all containers."
+                                 : "Saved for the next start.");
+        return 0;
+    }
     if ((argc != 4 && !(json && isStatus)) || folder[0] != '/')
-        return fail(@"Expected engine start, stop, restart or status [--json], then the data folder.");
+        return fail(@"Expected engine start, stop, restart, set or status [--json], then the data folder.");
     BOOL starting = !strcmp(command, "start") || !strcmp(command, "restart");
     if (!enterFolder(folder, starting)) {
         if (isStatus && access(folder, F_OK)) return show(nil, json);

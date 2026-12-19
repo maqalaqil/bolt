@@ -1,5 +1,5 @@
 //! Stages from the kernel handing over control to the engine accepting work.
-use crate::{account, agent, names, rosetta, shares, ssh, sys};
+use crate::{account, agent, names, rosetta, shares, ssh, storage, sys};
 use std::{
     fs, io,
     os::unix::{fs::PermissionsExt, process::CommandExt},
@@ -62,13 +62,16 @@ pub fn run() -> io::Result<()> {
         // One disposable VM per job. Its script owns the rest of the boot.
         return Err(Command::new("/init").exec());
     }
-    filesystems()?;
+    let limit = arguments
+        .split_ascii_whitespace()
+        .find_map(|word| word.strip_prefix("bolt.disk_limit=")?.parse().ok());
+    filesystems(limit)?;
     shares::mount_all(&arguments)?;
     if let Err(error) = rosetta::register(&arguments) {
         eprintln!("Bolt Linux: x86-64 images are unavailable: {error}");
     }
     import_starter()?;
-    serve()
+    serve(limit)
 }
 
 /// Files in the initial RAM disk stay in memory until they are unlinked.
@@ -77,7 +80,7 @@ fn release_ramdisk() {
     let _ = fs::remove_file("/init");
 }
 
-fn filesystems() -> io::Result<()> {
+fn filesystems(limit: Option<u64>) -> io::Result<()> {
     sys::mount("proc", "/proc", "proc", SAFE | libc::MS_NOEXEC, "")?;
     sys::mount("tmpfs", "/run", "tmpfs", SAFE, "mode=755")?;
     for directory in ["/dev/pts", "/dev/shm", "/run/bolt", ssh::FOLDER, GUEST_TMP] {
@@ -108,8 +111,25 @@ fn filesystems() -> io::Result<()> {
         fs::write(format!("/proc/sys/{name}"), value)?;
     }
     // Without nosuid, so programs like su work in read-only containers. Their
-    // files belong to IDs that exist only inside containers.
-    sys::mount("/dev/vdb", "/store", "ext4", libc::MS_NODEV, "")?;
+    // files belong to IDs that exist only inside containers. Unused inode
+    // tables of a large disk stay sparse on the Mac. Freed blocks return in batches (storage::keep).
+    sys::mount(
+        "/dev/vdb",
+        "/store",
+        "ext4",
+        libc::MS_NODEV,
+        "noinit_itable,errors=remount-ro",
+    )?;
+    // Growing while Linux runs would add free blocks that the limit does not
+    // hold back yet. A new disk already has its final size; an existing disk
+    // whose size was raised grows once, here, before anything is served.
+    storage::grow("/dev/vdb", "/store")?;
+    if let Some(bytes) = limit {
+        storage::limit("/store", bytes)?;
+    }
+    if let Err(error) = storage::swap("/dev/vdc") {
+        eprintln!("Bolt Linux: swap is unavailable: {error}");
+    }
     account::adopt("/store", FORMER_ID)
 }
 
@@ -186,7 +206,7 @@ fn import_starter() -> io::Result<()> {
 }
 
 /// Run the agent as an ordinary user. PID 1 only collects exited processes.
-fn serve() -> io::Result<()> {
+fn serve(limit: Option<u64>) -> io::Result<()> {
     // SAFETY: this process is single-threaded again after the module thread
     // was joined, so the child may continue with ordinary Rust code.
     let agent = sys::check(unsafe { libc::fork() })?;
@@ -209,6 +229,7 @@ fn serve() -> io::Result<()> {
         }
     });
     std::thread::spawn(clock);
+    std::thread::spawn(move || storage::keep("/store", limit));
     loop {
         // SAFETY: a null status pointer is allowed.
         let exited = unsafe { libc::waitpid(-1, std::ptr::null_mut(), 0) };
