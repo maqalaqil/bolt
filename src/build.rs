@@ -16,6 +16,7 @@ mod ignore;
 mod mode;
 mod mount;
 mod options;
+mod output;
 mod plan;
 mod prepared;
 pub(crate) mod remote;
@@ -54,13 +55,13 @@ struct Build {
 }
 
 impl Build {
-    fn native(&self, store: &Path, log: Option<&File>) -> Result<String> {
+    fn native(&self, store: &Path, log: Option<&File>, output: Option<&File>) -> Result<String> {
         // The engine changes this process for good. BuildKit may still need it.
         let worker = worker::Worker::start(0, || {
             if let Some(log) = log {
                 replace(log.as_fd(), 2)?;
             }
-            let built = self.run_engine(store)?;
+            let built = self.run_engine(store, output)?;
             if built.changed {
                 engine::sync_later(store);
             }
@@ -69,7 +70,7 @@ impl Build {
         Ok(worker::wait_any(&mut vec![worker])?.1)
     }
 
-    fn run_engine(&self, store: &Path) -> Result<engine::Built> {
+    fn run_engine(&self, store: &Path, output: Option<&File>) -> Result<engine::Built> {
         // Commands must not read the terminal or mix into Bolt's own output.
         let _streams = Streams::redirect()?;
         let options = &self.options;
@@ -86,6 +87,7 @@ impl Build {
                 pull: options.pull,
                 offline: options.offline,
                 tags: options.tags.iter().map(String::as_str).collect(),
+                output,
                 labels: &options.labels,
                 secrets: &options.secrets,
                 ssh: &options.ssh,
@@ -102,7 +104,8 @@ impl Build {
         &self,
         store: &Path,
         scratch: &Path,
-        archive: &Path,
+        kind: &str,
+        archive: File,
         log: Option<&File>,
     ) -> Result<()> {
         // Expose only the selected Dockerfile and its optional ignore file,
@@ -168,9 +171,9 @@ impl Build {
         // A constant exporter keeps local tags and paths out of BuildKit's CSV
         // options. Build progress is inherited on stderr. Only stdout is tar.
         let status = build
-            .args(["--output", "type=docker,name=bolt-build:local"])
+            .args(["--output", kind])
             .stdin(Stdio::null())
-            .stdout(File::create_new(archive)?)
+            .stdout(archive)
             .stderr(match log {
                 Some(log) => Stdio::from(log.try_clone()?),
                 None => Stdio::inherit(),
@@ -249,13 +252,25 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         true => Some(hidden_file(&scratch.0)?),
         false => None,
     };
-    let result = build.run(&store, &scratch.0, log.as_ref());
+    let run = |output: Option<&File>| build.run(&store, &scratch.0, log.as_ref(), output);
+    let result = match &build.options.output {
+        Some(output) => output
+            .receive(|output| run(Some(output)).map(drop))
+            .map(|()| String::new()),
+        None => run(None),
+    };
     if let (Err(_), Some(log)) = (&result, &mut log) {
         log.rewind()?;
         io::copy(log, &mut io::stderr())?;
     }
     let id = result?;
     let options = &build.options;
+    if options.output.is_some() {
+        if !options.tags.is_empty() {
+            eprintln!("bolt: --output stores files and no image, so there is nothing to tag");
+        }
+        return Ok(0);
+    }
     if let Some(path) = &options.id_file {
         fs::write(path, format!("sha256:{id}")).with_context(|| format!("writing {path:?}"))?;
     }
@@ -304,7 +319,14 @@ fn hidden_file(directory: &Path) -> Result<File> {
 }
 
 impl Build {
-    fn run(&self, store: &Path, scratch: &Path, log: Option<&File>) -> Result<String> {
+    /// Returns the ID of the image, or nothing if the files go to `output`.
+    fn run(
+        &self,
+        store: &Path,
+        scratch: &Path,
+        log: Option<&File>,
+        output: Option<&File>,
+    ) -> Result<String> {
         let options = &self.options;
         let reason = match (&options.unsupported, options.builder) {
             (Some(reason), Builder::Auto) => reason.clone(),
@@ -312,7 +334,7 @@ impl Build {
                 anyhow::bail!("the native builder does not support {reason}")
             }
             (_, Builder::BuildKit) => String::new(),
-            (None, _) => match self.native(store, log) {
+            (None, _) => match self.native(store, log, output) {
                 Err(error)
                     if options.builder == Builder::Auto && error.is::<plan::Unsupported>() =>
                 {
@@ -329,8 +351,13 @@ impl Build {
             "only the native builder can build for {}",
             options.platform
         );
+        if let Some(output) = output {
+            self.export(store, scratch, "type=tar", output.try_clone()?, log)?;
+            return Ok(String::new());
+        }
         let archive = scratch.join("image.tar");
-        self.export(store, scratch, &archive, log)?;
+        let kind = "type=docker,name=bolt-build:local";
+        self.export(store, scratch, kind, File::create_new(&archive)?, log)?;
         let mut id = String::new();
         for tag in &options.tags {
             id = registry::load_archive(store, &archive, tag)?;

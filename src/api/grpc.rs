@@ -28,7 +28,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
     fmt::Write as _,
-    io::{self, Read, Write as _},
+    io::{self, Read, Seek, Write as _},
     os::{fd::AsFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     rc::Rc,
@@ -420,7 +420,16 @@ impl Server {
         let built = async {
             let frontend = Frontend::parse(input)?;
             let mut options = frontend.options()?;
-            options.tags = control.tags()?;
+            let exported = match control.output()? {
+                Output::Image(tags) => {
+                    options.tags = tags;
+                    None
+                }
+                Output::Files { archive } => {
+                    options.output = Some(session::scratch(&self.base, "export")?);
+                    Some(archive)
+                }
+            };
             let session = Session::open(&self.base, &control.session).await?;
             progress.start("[internal] load build definition");
             let remote = self.fetch(&session, &options, frontend.separate()).await?;
@@ -454,13 +463,23 @@ impl Server {
                 Some(remote) => Main::Remote(remote),
                 None => Main::Local(&excluded),
             };
-            self.run(&session, &options, context, &mut progress).await
+            let id = self.run(&session, &options, context, &mut progress).await?;
+            let (Some(archive), Some(mut files)) = (exported, options.output) else {
+                return Ok(Some(id));
+            };
+            progress.start("exporting to client");
+            files.rewind()?;
+            match archive {
+                true => session.export_archive(&files).await?,
+                false => session.export_files(&files).await?,
+            }
+            Ok(None)
         }
         .await;
         match built {
             Ok(id) => {
                 progress.close(None);
-                *solve.image.borrow_mut() = Some(id);
+                *solve.image.borrow_mut() = id;
                 // The client passes this reference back, and nothing else.
                 let reference = Message::default().bytes(1, b"bolt");
                 let result = Message::default().message(3, &reference);
@@ -797,10 +816,23 @@ impl Control {
         if let Some(what) = self.unsupported {
             bail!("Bolt's build engine does not support {what}");
         }
-        self.tags().map(drop)
+        self.output().map(drop)
     }
 
-    fn tags(&self) -> Result<Vec<String>> {
+    fn output(&self) -> Result<Output> {
+        if let [(kind @ ("local" | "tar"), options)] = self
+            .exporters
+            .iter()
+            .map(|(kind, options)| (kind.as_str(), options))
+            .collect::<Vec<_>>()[..]
+        {
+            if let Some(option) = options.keys().next() {
+                bail!("Bolt's build engine does not support the output option {option}");
+            }
+            return Ok(Output::Files {
+                archive: kind == "tar",
+            });
+        }
         let mut tags = Vec::new();
         for (kind, options) in &self.exporters {
             ensure!(
@@ -821,8 +853,17 @@ impl Control {
                 }
             }
         }
-        Ok(tags)
+        Ok(Output::Image(tags))
     }
+}
+
+#[derive(Debug, PartialEq)]
+enum Output {
+    /// The local store, under these names.
+    Image(Vec<String>),
+    /// The client gets the files of the last stage, one by one or as a tar
+    /// archive, and the store gets no image.
+    Files { archive: bool },
 }
 
 /// The inner request: the options of `docker build`.
@@ -1148,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_local_store_is_an_output() {
+    fn images_stay_here_and_files_go_to_the_client() {
         let exporter = |kind: &str, options: &[(&str, &str)]| {
             let exporter = options.iter().fold(
                 Message::default().bytes(1, kind.as_bytes()),
@@ -1158,15 +1199,19 @@ mod tests {
                 .bytes(1, b"id")
                 .bytes(5, b"session")
                 .message(13, &exporter);
-            Control::parse(&request(&message)).unwrap().tags()
+            Control::parse(&request(&message)).unwrap().output()
         };
         assert_eq!(
             exporter("moby", &[("name", "a:1,b")]).unwrap(),
-            ["a:1", "b"]
+            Output::Image(vec!["a:1".into(), "b".into()])
         );
         assert!(exporter("moby", &[("name", "Not A Name")]).is_err());
         assert!(exporter("moby", &[("push", "true")]).is_err());
-        assert!(exporter("tar", &[]).is_err());
+        for (kind, archive) in [("tar", true), ("local", false)] {
+            assert_eq!(exporter(kind, &[]).unwrap(), Output::Files { archive });
+            assert!(exporter(kind, &[("mode", "delete")]).is_err());
+        }
+        assert!(exporter("oci", &[]).is_err());
         // Source policies, the proxy network, and what future clients add.
         for (field, refused) in [(11, false), (14, false), (15, true), (17, true), (99, true)] {
             let message = Message::default().bytes(1, b"id").number(field, 1);

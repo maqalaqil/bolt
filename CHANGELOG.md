@@ -22,6 +22,7 @@
 - The API server keeps answering while the kernel holds a killed process, for example because of a dead network mount. It used to wait for that process.
 - `docker start` succeeds for a container that already runs, as in Docker. It failed with "already started".
 - Fix: volumes sent through the [import routes](docs/api.md#import-images-and-volumes) failed with "joining the mapped user namespace: Invalid argument" when the server kept its namespace record in the store, as on the Mac and on Linux hosts without `/run/user/UID`. Files of other container users now keep their owners there.
+- `bolt build -o DIR` and `docker build -o DIR` [store the files of a build](docs/build.md#get-files-instead-of-an-image) in a directory or a tar archive instead of an image.
 
 ## 0.3.0-dev.24 · Prerelease
 

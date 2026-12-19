@@ -67,6 +67,8 @@ pub(crate) struct Options {
     pub files: Option<(String, Option<String>)>,
     /// Extra contexts from addresses, by their place in `contexts`.
     pub wanted: Vec<(usize, String)>,
+    /// Where the files go as a tar archive, instead of an image.
+    pub output: Option<File>,
 }
 
 /// What a Dockerfile needs from the client before its build starts.
@@ -717,6 +719,7 @@ impl<'a> Build<'a> {
                 no_cache: options.no_cache,
                 pull: options.pull,
                 tags: options.tags.iter().map(String::as_str).collect(),
+                output: options.output.as_ref(),
                 labels: &options.labels,
                 secrets: &options.secrets,
                 ssh: &options.ssh,

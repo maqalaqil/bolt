@@ -665,6 +665,71 @@ fn command_line_options_reach_the_image() {
 
 #[test]
 #[ignore = "needs BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn files_leave_the_store_instead_of_an_image() {
+    use std::os::unix::fs::MetadataExt;
+    let Some(p) = Project::new("output") else {
+        return;
+    };
+    p.write(
+        "Dockerfile",
+        "FROM base AS make\nRUN mkdir -p /out/sub; cd /out; echo old > sub/gone; echo hi > run; \\\n\
+         chmod 751 run; ln run twice; ln -s run sub/link; chown 7:8 sub\n\
+         RUN rm /out/sub/gone\nFROM scratch AS files\nCOPY --from=make /out /\nFROM scratch AS none\n",
+    );
+    let build = |args: &[&str]| {
+        let mut all = vec!["build", "--builder=native"];
+        all.extend(args);
+        all.push("ctx");
+        p.bolt(&all)
+    };
+    for _ in 0..2 {
+        let output = build(&["--target=files", "-o", "out/dir"]);
+        assert!(output.status.success() && output.stdout.is_empty());
+    }
+    let out = p.0.join("out/dir");
+    let meta = |name: &str| fs::symlink_metadata(out.join(name)).unwrap();
+    assert_eq!(fs::read(out.join("run")).unwrap(), b"hi\n");
+    assert_eq!(meta("run").mode() & 0o7777, 0o751);
+    assert_eq!(meta("run").ino(), meta("twice").ino());
+    // The files belong to whoever runs the build.
+    assert_eq!(meta("sub").uid(), fs::metadata(&p.0).unwrap().uid());
+    let names = |bytes: &[u8]| -> Vec<(String, u64)> {
+        tar::Archive::new(bytes)
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.path().unwrap().display().to_string();
+                (name, entry.header().uid().unwrap())
+            })
+            .collect()
+    };
+    let expected = [("run", 0), ("sub/", 7), ("sub/link", 0), ("twice", 0)]
+        .map(|(name, user)| (name.to_owned(), user));
+    let output = build(&["--target=files", "-o", "-"]);
+    assert!(output.status.success());
+    assert_eq!(names(&output.stdout), expected);
+    ok(build(&[
+        "--target=files",
+        "--output",
+        "type=tar,dest=out/a.tar",
+    ]));
+    assert_eq!(names(&fs::read(p.0.join("out/a.tar")).unwrap()), expected);
+
+    ok(build(&["--target=none", "-o", "nothing"]));
+    assert_eq!(fs::read_dir(p.0.join("nothing")).unwrap().count(), 0);
+    // A whole system has files that the caller could not read in the store.
+    ok(build(&["--target=make", "-o", "all"]));
+    assert!(p.0.join("all/bin/sh").symlink_metadata().is_ok());
+    p.write("Dockerfile", "FROM base AS files\nRUN exit 3\n");
+    assert!(!build(&["-o", "type=tar,dest=out/a.tar"]).status.success());
+    assert_eq!(names(&fs::read(p.0.join("out/a.tar")).unwrap()), expected);
+    let listed = ok(p.bolt(&["images"]));
+    assert!(!listed.contains("app"), "{listed}");
+}
+
+#[test]
+#[ignore = "needs BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
 fn sources_come_from_addresses_and_keep_their_parents() {
     use std::{
         io::{BufRead, BufReader, Write},

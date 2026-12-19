@@ -170,6 +170,23 @@ fn failed_build_or_validation_keeps_old_image_and_cleans_scratch() {
 }
 
 #[test]
+fn buildkit_can_give_files_instead_of_an_image() {
+    let p = Project::new("output");
+    p.layer();
+    p.helper(
+        "buildctl",
+        "printf '%s\\n' \"$@\" > arguments; /bin/cat root.tar",
+    );
+    ok(p.build(&["--builder=buildkit", "-o", "out", "app source"])
+        .output()
+        .unwrap());
+    assert_eq!(fs::read(p.0.join("out/built")).unwrap(), b"yes");
+    let arguments = fs::read_to_string(p.0.join("arguments")).unwrap();
+    assert!(arguments.ends_with("--output\ntype=tar\n"), "{arguments}");
+    p.check_cleanup();
+}
+
+#[test]
 fn passes_explicit_options_and_publishes_after_validation() {
     let p = Project::new("success");
     p.helper(
