@@ -9,13 +9,13 @@
 - `bolt domains serve` opens containers at [`http://NAME.bolt.localhost`](docs/networking.md#open-containers-by-name-in-a-browser) and over HTTPS, with no change to the system. `bolt domains certificate` prints the certificate to trust.
 - `docker build` works through Bolt's socket, [with Buildx and with the classic endpoint](docs/docker-cli.md#build-an-image-through-the-docker-api). It runs on Bolt's own engine and starts no BuildKit container.
 - Builds accept [`--build-context` and `--add-host`](docs/build.md#options-and-limits), and Docker clients can also lend SSH agents with `--ssh`.
+- `ADD` in a Dockerfile downloads from [addresses and Git repositories](docs/build.md), with `--checksum`, `--unpack` and `--keep-git-dir`, and unpacks zstd, xz and bzip2 archives. `COPY` supports `--parents` and `--exclude`.
 
 ## 0.3.0-dev.24 · Prerelease
 
 - A mount or image volume whose target resolves to the container's root is refused with a clear error, as Docker refuses `/`.
 - [Run one large model across three computers](mesh/README.md#run-a-large-model-on-three-computers) in Bolt Desktop. Import quantized GGUF files or download pinned Qwen models, verify devices with pairing codes, check available capacity and split layers automatically. GPU projections support Metal, OpenCL and CUDA. The optional [loopback API](mesh/docs/api.md) supports multi-turn chat and streaming.
 - The managed Mac VM runs [x86-64 Linux programs](docs/macos.md#run-x86-64-images) if Rosetta is installed.
-- Build Dockerfiles [without BuildKit or any daemon](docs/build.md). `bolt build` and `bolt compose build` run each step in a rootless container, keep unchanged steps in a cache and build independent stages at the same time. Dockerfiles that need more, such as `ADD` from a URL, still use BuildKit, and Bolt says why.
 - Lend cache directories, secrets, SSH agents and files to single build steps with [`RUN --mount`](docs/build.md#mounts-for-one-step). Secrets never reach the image, the cache or the history.
 - `bolt build` also accepts several tags, `--platform`, `--label`, `--network none`, `--quiet`, `--iidfile`, a Dockerfile on standard input and [a cache directory](docs/build.md#move-the-cache-between-machines) that other machines can use.
 - A refused upload larger than 4 MiB, such as a big `docker import` on a busy machine, could still end with "broken pipe". Clients now get time to read the reason.

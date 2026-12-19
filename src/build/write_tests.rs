@@ -1,4 +1,4 @@
-use super::{super::hashes::Hashes, super::ignore::Ignore, *};
+use super::{super::hashes::Hashes, super::ignore::Ignore, super::tree::Filter, *};
 use std::path::PathBuf;
 use std::{
     fs,
@@ -35,15 +35,11 @@ impl Dir {
         let tree = Tree::context(&self.path("ctx"), Ignore::default())?;
         let copy = Copy {
             add,
-            from: None,
             sources: sources.iter().map(|s| s.to_string()).collect(),
             target: target.into(),
-            chown: None,
-            chmod: None,
-            link: false,
-            inline: Vec::new(),
+            ..Copy::default()
         };
-        let items = tree.select(&copy.sources, &mut Hashes::none())?;
+        let items = tree.select(&copy.sources, &Filter::default(), &mut Hashes::none())?;
         let root = File::open(self.path("out/root"))?;
         let meta = root.metadata()?;
         let mut writer = Writer::new(&root, None, chmod)?;
@@ -51,7 +47,15 @@ impl Dir {
             uid: meta.uid(),
             gid: meta.gid(),
         });
-        writer.copy(&tree, &copy, &items)
+        writer.copy(&copy, &[part(&tree, items, add)])
+    }
+}
+
+fn part(tree: &Tree, items: Vec<Item>, unpack: bool) -> Part<'_> {
+    Part {
+        tree,
+        items,
+        unpack,
     }
 }
 
@@ -174,22 +178,19 @@ fn a_file_that_changes_after_the_scan_is_an_error() {
     let dir = Dir::new("race");
     fs::write(dir.path("ctx/f"), "old").unwrap();
     let tree = Tree::context(&dir.path("ctx"), Ignore::default()).unwrap();
-    let items = tree.select(&["f".into()], &mut Hashes::none()).unwrap();
+    let items = tree
+        .select(&["f".into()], &Filter::default(), &mut Hashes::none())
+        .unwrap();
     fs::write(dir.path("ctx/f"), "longer").unwrap();
     let root = File::open(dir.path("out/root")).unwrap();
     let copy = Copy {
-        add: false,
-        from: None,
         sources: vec!["f".into()],
         target: "/f".into(),
-        chown: None,
-        chmod: None,
-        link: false,
-        inline: Vec::new(),
+        ..Copy::default()
     };
     let error = Writer::new(&root, None, None)
         .unwrap()
-        .copy(&tree, &copy, &items)
+        .copy(&copy, &[part(&tree, items, false)])
         .unwrap_err();
     assert!(format!("{error:#}").contains("changed during"), "{error:#}");
 }
@@ -202,24 +203,21 @@ fn chmod_covers_created_parents_but_not_archives() {
     let mode = |path: &str| fs::metadata(dir.path(path)).unwrap().mode() & 0o7777;
     let before = mode("out/root/old");
     let tree = Tree::context(&dir.path("ctx"), Ignore::default()).unwrap();
-    let items = tree.select(&["f".into()], &mut Hashes::none()).unwrap();
+    let items = tree
+        .select(&["f".into()], &Filter::default(), &mut Hashes::none())
+        .unwrap();
     let root = File::open(dir.path("out/root")).unwrap();
     let copy = Copy {
-        add: false,
-        from: None,
         sources: vec!["f".into()],
         target: "/old/a/b/f".into(),
-        chown: None,
-        chmod: None,
-        link: false,
-        inline: Vec::new(),
+        ..Copy::default()
     };
     let mut writer = Writer::new(&root, None, Some("0710")).unwrap();
     writer.owner = Some(Owner {
         uid: root.metadata().unwrap().uid(),
         gid: root.metadata().unwrap().gid(),
     });
-    writer.copy(&tree, &copy, &items).unwrap();
+    writer.copy(&copy, &[part(&tree, items, false)]).unwrap();
     assert_eq!(mode("out/root/old"), before);
     for path in ["a", "a/b", "a/b/f"] {
         assert_eq!(mode(&format!("out/root/old/{path}")), 0o710, "{path}");
@@ -239,5 +237,5 @@ fn chmod_covers_created_parents_but_not_archives() {
     writer.extract(&archive[..], OsStr::new("new")).unwrap();
     assert_eq!(mode("out/root/new/t/x"), 0o640);
     assert_ne!(mode("out/root/new"), 0o710);
-    assert_eq!(writer.mode, Some(0o710));
+    assert_eq!(writer.mode, Some(Mode::Fixed(0o710)));
 }

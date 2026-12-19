@@ -1,6 +1,7 @@
 //! .dockerignore rules. Later rules win, `!` includes again, and a rule that
 //! matches a directory also covers everything below it.
 use anyhow::{ensure, Result};
+use std::ffi::OsStr;
 
 pub const MAX_FILE: u64 = 1 << 20;
 const MAX_RULES: usize = 10_000;
@@ -187,9 +188,20 @@ pub struct Parent(Vec<bool>);
 
 impl Ignore {
     pub fn parse(text: &str) -> Result<Self> {
-        let mut rules = Vec::new();
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        for line in text.lines().filter(|line| !line.starts_with('#')) {
+        Self::rules(text.lines().filter(|line| !line.starts_with('#')))
+    }
+
+    /// The patterns of `--exclude`. A leading slash is not special there, so
+    /// such a pattern never matches anything.
+    pub fn patterns(patterns: &[String]) -> Result<Self> {
+        let text = |pattern: &&str| !pattern.trim_start_matches('!').trim().starts_with('/');
+        Self::rules(patterns.iter().map(|p| p.trim()).filter(text))
+    }
+
+    fn rules<'a>(lines: impl Iterator<Item = &'a str>) -> Result<Self> {
+        let mut rules = Vec::new();
+        for line in lines {
             let line = line.trim();
             let (include, pattern) = match line.strip_prefix('!') {
                 Some(rest) => (true, rest.trim()),
@@ -213,17 +225,17 @@ impl Ignore {
                 prefix: names[..count].iter().map(|s| s.to_string()).collect(),
                 glob: Glob::new(&pattern, true)?,
             });
-            ensure!(rules.len() <= MAX_RULES, "too many .dockerignore rules");
+            ensure!(rules.len() <= MAX_RULES, "too many rules to ignore files");
         }
         Ok(Self(rules))
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     /// Return whether `path` is excluded, and the state for its entries.
-    pub fn check(&self, path: &str, parent: &Parent) -> (bool, Parent) {
+    pub fn check(&self, path: impl AsRef<OsStr>, parent: &Parent) -> (bool, Parent) {
+        if self.0.is_empty() {
+            return (false, Parent::default());
+        }
+        let path = &*path.as_ref().to_string_lossy();
         let mut excluded = false;
         let mut matched = Vec::with_capacity(self.0.len());
         for (at, rule) in self.0.iter().enumerate() {
@@ -239,6 +251,18 @@ impl Ignore {
             matched.push(hit);
         }
         (excluded, Parent(matched))
+    }
+
+    /// The same for a path whose directories were not checked yet.
+    pub fn check_all(&self, path: &str) -> (bool, Parent) {
+        let mut result = (false, Parent::default());
+        if self.0.is_empty() || path.is_empty() {
+            return result;
+        }
+        for (end, _) in path.match_indices('/').chain([(path.len(), "")]) {
+            result = self.check(&path[..end], &result.1);
+        }
+        result
     }
 
     /// Whether an excluded directory can still contain included entries.

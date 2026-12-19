@@ -156,8 +156,7 @@ fn heredoc_commands_reach_the_shell() {
 fn unsupported_and_invalid_steps_differ() {
     for text in [
         "RUN --device=x y",
-        "COPY --parents a b",
-        "ADD https://example.com/x /",
+        "ADD --checksum=sha512:0 https://example.com/x /",
     ] {
         let error = steps(text, &[]).err().unwrap();
         assert!(error.is::<Unsupported>(), "{text}: {error:#}");
@@ -170,6 +169,11 @@ fn unsupported_and_invalid_steps_differ() {
         "STOPSIGNAL NOPE",
         "HEALTHCHECK --interval=x CMD y",
         "ADD --from=x a b",
+        "COPY --unpack a b",
+        "COPY --exclude a b",
+        "ADD --checksum=main https://example.com/x.git /",
+        "ADD --checksum=sha256:0 https://example.com/x /",
+        "ADD --checksum=sha256:0000000000000000000000000000000000000000000000000000000000000000 x /",
         "USER $NONE",
     ] {
         let error = steps(text, &[]).err().unwrap();
@@ -184,4 +188,32 @@ fn the_root_directory_needs_no_layer() {
     assert_eq!(steps[1].action, Action::None);
     assert_eq!(steps[1].history, "WORKDIR /");
     assert_eq!(state.config["WorkingDir"], "/");
+}
+
+#[test]
+fn copy_filters_and_addresses_are_parsed() {
+    let digest = "0123456789abcdef".repeat(4);
+    let text = format!(
+        "ENV E=txt\nCOPY --chmod=1 --parents --exclude=*.$E --exclude=b a /x/\n\
+         ADD --checksum=sha256:{digest} --unpack=false https://h.example/x?y#z /x"
+    );
+    let (_, steps) = steps(&text, &[]).unwrap();
+    let Action::Copy(copy) = &steps[1].action else {
+        panic!();
+    };
+    assert!(copy.parents && copy.unpack.is_none());
+    assert_eq!(copy.exclude, ["*.txt", "b"]);
+    assert_eq!(
+        steps[1].history,
+        "COPY --parents --chmod=1 a /x/ # buildkit"
+    );
+    let Action::Copy(add) = &steps[2].action else {
+        panic!();
+    };
+    assert_eq!(add.checksum.as_deref(), Some(digest.as_str()));
+    assert_eq!(add.unpack, Some(false));
+    assert_eq!(
+        steps[2].history,
+        "ADD https://h.example/x?y#z /x # buildkit"
+    );
 }

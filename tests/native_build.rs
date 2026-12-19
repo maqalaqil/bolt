@@ -3,7 +3,10 @@
 //! BOLT_TEST_USERMAP=1 on a host with subordinate user IDs.
 use std::{
     fs::{self, DirBuilder},
-    os::unix::fs::{symlink, DirBuilderExt, PermissionsExt},
+    os::unix::{
+        fs::{symlink, DirBuilderExt, PermissionsExt},
+        process::CommandExt,
+    },
     path::PathBuf,
     process::{Command, Output},
 };
@@ -648,4 +651,220 @@ fn command_line_options_reach_the_image() {
     .unwrap();
     ok(child.wait_with_output().unwrap());
     assert_eq!(p.sh("cat /piped"), "1");
+}
+
+#[test]
+#[ignore = "needs BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn sources_come_from_addresses_and_keep_their_parents() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+    };
+    let Some(p) = Project::new("sources") else {
+        return;
+    };
+    p.write("src/a/one.txt", "1");
+    p.write("src/a/one.md", "1");
+    p.write("src/two.txt", "2");
+    for (path, mode) in [
+        ("src", 0o755),
+        ("src/a", 0o700),
+        ("src/a/one.txt", 0o600),
+        ("src/two.txt", 0o644),
+    ] {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(p.0.join("ctx").join(path), mode).unwrap();
+    }
+    let archive = {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(2);
+        header.set_mode(0o640);
+        header.set_uid(7);
+        header.set_gid(8);
+        tar.append_data(&mut header, "in/side", &b"in"[..]).unwrap();
+        tar.into_inner().unwrap()
+    };
+    for (program, name) in [("xz", "a.xz"), ("bzip2", "a.bz2"), ("zstd", "a.zst")] {
+        let mut child = Command::new(program)
+            .arg("-c")
+            .stdin(std::process::Stdio::piped())
+            .stdout(fs::File::create(p.0.join("ctx").join(name)).unwrap())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&archive).unwrap();
+        assert!(child.wait().unwrap().success());
+        let mode = fs::Permissions::from_mode(0o644);
+        fs::set_permissions(p.0.join("ctx").join(name), mode).unwrap();
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            count.fetch_add(1, Ordering::SeqCst);
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let first = lines.next().unwrap().unwrap();
+            lines
+                .take_while(|line| !line.as_ref().unwrap().is_empty())
+                .count();
+            let body: &[u8] = if first.contains(".tar") {
+                &archive
+            } else {
+                b"body"
+            };
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nLast-Modified: Mon, 01 Jan 2001 00:00:00 GMT\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(body).unwrap();
+        }
+    });
+    let digest = "230d8358dc8e8890b4c58deeb62912ee2f20357ae92a5cc861b98e68fe31acb5";
+    p.write(
+        "Dockerfile",
+        &format!(
+            "FROM base\n\
+             COPY --parents --exclude=**/*.md src/a src/./*.txt /p/\n\
+             ADD {address}/d/f.bin?x=1 {address}/i.tar src/two.txt /r/\n\
+             ADD --checksum=sha256:{digest} --chmod=755 {address}/d/f.bin?x=1 /single\n\
+             ADD --unpack {address}/i.tar /u/\n\
+             ADD a.xz a.bz2 /x/\nADD a.zst /z/\nADD --unpack=false a.xz /kept/\n"
+        ),
+    );
+    ok(p.build(&[]));
+    // Three steps and the two stages of looking at the cache need each
+    // address, but the server sees only one request for it.
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    let script = "cd /; find p r single u x z kept -exec stat -c '%n %a %u:%g' {} + | sort; \
+                  stat -c %Y /r/f.bin; cat /single";
+    assert_eq!(
+        p.sh(script),
+        "kept 755 0:0\nkept/a.xz 644 0:0\n\
+         p 755 0:0\np/src 755 0:0\np/src/a 700 0:0\np/src/a/one.txt 600 0:0\np/two.txt 644 0:0\n\
+         r 755 0:0\nr/f.bin 600 0:0\nr/i.tar 600 0:0\nr/two.txt 644 0:0\nsingle 755 0:0\n\
+         u 755 0:0\nu/in 755 0:0\nu/in/side 640 7:8\n\
+         x 755 0:0\nx/in 755 0:0\nx/in/side 640 7:8\n\
+         z 755 0:0\nz/in 755 0:0\nz/in/side 640 7:8\n\
+         978307200\nbody"
+    );
+    assert_eq!(cached(&p.build(&[])), 7);
+    p.write(
+        "Dockerfile",
+        &format!(
+            "FROM base\nADD --checksum=sha256:{} {address}/d/other /x\n",
+            "0".repeat(64)
+        ),
+    );
+    let output = p.build(&[]);
+    assert!(!output.status.success());
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("digest mismatch"), "{text}");
+}
+
+#[test]
+#[ignore = "needs git, BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn sources_come_from_git_repositories() {
+    let Some(p) = Project::new("git") else {
+        return;
+    };
+    let work = p.0.join("work");
+    fs::create_dir_all(work.join("docs")).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&work)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        ok(output).trim().to_owned()
+    };
+    let write = |name: &str, text: &str| fs::write(work.join(name), text).unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    write("docs/a", "first");
+    write("tool", "tool");
+    fs::set_permissions(work.join("tool"), fs::Permissions::from_mode(0o755)).unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "one"]);
+    git(&["tag", "-a", "v1", "-m", "v1"]);
+    let first = git(&["rev-parse", "HEAD"]);
+    write("docs/a", "second");
+    git(&["commit", "-q", "-a", "-m", "two"]);
+    fs::create_dir(p.0.join("served")).unwrap();
+    let bare = p.0.join("served/r.git");
+    let publish = || {
+        let _ = fs::remove_dir_all(&bare);
+        git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+        fs::write(bare.join("git-daemon-export-ok"), "").unwrap();
+    };
+    publish();
+    // Ask the system for a free port. The server cannot do that itself.
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let mut server = Command::new("git")
+        .arg("daemon")
+        .arg(format!("--base-path={}", p.0.join("served").display()))
+        .args([
+            "--listen=127.0.0.1",
+            &format!("--port={port}"),
+            "--reuseaddr",
+        ])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let ready = (0..500).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    });
+    assert!(ready);
+    let address = format!("git://127.0.0.1:{port}/r.git");
+    p.write(
+        "Dockerfile",
+        &format!(
+            "FROM base\nADD {address} /new/\nADD {address}#v1:docs /old\n\
+             ADD --checksum={first} {address}#{first} /pinned/\n\
+             ADD --keep-git-dir {address}#v1 /kept/\n"
+        ),
+    );
+    ok(p.build(&[]));
+    let script = "cat /new/docs/a /old/a /pinned/docs/a; echo; cat /kept/.git/HEAD; \
+                  find /new -exec stat -c '%n %a %u' {} + | sort";
+    assert_eq!(
+        p.sh(script),
+        format!(
+            "secondfirstfirst\n{first}\n\
+             /new 755 0\n/new/docs 755 0\n/new/docs/a 644 0\n/new/tool 755 0\n"
+        )
+    );
+    assert_eq!(cached(&p.build(&[])), 4);
+    write("docs/a", "third");
+    git(&["commit", "-q", "-a", "-m", "three"]);
+    publish();
+    // Only the branch has moved.
+    assert_eq!(cached(&p.build(&[])), 0);
+    assert_eq!(p.sh("cat /new/docs/a"), "third");
+    p.write(
+        "Dockerfile",
+        &format!("FROM base\nADD --checksum={first} {address} /x/\n"),
+    );
+    let output = p.build(&[]);
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && text.contains("expected commit"),
+        "{text}"
+    );
+    // The daemon is a child of `git`, in the same process group.
+    let group = format!("-{}", server.id());
+    let _ = Command::new("kill").args(["--", &group]).status();
+    let _ = server.wait();
 }
