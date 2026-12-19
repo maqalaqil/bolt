@@ -95,12 +95,16 @@ jobs:
           BT
           sudo bpftrace "$RUNNER_TEMP/t.bt" > "$RUNNER_TEMP/bpf.log" 2>&1 &
           sleep 5
-          python3 bench/trial/pauses.py "$RUNNER_TEMP/kept" 40 800 40 "branch=$HOME/bin/bolt-BRANCH"
+          python3 bench/trial/pauses.py "$RUNNER_TEMP/kept" 25 800 40 "branch=$HOME/bin/bolt-BRANCH"
           sudo pkill -INT -x bpftrace || true
           sleep 2
           echo "SLOW SYNCS AND JOURNAL WAITS"
           grep -cE " SYNC " "$RUNNER_TEMP/bpf.log" || true
-          grep -A9 -E "^[0-9]+ (SYNC|JWAIT)" "$RUNNER_TEMP/bpf.log" | head -400
+          # One line per event, with the callers that tell an unmount from a syncfs.
+          awk '/^[0-9]+ (SYNC|JWAIT)/ { if (line) print line; line = $0; n = 0; next }
+               /^[ \t]+[a-z_]/ { gsub(/^[ \t]+|\+[0-9]+$/, ""); if (n < 6) line = line " < " $0; n++; next }
+               { if (line) print line; line = ""; n = 0 }
+               END { if (line) print line }' "$RUNNER_TEMP/bpf.log" | sed -E 's/ < sync_filesystem < sync_filesystem//'
           sed -n '/^@sync/,/^$/p' "$RUNNER_TEMP/bpf.log"
       - name: Disk space of a large layer
         if: false
