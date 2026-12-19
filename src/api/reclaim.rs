@@ -9,7 +9,6 @@ use crate::{
     runtime::{layer::Discarded, occupied, scratch},
 };
 use anyhow::{ensure, Context, Result};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     fs::{self, File},
     io::{self, Read, Write as _},
@@ -217,45 +216,33 @@ fn remove(discarded: Discarded) -> Option<File> {
     discarded.root
 }
 
-/// In a burst, allow two queues of metadata to accumulate per hint.
-/// During sustained turnover, unmounts already compete with new writes.
-/// Smaller journal transactions then reduce the size of each stall.
-#[derive(Default)]
-struct Writeback {
-    busy: AtomicBool,
-    removed: std::sync::atomic::AtomicUsize,
-    active: Mutex<()>,
-}
+// One hint per half-queue bounds metadata growth even before the first
+// drain. Keep the same cadence throughout a burst. Too many small commits
+// make new mounts contend with writeback, but larger ones stall removals.
+const SYNC_INTERVAL: usize = BACKLOG / 2;
 
-impl Writeback {
-    fn due(&self) -> bool {
-        // Advisory only. Switching cadence never changes ownership or
-        // postpones a forced drain. Keep counting across transitions.
-        let interval = if self.busy.load(Ordering::Relaxed) {
-            48
-        } else {
-            2 * BACKLOG
-        };
-        self.removed
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1)
-            .is_multiple_of(interval)
-    }
+fn sync_due(removed: usize) -> bool {
+    removed.is_multiple_of(SYNC_INTERVAL)
 }
 
 /// Request a commit of the changed parent directory while other workers
 /// continue deleting. The kernel can start a new journal transaction
 /// before metadata from a long burst fills the current one. This is a
 /// scheduling hint only: deletion and persistence never depend on it.
-fn remove_and_flush(discarded: Discarded, writeback: &Writeback) -> Option<File> {
-    let shelf = if discarded.root.is_some() && writeback.due() {
+fn remove_and_flush(discarded: Discarded) -> Option<File> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static REMOVED: AtomicUsize = AtomicUsize::new(1);
+    // Bound the dirty metadata per transaction. Let the other deletion
+    // workers make progress even when the disk takes longer than a batch.
+    static SYNC: Mutex<()> = Mutex::new(());
+    let shelf = if discarded.root.is_some() && sync_due(REMOVED.fetch_add(1, Ordering::Relaxed)) {
         discarded.path.parent().and_then(|dir| File::open(dir).ok())
     } else {
         None
     };
     let mount = remove(discarded);
     if let Some(shelf) = shelf {
-        if let Ok(_guard) = writeback.active.try_lock() {
+        if let Ok(_guard) = SYNC.try_lock() {
             let _ = shelf.sync_all();
         }
     }
@@ -285,7 +272,7 @@ fn capacity() -> usize {
 
 /// Prefer a quiet interval for disk writeback. A continuous stream must
 /// still drain at the resource cap or time limit, even with a full queue.
-fn release(mounts: &mpsc::Receiver<File>, writeback: &Writeback) {
+fn release(mounts: &mpsc::Receiver<File>) {
     let mut ceiling = GROUP;
     while let Ok(first) = mounts.recv() {
         let complete = Instant::now() + GATHER;
@@ -302,7 +289,6 @@ fn release(mounts: &mpsc::Receiver<File>, writeback: &Writeback) {
             group.push(mount);
         }
         let next = next_ceiling(group.len(), limit, Instant::now() >= complete);
-        writeback.busy.store(next == STEADY, Ordering::Relaxed);
         close_group(group, closing_threads(next));
         ceiling = next;
     }
@@ -354,11 +340,7 @@ pub(crate) fn run() -> Result<i32> {
     let (sender, queue) = mpsc::sync_channel::<Discarded>(backlog);
     let queue = Arc::new(Mutex::new(queue));
     let (closing, gathered) = mpsc::sync_channel(backlog);
-    let writeback = Arc::new(Writeback::default());
-    let releaser = {
-        let writeback = writeback.clone();
-        thread::spawn(move || release(&gathered, &writeback))
-    };
+    let releaser = thread::spawn(move || release(&gathered));
     let mut threads = Vec::new();
     let mut mounts = Vec::new();
     while let Ok([directory, root]) = exec::receive_fds::<2>(&receiver) {
@@ -383,7 +365,6 @@ pub(crate) fn run() -> Result<i32> {
         if threads.len() < THREADS {
             let queue = queue.clone();
             let closing = closing.clone();
-            let writeback = writeback.clone();
             threads.push(thread::spawn(move || loop {
                 let next = match queue.lock() {
                     Ok(queue) => queue.recv(),
@@ -391,7 +372,7 @@ pub(crate) fn run() -> Result<i32> {
                 };
                 match next {
                     Ok(discarded) => {
-                        if let Some(mount) = remove_and_flush(discarded, &writeback) {
+                        if let Some(mount) = remove_and_flush(discarded) {
                             // Without a receiver it closes right here.
                             let _ = closing.send(mount);
                         }
@@ -436,18 +417,11 @@ mod tests {
     }
 
     #[test]
-    fn sync_cadence_follows_pressure_without_resetting_work() {
-        let writeback = Writeback::default();
-        let due = |start, end| {
-            (start..=end)
-                .filter(|_| writeback.due())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(due(1, 550), [256, 512]);
-        writeback.busy.store(true, Ordering::Relaxed);
-        assert_eq!(due(551, 690), [576, 624, 672]);
-        writeback.busy.store(false, Ordering::Relaxed);
-        assert_eq!(due(691, 1050), [768, 1024]);
+    fn sync_hints_are_even_before_and_after_the_first_drain() {
+        let hints: Vec<_> = (1..=GROUP + STEADY).filter(|&n| sync_due(n)).collect();
+        assert_eq!(hints.len(), 2 * (GROUP + STEADY) / BACKLOG);
+        assert_eq!(&hints[..2], &[BACKLOG / 2, BACKLOG]);
+        assert!(hints.windows(2).all(|w| w[1] - w[0] == BACKLOG / 2));
     }
 
     #[test]
@@ -460,7 +434,7 @@ mod tests {
         }
         drop(writer);
         drop(tx);
-        release(&rx, &Writeback::default());
+        release(&rx);
         reader.set_nonblocking(true).unwrap();
         assert_eq!(reader.read(&mut [0]).unwrap(), 0);
     }
