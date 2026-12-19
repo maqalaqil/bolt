@@ -4,6 +4,34 @@ The native benchmark compares complete container lifecycles on a single Linux ho
 
 For a source build, the idle benchmark workflow’s separate `phases` run alternates that build with the checksum-verified dev.25 ARM64 release on each host. This diagnostic times individual API requests. It does not affect the Kiri or Docker scores. Release comparisons below retain their original baselines.
 
+## Source build 566c137
+
+[Bolt source build 566c137](https://github.com/maqalaqil/bolt/commit/566c1375b45b989faeafb9511ba14eb1125cf975) led **83/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Bolt led every comparison in **4/6 rounds** against Kiri Lite and **6/6** against Docker. It led on the same **82/84 metrics against Kiri Lite** and **84/84 against Docker** in all six rounds.
+
+These changes are in the source build. The downloadable dev.25 packages still use the earlier cleanup policy. Of the 14 metrics that favored Kiri Lite in the [dev.25 pool](../results/0.3-dev.25/), Bolt now led **13/14** in the fixed pool and **12/14** in every round. Bolt kept its lead on all 70 metrics it won in the dev.25 pool. Counting rounds separately, Bolt led 501/504 against Kiri Lite and 504/504 against Docker. Several metrics share observations.
+
+Bolt waits for a quiet gap before closing detached mounts in groups. File deletion starts immediately. The helper also drains at a time or resource limit, so uninterrupted workloads can still stall. Single-use offline workers can stay ready across short pauses on loopback-only kernels. The writable layer for kept containers remains on disk.
+
+In the fixed series, the slowest of 3,600 sustained single-client no-ops per engine took **81.643 ms** for Bolt and **28.300 ms** for Kiri Lite. The p99 was 2.970 ms and 10.078 ms respectively.
+
+| Series | vs. Kiri Lite | vs. Docker | Bolt maximum (ms) | Kiri Lite maximum (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed 1 | 84/84 | 84/84 | 3.340 | 20.260 |
+| Fixed 2 | 84/84 | 84/84 | 27.789 | 28.300 |
+| Fixed 3 | 82/84 | 84/84 | 81.643 | 13.369 |
+| Repeat 1 | 84/84 | 84/84 | 4.755 | 22.490 |
+| Repeat 2 | 83/84 | 84/84 | 28.446 | 16.781 |
+| Repeat 3 | 84/84 | 84/84 | 11.217 | 39.608 |
+
+On the same three VMs, 90 jobs took more than 10 ms with dev.25 and 0 with the source build, out of 21,600 jobs per build. Median end-to-end time was 1.827 ms for dev.25 and 1.835 ms for the source build. The p99 was **5.033 ms and 3.454 ms**, respectively. The maximum was 364.655 ms and 6.529 ms. The diagnostic runs are separate from the 280,800 timed competitive jobs. All 21 VMs passed a 30-second CPU idle check of at least 95%. A long continuous stream can cross multiple cleanup limits. These tests measure blocks of up to 1,200 jobs at a time. In a separate [longer local stress check](../results/566c137/README.md#longer-uninterrupted-jobs), the source build had higher p99 latency than dev.25 in both 6,400-job pairs.
+
+[Check all 14 previously lost metrics, every round and the raw data](../results/566c137/).
+
+```sh
+python3 -B results/566c137/verify.py
+python3 -B results/0.3-dev.21/independent.py results/566c137/fixed
+```
+
 ## Published dev.25 results
 
 The [dev.25 Linux ARM64 release](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.25) led **70/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Across all six rounds, Bolt led on the same **67/84 metrics against Kiri Lite** and **84/84 against Docker**.

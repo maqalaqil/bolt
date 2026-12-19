@@ -374,11 +374,14 @@ fn quickly_forking_processes_do_not_escape_the_pause() {
     let mut server = Server::with_demo("move-forks");
     server.settle();
     let script = "echo 'sh /tmp/next &' >/tmp/next; for i in 1 2 3; do sh /tmp/next; done; \
-                  while :; do sleep 0.05; done";
+                  echo chains-started; while :; do sleep 0.05; done";
     let mut slowest = Duration::ZERO;
     for round in 0..10 {
         let job = server.launch(&["/bin/sh", "-c", script]);
         let root = server.first_process(&job);
+        // Start acknowledges the launch before the shell has necessarily
+        // spawned its three chains. Give them the full churn interval.
+        signals::wait_for_log(&server, &job, "chains-started");
         thread::sleep(Duration::from_millis(50));
         let began = Instant::now();
         let waiting = server.request("POST", &format!("{job}/pause"), "");

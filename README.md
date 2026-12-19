@@ -137,9 +137,14 @@ async () => (await bolt.containers.list())
 
 ## Repeat the benchmarks
 
-The [dev.25 Linux ARM64 release](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.25) led **70/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Across all six rounds, Bolt led on the same **67/84 metrics against Kiri Lite** and **84/84 against Docker**.
+Each score counts comparisons where Bolt had higher throughput or lower latency. We measured cached Alpine containers with networking disabled on Ubuntu ARM64. The fixed pool combines three rounds. Three additional rounds check how often the lead holds.
 
-The six rounds covered 280,800 container jobs on 18 fresh Ubuntu ARM64 VMs with cached images and networking disabled. In the fixed series, the slowest of 3,600 sustained single-client no-ops per engine took **102.416 ms** for Bolt and **17.369 ms** for Kiri Lite. The p99 was 3.986 ms and 6.432 ms respectively. [See the individual results and latency diagnostics](results/0.3-dev.25/).
+| Build | Fixed pool vs. Kiri Lite | Fixed pool vs. Docker | Led in all six rounds vs. Kiri Lite / Docker |
+| --- | ---: | ---: | ---: |
+| [Source 566c137](results/566c137/) | 83/84 | 84/84 | 82/84 · 84/84 |
+| [Downloadable dev.25](results/0.3-dev.25/) | 70/84 | 84/84 | 67/84 · 84/84 |
+
+The source build changes how Bolt releases mounts and keeps workers ready. [See all 14 latency comparisons](results/566c137/README.md#the-14-previous-losses). In a [separate 6,400-job stress test](results/566c137/README.md#longer-uninterrupted-jobs), its p99 was higher than dev.25 in both pairs.
 
 [Explore the results](https://boltrun.dev/benchmarks/) · [Reproduce the tests](docs/benchmarking.md) · [Raw data](results/)
 
