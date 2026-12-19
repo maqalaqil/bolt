@@ -512,6 +512,16 @@ impl State {
         }
     }
 
+    /// A record saved while a copy created the files of its container does
+    /// not name them yet.
+    pub(super) fn note_created_files(&mut self) {
+        for id in self.files.created() {
+            if let Some(container) = self.jobs.get_mut(&id) {
+                container.changed();
+            }
+        }
+    }
+
     /// Get rid of records that a newer one replaced a while ago, and hand all
     /// changes over.
     pub(super) fn settle_records(&mut self, now: Instant, timeout: &mut i32) {
@@ -558,6 +568,7 @@ impl State {
     /// Stop every container and leave the store ready for another server.
     pub(super) fn close(&mut self) {
         self.files.settle();
+        self.note_created_files();
         self.execs.clear();
         // Health probes too: the init of a container waits for them.
         for container in self.jobs.values_mut() {

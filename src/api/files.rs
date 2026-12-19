@@ -53,8 +53,10 @@ struct Helper {
     creation: Option<Creation>,
 }
 
+/// The helpers, and the containers whose new files one of them created since
+/// the last look.
 #[derive(Default)]
-pub(super) struct Helpers(Vec<Helper>);
+pub(super) struct Helpers(Vec<Helper>, Vec<String>);
 
 impl Helpers {
     /// Whether a helper still prepares the files for the next start.
@@ -62,7 +64,7 @@ impl Helpers {
         self.0
             .iter_mut()
             .filter(|helper| helper.container == container)
-            .any(Helper::busy)
+            .any(|helper| helper.busy(&mut self.1))
     }
 
     /// End every request before the files disappear. A client must never take
@@ -81,7 +83,7 @@ impl Helpers {
     /// Read the reports of helpers whose clients already have an answer.
     pub(super) fn settle(&mut self) {
         for helper in &mut self.0 {
-            helper.busy();
+            helper.busy(&mut self.1);
         }
     }
 
@@ -89,7 +91,7 @@ impl Helpers {
         self.0.retain_mut(|helper| {
             let running = matches!(helper.process.try_wait(), Ok(None));
             // Its last report can still be unread.
-            helper.busy();
+            helper.busy(&mut self.1);
             running
         });
         if !self.0.is_empty() {
@@ -98,14 +100,22 @@ impl Helpers {
     }
 }
 
+impl Helpers {
+    /// The containers whose record has to name their new files now.
+    pub(super) fn created(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.1)
+    }
+}
+
 impl Helper {
-    fn busy(&mut self) -> bool {
+    fn busy(&mut self, created: &mut Vec<String>) -> bool {
         while self.mounted {
             let mut report = [0];
             match self.server.read(&mut report) {
                 Ok(1) if report == files::CREATED => {
                     if let Some(creation) = self.creation.take() {
                         creation.confirm();
+                        created.push(self.container.clone());
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
