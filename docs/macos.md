@@ -8,9 +8,7 @@ The complete Apple silicon app includes the Linux engine, an Alpine image, a ker
 
 ## Start here
 
-The dev.26 Mac app is pending notarization. Use the dev.25 app for now or build dev.26 from source for the new port forwarding and build features.
-
-Download the [Apple Silicon app ZIP · dev.25](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-macOS-arm64.zip.sha256). The dev.25 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [dev.26 source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
+Download the [Apple Silicon app ZIP · dev.26](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64.zip.sha256). The dev.26 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
 
 In the download folder, run `shasum -a 256 -c Bolt-macOS-arm64.zip.sha256`. If the checksum passes, extract the ZIP with Archive Utility and drag **Bolt** into **Applications**. Keep macOS security checks enabled.
 
