@@ -238,8 +238,9 @@ fn a_kubelet_sees_the_runtime_and_its_images() {
     let conditions = &field(&reply, 1)[0];
     let first = &field(conditions, 1)[0];
     assert_eq!(field(first, 1), [b"RuntimeReady".to_vec()]);
-    // Without Bolt's API server there are images but no pods.
-    assert_eq!(field(first, 2), [b"0".to_vec()]);
+    // Without Bolt's API server there are images but no pods: not ready,
+    // which protobuf sends as an absent field.
+    assert!(field(first, 2).is_empty());
     assert_eq!(field(first, 3), [b"BoltEngineNotRunning".to_vec()]);
 
     let (status, reply) = call(socket, "/runtime.v1.ImageService/ListImages", b"");
@@ -321,7 +322,8 @@ fn a_kubelet_sees_the_runtime_and_its_images() {
 
 /// The kubelet's own pause image, built offline from the test image.
 fn pause_image(base: &Path) {
-    let context = base.join("pause");
+    // The build context must be outside the store.
+    let context = PathBuf::from(format!("{}-pause", base.display()));
     fs::create_dir_all(&context).unwrap();
     fs::write(
         context.join("Dockerfile"),
@@ -339,6 +341,7 @@ fn pause_image(base: &Path) {
         .arg(&context)
         .output()
         .unwrap();
+    let _ = fs::remove_dir_all(&context);
     assert!(out.status.success(), "{out:?}");
 }
 
@@ -494,5 +497,5 @@ fn a_kubelet_runs_a_pod() {
     node.stop_engine();
     let (_, reply) = call(socket, "/runtime.v1.RuntimeService/Status", b"");
     let first = &field(&field(&reply, 1)[0], 1)[0];
-    assert_eq!(field(first, 2), [b"0".to_vec()]);
+    assert!(field(first, 2).is_empty(), "not ready");
 }

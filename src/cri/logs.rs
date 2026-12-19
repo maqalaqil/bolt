@@ -43,8 +43,8 @@ impl Lines {
 
     /// Text that never got its newline, when the output ends.
     fn finish(&mut self, out: &mut Vec<u8>) {
-        for stream in 0..2 {
-            let rest = std::mem::take(&mut self.pending[stream]);
+        for (stream, pending) in self.pending.iter_mut().enumerate() {
+            let rest = std::mem::take(pending);
             if !rest.is_empty() {
                 format(stream, &rest, b'P', out);
             }
