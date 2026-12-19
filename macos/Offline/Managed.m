@@ -317,16 +317,36 @@ static void startWatching(void) {
 }
 
 // Linux keeps its own clock, which stands still while it or the Mac sleeps.
-static void setClock(void) {
+// Linux answers one byte once its clock is set. `done` runs on the main queue
+// after that, or after the last of a few tries, so no client sees the old time.
+static void setClockThen(int tries, void (^done)(void)) {
     [device connectToPort:clockPort completionHandler:^(VZVirtioSocketConnection *conn, NSError *error) {
-        if (error || !conn) return;
-        struct timespec now;
-        clock_gettime(CLOCK_REALTIME, &now);
-        uint64_t nanoseconds = CFSwapInt64HostToBig((uint64_t)now.tv_sec * NSEC_PER_SEC + (uint64_t)now.tv_nsec);
-        (void)!write(conn.fileDescriptor, &nanoseconds, sizeof nanoseconds);
-        [conn close];
+        if (error || !conn) {
+            // Right after a restore, Linux may not listen yet.
+            if (tries > 1 && device)
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(),
+                               ^{ setClockThen(tries - 1, done); });
+            else if (done) dispatch_async(dispatch_get_main_queue(), done);
+            return;
+        }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            int fd = conn.fileDescriptor;
+            struct timeval limit = {.tv_sec = 1};
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+            struct timespec now;
+            clock_gettime(CLOCK_REALTIME, &now);
+            uint64_t nanoseconds = CFSwapInt64HostToBig((uint64_t)now.tv_sec * NSEC_PER_SEC + (uint64_t)now.tv_nsec);
+            char set;
+            if (write(fd, &nanoseconds, sizeof nanoseconds) == sizeof nanoseconds) (void)!read(fd, &set, 1);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [conn close];
+                if (done) done();
+            });
+        });
     }];
 }
+
+static void setClock(void) { setClockThen(1, nil); }
 
 // Other programs fill and empty the Mac's disk too, so keep Linux up to date.
 static void watchStorage(void) {
@@ -430,10 +450,11 @@ static void restore(CFAbsoluteTime start) {
             }
             [vm resumeWithCompletionHandler:^(NSError *resumeError) {
                 if (resumeError) fatal(resumeError.localizedDescription);
-                setClock();
                 sendChanges();
-                lastWake = (long)((CFAbsoluteTimeGetCurrent() - start) * 1000);
-                awakeAgain();
+                setClockThen(100, ^{
+                    lastWake = (long)((CFAbsoluteTimeGetCurrent() - start) * 1000);
+                    awakeAgain();
+                });
             }];
         }];
     }

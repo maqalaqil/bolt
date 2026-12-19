@@ -301,6 +301,8 @@ fn clock() {
         let mut time = [0u8; 8];
         if std::io::Read::read_exact(&mut mac, &mut time).is_ok() {
             let _ = sys::set_clock(u64::from_be_bytes(time));
+            // The Mac holds waiting clients until this byte arrives.
+            let _ = std::io::Write::write_all(&mut mac, b"1");
         }
     }
 }
