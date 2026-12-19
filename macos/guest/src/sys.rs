@@ -178,6 +178,16 @@ pub fn read_ahead(path: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Blocks of 4 KiB that a filesystem has for files, and how many are free.
+pub fn blocks(path: &str) -> io::Result<(u64, u64)> {
+    let path = std::ffi::CString::new(path)?;
+    // SAFETY: statfs fills the zeroed structure.
+    let mut found: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: as above, and the path ends with zero.
+    check(unsafe { libc::statfs(path.as_ptr(), &mut found) })?;
+    Ok((found.f_blocks, found.f_bfree))
+}
+
 pub fn sync_filesystem(path: &str) -> io::Result<()> {
     let directory = File::open(path)?;
     // SAFETY: directory owns the descriptor until syncfs returns.

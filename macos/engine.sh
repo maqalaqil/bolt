@@ -74,7 +74,11 @@ else
 fi
 (cd "$work" && echo 'a8ea154bf946f985c65fab7d8c08dc73da7ad47a0aebf0d13ae50ae56e369f90  squashfs.whl' | shasum -a 256 -c -)
 python3 "$here/Offline/prepare-boot.py" "$work" "$guest" "$res"
-mke2fs -q -F -t ext4 -E lazy_itable_init=1,lazy_journal_init=1 "$work/store.img" 4G
+# Templates for new disks at their final size: 4 GiB for small disks, 64 GiB for
+# the default. Both stay sparse. Linux never grows a disk while it runs.
+for size in 4 64; do
+    mke2fs -q -F -t ext4 -m 0 -E lazy_itable_init=1,lazy_journal_init=1 "$work/store-$size.img" ${size}G
+done
 python3 "$here/Offline/prepare-store.py" "$work" "$res"
 # Init copies the mapping helpers to a RAM disk that it owns, because files in
 # this image keep the account of the build machine. They enforce these ranges.
@@ -91,7 +95,7 @@ ln -s /run/resolv.conf "$work/root/etc/resolv.conf"
 printf 'RESOLV_CONF=no\n' > "$work/root/etc/udhcpc/udhcpc.conf"
 mke2fs -q -t ext4 -O ^has_journal -F -d "$work/root" "$res/guest.img" 96M
 clang -Wall -Wextra -Werror -mmacosx-version-min=13.0 -fobjc-arc -framework Foundation \
-    -framework Virtualization -framework CoreServices "$here/Offline/"{Guest,Managed,Engine,Names,Relay,Share}.m -o "$bin/BoltGuest"
+    -framework Virtualization -framework CoreServices "$here/Offline/"{Guest,Managed,Engine,Names,Relay,Settings,Share}.m -o "$bin/BoltGuest"
 install -d "$res/bin"
 install -m 755 "$here/cli/bolt" "$res/bin/bolt"
 codesign --force --sign - --entitlements "$here/Offline/entitlements.plist" "$bin/BoltGuest"

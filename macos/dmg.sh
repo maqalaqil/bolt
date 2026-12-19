@@ -6,7 +6,7 @@ dest=${2:?Specify an unused disk image destination}
 [[ $app = /*.app && -d $app && $dest = /*.dmg && ! -e $dest && ! -L $dest &&
    ! -e $dest.sha256 && ! -L $dest.sha256 ]] || { echo "Expected an app and unused absolute .dmg path." >&2; exit 2; }
 codesign --verify --deep --strict "$app"
-for asset in store.seed guest.img vmlinuz initramfs; do
+for asset in store.seed store-64.seed guest.img vmlinuz initramfs; do
     test -s "$app/Contents/Resources/$asset"
 done
 # Reject local build paths in the app and its Linux engine before distribution.

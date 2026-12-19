@@ -22,7 +22,7 @@ public struct ManagedGuest: Sendable, Hashable {
         let helper = contents.appendingPathComponent("MacOS/BoltGuest")
         let files = FileManager.default
         guard files.isExecutableFile(atPath: helper.path),
-              ["guest.img", "vmlinuz", "initramfs", "store.seed"].allSatisfy({
+              ["guest.img", "vmlinuz", "initramfs", "store.seed", "store-64.seed"].allSatisfy({
                   files.isReadableFile(atPath: contents.appendingPathComponent("Resources/" + $0).path)
               }) else { throw BridgeError.missingGuest }
         let support = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,

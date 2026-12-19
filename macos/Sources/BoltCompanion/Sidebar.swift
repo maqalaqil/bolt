@@ -122,7 +122,7 @@ struct RuntimeSettings: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("Bolt Linux", systemImage: "server.rack").font(.headline)
                     Text("Run scripts and background containers without downloads or setup. This VM has \(session.managed?.resources.cpus ?? 2) CPUs, \(session.managed?.resources.memory ?? 1) GiB of memory, no external network and no shared Mac folders.")
-                    Text("Closing the window or switching runtimes keeps containers running. Quitting Bolt stops them. Imported images stay on a private disk that grows up to 4 GiB.")
+                    Text("Closing the window or switching runtimes keeps containers running. Quitting Bolt stops them. Imported images stay on a private disk. Change its size in Settings.")
                         .foregroundColor(.secondary)
                     if !session.version.isEmpty {
                         Button("Refresh images") { session.refreshImages(instance: instance) }

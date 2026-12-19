@@ -55,7 +55,7 @@ Log and stop requests include the supervisor ID. If another container takes the 
 
 **Refresh** reloads the list. **Inspect** shows the image configuration and digest. Settings can contain secrets, so review them before sharing. Choose **…** beside an image to copy its digest or **Open in Scripts** to use it with the editor. Bolt Linux has no registry connection. This app supports adding, inspecting and selecting images. It does not yet remove imported tags or resize the disk.
 
-The managed VM defaults to two virtual CPUs and 1 GiB of memory. Change these under **Bolt → Settings → Resources**. Changes take effect at the next VM start. Quitting Bolt ends all managed containers. The VM uses a private sparse 4 GiB Linux disk in `~/Library/Application Support/Bolt/Linux/`. Keep free space for the archive and its extracted filesystem. The app never recreates an existing disk as a recovery step. To back up the store, quit Bolt, wait for Linux to shut down and copy the complete private folder. Keep the backup private. If another copy of Bolt is using the store, close it before retrying. Do not alter the disk while the VM is running.
+The managed VM defaults to two virtual CPUs and 1 GiB of memory. Change these under **Bolt → Settings → Resources**. Changes take effect at the next VM start. Quitting Bolt ends all managed containers. The VM uses a private sparse Linux disk of up to 64 GiB, or [the size you choose](#size-of-the-linux-vm), in `~/Library/Application Support/Bolt/Linux/`. Keep free space for the archive and its extracted filesystem. The app never recreates an existing disk as a recovery step. To back up the store, quit Bolt, wait for Linux to shut down and copy the complete private folder. Keep the backup private. If another copy of Bolt is using the store, close it before retrying. Do not alter the disk while the VM is running.
 
 ### Isolation and limits
 
@@ -106,6 +106,7 @@ docker --context bolt run --rm --pull never --network none alpine:demo uname -a
 | `bolt engine start` | Start Linux in the background and return when it accepts requests. It keeps running after you close the terminal or quit the app. |
 | `bolt engine stop` | Stop all containers and Linux. Images and volumes stay on disk. |
 | `bolt engine restart` | Stop, then start. |
+| `bolt engine set` | Save [CPUs, memory, swap and disk size](#size-of-the-linux-vm) for the next start. |
 | `bolt engine status [--json]` | Print `stopped`, `starting`, `running` or `stopping` without starting anything. JSON adds the process ID, boot time, CPUs, memory and the Docker endpoint. |
 | `bolt context create` | Add a Docker context named `bolt`. Your current context stays selected. |
 | `bolt context use`, `bolt context rm` | Select the context, or remove it and return to `default` if it was selected. |
@@ -117,6 +118,30 @@ The socket is `docker.sock` in `~/Library/Application Support/Bolt/Linux/`. Only
 The app and the command use the same engine. If the app started Linux, quitting the app stops it. If `bolt engine start` did, the app connects to it and leaves it running. Startup errors are in `engine.log` in the data folder.
 
 [Docker API limits](compatibility.md) apply. Container records live as long as the engine runs.
+
+### Size of the Linux VM
+
+```sh
+"$bolt" engine set --cpus 4 --memory 8 --swap 2 --disk 100
+"$bolt" engine restart
+```
+
+| Option | Default | Range |
+| --- | --- | --- |
+| `--cpus` | 2 | 1 to 16, and at most the CPUs of the Mac |
+| `--memory` | 1 GiB | 1 to 32 GiB |
+| `--swap` | 0 | 0 to 64 GiB |
+| `--disk` | 64 GiB | 4 to 2048 GiB. It can only grow. |
+
+Give any of the options. The others keep their values. `status --json` lists the saved values under `settings` and the sizes in use beside them. When the app starts Linux, the CPUs and memory come from the app's settings. Swap and disk size are shared. You can also change them under **Settings → Resources**.
+
+Both disks are sparse files, so the Mac only stores what Linux has written. Space that images, containers and volumes leave behind returns to the Mac within seconds.
+
+A new disk gets its full size before Linux first starts. Disks from before 0.3.0-dev.23 stay at 4 GiB until you choose a larger size. A disk you enlarge grows once, at the next start, before Linux runs any container; that start takes GROWCOST longer. Growing keeps all images and volumes. Earlier Bolt versions cannot open a disk of another size.
+
+Linux stops storing more while the Mac has less than 2 GiB of free space. Programs in containers then get `No space left on device`, and everything already stored stays intact. `df` in a container shows the space that is really available. Free some space on the Mac and continue without a restart. The first start needs 2.5 GiB.
+
+With swap, a container with a memory limit can move memory to the swap disk before it reaches the limit.
 
 ### Use the SSH agent of the Mac
 
@@ -200,7 +225,7 @@ To reuse downloaded guest media, cache the Rust dependencies first. The MCP pack
 
 ### Build only the engine
 
-`bash macos/engine.sh "$PWD/target/Engine.app/Contents"` builds the VM, its boot files and the signed helper without the desktop app. `test-managed.sh`, `test-offline.sh` and `test-docker.sh` accept the result.
+`bash macos/engine.sh "$PWD/target/Engine.app/Contents"` builds the VM, its boot files and the signed helper without the desktop app. The `test-*.sh` scripts accept the result.
 
 ### Measure cold starts
 

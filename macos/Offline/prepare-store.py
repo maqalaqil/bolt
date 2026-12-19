@@ -10,8 +10,8 @@ def template(disk, destination):
     # Each record describes a populated 4 KiB block. A fresh install never has
     # to copy or decompress four gigabytes of zeros to make a writable drive.
     size = disk.stat().st_size
-    if size != 4 << 30:
-        raise ValueError("Expected a 4 GiB store")
+    if size not in (4 << 30, 64 << 30):
+        raise ValueError("Expected a 4 or 64 GiB store")
     with disk.open("rb", buffering=0) as src, destination.open("xb") as out:
         out.write(b"BOLTFS01")
         offset = 0
@@ -38,4 +38,5 @@ def template(disk, destination):
 
 if __name__ == "__main__":
     work, resources = map(Path, sys.argv[1:])
-    template(work / "store.img", resources / "store.seed")
+    template(work / "store-4.img", resources / "store.seed")
+    template(work / "store-64.img", resources / "store-64.seed")

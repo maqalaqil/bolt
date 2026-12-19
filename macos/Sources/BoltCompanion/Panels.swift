@@ -274,12 +274,7 @@ struct Preferences: View {
                         Text("Applies the next time Bolt Linux starts. Quitting Bolt stops its running containers. Isolated jobs and Lima use their own budgets.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
-                    Section("Storage") {
-                        LabeledContent("Private image disk", value: "4 GiB maximum")
-                        Button("Show data folder in Finder") {
-                            if let guest = try? ManagedGuest.bundled() { NSWorkspace.shared.open(guest.directory) }
-                        }
-                    }
+                    StorageSettings()
                 case "Logs":
                     Section {
                         Stepper("Refresh every \(refresh) s", value: $refresh, in: 1...60)

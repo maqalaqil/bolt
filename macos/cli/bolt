@@ -6,6 +6,8 @@ usage() {
 Usage
   bolt engine start | stop | restart     Control the Linux engine
   bolt engine status [--json]            Show its state without starting it
+  bolt engine set [--cpus N] [--memory GIB] [--swap GIB] [--disk GIB]
+                                         Save sizes for the next start
   bolt context create | use | rm         Manage the optional "bolt" Docker context
 
 The Docker API socket is docker.sock in the engine's data folder. Nothing
@@ -26,7 +28,7 @@ folder=${BOLT_ENGINE_DIR:-"$HOME/Library/Application Support/Bolt/Linux"}
 
 engine() {
     case ${1-} in
-        start | restart) [ -n "${BOLT_ENGINE_DIR-}" ] || mkdir -p "$(dirname "$folder")" ;;
+        start | restart | set) [ -n "${BOLT_ENGINE_DIR-}" ] || mkdir -p "$(dirname "$folder")" ;;
         stop | status) ;;
         *) usage >&2; exit 2 ;;
     esac

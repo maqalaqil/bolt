@@ -25,6 +25,8 @@ mod rosetta;
 mod shares;
 #[cfg(target_os = "linux")]
 mod ssh;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod storage;
 #[cfg(target_os = "linux")]
 mod sys;
 
