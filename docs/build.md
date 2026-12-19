@@ -40,7 +40,7 @@ The three runs print `hello from Bolt`, the Alpine release and `/app`, respectiv
 
 | Option | Behavior |
 | --- | --- |
-| `-t TAG`, `--tag TAG` | Required. Repeat it to give the image several names, for example `app:dev`. |
+| `-t TAG`, `--tag TAG` | Required, unless `--output` stores the files elsewhere. Repeat it to give the image several names, for example `app:dev`. |
 | `-f FILE`, `--file FILE` | Defaults to `Dockerfile` in the context. Explicit paths are relative to the caller's working directory, and `-` reads standard input. A sibling `FILE.dockerignore` replaces the context's `.dockerignore`. |
 | `--build-arg NAME[=VALUE]` | Repeat for each argument. Without a value, it comes from the environment variable of that name, if there is one. |
 | `--target STAGE` | Build a selected stage of a multi-stage Dockerfile. |
@@ -53,6 +53,7 @@ The three runs print `hello from Bolt`, the Alpine release and `/app`, respectiv
 | `--cache-from`, `--cache-to` | Read or write the cache in [a directory](#move-the-cache-between-machines). |
 | `--pull` | Check the registry for updated base images. A digest pin still selects that exact image. |
 | `--no-cache` | Run every step again. |
+| `-o DEST`, `--output DEST` | [Store the files](#get-files-instead-of-an-image) of the last stage in a directory or a tar archive. No image is created. |
 | `-q`, `--quiet` | Print only the image ID. A failed build still shows its output. |
 | `--iidfile FILE` | Write the image ID to a file. |
 | `--builder NAME` | `auto` is the default. `native` never hands the build to BuildKit. `buildkit` always does. |
@@ -103,6 +104,25 @@ RUN --mount=type=ssh git clone git@example.com:team/library.git
 ```
 
 A secret comes from a file with `src=FILE` or from a variable with `env=NAME`. It exists in memory, only while its step runs, and never reaches the image, the cache or the history. A step whose only change is the value of a secret is taken from the cache, as in Docker. An SSH agent stays outside too. Steps can list its keys and sign with them, but not add or remove any.
+
+### Get files instead of an image
+
+With `-o`, a build ends with files for you, for example a compiled program:
+
+```dockerfile
+FROM golang:1.24 AS make
+COPY . /src
+RUN cd /src && go build -o /app .
+
+FROM scratch
+COPY --from=make /app /
+```
+
+```sh
+bolt build -o out .
+```
+
+`out/app` belongs to you, whoever owned it in the build. Files that are there already are replaced, and others stay. `-o type=tar,dest=FILE` writes a tar archive with the original owners, and `-o -` writes it to standard output. A failed build does not touch an existing archive. Device files are left out of a directory, because only root can create them. Other types, such as `oci`, are refused.
 
 ### Other platforms
 

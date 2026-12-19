@@ -49,7 +49,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt image inspect TAG
   bolt image check TAG [TAG ...]
   bolt [image] tag SOURCE TARGET
-  bolt build -t TAG [-f FILE] [--build-arg NAME[=VALUE]] [--target STAGE] [--platform linux/ARCH]
+  bolt build {-t TAG | -o DIR} [-f FILE] [--build-arg NAME[=VALUE]] [--target STAGE] [--platform linux/ARCH]
              [--secret id=ID,src=FILE] [--ssh default] [--label NAME=VALUE] [--network default|none]
              [--cache-from type=local,src=DIR] [--cache-to type=local,dest=DIR] [--pull]
              [--no-cache] [-q] [--iidfile FILE] [--builder auto|native|buildkit] CONTEXT

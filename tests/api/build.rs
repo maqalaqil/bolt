@@ -5,7 +5,8 @@ use serde_json::Value;
 use std::{
     env, fs,
     io::{Read, Write},
-    os::unix::{net::UnixStream, process::CommandExt},
+    os::unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
+    path::Path,
     process::Command,
     time::{Duration, Instant},
 };
@@ -580,7 +581,53 @@ fn the_docker_command_builds_through_its_session() {
         !worked && text.contains("before") && text.contains("exit code 3"),
         "{text}"
     );
-    let (worked, text) = build(&["--output", "type=tar,dest=/dev/null"]);
+    let place = server.base.join("refused");
+    let refused = format!("type=local,dest={},platform-split=false", place.display());
+    let (worked, text) = build(&["--output", &refused]);
     assert!(!worked && text.contains("does not support"), "{text}");
+
+    // Files for the client instead of an image.
+    write(
+        "Dockerfile",
+        "FROM demo AS make\nCOPY large.bin /out/sub/\n\
+         RUN cd /out; echo hi > run; chmod 4751 run; ln run twice; ln -s run sub/link; : > empty\n\
+         FROM scratch\nCOPY --from=make /out /\n",
+    );
+    write("large.bin", &large);
+    let out = server.base.join("out");
+    let place = out.to_str().unwrap();
+    // The second one replaces the files of the first.
+    for _ in 0..2 {
+        let (worked, text) = build(&["-o", place]);
+        assert!(worked, "{text}");
+    }
+    let meta = |name: &str| fs::symlink_metadata(out.join(name)).unwrap();
+    assert_eq!(fs::read(out.join("run")).unwrap(), b"hi\n");
+    // Docker's client writes the content after the mode, which clears the
+    // setuid bit. With Docker's own builder it is lost as well.
+    assert_eq!(meta("run").mode() & 0o777, 0o751);
+    assert_eq!(meta("run").ino(), meta("twice").ino());
+    assert_eq!(meta("empty").len(), 0);
+    assert!(fs::read(out.join("sub/large.bin")).unwrap() == large.as_bytes());
+    let link = fs::read_link(out.join("sub/link")).unwrap();
+    assert_eq!(link, Path::new("run"));
+    let archive = server.base.join("out.tar");
+    let (worked, text) = build(&["-o", &format!("type=tar,dest={}", archive.display())]);
+    assert!(worked, "{text}");
+    let mut names: Vec<_> = tar::Archive::new(fs::File::open(&archive).unwrap())
+        .entries()
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.path().unwrap().display().to_string();
+            if name == "run" {
+                assert_eq!(entry.header().mode().unwrap() & 0o7777, 0o4751);
+            }
+            name
+        })
+        .collect();
+    names.sort();
+    let expected = ["empty", "run", "sub/", "sub/large.bin", "sub/link", "twice"];
+    assert_eq!(names, expected);
     assert_eq!(builder.contexts(), 0);
 }

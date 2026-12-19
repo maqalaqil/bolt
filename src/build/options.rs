@@ -5,6 +5,7 @@ use super::{
     expand,
     hosts::{self, Host},
     mount,
+    output::Output,
     plan::{self, Unsupported},
     remote::{Files, Source},
     transfer::Place,
@@ -19,10 +20,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "usage: bolt build -t TAG [-t TAG] [-f FILE|-] [--build-arg NAME[=VALUE]] [--target STAGE] [--platform linux/ARCH] [--label NAME=VALUE] [--secret id=ID[,src=FILE|,env=NAME]] [--ssh default|ID[=SOCKET]] [--network default|none] [--cache-from type=local,src=DIR] [--cache-to type=local,dest=DIR[,mode=max]] [--pull] [--no-cache] [-q] [--iidfile FILE] [--builder auto|native|buildkit] DIRECTORY|ADDRESS|-";
+const USAGE: &str = "usage: bolt build {-t TAG [-t TAG] | -o DIR|-|type=tar,dest=FILE} [-f FILE|-] [--build-arg NAME[=VALUE]] [--target STAGE] [--platform linux/ARCH] [--label NAME=VALUE] [--secret id=ID[,src=FILE|,env=NAME]] [--ssh default|ID[=SOCKET]] [--network default|none] [--cache-from type=local,src=DIR] [--cache-to type=local,dest=DIR[,mode=max]] [--pull] [--no-cache] [-q] [--iidfile FILE] [--builder auto|native|buildkit] DIRECTORY|ADDRESS|-";
 
 pub struct Options {
     pub tags: Vec<String>,
+    /// Store the files there instead of an image.
+    pub output: Option<Output>,
     /// Empty until a remote one is received.
     pub context: PathBuf,
     pub remote: Option<(Source, Files)>,
@@ -177,6 +180,7 @@ impl Options {
         let mut context = None;
         let mut given = Self {
             tags: Vec::new(),
+            output: None,
             context: PathBuf::new(),
             remote: None,
             dockerfile: None,
@@ -237,7 +241,13 @@ impl Options {
                 _ => given.option(flag, value)?,
             }
         }
-        ensure!(!tags.is_empty(), "{USAGE}");
+        match given.output {
+            None => ensure!(!tags.is_empty(), "{USAGE}"),
+            Some(_) => ensure!(
+                given.id_file.is_none(),
+                "--output stores files and no image, so there is no ID for --iidfile"
+            ),
+        }
         given.tags = tags;
         let context = context.context(USAGE)?;
         if let Some(source) = Source::parse(context) {
@@ -407,6 +417,10 @@ impl Options {
                     _ => bail!("expected --network default or none, not {value:?}"),
                 }
             }
+            "-o" | "--output" => {
+                ensure!(self.output.is_none(), "specify one --output");
+                self.output = Output::parse(value)?;
+            }
             "--iidfile" => self.id_file = Some(value.into()),
             "--progress" => ensure!(
                 matches!(value, "auto" | "plain" | "tty" | "quiet"),
@@ -438,6 +452,8 @@ fn takes_value(flag: &str) -> bool {
             | "--platform"
             | "--network"
             | "--iidfile"
+            | "-o"
+            | "--output"
             | "--progress"
     )
 }
@@ -495,6 +511,9 @@ mod tests {
         assert_eq!(options.cache_from[0].path, Path::new("/c"));
         let to = options.cache_to.unwrap();
         assert!(to.all && to.path == Path::new("/d"));
+        assert_eq!(options.output, None);
+        let options = parse(&["-o=out"]).unwrap();
+        assert_eq!(options.output, Some(Output::Directory("out".into())));
     }
 
     #[test]
@@ -507,6 +526,9 @@ mod tests {
             &["--platform=windows/amd64"],
             &["--cache-to=type=local"],
             &["--push"],
+            &["-o", "type=oci,dest=x"],
+            &["-o", "a", "-o", "b"],
+            &["-o", "a", "--iidfile", "x"],
             &["--add-host", "db"],
             &["--build-context", "docs=/does/not/exist"],
             &["-t", "not a name"],

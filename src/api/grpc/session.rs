@@ -1,5 +1,6 @@
 //! The client's side of a build. Docker opens a second connection on which
 //! the roles are swapped: the server asks for files, secrets and credentials.
+mod export;
 use super::wire::{fields, send, Incoming, Message};
 use crate::{
     build::{beneath, classic::Record},
@@ -8,7 +9,7 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use bytes::Bytes;
-use h2::client::SendRequest;
+use h2::client::{ResponseFuture, SendRequest};
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, DirBuilder, File},
@@ -50,6 +51,20 @@ pub(super) fn private(path: &Path) -> Result<File> {
 // A store's path can be longer than a socket's path may be.
 pub(super) fn socket(directory: &File, id: impl AsRef<Path>) -> std::path::PathBuf {
     Path::new(&beneath::proc_path(directory)).join(id)
+}
+
+/// A file that disappears with its last user.
+pub fn scratch(base: &Path, kind: &str) -> Result<File> {
+    let directory = base.join("build").join("sessions");
+    private(&directory)?;
+    let name = directory.join(format!("{kind}-{}", std::process::id()));
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&name)?;
+    fs::remove_file(name)?;
+    Ok(file)
 }
 
 /// Keep a session until a build takes its connection, or the client leaves.
@@ -127,7 +142,7 @@ impl Session {
         &self,
         path: &str,
         options: &[(&str, &str)],
-    ) -> Result<(h2::SendStream<Bytes>, h2::client::ResponseFuture)> {
+    ) -> Result<(h2::SendStream<Bytes>, ResponseFuture)> {
         let mut request = http::Request::post(format!("http://localhost{path}"))
             .header("content-type", "application/grpc")
             .header("te", "trailers");
@@ -229,15 +244,7 @@ impl Session {
 
     /// Receive a file that the client offers under this path.
     pub async fn upload(&self, base: &Path, path: &str) -> Result<File> {
-        let directory = base.join("build").join("sessions");
-        private(&directory)?;
-        let name = directory.join(format!("upload-{}", std::process::id()));
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&name)?;
-        fs::remove_file(name)?;
+        let file = scratch(base, "upload")?;
         let options = [("urlpath", path), ("urlhost", "buildkit-session")];
         let (mut sender, response) = self.call("/moby.upload.v1.Upload/Pull", &options).await?;
         sender.send_data(Bytes::new(), true)?;
@@ -533,9 +540,14 @@ struct Transfer {
 
 impl Transfer {
     async fn start(session: &Session, options: &[(&str, &str)]) -> Result<Self> {
-        let (sender, response) = session
-            .call("/moby.filesync.v1.FileSync/DiffCopy", options)
-            .await?;
+        let path = "/moby.filesync.v1.FileSync/DiffCopy";
+        let (sender, response) = session.call(path, options).await?;
+        Self::answered(sender, response).await
+    }
+
+    /// Clients answer together with their first message. One that waits for a
+    /// message itself has to get that before.
+    async fn answered(sender: h2::SendStream<Bytes>, response: ResponseFuture) -> Result<Self> {
         let response = response.await?;
         let (code, text) = status(response.headers());
         ensure!(

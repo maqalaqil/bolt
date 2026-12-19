@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     image::{
-        self,
+        self, diff,
         layers::{self, ImageConfig, Layer, Snapshot},
         store::Platform,
     },
@@ -33,7 +33,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
     fs::File,
-    io::{self, Read},
+    io::{self, BufWriter, Read, Write},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
 };
@@ -56,6 +56,9 @@ pub struct Request<'a> {
     pub no_cache: bool,
     pub pull: bool,
     pub tags: Vec<&'a str>,
+    /// Gets the files of the last stage as a tar archive. The store then gets
+    /// no image.
+    pub output: Option<&'a File>,
     /// Added to the image after the last step.
     pub labels: &'a [(String, String)],
     /// Values for secret mounts, by ID. They are never stored or shown.
@@ -174,6 +177,7 @@ fn directory(path: &Path) -> Result<Tree> {
 }
 
 pub struct Built {
+    /// Empty if the files went to an archive instead.
     pub id: String,
     /// Whether the build added layers, which still need a flush.
     pub changed: bool,
@@ -897,6 +901,11 @@ impl Engine<'_> {
             .done
             .remove(&self.plan.target)
             .context("missing target stage")?;
+        if let Some(output) = self.request.output {
+            self.archive(&stage.layers, output)
+                .context("writing the files of the build")?;
+            return Ok(String::new());
+        }
         if stage.layers.is_empty() {
             return Err(Unsupported("an image without files".into()).into());
         }
@@ -924,6 +933,17 @@ impl Engine<'_> {
             &stage.layers,
             &self.request.tags,
         )
+    }
+
+    fn archive(&self, files: &[Layer], output: &File) -> Result<()> {
+        let mut output = BufWriter::with_capacity(1 << 18, output);
+        if files.is_empty() {
+            tar::Builder::new(&mut output).finish()?;
+        } else {
+            let root = layers::open(self.base, files, &self.mount_point())?;
+            diff::write(Path::new(&beneath::proc_path(&root)), &mut output)?;
+        }
+        Ok(output.flush()?)
     }
 }
 
