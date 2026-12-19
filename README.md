@@ -18,13 +18,13 @@ Bolt is an open-source container engine written in Rust. Run a database for a pr
 
 ## Desktop apps
 
-The [dev.25 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.25) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/SHA256SUMS) before installing.
+The [dev.26 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.26) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/SHA256SUMS) before installing.
 
 | Platform | Download | Runtime |
 | --- | --- | --- |
-| [macOS](docs/macos.md) | [Apple Silicon app ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-macOS-arm64.zip) · [Source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-macOS-arm64-source.zip) | Built-in Linux VM |
-| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
-| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-linux-aarch64.deb) | Native Linux |
+| [macOS](docs/macos.md) | [Apple Silicon app ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64.zip) · [Source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64-source.zip) | Built-in Linux VM |
+| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
+| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-linux-aarch64.deb) | Native Linux |
 
 The Apple Silicon app is signed with Developer ID and notarized by Apple. Extract the app ZIP and drag Bolt into Applications. The Windows and Linux builds are unsigned.
 
@@ -34,7 +34,15 @@ The Apple Silicon app is signed with Developer ID and notarized by Apple. Extrac
 
 Closing the window leaves background services running while their Linux host stays up. Quitting the managed Mac app shuts down its VM and containers.
 
-## New in dev.25
+## New in dev.26
+
+- **[Open published ports on your Mac](docs/macos.md#publish-ports).** Reach TCP and UDP services from macOS. Use `-p 127.0.0.1:8080:80` to keep a web service local.
+- **[Build inside Git repositories](docs/docker-cli.md#build-an-image-through-the-docker-api).** Run plain `docker build` with Buildx Git metadata enabled. [Choose a default builder](docs/build.md#choose-the-builder) for `bolt build` and override it per command.
+- **[Reach local Kubernetes services](docs/kubernetes.md#reach-services-from-the-host).** LoadBalancer services get localhost ports. The separate [CRI endpoint](docs/kubernetes-node.md) supports status and image operations. It cannot run pods yet.
+- **[Inspect the latency results](docs/benchmarking.md).** Changes to worker reuse and mount cleanup reduce some spikes. The published comparisons cover specific source builds and dev.25.
+
+## Docker compatibility
+
 
 - **[Keep containers across restarts](docs/api.md#containers-after-a-server-restart).** Bolt restores retained containers, files, logs and networks. Set [restart policies](docs/api.md#restart-policies) with Docker or Compose.
 - **[Copy files](docs/docker-cli.md#copy-files-and-compare-a-container)** with `docker cp`, even when the container is stopped. Save, load, remove and [push images](docs/registry.md#push-an-image) with Docker or Bolt.
@@ -142,7 +150,7 @@ Each score counts comparisons where Bolt had higher throughput or lower latency.
 | Build | Fixed pool vs. Kiri Lite | Fixed pool vs. Docker | Led in all six rounds vs. Kiri Lite / Docker |
 | --- | ---: | ---: | ---: |
 | [Source 04fa30f](results/04fa30f/) | 84/84 | 84/84 | 83/84 · 84/84 |
-| [Downloadable dev.25](results/0.3-dev.25/) | 70/84 | 84/84 | 67/84 · 84/84 |
+| [Release dev.25](results/0.3-dev.25/) | 70/84 | 84/84 | 67/84 · 84/84 |
 
 Counting rounds separately, Bolt led 503/504 against Kiri Lite and 504/504 against Docker. Several metrics share observations. Bolt led on the single-client no-op maximum in all six rounds. Kiri Lite led on single-client shell p99 in one round. See [each round and every tie or loss](results/04fa30f/README.md#all-individual-ties-and-losses).
 
