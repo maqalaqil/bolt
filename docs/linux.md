@@ -15,7 +15,7 @@ These are the target releases. ARM64 requires glibc 2.39. Your kernel must suppo
 
 ## Install or update
 
-Download the package and its checksum from the [Bolt dev.24 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.24). In their directory, run the following commands. A checksum detects corruption. Verify the release source before granting package installation privileges.
+Download the package and its checksum from the [Bolt dev.25 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.25). In their directory, run the following commands. A checksum detects corruption. Verify the release source before granting package installation privileges.
 
 ```sh
 file="Bolt-linux-$(uname -m).deb"

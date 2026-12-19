@@ -18,13 +18,13 @@ Bolt is an open-source container engine written in Rust. Run a database for a pr
 
 ## Desktop apps
 
-The [dev.24 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.24) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.24/SHA256SUMS) before installing.
+The [dev.25 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.25) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/SHA256SUMS) before installing.
 
 | Platform | Download | Runtime |
 | --- | --- | --- |
-| [macOS](docs/macos.md) | [Apple Silicon app ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.24/Bolt-macOS-arm64.zip) · [Source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.24/Bolt-macOS-arm64-source.zip) | Built-in Linux VM |
-| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.24/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
-| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.24/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.24/Bolt-linux-aarch64.deb) | Native Linux |
+| [macOS](docs/macos.md) | [Apple Silicon app ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-macOS-arm64.zip) · [Source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-macOS-arm64-source.zip) | Built-in Linux VM |
+| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
+| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-linux-aarch64.deb) | Native Linux |
 
 The Apple Silicon app is signed with Developer ID and notarized by Apple. Extract the app ZIP and drag Bolt into Applications. The Windows and Linux builds are unsigned.
 
@@ -34,12 +34,15 @@ The Apple Silicon app is signed with Developer ID and notarized by Apple. Extrac
 
 Closing the window leaves background services running while their Linux host stays up. Quitting the managed Mac app shuts down its VM and containers.
 
-## New in dev.24
+## New in dev.25
 
-- **[Run one model across three computers](mesh/README.md#run-a-large-model-on-three-computers)** with pinned Qwen downloads, GGUF imports, optional LAN discovery and automatic layer placement. Connect a client to the [local streaming API](mesh/docs/api.md).
-- **[Build Dockerfiles locally](docs/build.md)** with cached stages, parallel builds, secret mounts and SSH forwarding. BuildKit remains available for unsupported instructions.
-- **[Run x86-64 software on Apple Silicon](docs/macos.md#run-x86-64-images)** with Rosetta. The managed VM can [sleep when idle](docs/macos.md#sleep-when-unused).
-- **[Publish UDP ports and ranges](docs/api.md#publish-a-port)** through the Docker API. **An omitted host address now publishes on all host addresses.** Start the API with `bolt serve --publish-ip 127.0.0.1` for loopback-only defaults. Native Bolt CLI and Compose defaults remain local.
+- **[Keep containers across restarts](docs/api.md#containers-after-a-server-restart).** Bolt restores retained containers, files, logs and networks. Set [restart policies](docs/api.md#restart-policies) with Docker or Compose.
+- **[Copy files](docs/docker-cli.md#copy-files-and-compare-a-container)** with `docker cp`, even when the container is stopped. Save, load, remove and [push images](docs/registry.md#push-an-image) with Docker or Bolt.
+- **[Manage Docker and Compose on Mac](docs/macos.md#docker-containers-in-the-app).** View projects, read logs and control services. [Import local images and volumes](docs/registry.md#copy-from-an-engine-on-a-mac) from Docker Desktop, OrbStack or Kiri.
+- **[Run a local Kubernetes cluster](docs/kubernetes.md)** on a supported Linux host. Load images from the Bolt store with `bolt k8s load`.
+- **[Build through Docker clients](docs/docker-cli.md#build-an-image-through-the-docker-api)** and [connect containers to multiple networks](docs/networking.md#join-several-networks). See the [compatibility matrix](docs/compatibility.md) for tested clients and remaining limits.
+
+**Publishing a port through the Docker API without a host address exposes it on all host addresses.** Start the API with `bolt serve --publish-ip 127.0.0.1` for loopback-only defaults. Native Bolt CLI and Compose defaults remain local.
 
 If you use dev.21 or dev.22, upgrade before pulling or loading images. This release includes the [permissions fix from dev.23](https://github.com/maqalaqil/bolt/security/advisories/GHSA-24rv-jprh-pp9g). See the [changelog](CHANGELOG.md) for all changes.
 

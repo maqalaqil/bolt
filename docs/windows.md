@@ -1,6 +1,6 @@
 # Bolt Desktop on Windows
 
-Open [Mesh](../mesh/README.md) with Ctrl+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.24 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
+Open [Mesh](../mesh/README.md) with Ctrl+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.25 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
 
 Use **Environments** in dev.22 to [manage a remote Linux host](remote.md). This requires Windows OpenSSH Client. Store keys and verified host entries in `%USERPROFILE%\.ssh`. The connection runs outside WSL.
 
@@ -14,7 +14,7 @@ this package's support.
 ## First launch
 
 1. Download `Bolt-windows-x86_64-Setup.exe` and its `.sha256` file from the
-   [Bolt dev.24 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.24). Compare
+   [Bolt dev.25 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.25). Compare
    the digest using `Get-FileHash .\Bolt-windows-x86_64-Setup.exe -Algorithm SHA256`.
    An unsigned build can trigger a Windows SmartScreen warning. Verify the
    release origin and the checksum before deciding whether to run it.
