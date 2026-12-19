@@ -250,13 +250,24 @@ impl SyncHints {
     fn due(&self) -> bool {
         // No other state is published through this counter. In particular a
         // removal racing a quiet drain must not re-enable the countdown.
-        self.remaining
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| match n {
-                0 => None,
-                1 => Some(Self::INTERVAL),
-                _ => Some(n - 1),
-            })
-            == Ok(1)
+        let mut current = self.remaining.load(Ordering::Relaxed);
+        while current != 0 {
+            let next = if current == 1 {
+                Self::INTERVAL
+            } else {
+                current - 1
+            };
+            match self.remaining.compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return current == 1,
+                Err(observed) => current = observed,
+            }
+        }
+        false
     }
 }
 
