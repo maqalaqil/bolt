@@ -1,5 +1,13 @@
 # Benchmark results
 
+## Source build bca5fa4
+
+[Bolt source build bca5fa4](https://github.com/maqalaqil/bolt/commit/bca5fa43fb0b0d7e7ca9563f2f80b9c47bd31b10) led **83/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Bolt led every comparison in **4/6 rounds** against Kiri Lite and **6/6** against Docker. It led on the same **83/84 metrics against Kiri Lite** and **84/84 against Docker** in all six rounds.
+
+[All 14 previous losses, per-round scores and verification](./bca5fa4/). These changes are in the source build. The downloadable dev.25 packages still use the earlier cleanup policy.
+
+[Excluded worker pool experiment f0c14f8](./f0c14f8/) preserves the raw observations and the failed idle descriptor check.
+
 ## Source build 9afd6ac
 
 [Bolt source build 9afd6ac](https://github.com/maqalaqil/bolt/commit/9afd6ac019c6b9956f7d8466019362cc2539a11a) led **84/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Bolt led every comparison in **4/6 rounds** against Kiri Lite and **6/6** against Docker. It led on the same **83/84 metrics against Kiri Lite** and **84/84 against Docker** in all six rounds.
