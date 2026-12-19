@@ -18,8 +18,8 @@ jobs:
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
     timeout-minutes: 75
     env:
-      BASE: f6eaf0d
-      BRANCH: 675582e
+      BASE: fe4557f
+      BRANCH: 0fc8e04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,7 +68,6 @@ jobs:
           grep -E ' / | /mnt ' /proc/mounts
           nproc; free -m; uname -a
       - name: Kept containers
-        if: false
         run: |
           export LAYER=$RUNNER_TEMP/fix/layer.tar
           kiri=
@@ -79,11 +78,11 @@ jobs:
           fi
           python3 bench/trial/pauses.py "$RUNNER_TEMP/kept" 60 800 40 "branch=$HOME/bin/bolt-BRANCH" "base=$HOME/bin/bolt-BASE" "copy=$HOME/bin/bolt-COPY" docker=@/var/run/docker.sock $kiri
       - name: Auto-removed containers
-        if: false
         run: |
           export LAYER=$RUNNER_TEMP/fix/layer.tar
           AUTO=1 python3 bench/trial/pauses.py "$RUNNER_TEMP/auto" 40 800 40 "branch=$HOME/bin/bolt-BRANCH" "base=$HOME/bin/bolt-BASE" "copy=$HOME/bin/bolt-COPY"
       - name: Trace pauses of kept containers
+        if: false
         run: |
           export LAYER=$RUNNER_TEMP/fix/layer.tar
           sudo apt-get install -y -qq bpftrace > /dev/null
@@ -112,7 +111,6 @@ jobs:
           export LAYER=$RUNNER_TEMP/fix/layer.tar
           BUSY_ROUNDS=10 python3 bench/trial/space.py "$HOME/bin/bolt-BRANCH" 10 1024
       - name: Core gate against Docker and Kiri
-        if: false
         run: |
           cd "$RUNNER_TEMP/BRANCH"
           BOLT_BIN=$HOME/bin/bolt-BRANCH RESULT_DIR=$RUNNER_TEMP/gate RUNS=100 LEVELS=1,2,4,8 DOCKER_SOCKET=/var/run/docker.sock KIRI_SOCKET=/run/kiri/docker.sock BENCH_ENVIRONMENT="GitHub hosted runner, 4 vCPU" bash bench/native.sh
