@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn a_claim_reports_the_port_and_waits_for_its_release() {
-        let folder = env::temp_dir().join(format!("bolt-claim-{}", std::process::id()));
+        let folder = env::temp_dir().join(format!("bolt-port-hook-{}", std::process::id()));
         let _ = std::fs::remove_file(&folder);
         let listener = UnixListener::bind(&folder).unwrap();
         let other = thread::spawn(move || {
