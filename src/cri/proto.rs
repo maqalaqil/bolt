@@ -110,30 +110,34 @@ impl Image {
     }
 }
 
-/// StatusResponse: ready, with the network left to the kubelet's CNI.
-pub(super) fn status(network_ready: bool) -> Message {
-    let condition = |kind: &str, ready: bool, reason: &str| {
+/// StatusResponse. Pods need Bolt's API server, which also gives them
+/// their network, so both conditions follow whether it answers.
+pub(super) fn status(engine_up: bool) -> Message {
+    let reason = if engine_up {
+        ""
+    } else {
+        "BoltEngineNotRunning"
+    };
+    let condition = |kind: &str| {
         Message::default()
             .bytes(1, kind.as_bytes())
-            .number(2, u64::from(ready))
+            .number(2, u64::from(engine_up))
             .bytes(3, reason.as_bytes())
+            .bytes(
+                4,
+                match engine_up {
+                    true => &b""[..],
+                    false => b"start `bolt serve` for this store",
+                },
+            )
     };
-    let conditions = Message::default()
-        .message(1, &condition("RuntimeReady", true, ""))
+    Message::default()
         .message(
             1,
-            &condition(
-                "NetworkReady",
-                network_ready,
-                if network_ready {
-                    ""
-                } else {
-                    "NetworkPluginNotReady"
-                },
-            ),
-        );
-    Message::default()
-        .message(1, &conditions)
+            &Message::default()
+                .message(1, &condition("RuntimeReady"))
+                .message(1, &condition("NetworkReady")),
+        )
         .message(3, &Message::default())
 }
 

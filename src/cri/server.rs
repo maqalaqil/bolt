@@ -1,6 +1,7 @@
 //! The gRPC server on the CRI socket. One thread runs every connection;
-//! store work runs on blocking threads, so a pull never holds up a status.
-use super::{images, proto};
+//! store and engine work runs on blocking threads, so a pull or a stop never
+//! holds up a status.
+use super::{containers, engine::Engine, images, logs, pods, proto};
 use crate::api::grpc::wire::{send, Incoming, Message};
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
@@ -25,6 +26,28 @@ const UNIMPLEMENTED: u32 = 12;
 struct Server {
     base: PathBuf,
     sizes: images::Sizes,
+    engine: Engine,
+    logs: Arc<logs::Copies>,
+}
+
+/// Copy the output of containers that run already, after a restart.
+fn resume(server: &Server) {
+    let all = match server.engine.all("container") {
+        Ok(all) => all,
+        Err(e) => {
+            eprintln!("bolt node: the engine is not reachable yet: {e:#}");
+            return;
+        }
+    };
+    for details in all {
+        let path = super::engine::label(&details, super::engine::LOG);
+        let running = details["State"]["Running"].as_bool() == Some(true);
+        if let (Some(id), true, false) = (details["Id"].as_str(), running, path.is_empty()) {
+            if let Err(e) = server.logs.follow(id, Path::new(path)) {
+                eprintln!("bolt node: copying the output of {id}: {e:#}");
+            }
+        }
+    }
 }
 
 type Failure = (u32, String);
@@ -85,7 +108,7 @@ fn claim(socket: &Path) -> Result<tokio::net::UnixListener> {
     Ok(tokio::net::UnixListener::from_std(listener)?)
 }
 
-pub(super) fn serve(base: &Path, socket: &Path) -> Result<()> {
+pub(super) fn serve(base: &Path, socket: &Path, engine: &Path) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
@@ -93,9 +116,12 @@ pub(super) fn serve(base: &Path, socket: &Path) -> Result<()> {
     let server = Arc::new(Server {
         base: base.to_owned(),
         sizes: images::Sizes::default(),
+        engine: Engine::new(engine),
+        logs: logs::Copies::new(engine),
     });
     tokio::task::LocalSet::new().block_on(&runtime, async {
         let listener = claim(socket)?;
+        resume(&server);
         eprintln!(
             "bolt node: serving the container runtime on unix://{}",
             socket.display()
@@ -188,7 +214,15 @@ async fn method(server: Arc<Server>, path: &str, input: Bytes) -> Result<Message
     let name = name.to_owned();
     match (service, name.as_str()) {
         ("RuntimeService", "Version") => Ok(proto::version()),
-        ("RuntimeService", "Status") => Ok(proto::status(false)),
+        ("RuntimeService", "Status") => {
+            blocking(move || Ok(proto::status(server.engine.ping().is_ok()))).await
+        }
+        // Pods use the engine's network; there is nothing to configure.
+        ("RuntimeService", "UpdateRuntimeConfig") => Ok(Message::default()),
+        ("RuntimeService", call) if engine_call(call) => {
+            let call = call.to_owned();
+            blocking(move || runtime_call(&server, &call, &input)).await
+        }
         ("ImageService", "ListImages") => {
             blocking(move || {
                 let wanted = proto::list_filter(&input)?;
@@ -241,6 +275,50 @@ async fn method(server: Arc<Server>, path: &str, input: Bytes) -> Result<Message
             UNIMPLEMENTED,
             format!("{service}.{name} is not supported by Bolt yet"),
         )),
+    }
+}
+
+fn engine_call(name: &str) -> bool {
+    matches!(
+        name,
+        "RunPodSandbox"
+            | "StopPodSandbox"
+            | "RemovePodSandbox"
+            | "PodSandboxStatus"
+            | "ListPodSandbox"
+            | "CreateContainer"
+            | "StartContainer"
+            | "StopContainer"
+            | "RemoveContainer"
+            | "ListContainers"
+            | "ContainerStatus"
+            | "ExecSync"
+            | "ReopenContainerLog"
+    )
+}
+
+/// Pods and containers, on Bolt's API server.
+fn runtime_call(server: &Server, name: &str, input: &[u8]) -> Result<Message> {
+    let engine = &server.engine;
+    match name {
+        "RunPodSandbox" => pods::run(&server.base, engine, input),
+        "StopPodSandbox" => pods::stop(engine, input),
+        "RemovePodSandbox" => pods::remove(engine, input),
+        "PodSandboxStatus" => pods::status(engine, input),
+        "ListPodSandbox" => pods::list(engine, input),
+        "CreateContainer" => containers::create(&server.base, engine, input),
+        "StartContainer" => containers::start(engine, &server.logs, input),
+        "StopContainer" => containers::stop(engine, input),
+        "RemoveContainer" => containers::remove(engine, input),
+        "ListContainers" => containers::list(engine, input),
+        "ContainerStatus" => containers::status(engine, input),
+        "ExecSync" => containers::exec_sync(engine, input),
+        "ReopenContainerLog" => {
+            let id = super::fields::Fields::parse(input)?.text(1);
+            server.logs.reopen(&id)?;
+            Ok(Message::default())
+        }
+        _ => bail!("{name} is not supported by Bolt yet"),
     }
 }
 
