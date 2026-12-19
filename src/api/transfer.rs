@@ -124,9 +124,16 @@ impl Transfers {
         let start = &input[..input.len().min(32)];
         let has = |text: &[u8]| start.windows(text.len()).any(|w| w == text);
         let possible = if start.starts_with(b"POST /") {
-            [&b"/images/"[..], b"/auth", b"/import/", b"/build", b"/grpc", b"/session"]
-                .into_iter()
-                .any(has)
+            [
+                &b"/images/"[..],
+                b"/auth",
+                b"/import/",
+                b"/build",
+                b"/grpc",
+                b"/session",
+            ]
+            .into_iter()
+            .any(has)
         } else {
             has(b"/images/search") || has(b"/distribution/")
         };
