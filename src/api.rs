@@ -2291,7 +2291,7 @@ mod tests {
             };
             write!(
                 peer,
-                "POST /build?t=demo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+                "POST /containers/create?name=demo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
             )?;
             assert!(turn(&mut client, libc::POLLIN)?);
             // The answer is complete before anything is thrown away.
