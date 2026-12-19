@@ -374,6 +374,10 @@ fn container_name(encoded: &str) -> Result<Box<str>> {
 /// operations here changed in an incompatible way between them.
 const OLDEST: u32 = 24;
 const NEWEST: u32 = 44;
+/// The Docker Engine release that brought API 1.44. Clients such as
+/// Testcontainers for Java compare Version with Docker releases; Bolt's own
+/// version is in BoltVersion and Components.
+const ENGINE: &str = "25.0.0";
 
 /// The path without an API version, starting with a slash.
 fn unversioned(path: &str) -> Result<&str> {
@@ -924,8 +928,11 @@ impl State {
                 let ver = env!("CARGO_PKG_VERSION");
                 return Ok(Http(
                     200,
-                    json!({"Version":ver,"BoltVersion":ver,"Platform":{"Name":"Bolt"},
-                    "ApiVersion":format!("1.{NEWEST}"),"MinAPIVersion":format!("1.{OLDEST}"),"Os":"linux"}),
+                    json!({"Version":ENGINE,"BoltVersion":ver,"Platform":{"Name":"Bolt"},
+                    "Components":[{"Name":"Engine","Version":ENGINE},{"Name":"Bolt","Version":ver}],
+                    "ApiVersion":format!("1.{NEWEST}"),"MinAPIVersion":format!("1.{OLDEST}"),"Os":"linux",
+                    "Arch":if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" },"KernelVersion":info::kernel_release().unwrap_or_default(),
+                    "GitCommit":"","GoVersion":"","Experimental":false}),
                 ));
             }
             ("GET", p) if p.starts_with("images/") && p.ends_with("/json") => {
@@ -985,6 +992,9 @@ impl State {
                 }
                 self.configure_network(&mut job.network, custom_name.as_deref())?;
                 self.resolve_share(&mut job)?;
+                if let Some(ports) = options.ports.as_deref() {
+                    self.check_network_ids(ports.network_ids())?;
+                }
                 if options.stdio.terminal.is_some() && !job.env.iter().any(|(k, _)| k == "TERM") {
                     job.env.push(("TERM".into(), "xterm".into()));
                 }
@@ -1410,7 +1420,7 @@ impl Client {
                 } else {
                     "200 OK\r\nConnection: close"
                 };
-                let kind = if attached.tty { "raw" } else { "multiplexed" };
+                let kind = if attached.raw { "raw" } else { "multiplexed" };
                 write!(self.output, "HTTP/1.1 {status}\r\nContent-Type: application/vnd.docker.{kind}-stream\r\n\r\n")?;
                 self.attached = Some(attached);
                 self.close = true;
@@ -2494,7 +2504,8 @@ mod tests {
         }
         assert!(matches!(
             state.dispatch(base, "GET", "/version", &[]).unwrap(),
-            Http(200, v) if v["Platform"]["Name"] == "Bolt"
+            Http(200, v) if v["Platform"]["Name"] == "Bolt" && v["Version"] == ENGINE
+                && v["BoltVersion"] == env!("CARGO_PKG_VERSION") && v["GoVersion"] == ""
         ));
         assert!(matches!(
             state

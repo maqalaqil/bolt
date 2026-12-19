@@ -338,7 +338,9 @@ fn server(store: &Path) -> Check {
         stream.take(16384).read_to_string(&mut text)?;
         let body = text.split_once("\r\n\r\n").context("no response")?.1;
         let body: serde_json::Value = serde_json::from_str(body.trim())?;
-        Ok(body["Version"].as_str().context("no version")?.to_owned())
+        // Version is the Docker release that clients compare against.
+        let own = body.get("BoltVersion").unwrap_or(&body["Version"]);
+        Ok(own.as_str().context("no version")?.to_owned())
     };
     if !socket.exists() {
         return Check::ok("server", "the Docker API server is not running (optional)");

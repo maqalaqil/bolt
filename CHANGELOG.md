@@ -26,6 +26,7 @@
 - `build` in a Compose file supports [remote contexts, inline Dockerfiles, secrets, SSH agents, labels, more tags, extra contexts and hosts](docs/compose.md#compose-file-format), and images of other services as contexts.
 - Builds open private Git repositories over SSH [with your agent](docs/build.md#files-from-an-address), as the context and in `ADD`.
 - After Linux on the Mac wakes from sleep, containers get the right time from their first command. Before, the first commands could see the time at which Linux fell asleep.
+- More real Docker clients work unchanged: Testcontainers for Java, Node.js and Go, dockerode, the Python and Go SDKs. Bolt accepts the empty or obsolete fields they send (`PortSpecs`, `DiskQuota`, `LxcConf`, an empty `authconfig`, an empty or negative log `tail`, `limit=-1`, `trunc_cmd`, exec requests with nulls, a repeated network ID). `docker version` reports Docker Engine 25.0.0, the release of API 1.44, so that clients which compare versions accept Bolt; Bolt's own version stays in `BoltVersion` and the components. An exec started with a different `Tty` than it was created with keeps its terminal and frames its output as the start asked, as in Docker.
 
 ## 0.3.0-dev.24 · Prerelease
 

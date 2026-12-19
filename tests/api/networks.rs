@@ -256,6 +256,11 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
     server.shutdown();
 }
 
+fn network_id_of(server: &Server, name: &str) -> String {
+    let info = server.call("GET", &format!("/networks/{name}"), 200);
+    info["Id"].as_str().unwrap().to_owned()
+}
+
 #[test]
 #[ignore = "requires Docker CLI, rootless Linux bridges and BOLT_TEST_ROOTFS"]
 fn docker_internal_bridges_isolate_reused_names_and_addresses() {
@@ -281,6 +286,12 @@ fn docker_internal_bridges_isolate_reused_names_and_addresses() {
             ],
         )
     };
+    let bridge = network_id_of(&server, "bridge");
+    let body = json!({"Image":"demo","Cmd":["true"],"HostConfig":{"NetworkMode":"bridge"},
+        "NetworkingConfig":{"EndpointsConfig":{"bridge":{"NetworkID":bridge}}}});
+    let created = server.request("POST", "/containers/create", &body.to_string());
+    let created = read_reply(created, 201)["Id"].as_str().unwrap().to_owned();
+    server.call("DELETE", &format!("/containers/{created}"), 204);
     for net in ["red", "blue"] {
         let result = docker(
             &server,
@@ -302,6 +313,20 @@ fn docker_internal_bridges_isolate_reused_names_and_addresses() {
         assert_eq!(info["Name"], net);
         assert_eq!(info["Internal"], true);
         assert_eq!(info["Labels"]["team"], "demo");
+        // Testcontainers for Go repeats the network's ID in the endpoint.
+        let endpoint = |id: &str| {
+            json!({"Image":"demo","Cmd":["true"],"HostConfig":{"NetworkMode":net},
+                "NetworkingConfig":{"EndpointsConfig":{net:{"NetworkID":id}}}})
+            .to_string()
+        };
+        let created = server.request("POST", "/containers/create", &endpoint(id));
+        let created = read_reply(created, 201)["Id"].as_str().unwrap().to_owned();
+        server.call("DELETE", &format!("/containers/{created}"), 204);
+        let other = network_id_of(&server, "bridge");
+        read_reply(
+            server.request("POST", "/containers/create", &endpoint(&other)),
+            400,
+        );
         let name = format!("{net}-server");
         let job = docker(
             &server,

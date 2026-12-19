@@ -78,6 +78,12 @@ impl State {
             "connect" => {
                 let body: Connect = serde_json::from_slice(body)?;
                 let request = networks::endpoint(key, &body.endpoint_config)?;
+                if let Some(id) = body.endpoint_config["NetworkID"]
+                    .as_str()
+                    .filter(|i| !i.is_empty())
+                {
+                    self.check_network_ids(&[(key.to_owned(), id.to_owned())])?;
+                }
                 (body.container, Some(request))
             }
             "disconnect" => {

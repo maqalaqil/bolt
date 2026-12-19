@@ -18,6 +18,10 @@ fn recorded_client_requests_start_jobs() {
             "testcontainers",
             include_str!("clients/testcontainers-node.json"),
         ),
+        (
+            "testcontainers-java",
+            include_str!("clients/testcontainers-java.json"),
+        ),
     ] {
         let mut body: Value = serde_json::from_str(body).unwrap();
         // These clients leave the network to the server. Stay offline here.

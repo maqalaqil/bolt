@@ -59,7 +59,9 @@ fn unset(key: &str, value: &Value) -> bool {
             Unset::Text
         }
         // VolumesFrom belongs in HostConfig. Dockerode still adds it here.
-        "Env" | "OnBuild" | "Shell" | "VolumesFrom" => Unset::List,
+        // docker-java (Testcontainers for Java) still sends the obsolete
+        // PortSpecs, which Docker ignores.
+        "Env" | "OnBuild" | "Shell" | "VolumesFrom" | "PortSpecs" => Unset::List,
         "ExposedPorts" | "Volumes" | "Labels" => Unset::Map,
         "Healthcheck" | "NetworkingConfig" => Unset::Record,
         _ => return false,
@@ -75,7 +77,9 @@ pub(super) fn host_unset(key: &str, value: &Value) -> bool {
         "OomScoreAdj" | "ShmSize" | "CpuShares" | "Memory" | "NanoCpus" | "BlkioWeight"
         | "CpuPeriod" | "CpuQuota" | "CpuRealtimePeriod" | "CpuRealtimeRuntime"
         | "MemoryReservation" | "MemorySwap" | "KernelMemory" | "KernelMemoryTCP" | "PidsLimit"
-        | "CpuCount" | "CpuPercent" | "IOMaximumIOps" | "IOMaximumBandwidth" => Unset::Count,
+        | "CpuCount" | "CpuPercent" | "IOMaximumIOps" | "IOMaximumBandwidth" | "DiskQuota" => {
+            Unset::Count
+        }
         "MemorySwappiness" => Unset::Null,
         // The client writes this file itself.
         "ContainerIDFile" => return value.is_null() || value.is_string(),
@@ -104,7 +108,9 @@ pub(super) fn host_unset(key: &str, value: &Value) -> bool {
         | "Devices"
         | "DeviceCgroupRules"
         | "DeviceRequests"
-        | "Ulimits" => Unset::List,
+        | "Ulimits"
+        // docker-java still sends the long removed LXC options.
+        | "LxcConf" => Unset::List,
         // An empty list here removes Docker's protections, as null does not.
         "MaskedPaths" | "ReadonlyPaths" => Unset::Null,
         "PortBindings" | "Tmpfs" | "Sysctls" | "StorageOpt" | "Annotations" => Unset::Map,
@@ -253,7 +259,7 @@ mod tests {
 
     /// Requests recorded from real clients, with only the image, command and
     /// labels shortened.
-    const CLIENTS: [(&str, &str); 7] = [
+    const CLIENTS: [(&str, &str); 8] = [
         (
             "cli",
             include_str!("../../tests/api/clients/docker-cli.json"),
@@ -278,6 +284,10 @@ mod tests {
         (
             "testcontainers",
             include_str!("../../tests/api/clients/testcontainers-node.json"),
+        ),
+        (
+            "testcontainers for java",
+            include_str!("../../tests/api/clients/testcontainers-java.json"),
         ),
     ];
 

@@ -51,27 +51,48 @@ pub(super) fn terminal(size: [u16; 2]) -> Result<(File, [OwnedFd; 3])> {
     Ok((master, stdio))
 }
 
+/// docker-java (Testcontainers for Java) writes null for every unset field.
+fn nullable<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "PascalCase")]
 struct Create {
+    #[serde(deserialize_with = "nullable")]
     cmd: Vec<String>,
     env: Option<Vec<String>>,
+    #[serde(deserialize_with = "nullable")]
     working_dir: String,
+    #[serde(deserialize_with = "nullable")]
     attach_stdout: bool,
+    #[serde(deserialize_with = "nullable")]
     attach_stderr: bool,
+    #[serde(deserialize_with = "nullable")]
     attach_stdin: bool,
+    #[serde(deserialize_with = "nullable")]
     tty: bool,
     console_size: Option<[u16; 2]>,
+    #[serde(deserialize_with = "nullable")]
     privileged: bool,
+    #[serde(deserialize_with = "nullable")]
     user: String,
+    #[serde(deserialize_with = "nullable")]
     detach_keys: String,
     // Docker 28 serializes this obsolete boolean on create. As in the
     // Engine, only the subsequent start request selects attached vs detached.
-    #[serde(rename = "Detach")]
+    #[serde(rename = "Detach", deserialize_with = "nullable")]
     _legacy_detach: bool,
-    // The Python SDK repeats the container from the path. The path decides.
+    // The Python SDK repeats the container from the path, docker-java too
+    // in its own spelling. The path decides.
     #[serde(rename = "Container")]
     _container: serde::de::IgnoredAny,
+    #[serde(rename = "containerId")]
+    _container_id: serde::de::IgnoredAny,
 }
 
 impl Create {
@@ -109,9 +130,17 @@ impl Create {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "PascalCase")]
 struct Start {
+    #[serde(deserialize_with = "nullable")]
     detach: bool,
+    #[serde(deserialize_with = "nullable")]
     tty: bool,
     console_size: Option<[u16; 2]>,
+    // Dockerode sends its own connection options along, and Docker ignores
+    // them: stdin keeps the hijacked connection open for input.
+    #[serde(rename = "stdin")]
+    _stdin: Option<bool>,
+    #[serde(rename = "hijack")]
+    _hijack: Option<bool>,
 }
 
 pub(super) struct Record {
@@ -197,6 +226,7 @@ impl Record {
         id: &str,
         detach: bool,
         upgrade: bool,
+        raw: bool,
     ) -> Result<Reply> {
         let mut pipes = [None, None];
         let (input, stdio, master) = if let Some(size) = self.options.tty {
@@ -239,6 +269,7 @@ impl Record {
             id: id.to_owned(),
             upgrade,
             tty: self.options.tty.is_some(),
+            raw,
             exit: self.exit.clone(),
             input,
             pipes,
@@ -363,10 +394,6 @@ impl State {
             !record.options.interactive || upgrade,
             "exec stdin requires a non-detached HTTP Upgrade"
         );
-        ensure!(
-            start.tty == record.options.tty.is_some(),
-            "exec Tty must match create"
-        );
         if record.process.is_some() || record.exit.get().is_some() {
             return Ok(error(409, "exec already started"));
         }
@@ -388,10 +415,10 @@ impl State {
         if let Some(when) = owner.adoption.as_mut().and_then(|a| a.admit()) {
             return Ok(Reply::Wait(super::Pending::Later(when)));
         }
-        if let Some(size) = start.console_size {
+        if let (Some(size), Some(_)) = (start.console_size, record.options.tty) {
             record.options.tty = Some(console_size(Some(size))?);
         }
-        let e = match record.launch(owner, id, start.detach, upgrade) {
+        let e = match record.launch(owner, id, start.detach, upgrade, start.tty) {
             Ok(reply) => return Ok(reply),
             Err(e) => e,
         };
@@ -426,6 +453,9 @@ pub(super) struct Attached {
     pub(super) id: String,
     pub(super) upgrade: bool,
     pub(super) tty: bool,
+    /// The start request chose the framing, the create request the
+    /// terminal, as in Docker: output without frames, or Docker's frames.
+    pub(super) raw: bool,
     exit: Exit,
     input: Option<File>,
     pipes: [Option<File>; 2],
@@ -546,7 +576,7 @@ impl Attached {
                         remaining[i] -= n;
                     }
                     self.next = 1 - i;
-                    if !self.tty {
+                    if !self.raw {
                         output.extend_from_slice(&[i as u8 + 1, 0, 0, 0]);
                         output.extend_from_slice(&(n as u32).to_be_bytes());
                     }
@@ -609,6 +639,18 @@ mod tests {
     }
 
     #[test]
+    fn dockerode_connection_options_in_exec_start_are_ignored() {
+        // Testcontainers for Node.js: exec.start({stdin, Detach, Tty}).
+        let start: Start =
+            serde_json::from_str(r#"{"stdin":true,"hijack":true,"Detach":false,"Tty":false}"#)
+                .unwrap();
+        assert!(!start.detach && !start.tty);
+        for bad in [r#"{"stdin":1}"#, r#"{"Stdin":true}"#, r#"{"Other":true}"#] {
+            assert!(serde_json::from_str::<Start>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn terminal_dimensions_are_bounded_and_unambiguous() {
         assert_eq!(console_size(None).unwrap(), [24, 80]);
         assert_eq!(console_size(Some([0, 0])).unwrap(), [24, 80]);
@@ -640,6 +682,22 @@ mod tests {
             assert_eq!(options.argv, ["/bin/true"]);
             assert!(!options.interactive);
         }
+    }
+
+    #[test]
+    fn docker_java_exec_requests_with_nulls_are_accepted() {
+        // Testcontainers for Java 2.0.5 checks a port with this exec.
+        let body = json!({"containerId":"abc","AttachStdin":null,"AttachStdout":true,
+            "AttachStderr":true,"Tty":null,"Privileged":null,"User":null,"Cmd":["/bin/sh","-c","true"],
+            "Env":null,"WorkingDir":null,"DetachKeys":null});
+        let options = serde_json::from_value::<Create>(body)
+            .unwrap()
+            .options()
+            .unwrap();
+        assert_eq!(options.argv, ["/bin/sh", "-c", "true"]);
+        assert!(!options.interactive && options.tty.is_none() && options.user.is_none());
+        let start: Start = serde_json::from_str(r#"{"Detach":false,"Tty":null}"#).unwrap();
+        assert!(!start.detach && !start.tty);
     }
 
     #[test]
