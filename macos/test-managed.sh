@@ -57,7 +57,8 @@ with tempfile.TemporaryDirectory(prefix="bolt-managed-") as folder:
     with boot(state):
         assert call("--version") == f"bolt {version}\n".encode()
         assert b"alpine:demo sha256:36091efacd083c1cf5a8c837272530bff4fc72db1fbfdef559f52de0d890bca4" in call("images")
-        assert (state / "images.ext4").stat().st_size == 4 << 30
+        size = (state / "images.ext4").stat().st_size
+        assert size == 64 << 30, size
         # A second engine must never open the same disk.
         second = subprocess.run([helper, "managed", state, "--detached"], capture_output=True, timeout=20)
         assert second.returncode == 125 and b"busy" in second.stderr

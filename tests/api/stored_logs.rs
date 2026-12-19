@@ -112,7 +112,6 @@ fn followers_see_each_line_once_while_files_rotate() {
 #[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
 fn followers_get_the_last_lines_of_a_removed_container_and_then_leave() {
     let server = Server::with_demo("logs-removed");
-    let parent = server.process.id();
     for _ in 0..30 {
         let job = server.launch(&["sh", "-c", "sleep 0.05; echo last"]);
         let follower = server.follow(&job, "stdout=1");
@@ -120,18 +119,21 @@ fn followers_get_the_last_lines_of_a_removed_container_and_then_leave() {
         server.call("DELETE", &job, 204);
         assert_eq!(finish_log(follower)[0], b"last\n");
     }
-    // A reader that goes away takes its process along.
-    let job = server.launch(&["sleep", "60"]);
-    drop(server.follow(&job, "stdout=1"));
+    // Wait for the earlier readers, then track the new reader by PID.
+    // Other children of the server can outlive the client.
     let deadline = Instant::now() + TIMEOUT;
-    let children = format!("/proc/{parent}/task/{parent}/children");
-    while fs::read_to_string(&children)
-        .unwrap()
-        .split_whitespace()
-        .count()
-        > 1
-    {
-        assert!(Instant::now() < deadline, "the reader's process remains");
+    while server.file_helper().is_some() {
+        assert!(Instant::now() < deadline, "an earlier reader remains");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let job = server.launch(&["sleep", "60"]);
+    let follower = server.follow(&job, "stdout=1");
+    let reader = server.file_helper().expect("missing log reader");
+    let process = PathBuf::from(format!("/proc/{reader}"));
+    drop(follower);
+    let deadline = Instant::now() + TIMEOUT;
+    while process.try_exists().unwrap() {
+        assert!(Instant::now() < deadline, "log reader {reader} remains");
         thread::sleep(Duration::from_millis(10));
     }
     server.call("DELETE", &format!("{job}?force=1"), 204);

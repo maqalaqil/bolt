@@ -1,16 +1,16 @@
 # Can Bolt run my Docker workflow?
 
-Bolt runs trusted long-running applications and one-off jobs. A web server or worker can run independently of the launching shell with [detached mode](services.md). Use [Bolt Compose](compose.md) for a stack with startup dependencies and persistent volumes. **Keep Docker Engine for projects that rely on a default outbound bridge or multiple networks.** The native engine supports [named users, supplementary groups and file ownership](registry.md#run-as-a-non-root-user) with delegated IDs. This matrix describes the current source tree. Older release binaries can have fewer features.
+Bolt runs trusted long-running applications and one-off jobs. A web server or worker can run independently of the launching shell with [detached mode](services.md). Use [Bolt Compose](compose.md) for a stack with startup dependencies and persistent volumes. The Docker API supports an [outbound IPv4 bridge](networking.md#use-the-default-bridge-with-docker) and [multiple networks](networking.md#join-several-networks). Check the host requirements before migrating. The native engine supports [named users, supplementary groups and file ownership](registry.md#run-as-a-non-root-user) with delegated IDs. This matrix describes the current source tree. Older release binaries can have fewer features.
 
 Choose the interface before migrating a script.
 
-- **Docker CLI** means `docker --host "unix://$socket" …` against a private [Bolt API socket](api.md#use-the-docker-cli). The server supports a subset of Engine API v1.24 to v1.44 and negotiates the newest version. Its jobs live only in that server, and stopping it stops them.
+- **Docker CLI** means `docker --host "unix://$socket" …` against a private [Bolt API socket](api.md#use-the-docker-cli). The server supports a subset of Engine API v1.24 to v1.44 and negotiates the newest version. Stopping the server ends running processes. When it reopens the same store, Bolt restores retained containers and applies their [restart policies](api.md#restart-policies).
 - **Native Bolt** means `bolt run`, `bolt compose` or another Bolt command. The native supervisor manages a separate set of services. Pointing a Docker client at Bolt does not make those services appear in `docker ps`.
 - **Docker Compose** means the external `docker compose` plugin. It can [manage offline services](#run-a-docker-compose-project-offline), [connect services by name](networking.md#share-an-internal-bridge-with-docker) and [publish a local web service](#publish-a-web-service-with-docker-compose) through the same socket as the Docker CLI.
 
 ## What can I do in Bolt Desktop?
 
-The local Containers view controls native background services in the selected runtime. It lists active services, including those started with `bolt run -d` in the same store. A Docker API container has a separate lifecycle and never appears in this list. **Stop** ends a desktop service and discards its temporary files and logs.
+The local Containers view controls native background services in the selected runtime. It lists active services, including those started with `bolt run -d` in the same store. **Stop** ends a native desktop service and discards its temporary files and logs. On macOS, switch to [Docker and Compose](macos.md#docker-containers-in-the-app) to manage Docker API containers separately. Stopping a retained API container keeps its files and logs.
 
 | Task | Desktop | Where to do more |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ The same setup ran a local shell workflow with `act` 0.2.99 and opened a bind-mo
 | Limit a job | Memory, swap, CPU, cpuset, task, ulimit and `/dev/shm` [limits](limits.md) with Docker's options. Memory, CPU time and task limits need no setup in a systemd user session. Unsupported requests fail before payload execution. | No limits by default. Needs cgroup v2. CPU sets need the [cpuset controller](limits.md#set-up-a-host), which systemd does not delegate by default. Ulimits cannot exceed the account's hard limits. Block I/O, kernel memory and real-time CPU limits are unavailable. | [Delegation](../tests/limits.rs), [limited exec](../tests/exec.rs) |
 | Save a prepared workspace | [`bolt snapshot` and `bolt clone`](snapshots.md) save files after a successful command and branch the immutable image. | Capture writes a complete flattened archive. It cannot include mounts, live process memory or open connections. | [Capture and branching](../tests/snapshot.rs) |
 
-Use a dedicated unprivileged Linux account with trusted images and callers. Socket access allows control of every API job and all granted directories. Bolt has no independent isolation audit. Review the [security policy](../SECURITY.md) and [host checklist](operations.md) before deployment. On Apple Silicon the [Mac app](macos.md) manages a private offline Linux VM, runs disposable guests or connects to an existing Lima instance. It does not expose a general Docker Desktop endpoint.
+Use a dedicated unprivileged Linux account with trusted images and callers. Socket access allows control of every API job and all granted directories. Bolt has no independent isolation audit. Review the [security policy](../SECURITY.md) and [host checklist](operations.md) before deployment. On Apple silicon, the [Mac app](macos.md) includes a Linux VM with a [private Docker API socket](macos.md#use-docker-tools-on-the-mac). The app can also run disposable guests or connect to an existing Lima instance.
 
 ## Run a Docker Compose project offline
 

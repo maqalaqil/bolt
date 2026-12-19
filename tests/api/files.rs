@@ -144,11 +144,11 @@ impl Server {
 
     /// Whether the server has a helper process for any file request.
     fn copying(&self) -> bool {
-        self.copier().is_some()
+        self.file_helper().is_some()
     }
 
     /// The process of a file request.
-    fn copier(&self) -> Option<i32> {
+    pub(super) fn file_helper(&self) -> Option<i32> {
         let pid = self.process.id();
         let children = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap();
         let found = children.split_whitespace().find(|child| {
@@ -878,7 +878,7 @@ fn a_copy_killed_midway_leaves_the_container_and_its_files_intact() {
     let helper = loop {
         // Some of the file has reached the layer.
         let written = fs::metadata(layer.join("upper/srv/big")).is_ok_and(|m| m.len() > 0);
-        if let (Some(helper), true) = (server.copier(), written) {
+        if let (Some(helper), true) = (server.file_helper(), written) {
             break helper;
         }
         assert!(Instant::now() < deadline, "the copy never started");
