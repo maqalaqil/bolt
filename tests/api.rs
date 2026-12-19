@@ -1275,7 +1275,7 @@ fn auto_remove_releases_waiters_and_names_on_exit_cancel_and_failed_start() {
             "stdout=1",
             "stdout=1&stream=1&stdin=1",
             "stream=1",
-            "stream=1&stdout=1&logs=1",
+            "stream=1&stdout=1&detachKeys=ctrl-x",
         ] {
             server.upgrade(&format!("{name}/attach?{flags}"), "", 400);
         }

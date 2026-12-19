@@ -1,10 +1,10 @@
 //! Docker's exec instances are single-use. Every record pins a container ID,
 //! never a caller-supplied PID. An attached stream follows one command only.
-use super::{error, logs, pollfd, ChildWatch, Container, Exit, Http, Pending, Reply, State};
+use super::{error, logs, pollfd, stdio, ChildWatch, Container, Exit, Http, Pending, Reply, State};
 use crate::{exec::Options, runtime};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -81,7 +81,8 @@ struct Create {
     privileged: bool,
     #[serde(deserialize_with = "nullable")]
     user: String,
-    #[serde(deserialize_with = "nullable")]
+    // The Python SDK spells it detachKeys. Go's decoder ignores case.
+    #[serde(alias = "detachKeys", deserialize_with = "nullable")]
     detach_keys: String,
     // Docker 28 serializes this obsolete boolean on create. As in the
     // Engine, only the subsequent start request selects attached vs detached.
@@ -102,10 +103,6 @@ impl Create {
             "ConsoleSize requires a TTY"
         );
 
-        ensure!(
-            self.detach_keys.is_empty(),
-            "exec detach keys are unsupported"
-        );
         ensure!(
             !self.tty || self.attach_stdout,
             "a terminal requires AttachStdout for its merged output"
@@ -154,6 +151,8 @@ pub(super) struct Record {
     pidfd: Option<OwnedFd>,
     watch: ChildWatch,
     exit: Exit,
+    /// The client's detach sequence, if it chose one.
+    keys: Option<String>,
 }
 
 impl Drop for Record {
@@ -263,8 +262,10 @@ impl Record {
         self.process = Some(process);
         self.terminal = master;
         if detach {
-            return Ok(Http(200, json!({})));
+            // Docker answers a detached start without a body.
+            return Ok(Http(200, Value::Null));
         }
+        let keys = stdio::Keys::new(self.keys.as_deref(), self.options.tty.is_some())?;
         Ok(Reply::Exec(Attached {
             id: id.to_owned(),
             upgrade,
@@ -275,6 +276,8 @@ impl Record {
             pipes,
             next: 0,
             remaining: None,
+            keys,
+            detached: false,
         }))
     }
 }
@@ -287,6 +290,13 @@ impl State {
         );
         let create: Create = serde_json::from_slice(body)?;
         let output = [create.attach_stdout, create.attach_stderr];
+        let keys = (!create.detach_keys.is_empty()).then(|| create.detach_keys.clone());
+        ensure!(
+            keys.is_none() || create.attach_stdin,
+            "DetachKeys requires AttachStdin"
+        );
+        // Refuse a sequence that cannot be read before the command exists.
+        stdio::Keys::new(keys.as_deref(), create.tty)?;
         let options = create.options()?;
         let owner = self.expand_id(requested, true);
         let Some(container) = self.jobs.get_mut(owner.as_ref()) else {
@@ -334,6 +344,7 @@ impl State {
                 pidfd: None,
                 watch: ChildWatch::default(),
                 exit: Exit::default(),
+                keys,
             },
         );
         Ok(Http(201, json!({"Id": id})))
@@ -461,6 +472,9 @@ pub(super) struct Attached {
     pipes: [Option<File>; 2],
     next: usize,
     remaining: Option<[usize; 2]>,
+    keys: stdio::Keys,
+    /// The client typed its detach keys: the command goes on without it.
+    pub(super) detached: bool,
 }
 
 impl Attached {
@@ -496,24 +510,33 @@ impl Attached {
         stream: &mut UnixStream,
         pending: &mut Vec<u8>,
         events: i16,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         if self.exit.get().is_some() {
             self.input = None;
         }
         let Some(stdin) = &mut self.input else {
-            return Ok(());
+            return Ok(true);
         };
         if pending.is_empty() && events & libc::POLLIN != 0 {
             let mut buf = [0; 16 * 1024];
             match stream.read(&mut buf) {
+                // The held-back beginning of a sequence is input after all.
+                Ok(0) if self.keys.flush(pending) => {}
                 Ok(0) => {
                     // Closing a pipe sends EOF. PTYs share both directions
                     // and handle EOF through the terminal line discipline.
                     self.input = None;
-                    return Ok(());
+                    return Ok(true);
                 }
-                Ok(n) => pending.extend_from_slice(&buf[..n]),
-                Err(e) if super::retry(&e) => return Ok(()),
+                // Detaching closes the connection, not the command. Its
+                // terminal stays with the record. Output to pipes ends.
+                Ok(n) => {
+                    if self.keys.pass(&buf[..n], pending) {
+                        self.detached = true;
+                        return Ok(false);
+                    }
+                }
+                Err(e) if super::retry(&e) => return Ok(true),
                 Err(e) => return Err(e),
             }
         }
@@ -533,7 +556,7 @@ impl Attached {
                 Err(e) => return Err(e),
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Queue one Docker frame or raw terminal chunk per event-loop turn.

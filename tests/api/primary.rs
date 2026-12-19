@@ -387,3 +387,105 @@ fn terminal_eof_delivers_a_literal_pending_detach_prefix() {
     );
     server.shutdown();
 }
+
+#[test]
+#[ignore = "requires Linux rootless namespaces and BOLT_TEST_ROOTFS"]
+fn attach_with_logs_replays_kept_output() {
+    let mut server = Server::with_demo("attach-logs");
+    // docker-py's attach(stream=False, logs=True) after the container ended.
+    let ended = server.launch(&["/bin/sh", "-ec", "echo hello; echo oops >&2"]);
+    server.call("POST", &format!("{ended}/wait"), 200);
+    for (query, expected) in [
+        (
+            "logs=1&stdout=1&stderr=1&stream=0",
+            [&b"hello\n"[..], b"oops\n"],
+        ),
+        ("logs=1&stdout=1&stream=1", [b"hello\n", b""]),
+    ] {
+        let mut raw = vec![];
+        let path = format!("{ended}/attach?{query}");
+        server
+            .upgrade(&path, "", 101)
+            .read_to_end(&mut raw)
+            .unwrap();
+        assert_eq!(demux(&raw), expected.map(<[u8]>::to_vec), "{query}");
+    }
+    server.upgrade(&format!("{ended}/attach?stdout=1&stream=1"), "", 409);
+    server.upgrade(&format!("{ended}/attach?stdout=1"), "", 400);
+    // While it runs: what was kept, then what follows, each byte once.
+    let job = server.launch(&["/bin/sh", "-ec", "echo early; sleep 60"]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while server.logs(&job, "stdout=1", false)[0].is_empty() {
+        assert!(std::time::Instant::now() < deadline, "no early output");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut live = server.upgrade(&format!("{job}/attach?logs=1&stream=1&stdout=1"), "", 101);
+    let mut head = [0; 8 + 6];
+    live.read_exact(&mut head).unwrap();
+    assert_eq!(demux(&head), [b"early\n".to_vec(), vec![]]);
+    server.call("DELETE", &format!("{job}?force=1"), 204);
+    server.shutdown();
+}
+
+#[test]
+#[ignore = "requires Linux devpts, rootless namespaces and BOLT_TEST_ROOTFS"]
+fn detach_keys_close_the_attachment_and_leave_the_command_running() {
+    let mut server = Server::with_demo("detach-keys");
+    let job = server.create_body(&json!({
+        "Image":"demo","Cmd":["cat"],"Tty":true,"OpenStdin":true,
+        "HostConfig":{"NetworkMode":"none"}
+    }));
+    server.call("POST", &format!("{job}/start"), 204);
+    let closed = |mut socket: std::os::unix::net::UnixStream, keys: &[u8]| {
+        socket.write_all(keys).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut rest = vec![];
+        socket.read_to_end(&mut rest).unwrap();
+    };
+    // The client's own sequence; Ctrl-P Ctrl-Q alone no longer detaches.
+    let path = format!("{job}/attach?stream=1&stdin=1&stdout=1&detachKeys=ctrl-x");
+    closed(server.upgrade(&path, "", 101), b"\x10\x11\x18");
+    // The default on a terminal.
+    let path = format!("{job}/attach?stream=1&stdin=1&stdout=1");
+    closed(server.upgrade(&path, "", 101), b"\x10\x11");
+    server.upgrade(
+        &format!("{job}/attach?stream=1&stdout=1&detachKeys=ctrl-x"),
+        "",
+        400,
+    );
+    server.upgrade(
+        &format!("{job}/attach?stream=1&stdin=1&detachKeys=ctrl-1"),
+        "",
+        400,
+    );
+    // Execs too, with the Python SDK's spelling of the field.
+    let exec = server.exec_create(
+        &job,
+        json!({"Cmd":["cat"],"AttachStdin":true,
+        "AttachStdout":true,"Tty":true,"detachKeys":"ctrl-p"}),
+    );
+    let start = format!("{exec}/start");
+    closed(
+        server.upgrade(&start, r#"{"Detach":false,"Tty":true}"#, 101),
+        b"\x10",
+    );
+    assert_eq!(
+        server.call("GET", &format!("{exec}/json"), 200)["Running"],
+        true
+    );
+    assert_eq!(
+        server.call("GET", &format!("{job}/json"), 200)["State"]["Running"],
+        true
+    );
+    // A detached start answers without a body, as in Docker.
+    let quiet = server.exec_create(&job, json!({"Cmd":["true"]}));
+    let reply = read_reply(
+        server.request("POST", &format!("{quiet}/start"), r#"{"Detach":true}"#),
+        200,
+    );
+    assert!(reply.is_null());
+    server.call("DELETE", &format!("{job}?force=1"), 204);
+    server.shutdown();
+}

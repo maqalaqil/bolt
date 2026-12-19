@@ -2,6 +2,7 @@
 
 ## 0.3.0-dev.25 · Unreleased
 
+- [Attach](docs/api.md#inspect-jobs-and-retrieve-output) takes `logs=1`, which replays the kept output, also from a container that has ended, and `detachKeys`. Execs take `DetachKeys`, and detaching from an exec leaves its command running. A detached exec start answers without a body, as in Docker. The Python SDK's `attach(logs=True)`, `attach_socket` with detach keys and exec detach tests now pass.
 - Copy images from Bolt's store into the cluster with [`bolt k8s load`](docs/kubernetes.md#use-images-from-bolt), straight into the node without an archive on disk.
 - Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`.
 - Copy images and volumes from Docker Desktop, OrbStack or Kiri on a Mac with [`bolt import`](docs/registry.md#copy-from-an-engine-on-a-mac), which reads them on the Mac and streams them into Bolt's Linux engine.

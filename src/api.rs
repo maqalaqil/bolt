@@ -1093,9 +1093,6 @@ impl State {
             }
             ("POST", "attach") => {
                 ensure!(upgrade, "attach requires HTTP upgrade");
-                if c.exit.get().is_some() {
-                    return Ok(error(409, "job already exited"));
-                }
                 return c.logs.attach(query, &c.exit);
             }
             ("POST", "rename") => {
@@ -1482,7 +1479,8 @@ impl Client {
             503 => "Service Unavailable",
             _ => "Bad Request",
         };
-        let data = if code == 204 {
+        // Docker sends no body for these, as for 204.
+        let data = if code == 204 || value.is_null() {
             String::new()
         } else {
             value.to_string()
@@ -1556,7 +1554,9 @@ impl Client {
             }
         }
         if let Some(exec) = &mut self.attached {
-            exec.forward_input(&mut self.stream, &mut self.input, events)?;
+            if !exec.forward_input(&mut self.stream, &mut self.input, events)? {
+                return Ok(false);
+            }
             if self.output.is_empty() {
                 if !exec.frame(&mut self.output)? {
                     return Ok(false);
@@ -1986,7 +1986,8 @@ fn run_loop(
                 .advance(base, &mut state, event.revents, waiters)
                 .unwrap_or(false);
             if !keep {
-                if let Some(record) = c.attached.as_ref().and_then(|a| state.execs.get_mut(&a.id)) {
+                let lost = c.attached.as_ref().filter(|a| !a.detached);
+                if let Some(record) = lost.and_then(|a| state.execs.get_mut(&a.id)) {
                     // A disconnected reader cannot leave a blocked producer.
                     let _ = record.reap(true);
                 }

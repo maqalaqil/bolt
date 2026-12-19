@@ -66,7 +66,7 @@ impl Keys {
 }
 
 /// Docker's notation: single characters or ctrl-KEY, separated by commas.
-pub(super) fn detach_keys(text: &str) -> Result<Vec<u8>> {
+pub(crate) fn detach_keys(text: &str) -> Result<Vec<u8>> {
     text.split(',')
         .map(|key| match (key.as_bytes(), key.strip_prefix("ctrl-")) {
             ([key], _) if key.is_ascii() => Ok(*key),

@@ -1,7 +1,9 @@
 //! Retain a bounded tail in the daemon, independent of API reader speed.
 //! Only the daemon's pipe ends are nonblocking. Applications keep normal
 //! blocking stdio and never have to wait for a client to request their logs.
-use super::{exec, pollfd, runtime, stdio, Exit, Pending, Reply};
+use super::{
+    error, exec, filters::decode_query_value, pollfd, runtime, stdio, Exit, Pending, Reply,
+};
 use anyhow::{ensure, Context, Result};
 use std::{
     cell::RefCell,
@@ -11,7 +13,7 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::Path,
     rc::{Rc, Weak},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 const MAX_BYTES: usize = 256 * 1024;
@@ -226,13 +228,21 @@ pub(super) struct Follower {
     history: Vec<u8>,
     upgrade: bool,
     tty: bool,
-    writer: Option<stdio::Writer>,
+    writer: Option<Box<stdio::Writer>>,
     truncated: bool,
+    /// When an attach with logs=1 sends what was kept, see REPLAY.
+    replay: Option<Instant>,
 }
+
+/// The Python SDK reads the headers of an upgrade through a buffer and then
+/// takes the raw socket, losing body bytes that arrived with the headers.
+/// Docker's own replay comes later, after reading its log file. Output that
+/// is kept waits this long, so that it reaches the client in another read.
+const REPLAY: Duration = Duration::from_millis(25);
 
 impl Follower {
     pub(super) fn wants_input(&self) -> bool {
-        self.writer.as_ref().is_some_and(stdio::Writer::wants_input)
+        self.writer.as_ref().is_some_and(|w| w.wants_input())
     }
 
     pub(super) fn watch_input(&self, fds: &mut Vec<libc::pollfd>) {
@@ -262,10 +272,17 @@ impl Follower {
     }
 
     fn ready(&self) -> bool {
+        if let Some(at) = self.replay {
+            return Instant::now() >= at;
+        }
         self.exit.get().is_some() || self.batch.borrow().as_ref().is_none_or(|b| !b.is_empty())
     }
 
     pub(super) fn wake(&self, timeout: &mut i32) {
+        if let Some(at) = self.replay {
+            let left = at.saturating_duration_since(Instant::now());
+            *timeout = (*timeout).min(left.as_millis().saturating_add(1) as i32);
+        }
         if self.ready() {
             *timeout = 0;
         } else if let Some(until) = self.until {
@@ -278,7 +295,12 @@ impl Follower {
     pub(super) fn start(&mut self, output: &mut Vec<u8>) -> io::Result<()> {
         let kind = if self.tty { "raw" } else { "multiplexed" };
         if self.upgrade {
-            return write!(output, "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/vnd.docker.{kind}-stream\r\n\r\n");
+            write!(output, "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/vnd.docker.{kind}-stream\r\n\r\n")?;
+            // An attach with logs=1 replays what is kept, then streams.
+            if !self.history.is_empty() {
+                self.replay = Some(Instant::now() + REPLAY);
+            }
+            return Ok(());
         }
         write!(output, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.{kind}-stream\r\nX-Bolt-Logs-Truncated: {}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n", self.truncated)?;
         chunk(output, &std::mem::take(&mut self.history))
@@ -286,7 +308,13 @@ impl Follower {
 
     // The container sets exit only after draining both pipes. A follower
     // retains the batch and exit even when another client removes the job.
-    pub(super) fn advance(&self, output: &mut Vec<u8>) -> io::Result<bool> {
+    pub(super) fn advance(&mut self, output: &mut Vec<u8>) -> io::Result<bool> {
+        if self.replay.is_some_and(|at| Instant::now() < at) {
+            return Ok(true);
+        }
+        if self.replay.take().is_some() {
+            output.append(&mut self.history);
+        }
         let mut pending = self.batch.borrow_mut();
         if self.upgrade {
             // Upgraded attach streams carry Docker frames directly.
@@ -578,33 +606,89 @@ impl Logs {
         }
     }
 
+    /// Docker's attach. `logs=1` sends the output kept so far first, and
+    /// without `stream=1` that is all. A container that has ended can only
+    /// give its logs.
     pub(super) fn attach(&mut self, query: &str, exit: &Exit) -> Result<Reply> {
-        let mut args = super::query_args(query)?;
+        let mut args = super::query_args_with_limit(query, 6)?;
         let enabled = [
             super::boolean(args.remove("stdout"))?,
             super::boolean(args.remove("stderr"))?,
         ];
         let stdin = super::boolean(args.remove("stdin"))?;
+        let logs = super::boolean(args.remove("logs"))?;
+        let stream = super::boolean(args.remove("stream"))?;
+        let keys = args
+            .remove("detachKeys")
+            .map(decode_query_value)
+            .transpose()?;
+        ensure!(args.is_empty(), "unsupported attach option");
         ensure!(
             stdin || enabled.contains(&true),
             "select at least one stream"
         );
-        ensure!(
-            super::boolean(args.remove("stream"))?,
-            "attach requires stream=1"
-        );
-        ensure!(args.is_empty(), "unsupported attach option");
-        let writer = if stdin {
-            Some(
-                self.input
-                    .as_ref()
-                    .context("stdin was not enabled at create")?
-                    .reserve()?,
-            )
+        ensure!(stream || logs, "attach requires stream=1 or logs=1");
+        let ended = exit.get().is_some();
+        if ended && !logs {
+            return Ok(error(409, "job already exited"));
+        }
+        let history = if logs {
+            self.history(enabled)
         } else {
+            Vec::new()
+        };
+        if !stream || ended {
+            let done = Exit::default();
+            done.set(Some(0));
+            // Nothing subscribes: the reply ends after the history.
+            return Ok(Reply::Wait(Pending::Logs(Follower {
+                exit: done,
+                until: None,
+                batch: Rc::default(),
+                history,
+                upgrade: true,
+                writer: None,
+                tty: self.terminal.is_some(),
+                truncated: false,
+                replay: None,
+            })));
+        }
+        let writer = if stdin {
+            let input = self
+                .input
+                .as_ref()
+                .context("stdin was not enabled at create")?;
+            Some(input.reserve(keys.as_deref())?)
+        } else {
+            ensure!(keys.is_none(), "detachKeys requires stdin=1");
             None
         };
-        Ok(self.subscribe(exit, enabled, None, writer))
+        let mut reply = self.subscribe(exit, enabled, None, writer);
+        if let Reply::Wait(Pending::Logs(follower)) = &mut reply {
+            follower.history = history;
+        }
+        Ok(reply)
+    }
+
+    /// All retained output of the selected streams, as attach sends it.
+    fn history(&mut self, enabled: [bool; 2]) -> Vec<u8> {
+        let tty = self.terminal.is_some();
+        let data = self.bytes.make_contiguous();
+        let mut body = Vec::new();
+        let mut offset = 0;
+        for &(stream, len) in &self.spans {
+            let range = offset..offset + len;
+            offset += len;
+            if !enabled[stream] {
+                continue;
+            }
+            if tty {
+                body.extend_from_slice(&data[range]);
+            } else {
+                frame(&mut body, stream, &data[range]);
+            }
+        }
+        body
     }
 
     pub(super) fn reply(&mut self, query: &str, running: Option<&Exit>) -> Result<Reply> {
@@ -739,9 +823,10 @@ impl Logs {
             batch,
             history,
             upgrade,
-            writer,
+            writer: writer.map(Box::new),
             tty: self.terminal.is_some(),
             truncated,
+            replay: None,
         }))
     }
 }
@@ -865,7 +950,7 @@ mod tests {
     fn past_deadline_wakes_idle_follower_and_excludes_later_bytes() -> Result<()> {
         let mut logs = Logs::default();
         let exit = Exit::default();
-        let Reply::Wait(Pending::Logs(stream)) =
+        let Reply::Wait(Pending::Logs(mut stream)) =
             logs.reply("stdout=1&follow=1&until=1", Some(&exit))?
         else {
             panic!("expected a follower")

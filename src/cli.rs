@@ -12,6 +12,7 @@ use anyhow::{bail, ensure, Context, Result};
 use args::{Args, Opt};
 use format::Format;
 use serde_json::{json, Value};
+pub(crate) use session::detach_keys;
 use std::{
     ffi::OsString,
     io::Write,
