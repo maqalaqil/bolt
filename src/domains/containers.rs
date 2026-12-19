@@ -2,7 +2,7 @@
 //! follow containers without any registration.
 use super::{routes::Routes, Backends, Missing};
 use crate::client::Client;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{
     net::{Ipv4Addr, SocketAddrV4, TcpStream},
@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+const NAME_LABEL: &str = "bolt.domain";
 const PORT_LABEL: &str = "bolt.domain.port";
 const PROJECT_LABEL: &str = "com.docker.compose.project";
 const SERVICE_LABEL: &str = "com.docker.compose.service";
@@ -55,6 +56,14 @@ impl Backends for Published {
     }
 }
 
+/// A container can ask for names of its own, separated by commas.
+fn claims(container: &Value, name: &str) -> bool {
+    container["Labels"][NAME_LABEL].as_str().is_some_and(|all| {
+        all.split(',')
+            .any(|own| own.trim().eq_ignore_ascii_case(name))
+    })
+}
+
 /// A container matches by its name, or as SERVICE.PROJECT for Compose.
 fn matches(container: &Value, name: &str) -> bool {
     let named = container["Names"].as_array().is_some_and(|names| {
@@ -77,11 +86,15 @@ fn matches(container: &Value, name: &str) -> bool {
 }
 
 fn host_port(list: &Value, name: &str) -> Result<u16> {
-    let container = list
-        .as_array()
-        .context("unexpected container list")?
-        .iter()
-        .find(|c| matches(c, name))
+    let list = list.as_array().context("unexpected container list")?;
+    let mut claiming = list.iter().filter(|c| claims(c, name));
+    let claimed = claiming.next();
+    ensure!(
+        claiming.next().is_none(),
+        "several containers have the label {NAME_LABEL}={name}"
+    );
+    let container = claimed
+        .or_else(|| list.iter().find(|c| matches(c, name)))
         .ok_or_else(|| Missing(name.to_owned()))?;
     let number = |port: &Value, key: &str| port[key].as_u64().and_then(|n| u16::try_from(n).ok());
     let mut ports: Vec<(u16, u16)> = container["Ports"]
@@ -136,6 +149,19 @@ mod tests {
         }
         let error = host_port(&list, "other").unwrap_err();
         assert!(error.to_string().contains("no TCP port"));
+    }
+
+    #[test]
+    fn a_label_gives_a_container_names_of_its_own() {
+        let labels = json!({NAME_LABEL: "Shop, pay.shop,other"});
+        let mut list = list(labels, &[(80, 28001)]);
+        for name in ["shop", "pay.shop", "other", "shop-web-1"] {
+            assert_eq!(host_port(&list, name).unwrap(), 28001, "{name}");
+        }
+        assert!(host_port(&list, "pay").unwrap_err().is::<Missing>());
+        list[0]["Labels"] = json!({NAME_LABEL: "shop"});
+        let error = host_port(&list, "shop").unwrap_err();
+        assert!(error.to_string().contains("several containers"), "{error}");
     }
 
     #[test]

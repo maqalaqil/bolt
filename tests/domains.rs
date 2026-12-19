@@ -77,7 +77,8 @@ impl Setup {
             "Image": "test:alpine",
             "Cmd": ["nc", "-lk", "-p", "80", "-e", "/bin/sh", "-c", reply],
             "ExposedPorts": {"80/tcp": {}},
-            "Labels": {"com.docker.compose.project": "shop", "com.docker.compose.service": "web"},
+            "Labels": {"com.docker.compose.project": "shop", "com.docker.compose.service": "web",
+                       "bolt.domain": "own.name"},
             "HostConfig": {
                 "NetworkMode": "bolt-loopback",
                 "PortBindings": {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]}
@@ -172,6 +173,9 @@ fn containers_open_by_name_over_http_and_trusted_https() {
     // Nothing on this machine trusts the authority by itself.
     let out = curl(&[&url]);
     assert_eq!(out.status.code(), Some(60), "{out:?}");
+
+    let out = curl(&["--fail", &format!("http://own.name.bolt.localhost:{http}/")]);
+    assert!(out.status.success(), "{out:?}");
 
     let out = curl(&[&format!("http://none.bolt.localhost:{http}/")]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("no running container"));

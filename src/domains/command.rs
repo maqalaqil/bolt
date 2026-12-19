@@ -1,5 +1,5 @@
 //! `bolt domains`: the router in the foreground and the certificate to trust.
-use super::{certificate::Authority, containers::Published, Router, ZONE};
+use super::{certificate::Authority, containers::Published, settings::Saved, Router, ZONE};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     ffi::OsString,
@@ -10,8 +10,8 @@ use std::{
     thread,
 };
 
-const USAGE: &str =
-    "usage: bolt domains serve [--http PORT] [--https PORT | --no-https] | certificate";
+const USAGE: &str = "usage: bolt domains [serve [--http PORT] [--https PORT | --no-https] | \
+     set [--http PORT] [--https PORT] | reset | certificate]";
 const HTTP: Ports = Ports {
     usual: 80,
     other: 8080,
@@ -97,6 +97,21 @@ pub(crate) fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|_| anyhow::anyhow!("arguments must be UTF-8"))?;
     match args.split_first() {
+        None => show(Saved::load(store)?),
+        Some((command, rest)) if command == "set" => {
+            let chosen = parse(rest)?;
+            ensure!(
+                !chosen.plain && (chosen.http.is_some() || chosen.https.is_some()),
+                "bolt domains set needs --http PORT or --https PORT"
+            );
+            let saved = Saved::load(store)?.with(chosen.http, chosen.https)?;
+            saved.save(store)?;
+            show(saved)
+        }
+        Some((command, [])) if command == "reset" => {
+            Saved::reset(store)?;
+            show(Saved::default())
+        }
         Some((command, rest)) if command == "serve" => serve(store, &parse(rest)?),
         Some((command, [])) if command == "certificate" => {
             // Printing is all Bolt does. Trusting it is the user's decision.
@@ -108,11 +123,27 @@ pub(crate) fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
     }
 }
 
+/// The ports of the next router. A running one keeps its ports.
+fn show(saved: Saved) -> Result<i32> {
+    let line = |name, port: Option<u16>, ports: &Ports| match port {
+        Some(port) => format!("{name}  {port}"),
+        None => format!(
+            "{name}  {}, or {} if that is taken",
+            ports.usual, ports.other
+        ),
+    };
+    let mut out = io::stdout().lock();
+    writeln!(out, "{}", line("http ", saved.http, &HTTP))?;
+    writeln!(out, "{}", line("https", saved.https, &HTTPS))?;
+    Ok(0)
+}
+
 fn serve(store: &Path, options: &Options) -> Result<i32> {
-    let http = bind(options.http, &HTTP)?;
+    let saved = Saved::load(store)?;
+    let http = bind(options.http.or(saved.http), &HTTP)?;
     let https = match options.plain {
         true => None,
-        false => Some(bind(options.https, &HTTPS)?),
+        false => Some(bind(options.https.or(saved.https), &HTTPS)?),
     };
     let backends = Arc::new(Published::new(store.join("run/bolt.sock"))?);
     let authority = directory(store);
