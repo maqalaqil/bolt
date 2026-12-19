@@ -14,11 +14,28 @@ struct Node {
     base: PathBuf,
     socket: PathBuf,
     server: Child,
+    engine: Option<Child>,
+}
+
+fn wait_for(socket: &Path, child: &mut Child, what: &str) {
+    for _ in 0..1000 {
+        if UnixStream::connect(socket).is_ok() {
+            return;
+        }
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    panic!("{what} did not start");
 }
 
 impl Node {
-    fn start() -> Self {
-        let base = env::temp_dir().join(format!("bolt-cri-{}", std::process::id()));
+    /// The runtime alone, or with Bolt's API server for pods.
+    fn start(name: &str, with_engine: bool) -> Self {
+        let base = env::temp_dir().join(format!("bolt-cri-{name}-{}", std::process::id()));
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -31,27 +48,42 @@ impl Node {
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
+        let engine_socket = base.join("api.sock");
+        let engine = with_engine.then(|| {
+            let mut engine = bolt(&base)
+                .args(["serve", "--socket"])
+                .arg(&engine_socket)
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap();
+            wait_for(&engine_socket, &mut engine, "the API server");
+            engine
+        });
         let socket = base.join("node/cri.sock");
         let mut server = bolt(&base)
             .args(["node", "serve", "--socket"])
             .arg(&socket)
+            .arg("--engine")
+            .arg(&engine_socket)
             .stdin(Stdio::null())
             .stderr(fs::File::create(base.join("server.log")).unwrap())
             .spawn()
             .unwrap();
-        for _ in 0..500 {
-            if UnixStream::connect(&socket).is_ok() {
-                return Self {
-                    base,
-                    socket,
-                    server,
-                };
-            }
-            sleep(Duration::from_millis(10));
+        wait_for(&socket, &mut server, "the runtime");
+        Self {
+            base,
+            socket,
+            server,
+            engine,
         }
-        let _ = server.kill();
-        let _ = server.wait();
-        panic!("the runtime did not start");
+    }
+
+    fn stop_engine(&mut self) {
+        if let Some(mut engine) = self.engine.take() {
+            // SAFETY: the unreaped child owns this PID.
+            unsafe { libc::kill(engine.id() as i32, libc::SIGTERM) };
+            let _ = engine.wait();
+        }
     }
 }
 
@@ -60,6 +92,7 @@ impl Drop for Node {
         // SAFETY: the unreaped child owns this PID.
         unsafe { libc::kill(self.server.id() as i32, libc::SIGTERM) };
         let _ = self.server.wait();
+        self.stop_engine();
         let _ = fs::remove_dir_all(&self.base);
     }
 }
@@ -70,16 +103,30 @@ fn bolt(base: &Path) -> Command {
     command
 }
 
+fn varint(mut n: u64, out: &mut Vec<u8>) {
+    while n >= 0x80 {
+        out.push(n as u8 | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
+}
+
 /// A protobuf message from (field, bytes) pairs; only length-delimited fields.
 fn message(fields: &[(u64, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     for (number, bytes) in fields {
-        out.push((number << 3 | 2) as u8);
-        assert!(bytes.len() < 128);
-        out.push(bytes.len() as u8);
+        varint(number << 3 | 2, &mut out);
+        varint(bytes.len() as u64, &mut out);
         out.extend_from_slice(bytes);
     }
     out
+}
+
+/// A message with one number field added.
+fn with_number(mut message: Vec<u8>, field: u64, n: u64) -> Vec<u8> {
+    varint(field << 3, &mut message);
+    varint(n, &mut message);
+    message
 }
 
 /// The fields of a message: number, and the bytes or the number as text.
@@ -178,7 +225,7 @@ fn call(socket: &Path, method: &str, request: &[u8]) -> (String, Vec<u8>) {
 #[test]
 #[ignore = "set BOLT_TEST_ROOTFS"]
 fn a_kubelet_sees_the_runtime_and_its_images() {
-    let node = Node::start();
+    let node = Node::start("images", false);
     let socket = &node.socket;
 
     let (status, reply) = call(socket, "/runtime.v1.RuntimeService/Version", b"");
@@ -191,7 +238,9 @@ fn a_kubelet_sees_the_runtime_and_its_images() {
     let conditions = &field(&reply, 1)[0];
     let first = &field(conditions, 1)[0];
     assert_eq!(field(first, 1), [b"RuntimeReady".to_vec()]);
-    assert_eq!(field(first, 2), [b"1".to_vec()]);
+    // Without Bolt's API server there are images but no pods.
+    assert_eq!(field(first, 2), [b"0".to_vec()]);
+    assert_eq!(field(first, 3), [b"BoltEngineNotRunning".to_vec()]);
 
     let (status, reply) = call(socket, "/runtime.v1.ImageService/ListImages", b"");
     assert_eq!(status, "0");
@@ -243,7 +292,7 @@ fn a_kubelet_sees_the_runtime_and_its_images() {
     let mountpoint = &field(&field(usage, 2)[0], 1)[0];
     assert!(mountpoint.ends_with(b"/images"));
 
-    let (status, _) = call(socket, "/runtime.v1.RuntimeService/RunPodSandbox", b"");
+    let (status, _) = call(socket, "/runtime.v1.RuntimeService/ContainerStats", b"");
     assert!(status.starts_with("12 "), "{status}");
 
     // Credentials of a failed pull appear neither in the answer nor in the log.
@@ -268,4 +317,182 @@ fn a_kubelet_sees_the_runtime_and_its_images() {
     let log = fs::read_to_string(node.base.join("server.log")).unwrap();
     assert!(!log.contains("pw-c4d8e1f2"), "{log}");
     assert!(log.contains("serving the container runtime"), "{log}");
+}
+
+/// The kubelet's own pause image, built offline from the test image.
+fn pause_image(base: &Path) {
+    let context = base.join("pause");
+    fs::create_dir_all(&context).unwrap();
+    fs::write(
+        context.join("Dockerfile"),
+        "FROM test:alpine\nCMD [\"sleep\", \"1000000\"]\n",
+    )
+    .unwrap();
+    let out = bolt(base)
+        .args([
+            "build",
+            "--builder",
+            "native",
+            "-t",
+            "registry.k8s.io/pause:3.10",
+        ])
+        .arg(&context)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+fn number(reply: &[u8], at: u64) -> u64 {
+    String::from_utf8(field(reply, at).remove(0))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// The state of a pod (PodSandboxStatus) or a container (ContainerStatus).
+fn state(socket: &Path, method: &str, id: &str) -> u64 {
+    let (status, reply) = call(socket, method, &message(&[(1, id.as_bytes())]));
+    assert_eq!(status, "0", "{method}");
+    field(&field(&reply, 1)[0], 3).first().map_or(0, |s| {
+        String::from_utf8(s.clone()).unwrap().parse().unwrap()
+    })
+}
+
+#[test]
+#[ignore = "set BOLT_TEST_ROOTFS"]
+fn a_kubelet_runs_a_pod() {
+    let mut node = Node::start("pods", true);
+    pause_image(&node.base);
+    let socket = node.socket.clone();
+    let socket = socket.as_path();
+
+    let (status, reply) = call(socket, "/runtime.v1.RuntimeService/Status", b"");
+    assert_eq!(status, "0");
+    let conditions = field(&field(&reply, 1)[0], 1);
+    assert!(conditions.iter().all(|c| field(c, 2) == [b"1".to_vec()]));
+
+    let logs = node.base.join("pods/u1");
+    let pod_meta = message(&[(1, b"web"), (2, b"u1"), (3, b"default")]);
+    let pod_config = message(&[
+        (1, &pod_meta),
+        (2, b"web"),
+        (3, logs.to_str().unwrap().as_bytes()),
+        (6, &message(&[(1, b"app"), (2, b"web")])),
+    ]);
+    let (status, reply) = call(
+        socket,
+        "/runtime.v1.RuntimeService/RunPodSandbox",
+        &message(&[(1, &pod_config)]),
+    );
+    assert_eq!(status, "0");
+    let pod = String::from_utf8(field(&reply, 1).remove(0)).unwrap();
+    let sandbox = "/runtime.v1.RuntimeService/PodSandboxStatus";
+    assert_eq!(state(socket, sandbox, &pod), 0, "the pod is ready");
+    let (_, reply) = call(socket, sandbox, &message(&[(1, pod.as_bytes())]));
+    let network = &field(&field(&reply, 1)[0], 5)[0];
+    assert!(!field(network, 1)[0].is_empty(), "the pod has an address");
+
+    let selector = message(&[(3, &message(&[(1, b"app"), (2, b"web")]))]);
+    let (_, reply) = call(
+        socket,
+        "/runtime.v1.RuntimeService/ListPodSandbox",
+        &message(&[(1, &selector)]),
+    );
+    assert_eq!(field(&reply, 1).len(), 1);
+
+    let config = message(&[
+        (1, &message(&[(1, b"main")])),
+        (2, &message(&[(1, b"test:alpine")])),
+        (3, b"/bin/sh"),
+        (4, b"-c"),
+        (4, b"echo out; echo err >&2; exec sleep 1000"),
+        (6, &message(&[(1, b"GREETING"), (2, b"hello")])),
+        (11, b"main/0.log"),
+    ]);
+    let request = message(&[(1, pod.as_bytes()), (2, &config), (3, &pod_config)]);
+    let (status, reply) = call(
+        socket,
+        "/runtime.v1.RuntimeService/CreateContainer",
+        &request,
+    );
+    assert_eq!(status, "0");
+    let id = String::from_utf8(field(&reply, 1).remove(0)).unwrap();
+    let container = "/runtime.v1.RuntimeService/ContainerStatus";
+    assert_eq!(state(socket, container, &id), 0, "created");
+    let (status, _) = call(
+        socket,
+        "/runtime.v1.RuntimeService/StartContainer",
+        &message(&[(1, id.as_bytes())]),
+    );
+    assert_eq!(status, "0");
+    assert_eq!(state(socket, container, &id), 1, "running");
+
+    let filter = message(&[(3, pod.as_bytes())]);
+    let (_, reply) = call(
+        socket,
+        "/runtime.v1.RuntimeService/ListContainers",
+        &message(&[(1, &filter)]),
+    );
+    assert_eq!(field(&reply, 1).len(), 1);
+
+    // ExecSync returns output and the exit code; the environment is set.
+    let request = message(&[
+        (1, id.as_bytes()),
+        (2, b"sh"),
+        (2, b"-c"),
+        (2, b"echo $GREETING; echo bad >&2; exit 3"),
+    ]);
+    let (status, reply) = call(socket, "/runtime.v1.RuntimeService/ExecSync", &request);
+    assert_eq!(status, "0");
+    assert_eq!(field(&reply, 1), [b"hello\n".to_vec()]);
+    assert_eq!(field(&reply, 2), [b"bad\n".to_vec()]);
+    assert_eq!(number(&reply, 3), 3);
+
+    // The output is in the kubelet's log file, in the CRI's format.
+    let log = logs.join("main/0.log");
+    let mut text = String::new();
+    for _ in 0..500 {
+        text = fs::read_to_string(&log).unwrap_or_default();
+        if text.contains(" stdout F out\n") && text.contains(" stderr F err\n") {
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    assert!(text.contains(" stdout F out\n"), "{text:?}");
+    assert!(text.contains(" stderr F err\n"), "{text:?}");
+    assert!(text.starts_with("20"), "{text:?}");
+
+    let request = with_number(message(&[(1, id.as_bytes())]), 2, 1);
+    let (status, _) = call(socket, "/runtime.v1.RuntimeService/StopContainer", &request);
+    assert_eq!(status, "0");
+    assert_eq!(state(socket, container, &id), 2, "exited");
+    let (status, _) = call(
+        socket,
+        "/runtime.v1.RuntimeService/StopPodSandbox",
+        &message(&[(1, pod.as_bytes())]),
+    );
+    assert_eq!(status, "0");
+    assert_eq!(state(socket, sandbox, &pod), 1, "not ready");
+
+    // Removing twice succeeds; then nothing is left.
+    for _ in 0..2 {
+        let (status, _) = call(
+            socket,
+            "/runtime.v1.RuntimeService/RemovePodSandbox",
+            &message(&[(1, pod.as_bytes())]),
+        );
+        assert_eq!(status, "0");
+    }
+    let (_, reply) = call(socket, "/runtime.v1.RuntimeService/ListPodSandbox", b"");
+    assert!(field(&reply, 1).is_empty());
+    let (_, reply) = call(socket, "/runtime.v1.RuntimeService/ListContainers", b"");
+    assert!(field(&reply, 1).is_empty());
+    let (status, _) = call(socket, container, &message(&[(1, id.as_bytes())]));
+    assert!(status.starts_with("2 "), "{status}");
+
+    // Without the API server the runtime says it is not ready.
+    node.stop_engine();
+    let (_, reply) = call(socket, "/runtime.v1.RuntimeService/Status", b"");
+    let first = &field(&field(&reply, 1)[0], 1)[0];
+    assert_eq!(field(first, 2), [b"0".to_vec()]);
 }
