@@ -30,10 +30,13 @@ const THREADS: usize = 4;
 /// For closing mounts. They only wait, and those that wait together share one
 /// write.
 const CLOSERS: usize = 128;
+/// During uninterrupted traffic, share each blocking write across more
+/// closes. Keep the smaller pool for quiet drains and server shutdown.
+const BUSY_CLOSERS: usize = 256;
 /// A group is complete after this time or with this many mounts.
 const GATHER: Duration = Duration::from_secs(5);
 const GROUP: usize = 12 * CLOSERS;
-// Once a burst exceeds the initial budget, limit each drain to four
+// Once a burst exceeds the initial budget, limit each drain to two
 // closes per thread until there is time to catch up.
 const STEADY: usize = 4 * CLOSERS;
 const QUIET: Duration = Duration::from_millis(75);
@@ -171,8 +174,12 @@ impl Worker {
 
 /// Closing the last reference to a writable layer waits until the disk has its
 /// files. Layers that are closed together share that wait.
-fn unmount(mut layers: Vec<File>) {
-    let share = layers.len().div_ceil(CLOSERS).max(1);
+fn unmount(layers: Vec<File>) {
+    close_group(layers, CLOSERS)
+}
+
+fn close_group(mut layers: Vec<File>, closers: usize) {
+    let share = layers.len().div_ceil(closers).max(1);
     let mut threads = Vec::new();
     while layers.len() > share {
         let part = layers.split_off(layers.len() - share);
@@ -277,7 +284,14 @@ fn release(mounts: &mpsc::Receiver<File>) {
             group.push(mount);
         }
         ceiling = next_ceiling(group.len(), limit, Instant::now() >= complete);
-        unmount(group);
+        close_group(
+            group,
+            if ceiling == STEADY {
+                BUSY_CLOSERS
+            } else {
+                CLOSERS
+            },
+        );
     }
 }
 
