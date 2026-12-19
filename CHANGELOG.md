@@ -3,6 +3,7 @@
 ## 0.3.0-dev.25 · Unreleased
 
 - Copy images from Bolt's store into the cluster with [`bolt k8s load`](docs/kubernetes.md#use-images-from-bolt), straight into the node without an archive on disk.
+- Services of type `LoadBalancer` in [`bolt k8s`](docs/kubernetes.md#reach-services-from-the-host) get their ports on `localhost` of the host.
 - Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`.
 - Copy images and volumes from Docker Desktop, OrbStack or Kiri on a Mac with [`bolt import`](docs/registry.md#copy-from-an-engine-on-a-mac), which reads them on the Mac and streams them into Bolt's Linux engine.
 - [`bolt node serve`](docs/kubernetes-node.md) starts Bolt's Kubernetes container runtime (CRI v1) for a kubelet: version, status and the image service on Bolt's store. Pods follow.
