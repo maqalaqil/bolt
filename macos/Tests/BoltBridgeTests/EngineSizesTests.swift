@@ -31,4 +31,15 @@ final class EngineSizesTests: XCTestCase {
             XCTAssertEqual($0.localizedDescription, "The disk can only grow.")
         }
     }
+
+    func testStateAndControlNeverMixUp() throws {
+        let guest = try guest(#"echo "$*" >> "$(dirname "$0")/seen"; echo '{"state":"sleeping"}'"#)
+        XCTAssertEqual(try guest.engineState(), "sleeping")
+        try guest.startEngine()
+        try guest.stopEngine()
+        let seen = guest.helper.deletingLastPathComponent().appendingPathComponent("seen")
+        let data = guest.directory.path
+        XCTAssertEqual(try String(contentsOf: seen, encoding: .utf8),
+                       "engine status --json \(data)\nengine start \(data)\nengine stop \(data)\n")
+    }
 }

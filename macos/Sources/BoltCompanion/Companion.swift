@@ -43,7 +43,7 @@ struct BoltCompanion: App {
 }
 
 enum Page: String, CaseIterable {
-    case services = "Containers", images = "Images", editor = "Scripts", history = "History", mesh = "Mesh"
+    case services = "Containers", images = "Images", volumes = "Volumes", networks = "Networks", editor = "Scripts", history = "History", mesh = "Mesh"
     var detail: String {
         switch self {
         case .mesh: return "Run models here or share work across trusted devices."
@@ -51,6 +51,8 @@ enum Page: String, CaseIterable {
         case .history: return "Review your recent scripts, results and exit codes."
         case .images: return "Inspect local images or run one as a container."
         case .services: return "View live logs, inspect settings and stop containers."
+        case .volumes: return "See the data that Docker containers keep."
+        case .networks: return "See how Docker containers reach each other."
         }
     }
 
@@ -61,6 +63,8 @@ enum Page: String, CaseIterable {
         case .history: return "clock.arrow.circlepath"
         case .images: return "shippingbox"
         case .services: return "cube"
+        case .volumes: return "externaldrive"
+        case .networks: return "network"
         }
     }
 }
@@ -87,6 +91,7 @@ struct Dashboard: View {
     @State private var pendingLaunch: LaunchRequest?
     @State private var showingHistory: RunRecord?
     @State private var expanded = false
+    @AppStorage("bolt.docker") private var docker = false
     @AppStorage("bolt.split") private var split = 0.56
     @GestureState private var resizing: CGFloat = 0
     @State private var fileError: String?
@@ -120,9 +125,16 @@ struct Dashboard: View {
             }
             VStack(spacing: 0) {
                 header
+                if session.backend == .managed, page == .services || page == .images {
+                    DockerSwitch(docker: $docker)
+                }
                 switch page {
                 case .mesh: MeshPage(session: application.mesh)
                 case .editor: workspace
+                case .services where showsDocker: dockerPage(.containers)
+                case .images where showsDocker: dockerPage(.images)
+                case .volumes: dockerPage(.volumes)
+                case .networks: dockerPage(.networks)
                 case .history:
                     History(session: session, showing: $showingHistory)
                 case .images:
@@ -183,6 +195,7 @@ struct Dashboard: View {
                     return
                 }
                 changes.start(launch, on: request.target)
+                docker = false
                 page = .services
             }
         }
@@ -207,6 +220,18 @@ struct Dashboard: View {
         .alert("Script file error", isPresented: .init(get: { fileError != nil }, set: { if !$0 { fileError = nil } })) {
             Button("OK") { fileError = nil }
         } message: { Text(fileError ?? "") }
+    }
+
+    private var showsDocker: Bool { docker && session.backend == .managed }
+
+    @ViewBuilder private func dockerPage(_ kind: DockerKind) -> some View {
+        if session.backend == .managed, let store = session.docker {
+            DockerPage(kind: kind, connected: !session.version.isEmpty, store: store).id(kind)
+        } else {
+            Text("Docker \(kind.rawValue) need Bolt Linux. Choose it in Runtime.")
+            Button("Open Runtime") { showingRuntime = true }
+            Spacer()
+        }
     }
 
     private var header: some View {
@@ -234,7 +259,7 @@ struct Dashboard: View {
                 Button { showingRuntime = true } label: {
                     Label("Set up runtime", systemImage: "slider.horizontal.3")
                 }.buttonStyle(ActionStyle())
-            } else if (page == .services || page == .images) && session.backend != .offline && session.ready {
+            } else if (page == .services || page == .images) && !showsDocker && session.backend != .offline && session.ready {
                 Button { if let image = session.selection { review(image) } } label: {
                     Label("Run container…", systemImage: "plus")
                 }.buttonStyle(ActionStyle()).fixedSize().disabled(changes.busy)
@@ -388,6 +413,8 @@ struct Dashboard: View {
                 Label(keepHistory ? "Up to 20 runs in memory" : "Session history is off", systemImage: "clock")
             case .images:
                 Label(session.tags.count == 1 ? "1 local image" : "\(session.tags.count) local images", systemImage: "shippingbox")
+            case .volumes, .networks:
+                Label("Shared by all Docker containers in Bolt Linux", systemImage: page.icon)
             case .services:
                 Label(session.backend == .offline ? "Isolated jobs end when the script finishes." :
                       session.backend == .managed ? "Closing this window leaves containers running. Quitting Bolt stops them." :

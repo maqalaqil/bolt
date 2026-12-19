@@ -37,6 +37,17 @@ extension ManagedGuest {
         _ = try engine("set", sizes.arguments)
     }
 
+    /// "running", "sleeping" or "stopped". Asking never starts or wakes Linux.
+    public func engineState() throws -> String {
+        struct Status: Decodable { let state: String }
+        return try JSONDecoder().decode(Status.self, from: engine("status", ["--json"])).state
+    }
+
+    public func startEngine() throws { _ = try engine("start", []) }
+
+    /// Ends every container.
+    public func stopEngine() throws { _ = try engine("stop", []) }
+
     private func engine(_ command: String, _ options: [String]) throws -> Data {
         let process = Process(), output = Pipe(), errors = Pipe()
         process.executableURL = helper
