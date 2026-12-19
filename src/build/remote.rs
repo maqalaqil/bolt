@@ -41,6 +41,11 @@ impl Source {
             .with_context(|| format!("invalid address of a build context {text:?}"))
     }
 
+    /// Whether the download needs the user's SSH agent.
+    pub fn over_ssh(&self) -> bool {
+        matches!(self, Self::Repository(address) if git::over_ssh(address))
+    }
+
     /// None means a directory.
     pub fn parse(text: &str) -> Option<Self> {
         if text == "-" {
@@ -96,10 +101,17 @@ impl Files {
 pub struct Remote(pub(super) Upload);
 
 impl Remote {
-    /// `keep_git` leaves the `.git` directory of a repository in place.
-    pub fn receive(base: &Path, source: &Source, files: &Files, keep_git: bool) -> Result<Self> {
+    /// `keep_git` leaves the `.git` directory of a repository in place, and
+    /// `agent` is for repositories over SSH.
+    pub fn receive(
+        base: &Path,
+        source: &Source,
+        files: &Files,
+        keep_git: bool,
+        agent: Option<&Path>,
+    ) -> Result<Self> {
         let upload = Upload::create(base)?;
-        receive(&upload, source, files, keep_git)?;
+        receive(&upload, source, files, keep_git, agent)?;
         Ok(Self(upload))
     }
 
@@ -109,9 +121,10 @@ impl Remote {
         source: &Source,
         files: &Files,
         keep_git: bool,
+        agent: Option<&Path>,
     ) -> Result<(Self, Worker)> {
         let upload = Upload::create(base)?;
-        let worker = Worker::start(0, || receive(&upload, source, files, keep_git))?;
+        let worker = Worker::start(0, || receive(&upload, source, files, keep_git, agent))?;
         Ok((Self(upload), worker))
     }
 
@@ -157,7 +170,13 @@ impl Remote {
     }
 }
 
-fn receive(upload: &Upload, source: &Source, files: &Files, keep_git: bool) -> Result<()> {
+fn receive(
+    upload: &Upload,
+    source: &Source,
+    files: &Files,
+    keep_git: bool,
+    agent: Option<&Path>,
+) -> Result<()> {
     match source {
         Source::Input => stream(upload, io::stdin().lock(), files),
         Source::File(address) => {
@@ -171,7 +190,16 @@ fn receive(upload: &Upload, source: &Source, files: &Files, keep_git: bool) -> R
             );
             stream(upload, reply, files)
         }
-        Source::Repository(address) => repository(upload, address, files, keep_git),
+        Source::Repository(address) => {
+            let address = git::Address::parse(&upload.base, address, agent).map_err(|error| {
+                match error.is::<Unsupported>() {
+                    // This is the user's own address, so there is an easy way out.
+                    true => error.context("clone it first and build from its directory"),
+                    false => error,
+                }
+            })?;
+            repository(upload, &address, files, keep_git)
+        }
     }
     .context("receiving the build context")
 }
@@ -225,14 +253,7 @@ fn stream(upload: &Upload, mut reader: impl Read, files: &Files) -> Result<()> {
     }
 }
 
-fn repository(upload: &Upload, address: &str, files: &Files, keep: bool) -> Result<()> {
-    let address = git::Address::parse(address).map_err(|error| {
-        match error.is::<Unsupported>() {
-            // This is the user's own address, so there is an easy way out.
-            true => error.context("clone it first and build from its directory"),
-            false => error,
-        }
-    })?;
+fn repository(upload: &Upload, address: &git::Address, files: &Files, keep: bool) -> Result<()> {
     run(|| {
         // SAFETY: umask has no failure mode. This is a separate process.
         unsafe { libc::umask(0o022) };

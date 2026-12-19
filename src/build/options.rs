@@ -128,7 +128,7 @@ fn secret(text: &str) -> Result<(String, Vec<u8>)> {
 }
 
 /// The ID and agent socket of `--ssh`.
-fn agent(text: &str) -> Result<(String, PathBuf)> {
+pub fn agent(text: &str) -> Result<(String, PathBuf)> {
     let (id, path) = match text.split_once('=') {
         Some((id, path)) => (id, PathBuf::from(path)),
         None => (

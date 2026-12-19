@@ -11,6 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "../common/ssh.rs"]
+#[allow(dead_code)]
+mod ssh;
+
 /// Containers and images belong to mapped users, so only the mapped root can
 /// remove them.
 struct Builder(Server);
@@ -563,6 +567,29 @@ fn the_docker_command_builds_through_its_session() {
     let text = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{text}");
     let seen = builder.bolt(&["run", "x:1", "/bin/cat", "/cloned"]);
+    assert_eq!(seen, "tagged");
+
+    // The same over SSH, where the client lends its agent without being asked.
+    let ssh = ssh::Ssh::start(server.base.join("ssh"));
+    let address = format!("{}{}", ssh.address, repository.display());
+    let args = ["build", "--progress=plain", "-t", "x:1"];
+    let mut command = docker_command(server, &args).unwrap();
+    let output = command
+        .env("DOCKER_BUILDKIT", "1")
+        .env("SSH_AUTH_SOCK", &ssh.agent)
+        .arg(format!("{address}#v1:app"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}");
+    write(
+        "Dockerfile",
+        &format!("FROM demo\nADD {address}#v1:app /added/\n"),
+    );
+    let key = format!("default={}", ssh.agent.display());
+    let (worked, text) = build(&["--ssh", &key]);
+    assert!(worked, "{text}");
+    let seen = builder.bolt(&["run", "x:1", "/bin/cat", "/added/file"]);
     assert_eq!(seen, "tagged");
 
     // Bolt cannot check sources, so it must not build as if it had.

@@ -36,7 +36,7 @@ pub(crate) use worker::{wait_any, Worker};
 use crate::{builder, image, registry};
 use anyhow::{ensure, Context, Result};
 use options::{Builder, Options};
-use remote::{Files, Remote};
+use remote::{Files, Remote, Source};
 use std::{
     ffi::OsString,
     fs::{self, DirBuilder, File},
@@ -318,16 +318,26 @@ pub(crate) fn execute_with(base: &Path, args: Vec<OsString>, lent: Lent) -> Resu
 fn receive(store: &Path, options: &mut Options) -> Result<Vec<Remote>> {
     let keep = options.args.get("BUILDKIT_CONTEXT_KEEP_GIT_DIR");
     let keep = matches!(keep, Some("1" | "true"));
+    // For the user's own addresses, Docker lends the agent without being asked.
+    let mut sources = options.wanted.iter().map(|(_, source)| source);
+    let main = options.remote.as_ref().map(|(source, _)| source);
+    let own = match git::lent(&options.ssh) {
+        None if sources.any(Source::over_ssh) || main.is_some_and(Source::over_ssh) => {
+            Some(options::agent(git::AGENT)?.1)
+        }
+        agent => agent.map(Path::to_owned),
+    };
+    let agent = own.as_deref();
     let mut received = Vec::new();
     for (index, source) in &options.wanted {
         let (name, context) = &mut options.contexts[*index];
-        let remote = Remote::receive(store, source, &Files::Any, keep)
+        let remote = Remote::receive(store, source, &Files::Any, keep, agent)
             .with_context(|| format!("build context {name}"))?;
         *context = Named::Directory(remote.context());
         received.push(remote);
     }
     if let Some((source, files)) = &options.remote {
-        let remote = Remote::receive(store, source, files, keep)?;
+        let remote = Remote::receive(store, source, files, keep, agent)?;
         options.context = remote.context();
         if *files != Files::Any {
             options.dockerfile = Some(remote.dockerfile());

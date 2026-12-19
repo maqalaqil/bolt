@@ -75,7 +75,9 @@ ADD --checksum=sha256:DIGEST https://example.com/tool /usr/local/bin/tool
 
 `ADD` downloads `http://` and `https://` sources. Bolt keeps the last version and asks the server once per build whether it changed. With `--checksum` a file that is already there needs no request at all, and any other content is an error. `--unpack` extracts a downloaded archive, and `--unpack=false` copies a local one as it is. Archives can be tar files, plain or compressed with gzip or zstd. For bzip2 and xz the host needs the program of that name.
 
-An address that ends in `.git`, or starts with `git://`, is a Git repository: `ADD https://example.com/team/app.git#v1.2:docs /docs` copies the directory `docs` of the tag `v1.2`, with submodules. `--checksum` takes a commit here, and `--keep-git-dir` copies `.git` too. The host needs `git`. It runs without your Git settings and credentials, so private repositories need another way in, such as `RUN --mount=type=ssh git clone`.
+An address that ends in `.git`, or starts with `git://`, `ssh://` or `git@`, is a Git repository: `ADD https://example.com/team/app.git#v1.2:docs /docs` copies the directory `docs` of the tag `v1.2`, with submodules. `--checksum` takes a commit here, and `--keep-git-dir` copies `.git` too. The host needs `git`. It runs without your Git settings and credentials.
+
+A private repository opens with your SSH agent: `bolt build --ssh default .` for `ADD git@example.com:team/app.git /src`. If the repository is the build context itself, Bolt uses the agent in `SSH_AUTH_SOCK` without being asked, as Docker does. A server that is in your `~/.ssh/known_hosts` must have the key from there. Bolt remembers the key of any other server in `BOLT_HOME/build/known_hosts` at the first connection, and refuses the server if its key changes later.
 
 ### Mounts for one step
 
@@ -140,7 +142,6 @@ The directory holds the layers of the final image. Add `mode=max` to keep those 
 
 These features are not built in. With `--builder auto`, Bolt prints one line with the reason and uses BuildKit instead:
 
-* `ADD` from a Git repository over SSH
 * `RUN --device`, and custom `# syntax` frontends
 * caches in a registry or another service
 
