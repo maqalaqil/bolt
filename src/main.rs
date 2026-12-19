@@ -95,7 +95,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt domains set [--http PORT] [--https PORT] | reset
                              Save the ports for bolt domains serve, or show them with no argument
   bolt domains certificate   Print the certificate that browsers need to trust for https
-  bolt node serve [--socket PATH]
+  bolt node serve [--socket PATH] [--engine PATH]
                              Serve the Kubernetes container runtime API (CRI) for a kubelet
   bolt unshare PROGRAM [args...]         Run a host command with the container ID mapping
   bolt bench [--runs N] [--warmups N] [--network MODE] [--compare SOCKET]... [--json]

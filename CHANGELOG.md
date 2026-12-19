@@ -6,6 +6,7 @@
 - Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`.
 - Copy images and volumes from Docker Desktop, OrbStack or Kiri on a Mac with [`bolt import`](docs/registry.md#copy-from-an-engine-on-a-mac), which reads them on the Mac and streams them into Bolt's Linux engine.
 - [`bolt node serve`](docs/kubernetes-node.md) starts Bolt's Kubernetes container runtime (CRI v1) for a kubelet: version, status and the image service on Bolt's store. Pods follow.
+- `bolt node serve` runs pods: sandboxes, containers, `ExecSync` and the kubelet's log files, as containers of Bolt's API server (`--engine`).
 - Bolt's API socket accepts images and volumes for [`bolt import` on a Mac](docs/api.md#import-images-and-volumes), through its own routes under `/bolt/import/`.
 - Use the [SSH agent of the Mac](docs/macos.md#use-the-ssh-agent-of-the-mac) in containers that mount its socket.
 - Connect a container to [several networks](docs/networking.md#join-several-networks), also while it runs, with `docker network connect` and `disconnect`. Each API network now has its own subnet, and containers can share an alias.
