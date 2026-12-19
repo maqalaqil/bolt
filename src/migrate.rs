@@ -1,6 +1,7 @@
 //! `bolt import --from ENGINE`: copy images and volumes from another engine
 //! into the store. Nothing that the engine has is changed, and a name that
 //! Bolt already has stays unless the user asks to replace the image.
+pub(crate) mod select;
 mod source;
 mod volumes;
 use crate::{
@@ -166,7 +167,7 @@ fn copy_volumes(
     wanted: &[String],
     dry_run: bool,
 ) -> Result<usize> {
-    let names = volumes::plan(&source.json("/volumes")?, wanted)?;
+    let names = select::plan(&source.json("/volumes")?, wanted)?;
     let present = match store.join("volumes").exists() {
         true => mounts::volume_names(store, usize::MAX)?,
         false => Vec::new(),

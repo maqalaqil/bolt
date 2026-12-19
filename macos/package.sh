@@ -53,6 +53,7 @@ fi
 codesign "${sign[@]}" --entitlements "$here/Offline/mcp-entitlements.plist" "$bin/bolt-mcp"
 codesign "${sign[@]}" --entitlements "$here/Offline/entitlements.plist" "$bin/BoltGuest"
 codesign "${sign[@]}" "$bin/bolt-mesh"
+codesign "${sign[@]}" "$bin/bolt-import"
 codesign "${sign[@]}" "$app"
 codesign --verify --deep --strict "$app"
 mkdir -p "$(dirname "$dest")"

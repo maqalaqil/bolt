@@ -11,6 +11,7 @@ use std::{
 
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_JSON: u64 = 16 * 1024 * 1024;
+const UPLOAD_CHUNK: usize = 256 * 1024;
 
 pub(crate) struct Client {
     path: PathBuf,
@@ -77,6 +78,65 @@ impl Client {
         message.extend_from_slice(data);
         stream.get_mut().write_all(&message)?;
         let (status, framing, reusable) = read_head(&mut stream, method)?;
+        Ok(Reply {
+            client: self,
+            stream: Some(stream),
+            status,
+            framing,
+            reusable,
+        })
+    }
+
+    /// Send a body of unknown length from a reader, in chunks. A server may
+    /// refuse before it has read everything; its answer still counts. If the
+    /// reader fails, the body ends without its last chunk, so the server sees
+    /// an incomplete upload. Used by `bolt import` on a Mac (macos/import).
+    #[allow(dead_code)]
+    pub(crate) fn send_stream(
+        &mut self,
+        target: &str,
+        kind: &str,
+        body: &mut dyn Read,
+    ) -> Result<Reply<'_>> {
+        ensure!(
+            target.starts_with('/') && target.bytes().all(|b| b.is_ascii_graphic()),
+            "invalid request target"
+        );
+        let mut stream = self.connect()?;
+        let head = format!(
+            "POST {target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: {kind}\r\n\
+             Transfer-Encoding: chunked\r\n\r\n"
+        );
+        let mut source_failed = None;
+        let sent = (|| -> io::Result<()> {
+            let socket = stream.get_mut();
+            socket.write_all(head.as_bytes())?;
+            let mut buf = vec![0; UPLOAD_CHUNK];
+            loop {
+                let n = match body.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        source_failed = Some(e);
+                        return socket.shutdown(std::net::Shutdown::Write);
+                    }
+                };
+                socket.write_all(format!("{n:x}\r\n").as_bytes())?;
+                socket.write_all(&buf[..n])?;
+                socket.write_all(b"\r\n")?;
+            }
+            socket.write_all(b"0\r\n\r\n")
+        })();
+        let answer = read_head(&mut stream, "POST");
+        if let Some(e) = source_failed {
+            return Err(e).context("reading what to send");
+        }
+        let (status, framing, reusable) = match (sent, answer) {
+            (_, Ok(head)) if head.0 >= 400 => head,
+            (Err(e), _) => return Err(e).context("sending the request body"),
+            (Ok(()), answer) => answer?,
+        };
         Ok(Reply {
             client: self,
             stream: Some(stream),
@@ -158,6 +218,12 @@ pub(crate) struct Reply<'a> {
 }
 
 impl Reply<'_> {
+    // Used by `bolt import` on a Mac (macos/import).
+    #[allow(dead_code)]
+    pub(crate) fn status(&self) -> u16 {
+        self.status
+    }
+
     /// Turn an error status into the message that the engine sent with it.
     pub(crate) fn success(mut self) -> Result<Self> {
         if (200..400).contains(&self.status) {
@@ -345,5 +411,89 @@ mod tests {
         assert!(client.json("GET", "/x y", None).is_err());
         server.join().unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Reads one chunked upload and answers with how many bytes arrived.
+    fn receiver(name: &str) -> (PathBuf, thread::JoinHandle<Vec<u8>>) {
+        let path = std::env::temp_dir().join(format!("bolt-upload-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = thread::spawn(move || {
+            let mut stream = BufReader::new(listener.accept().unwrap().0);
+            while line(&mut stream, MAX_HEAD).unwrap() != b"\r\n" {}
+            let mut body = Vec::new();
+            let complete = loop {
+                let Ok(size) = chunk_size(&mut stream) else {
+                    break false;
+                };
+                if size == 0 {
+                    break ensure_crlf(&mut stream).is_ok();
+                }
+                let start = body.len();
+                body.resize(start + size as usize, 0);
+                if stream.read_exact(&mut body[start..]).is_err()
+                    || ensure_crlf(&mut stream).is_err()
+                {
+                    break false;
+                }
+            };
+            let reply = match complete {
+                true => format!("{{\"Bytes\":{}}}", body.len()),
+                false => "{\"message\":\"incomplete upload\"}".to_owned(),
+            };
+            let status = if complete {
+                "200 OK"
+            } else {
+                "400 Bad Request"
+            };
+            write!(
+                stream.get_mut(),
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            body
+        });
+        (path, server)
+    }
+
+    #[test]
+    fn uploads_stream_in_chunks_and_a_failing_source_ends_them_incomplete() {
+        let data: Vec<u8> = (0..UPLOAD_CHUNK * 2 + 77).map(|i| i as u8).collect();
+        let (path, server) = receiver("whole");
+        let mut client = Client::new(&path, Some(Duration::from_secs(10)));
+        let mut reply = client
+            .send_stream("/up", "application/x-tar", &mut &data[..])
+            .unwrap()
+            .success()
+            .unwrap();
+        let mut text = String::new();
+        reply.read_to_string(&mut text).unwrap();
+        assert_eq!(text, format!("{{\"Bytes\":{}}}", data.len()));
+        assert_eq!(server.join().unwrap(), data);
+
+        struct Broken(usize);
+        impl Read for Broken {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0 == 0 {
+                    return Err(io::Error::other("source went away"));
+                }
+                let n = self.0.min(buf.len());
+                self.0 -= n;
+                buf[..n].fill(1);
+                Ok(n)
+            }
+        }
+        let (path, server) = receiver("broken");
+        let mut client = Client::new(&path, Some(Duration::from_secs(10)));
+        let error = client
+            .send_stream("/up", "application/x-tar", &mut Broken(1000))
+            .err()
+            .unwrap();
+        assert!(
+            format!("{error:#}").contains("source went away"),
+            "{error:#}"
+        );
+        assert_eq!(server.join().unwrap().len(), 1000);
     }
 }

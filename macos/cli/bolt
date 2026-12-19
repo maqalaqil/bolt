@@ -9,6 +9,8 @@ Usage
   bolt engine set [--cpus N] [--memory GIB] [--swap GIB] [--disk GIB]
                                          Save sizes for the next start
   bolt context create | use | rm         Manage the optional "bolt" Docker context
+  bolt import --from docker|orbstack|kiri|SOCKET [--image NAME]... [--volumes | --volume NAME]...
+                                         Copy images and volumes from another engine on this Mac
 
 The Docker API socket is docker.sock in the engine's data folder. Nothing
 changes your Docker configuration until you run "bolt context".
@@ -33,6 +35,16 @@ engine() {
         *) usage >&2; exit 2 ;;
     esac
     exec "$helper" engine "$@" "$folder"
+}
+
+# bolt-import reads the other engine on the Mac; Linux never sees its socket.
+import() {
+    importer=$contents/MacOS/bolt-import
+    [ -x "$importer" ] || { echo 'bolt: the app is incomplete. Reinstall Bolt.' >&2; exit 1; }
+    [ -n "${BOLT_ENGINE_DIR-}" ] || mkdir -p "$(dirname "$folder")"
+    "$helper" engine start "$folder"
+    # A --to of the caller comes later and wins.
+    exec "$importer" --to "$folder/docker.sock" "$@"
 }
 
 context() {
@@ -66,6 +78,7 @@ shift
 case $command in
     engine) engine "$@" ;;
     context) context "$@" ;;
+    import) import "$@" ;;
     -h | --help | help) usage ;;
     *) printf 'bolt: "%s" is not available on the Mac yet. Use docker --context bolt.\n' "$command" >&2; exit 2 ;;
 esac

@@ -98,4 +98,9 @@ clang -Wall -Wextra -Werror -mmacosx-version-min=13.0 -fobjc-arc -framework Foun
     -framework Virtualization -framework CoreServices "$here/Offline/"{Guest,Managed,Engine,Names,Relay,Settings,Share}.m -o "$bin/BoltGuest"
 install -d "$res/bin"
 install -m 755 "$here/cli/bolt" "$res/bin/bolt"
+# bolt import runs on the Mac, so Linux never gets the socket of another engine.
+cargo build --locked --release --manifest-path "$here/import/Cargo.toml" --target-dir "$here/import/target"
+install -m 755 "$here/import/target/release/bolt-import" "$bin/bolt-import"
+/usr/bin/strip -S "$bin/bolt-import"
+codesign --force --sign - "$bin/bolt-import"
 codesign --force --sign - --entitlements "$here/Offline/entitlements.plist" "$bin/BoltGuest"

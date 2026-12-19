@@ -57,6 +57,8 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
+          # bolt import on a Mac shares the client and the import plan with the engine.
+          cargo test --locked --manifest-path macos/import/Cargo.toml
       - name: Check the minimum supported compiler
         run: |
           rustup toolchain install 1.87.0 --profile minimal
@@ -186,6 +188,10 @@ jobs:
           cargo fmt --check
           cargo test --locked
           cargo clippy --locked --target aarch64-unknown-linux-musl -- -D warnings
+          cd ../import
+          cargo fmt --check
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
       # Apple Silicon hosted runners cannot launch a nested VM. Exercise the
       # complete local packaging path and verify its signature without booting.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
@@ -206,6 +212,7 @@ jobs:
           test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/bolt-mesh"
           test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/Bolt"
           test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/BoltGuest"
+          test -x "$RUNNER_TEMP/Bolt.app/Contents/MacOS/bolt-import"
           python3 mcp/smoke.py "$RUNNER_TEMP/Bolt.app/Contents/MacOS/bolt-mcp"
           resources="$RUNNER_TEMP/Bolt.app/Contents/Resources"
           for asset in Bolt.icns guest.img vmlinuz initramfs store.seed bin/bolt licenses/COPYRIGHT-library.html; do test -s "$resources/$asset"; done
