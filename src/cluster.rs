@@ -1,6 +1,7 @@
 //! `bolt k8s`: one k3s node in a privileged background service. The cluster
 //! lives in volumes, so it survives a stop. Everything here goes through the
 //! same commands that a user could type.
+mod images;
 mod kubeconfig;
 mod settings;
 use crate::{
@@ -24,7 +25,7 @@ use std::{
 const USAGE: &str =
     "usage: bolt k8s start [--use] [--port PORT] [--version VERSION | --image IMAGE] \
                      [--tls-san NAME]... [--k3s-arg ARG]... [--defaults] [--timeout SECONDS] | \
-                     status [--json] | kubectl [args...] | kubeconfig | stop | delete --force";
+                     status [--json] | load IMAGE... | kubectl [args...] | kubeconfig | stop | delete --force";
 const NAME: &str = "bolt-k8s";
 const IMAGE: &str = "docker.io/rancher/k3s:v1.37.3-k3s1";
 const API_PORT: u16 = 6443;
@@ -269,6 +270,10 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
         let mut kubectl = cluster.bolt(&["exec", flags, NAME, "kubectl"])?;
         return Err(kubectl.args(args).exec()).context("running kubectl");
     }
+    if command.as_deref() == Some(images::LAYER) {
+        let digest = args.next().and_then(|arg| arg.into_string().ok());
+        return images::layer(store, &digest.context(USAGE)?);
+    }
     let rest = args
         .map(|arg| arg.into_string())
         .collect::<std::result::Result<Vec<_>, _>>()
@@ -292,6 +297,10 @@ pub fn execute(store: &Path, args: Vec<OsString>) -> Result<i32> {
         Some("kubeconfig") => {
             parse(&[])?;
             io::stdout().write_all(cluster.kubeconfig()?.as_bytes())?;
+        }
+        Some("load") => {
+            let args = Args::parse(rest.clone(), USAGE, &[])?;
+            cluster.load(args.names(1, usize::MAX)?)?;
         }
         Some("stop") => {
             parse(&[])?;

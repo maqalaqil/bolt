@@ -77,7 +77,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt kill [-s SIGNAL] NAME... | wait NAME... | rename NAME NEW_NAME | rm [-f] [-v] NAME...
   bolt container prune -f [--filter KEY=VALUE]...
   bolt network create [--internal] [--label KEY[=VALUE]]... NAME | ls [-q] | inspect NAME... | rm NAME...
-  bolt k8s start [options] | stop | status [--json] | kubectl [args...] | kubeconfig | delete --force
+  bolt k8s start [options] | stop | status [--json] | load IMAGE... |
+           kubectl [args...] | kubeconfig | delete --force
                              Run a local Kubernetes cluster
   bolt events [--since TIME] [--until TIME] [--filter KEY=VALUE]... | info [-f FORMAT]
                              Manage containers of the Docker API server (bolt serve)
