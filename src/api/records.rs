@@ -202,6 +202,13 @@ fn alive(pid: i32) -> bool {
     !matches!(state, Some("Z" | "X"))
 }
 
+/// A helper can release the lock between flock and reading /proc/locks.
+/// A missing owner therefore calls for another exclusive lock attempt.
+/// Only a successful flock allows the server to open the store.
+fn wait_for_owner(owner: Option<i32>, elapsed: Duration) -> bool {
+    elapsed < LEFT_OVER_LIMIT && !owner.is_some_and(alive)
+}
+
 /// Return false if another process has the lock.
 pub(super) fn try_lock(file: &File) -> Result<bool> {
     // SAFETY: a live descriptor and integer flags.
@@ -231,13 +238,12 @@ impl Records {
         while !try_lock(&lock)? {
             // Helpers of a killed server hold its lock until they end, which
             // a busy disk can delay.
-            let left_over = lock_owner(&lock).is_some_and(|pid| !alive(pid));
             ensure!(
-                left_over && started.elapsed() < LEFT_OVER_LIMIT,
+                wait_for_owner(lock_owner(&lock), started.elapsed()),
                 "another server already uses {store:?}, connect to its socket or set BOLT_HOME"
             );
             if !reported && started.elapsed() > LEFT_OVER_NOTICE {
-                eprintln!("bolt: waiting for the helpers of an earlier server to end");
+                eprintln!("bolt: waiting for the container store lock to be released");
                 reported = true;
             }
             std::thread::sleep(LEFT_OVER_PAUSE);
@@ -749,6 +755,19 @@ fn abandoned(store: &Path, used: &HashSet<String>) -> io::Result<Vec<PathBuf>> {
 
 #[cfg(test)]
 mod lock_tests {
+    #[test]
+    fn a_disappearing_lock_owner_allows_a_bounded_retry() {
+        use super::{wait_for_owner, Duration, LEFT_OVER_LIMIT};
+        assert!(wait_for_owner(None, Duration::ZERO));
+        assert!(wait_for_owner(Some(i32::MAX), Duration::ZERO));
+        assert!(!wait_for_owner(
+            Some(std::process::id() as i32),
+            Duration::ZERO
+        ));
+        assert!(!wait_for_owner(None, LEFT_OVER_LIMIT));
+        assert!(!wait_for_owner(Some(i32::MAX), LEFT_OVER_LIMIT));
+    }
+
     #[test]
     fn the_owner_of_a_lock_comes_from_the_kernel_list() {
         let list = "1: POSIX  ADVISORY  WRITE 77 08:01:5678 0 EOF\n\
