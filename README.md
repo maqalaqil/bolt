@@ -22,11 +22,11 @@ The [dev.26 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-de
 
 | Platform | Download | Runtime |
 | --- | --- | --- |
-| [macOS](docs/macos.md) | [Apple Silicon app ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64.zip) · [Source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64-source.zip) | Built-in Linux VM |
+| [macOS](docs/macos.md) | [Apple Silicon app ZIP · dev.25](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-macOS-arm64.zip) · [Source ZIP · dev.26](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64-source.zip) | Built-in Linux VM |
 | [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
 | [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-linux-aarch64.deb) | Native Linux |
 
-The Apple Silicon app is signed with Developer ID and notarized by Apple. Extract the app ZIP and drag Bolt into Applications. The Windows and Linux builds are unsigned.
+The dev.26 Mac app is pending notarization. Mac port forwarding requires the dev.26 source build. The [dev.25 Apple Silicon app](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.25) has its [own checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-macOS-arm64.zip.sha256) and is signed with Developer ID and notarized by Apple. Extract the app ZIP and drag Bolt into Applications. The Windows and Linux builds are unsigned.
 
 **Try it offline.** Open **Containers → Run container**, keep `alpine:demo` and **Keep running**, then click **Run**. Select the row to watch the clock print a line every five seconds. Click **Stop** when you’re done.
 

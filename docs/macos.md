@@ -8,7 +8,9 @@ The complete Apple silicon app includes the Linux engine, an Alpine image, a ker
 
 ## Start here
 
-Download the [Apple Silicon app ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64.zip.sha256). The dev.26 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
+The dev.26 Mac app is pending notarization. Use the dev.25 app for now or build dev.26 from source for the new port forwarding and build features.
+
+Download the [Apple Silicon app ZIP · dev.25](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/Bolt-macOS-arm64.zip.sha256). The dev.25 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [dev.26 source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
 
 In the download folder, run `shasum -a 256 -c Bolt-macOS-arm64.zip.sha256`. If the checksum passes, extract the ZIP with Archive Utility and drag **Bolt** into **Applications**. Keep macOS security checks enabled.
 
@@ -117,7 +119,7 @@ The socket is `docker.sock` in `~/Library/Application Support/Bolt/Linux/`. Only
 
 The app and the command use the same engine. If the app started Linux, quitting the app stops it. If `bolt engine start` did, the app connects to it and leaves it running. Startup errors are in `engine.log` in the data folder.
 
-[Docker API limits](compatibility.md) apply. Container records live as long as the engine runs.
+[Docker API limits](compatibility.md) apply. Retained containers, files and logs survive restarts when you use the same engine disk.
 
 ### Publish ports
 
