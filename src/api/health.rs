@@ -18,16 +18,21 @@ use std::time::{Duration, Instant, SystemTime};
 pub(crate) struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     test: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero", deserialize_with = "nullable")]
     interval: i64,
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero", deserialize_with = "nullable")]
     timeout: i64,
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero", deserialize_with = "nullable")]
     start_period: i64,
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero", deserialize_with = "nullable")]
     start_interval: i64,
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero", deserialize_with = "nullable")]
     retries: i64,
+}
+
+/// The Python SDK writes null for every time it was not given.
+fn nullable<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    Ok(Option::<i64>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 fn is_zero(value: &i64) -> bool {
@@ -256,6 +261,20 @@ mod tests {
 
     fn check(value: Value) -> Result<Option<Check>> {
         Config::parse(&value)?.context("no Healthcheck")?.check()
+    }
+
+    #[test]
+    fn docker_py_nulls_keep_the_defaults() -> Result<()> {
+        // The Python SDK writes null for every time it was not given.
+        let body = json!({"Test":["CMD-SHELL","true"],"Interval":1_000_000_000_i64,
+            "Timeout":null,"Retries":null,"StartPeriod":null});
+        let plain = json!({"Test":["CMD-SHELL","true"],"Interval":1_000_000_000_i64});
+        assert_eq!(Config::parse(&body)?, Config::parse(&plain)?);
+        assert_eq!(check(body)?.unwrap().timeout, Duration::from_secs(30));
+        let all = json!({"Test":null,"Interval":null,"Timeout":null,"Retries":null,
+            "StartPeriod":null,"StartInterval":null});
+        assert_eq!(Config::parse(&all)?, Some(Config::default()));
+        Ok(())
     }
 
     #[test]
