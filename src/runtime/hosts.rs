@@ -51,14 +51,17 @@ pub(super) fn prepare(root: &Path) -> Result<()> {
 /// Called in the new root, before anything can run inside it.
 pub(super) fn install(job: &super::Job, address: Ipv4Addr) -> Result<()> {
     let own = |target: &Path| {
-        job.mounts
-            .iter()
-            .any(|mount| target.starts_with(mount.target()))
+        let volumes = job.mounts.iter().map(|mount| mount.target());
+        let prepared = job.prepared.iter().map(|mount| mount.target());
+        volumes
+            .chain(prepared)
+            .any(|mount| target.starts_with(mount))
     };
     let hosts = format!("{COMMON}{address}\t{}\n", job.hostname);
     let hostname = format!("{}\n", job.hostname);
     for (name, text) in FILES.into_iter().zip([hosts, hostname]) {
-        // A volume over /etc brings files of its own.
+        // A volume over /etc brings files of its own, and so can a build
+        // step. Nothing can be mounted over the files made here.
         if own(&Path::new("/etc").join(name)) {
             continue;
         }

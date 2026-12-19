@@ -99,22 +99,32 @@ fn size(text: &str) -> Result<u64> {
     Ok(bytes as u64)
 }
 
-/// The ID of a secret mount, before any variable is replaced.
-pub fn secret(text: &str) -> Option<String> {
+/// Something that the client lends to a step, by its ID.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Loan {
+    Secret(String),
+    Agent(String),
+}
+
+/// What a mount borrows, before any variable is replaced.
+pub fn loan(text: &str) -> Option<Loan> {
     let value = |wanted: &[&str]| {
         options(text)
             .filter(|(name, _)| wanted.contains(&name.as_str()))
             .find_map(|(_, value)| value)
     };
-    if value(&["type"]) != Some("secret") {
-        return None;
+    let id = value(&["id"]).filter(|id| !id.is_empty());
+    match value(&["type"])? {
+        "ssh" => Some(Loan::Agent(id.unwrap_or("default").to_owned())),
+        "secret" => id
+            .or_else(|| {
+                value(&["source", "src"])
+                    .or_else(|| value(&["target", "dst", "destination"]))
+                    .and_then(|path| path.rsplit('/').next())
+            })
+            .map(|id| Loan::Secret(id.to_owned())),
+        _ => None,
     }
-    value(&["id"]).map(str::to_owned).or_else(|| {
-        value(&["source", "src"])
-            .or_else(|| value(&["target", "dst", "destination"]))
-            .and_then(|path| path.rsplit('/').next())
-            .map(str::to_owned)
-    })
 }
 
 impl Mount {

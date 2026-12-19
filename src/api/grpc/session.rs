@@ -25,6 +25,8 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
+/// The client's name for the main context.
+pub const MAIN: &str = "context";
 const MAX_FILES: usize = 1 << 20;
 /// Files are asked for ahead of time, up to these limits.
 const MAX_AHEAD: usize = 256;
@@ -37,16 +39,16 @@ fn valid(id: &str) -> bool {
 }
 
 fn directory(base: &Path) -> Result<File> {
-    let path = base.join("build").join("sessions");
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&path)?;
+    private(&base.join("build").join("sessions"))
+}
+
+pub(super) fn private(path: &Path) -> Result<File> {
+    DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     Ok(File::open(path)?)
 }
 
 // A store's path can be longer than a socket's path may be.
-fn socket(directory: &File, id: &str) -> std::path::PathBuf {
+pub(super) fn socket(directory: &File, id: impl AsRef<Path>) -> std::path::PathBuf {
     Path::new(&beneath::proc_path(directory)).join(id)
 }
 
@@ -81,6 +83,7 @@ pub fn offer(base: &Path, id: &str, project: &str, client: &UnixStream) -> Resul
     given
 }
 
+#[derive(Clone)]
 pub struct Session {
     requests: SendRequest<Bytes>,
     /// The client's name for the directory that it builds.
@@ -120,7 +123,7 @@ impl Session {
         Ok(Self { requests, project })
     }
 
-    async fn call(
+    pub(super) async fn call(
         &self,
         path: &str,
         options: &[(&str, &str)],
@@ -137,7 +140,7 @@ impl Session {
     }
 
     /// `None` if the client does not have what was asked for.
-    async fn ask(&self, path: &str, message: &Message) -> Result<Option<Bytes>> {
+    pub(super) async fn ask(&self, path: &str, message: &Message) -> Result<Option<Bytes>> {
         let (mut sender, response) = self.call(path, &[]).await?;
         send(&mut sender, message).await?;
         sender.send_data(Bytes::new(), true)?;
@@ -224,13 +227,17 @@ impl Session {
         ))
     }
 
-    /// Ask what is in the context.
-    pub async fn list(&self, excluded: &[String]) -> Result<Listing> {
-        let mut options = vec![("dir-name", "context")];
+    /// Ask what is in a directory of the client.
+    pub async fn list(&self, place: &str, excluded: &[String]) -> Result<Listing> {
+        let mut options = vec![("dir-name", place)];
         options.extend(excluded.iter().map(|p| ("exclude-patterns", p.as_str())));
         let mut transfer = Transfer::start(self, &options).await?;
         let files = transfer.list().await?;
-        Ok(Listing { transfer, files })
+        Ok(Listing {
+            transfer,
+            files,
+            place: place.to_owned(),
+        })
     }
 }
 
@@ -238,16 +245,23 @@ impl Session {
 pub struct Listing {
     transfer: Transfer,
     files: Vec<Stat>,
+    place: String,
 }
 
 impl Listing {
     /// What identifies the same directory in the next build.
     pub fn project(&self, session: &Session) -> String {
+        let place = match self.place.as_str() {
+            MAIN => String::new(),
+            place => format!("extra {place} "),
+        };
         if !session.project.is_empty() {
-            return format!("key {}", session.project);
+            return format!("{place}key {}", session.project);
         }
         let top = self.files.iter().filter(|file| !file.path.contains('/'));
-        top.fold("names".into(), |text, file| text + "/" + &file.path)
+        top.fold(format!("{place}names"), |text, file| {
+            text + "/" + &file.path
+        })
     }
 
     pub fn records(&self) -> Vec<Record> {
@@ -267,6 +281,7 @@ impl Listing {
         let Self {
             mut transfer,
             files,
+            place: _,
         } = self;
         let wanted: Vec<usize> = (0..files.len())
             .filter(|at| !known[*at] && files[*at].kind() == Kind::File && files[*at].size > 0)

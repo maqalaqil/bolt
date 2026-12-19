@@ -3,9 +3,11 @@
 use super::{
     beneath,
     cache::{now, Cache, Hit, Key},
+    contexts::Named,
     dockerfile::{self, Dockerfile, Instruction},
     expand::Env,
     hashes::Hashes,
+    hosts::Host,
     ignore::Ignore,
     plan::{self, Plan, Source, Unsupported},
     state::{Action, Copy, State},
@@ -45,6 +47,8 @@ const LARGE: u64 = 1 << 20;
 
 pub struct Request<'a> {
     pub context: &'a Path,
+    /// More sources, by the names that a Dockerfile uses for them.
+    pub contexts: &'a [(String, Named)],
     pub dockerfile: &'a Path,
     pub args: Env,
     pub target: Option<&'a str>,
@@ -57,6 +61,8 @@ pub struct Request<'a> {
     pub secrets: &'a [(String, Vec<u8>)],
     /// Sockets of SSH agents, by ID.
     pub ssh: &'a [(String, PathBuf)],
+    /// More names for the commands, with their addresses.
+    pub hosts: &'a [Host],
     /// Finds or pulls a base image.
     pub obtain: &'a dyn Fn(&Path, &str, &Platform, Policy) -> Result<image::Resolved>,
     pub platform: Platform,
@@ -156,6 +162,14 @@ fn ignore_rules(request: &Request, context: &File) -> Result<Ignore> {
     Ignore::parse(&text).context("reading the .dockerignore file")
 }
 
+/// An extra context, which has ignore rules of its own.
+fn directory(path: &Path) -> Result<Tree> {
+    let root = File::open(path).with_context(|| format!("opening {path:?}"))?;
+    let rules = read_inside(&root, ".dockerignore", super::ignore::MAX_FILE)?;
+    let rules = Ignore::parse(&rules.unwrap_or_default());
+    Tree::context(path, rules.with_context(|| format!("in {path:?}"))?)
+}
+
 pub struct Built {
     pub id: String,
     /// Whether the build added layers, which still need a flush.
@@ -173,7 +187,13 @@ pub fn build(base: &Path, request: &Request) -> Result<Built> {
             return Err(Unsupported(format!("the Dockerfile frontend {syntax}")).into());
         }
     }
-    let mut plan = Plan::new(file, &request.args, request.target, &request.platform)?;
+    let mut plan = Plan::new(
+        file,
+        &request.args,
+        request.target,
+        &request.platform,
+        request.contexts,
+    )?;
     plan.label(request.labels);
     let root = File::open(request.context).context("opening the build context")?;
     let context = Tree::context(request.context, ignore_rules(request, &root)?)?;
@@ -724,7 +744,7 @@ impl Engine<'_> {
             quick = Some(key);
         }
         let mount_point = self.mount_point();
-        let opened;
+        let (opened, extra);
         let (tree, items) = match source {
             Some(source) => {
                 ensure!(!source.layers.is_empty(), "the source stage is empty");
@@ -733,8 +753,14 @@ impl Engine<'_> {
                 (&opened, items)
             }
             None => {
-                let items = self.context.select(&copy.sources, &mut self.hashes)?;
-                (&self.context, items)
+                let tree = match &self.plan.stages[index].context {
+                    Some(path) => {
+                        extra = directory(path)?;
+                        &extra
+                    }
+                    None => &self.context,
+                };
+                (tree, tree.select(&copy.sources, &mut self.hashes)?)
             }
         };
         let digest = tree::digest(&items);

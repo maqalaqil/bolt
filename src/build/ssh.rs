@@ -1,9 +1,10 @@
 //! Lend the user's SSH agent to one RUN step. The step can list keys and ask
 //! for signatures. Every other request, such as adding or removing keys, is
 //! refused here and never reaches the agent.
-use super::worker::Worker;
+use super::{beneath, worker::Worker};
 use anyhow::{ensure, Result};
 use std::{
+    fs::File,
     io::{self, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
     path::Path,
@@ -33,8 +34,20 @@ fn message(stream: &mut UnixStream) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+/// A store's path can be longer than a socket's path may be.
+fn connect(agent: &Path) -> io::Result<UnixStream> {
+    let (Some(parent), Some(name)) = (agent.parent(), agent.file_name()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let parent = File::open(match parent.as_os_str().is_empty() {
+        true => Path::new("."),
+        false => parent,
+    })?;
+    UnixStream::connect(Path::new(&beneath::proc_path(&parent)).join(name))
+}
+
 fn serve(mut client: UnixStream, agent: &Path) -> io::Result<()> {
-    let mut upstream = UnixStream::connect(agent)?;
+    let mut upstream = connect(agent)?;
     while let Some(request) = message(&mut client)? {
         if !matches!(request[4], LIST_KEYS | SIGN) {
             client.write_all(&FAILURE)?;
@@ -52,7 +65,7 @@ fn serve(mut client: UnixStream, agent: &Path) -> io::Result<()> {
 /// Answer until the returned process is dropped.
 pub fn lend(listener: UnixListener, agent: &Path) -> Result<Worker> {
     ensure!(
-        UnixStream::connect(agent).is_ok(),
+        connect(agent).is_ok(),
         "cannot connect to the SSH agent at {agent:?}"
     );
     Worker::start::<()>(0, || {

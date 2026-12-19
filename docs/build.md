@@ -46,6 +46,8 @@ The three runs print `hello from Bolt`, the Alpine release and `/app`, respectiv
 | `--target STAGE` | Build a selected stage of a multi-stage Dockerfile. |
 | `--platform linux/ARCH` | Build for [another platform](#other-platforms). One per build. |
 | `--label NAME=VALUE` | Add a label to the image. |
+| `--build-context NAME=SOURCE` | Use a directory or `docker-image://IMAGE` wherever the Dockerfile says `NAME`, as a stage, a base image or in `--from`. It can be repeated. Other sources need BuildKit. |
+| `--add-host NAME:ADDRESS` | Add a name to `/etc/hosts` of every `RUN` step. The image does not keep it. `host-gateway` is refused, because build steps cannot reach this machine. |
 | `--secret`, `--ssh` | Lend [secrets and SSH keys](#secrets-and-ssh-keys) to the steps that ask for them. |
 | `--network default`, `none` | With `none`, no step has network access. |
 | `--cache-from`, `--cache-to` | Read or write the cache in [a directory](#move-the-cache-between-machines). |

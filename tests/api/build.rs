@@ -362,6 +362,50 @@ fn the_docker_command_builds_through_its_session() {
          /all/large/inside\n/all/sub\n/all/sub/empty\n/all/sub/empty/new\n/all/sub/kept.log\n"
     );
 
+    // An extra context, a host name and an agent without keys.
+    let docs = server.base.join("docs");
+    fs::create_dir(&docs).unwrap();
+    fs::write(docs.join(".dockerignore"), "b\n").unwrap();
+    fs::write(docs.join("a"), "from docs").unwrap();
+    fs::write(docs.join("b"), "").unwrap();
+    let agent = server.base.join("agent");
+    let listener = std::os::unix::net::UnixListener::bind(&agent).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0; 5];
+            while stream.read_exact(&mut request).is_ok() {
+                // An empty list of keys. Buildx reads the answer itself and
+                // would turn anything else into a failure of five bytes.
+                stream.write_all(b"\0\0\0\x05\x0c\0\0\0\0").unwrap();
+            }
+        }
+    });
+    write(
+        "Dockerfile",
+        "FROM demo\nCOPY --from=docs / /docs\nRUN grep lan /etc/hosts > /seen\n\
+         RUN --mount=type=ssh test -S \"$SSH_AUTH_SOCK\"; \\\n\
+           (printf '\\0\\0\\0\\1\\13'; sleep 1) | nc local:$SSH_AUTH_SOCK | wc -c >> /seen\n",
+    );
+    let context = format!("docs={}", docs.display());
+    let key = format!("default={}", agent.display());
+    let options = [
+        "--build-context",
+        &context,
+        "--add-host=db.lan:10.1.2.3",
+        "--ssh",
+        &key,
+    ];
+    let (worked, text) = build(&options);
+    assert!(worked, "{text}");
+    let script = "cat /seen; echo; ls -A /docs; cat /docs/a";
+    assert_eq!(
+        builder.bolt(&["run", "x:1", "/bin/sh", "-c", script]),
+        "10.1.2.3\tdb.lan\n9\n\n.dockerignore\na\nfrom docs"
+    );
+    let (worked, text) = build(&options);
+    assert!(worked && text.matches("CACHED").count() >= 3, "{text}");
+
     write("Dockerfile", "FROM demo\nRUN echo before; exit 3\n");
     let (worked, text) = build(&[]);
     assert!(

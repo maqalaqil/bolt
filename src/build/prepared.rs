@@ -116,7 +116,7 @@ impl Prepared {
         })
     }
 
-    pub(super) fn target(&self) -> &Path {
+    pub(crate) fn target(&self) -> &Path {
         &self.target
     }
 

@@ -1,7 +1,10 @@
 //! The command line of `bolt build`. Docker's spelling works where the option
 //! exists here. Anything else is an error, not a silent difference.
 use super::{
-    expand, mount,
+    contexts::{self, Named},
+    expand,
+    hosts::{self, Host},
+    mount,
     plan::{self, Unsupported},
     transfer::Place,
 };
@@ -28,6 +31,8 @@ pub struct Options {
     pub labels: Vec<(String, String)>,
     pub secrets: Vec<(String, Vec<u8>)>,
     pub ssh: Vec<(String, PathBuf)>,
+    pub hosts: Vec<Host>,
+    pub contexts: Vec<(String, Named)>,
     pub cache_from: Vec<Place>,
     pub cache_to: Option<Place>,
     /// Options for BuildKit, spelled as buildctl wants them.
@@ -175,6 +180,8 @@ impl Options {
             labels: Vec::new(),
             secrets: Vec::new(),
             ssh: Vec::new(),
+            hosts: Vec::new(),
+            contexts: Vec::new(),
             cache_from: Vec::new(),
             cache_to: None,
             passed: Vec::new(),
@@ -299,6 +306,27 @@ impl Options {
                 self.ssh.push((id, socket));
                 self.passed.extend(["--ssh".into(), value.into()]);
             }
+            "--build-context" => {
+                let (name, source) = value.split_once('=').context("expected NAME=SOURCE")?;
+                let mut source = source.to_owned();
+                match contexts::parse(value) {
+                    Ok((name, named)) => {
+                        if matches!(named, Named::Directory(_)) {
+                            let local = format!("context-{}={source}", self.contexts.len());
+                            source = format!("local:context-{}", self.contexts.len());
+                            self.passed.extend(["--local".into(), local]);
+                        }
+                        self.contexts.push((name, named));
+                    }
+                    Err(error) if error.is::<Unsupported>() => {
+                        self.unsupported.get_or_insert(error.to_string());
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.passed
+                    .extend(["--opt".into(), format!("context:{name}={source}")]);
+            }
+            "--add-host" => self.hosts.push(hosts::parse(value)?),
             "--cache-from" | "--cache-to" => {
                 let place = cache(flag, value)?;
                 let local = place.is_some();
@@ -374,6 +402,8 @@ fn takes_value(flag: &str) -> bool {
             | "--label"
             | "--secret"
             | "--ssh"
+            | "--add-host"
+            | "--build-context"
             | "--cache-from"
             | "--cache-to"
             | "--builder"
@@ -420,6 +450,9 @@ mod tests {
             "BOLT_TEST_NOT_SET",
             "--build-arg",
             "A=b=c",
+            "--add-host=db:10.0.0.1",
+            "--add-host",
+            "six=::1",
         ])
         .unwrap();
         assert_eq!(options.tags, ["a:1", "b"]);
@@ -427,6 +460,7 @@ mod tests {
             options.labels,
             [("x".into(), "3".into()), ("y".into(), "".into())]
         );
+        assert_eq!(options.hosts.len(), 2);
         assert!(options.offline && options.quiet && !options.pull);
         assert_eq!(options.platform.to_string(), "linux/arm64");
         assert_eq!(options.args.0, [("A".into(), "b=c".into())]);
@@ -446,12 +480,27 @@ mod tests {
             &["--platform=windows/amd64"],
             &["--cache-to=type=local"],
             &["--push"],
+            &["--add-host", "db"],
+            &["--build-context", "docs=/does/not/exist"],
             &["-t", "not a name"],
             &["--build-arg", "1x=2"],
             &["-"],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
+        let options = parse(&["--build-context=a=/", "--build-context=b=https://x"]).unwrap();
+        assert!(options.unsupported.is_some() && options.contexts.len() == 1);
+        assert_eq!(
+            options.passed,
+            [
+                "--local",
+                "context-0=/",
+                "--opt",
+                "context:a=local:context-0",
+                "--opt",
+                "context:b=https://x"
+            ]
+        );
         for (text, passed) in [
             ("user/app:cache", "type=registry,ref=user/app:cache"),
             ("type=gha", "type=gha"),

@@ -1,12 +1,13 @@
 //! Turn a Dockerfile into the stages that the requested target needs.
 use super::{
+    contexts::{self, Named},
     dockerfile::{self, Dockerfile, Instruction, Kind},
     expand::{self, Env},
     mount,
 };
 use crate::image::store::Platform;
 use anyhow::{bail, ensure, Context, Result};
-use std::fmt;
+use std::{fmt, path::PathBuf};
 
 /// Something valid that this engine cannot build. The caller may hand the
 /// whole build to BuildKit, and tells the user why.
@@ -41,6 +42,8 @@ pub struct Stage {
     pub from: Source,
     pub platform: Platform,
     pub steps: Vec<Instruction>,
+    /// An extra build context that its COPY reads instead of the main one.
+    pub context: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -54,6 +57,8 @@ pub struct Plan {
     /// ARG values from above the first FROM, and the platform arguments.
     pub globals: Env,
     pub escape: char,
+    /// What the command line puts in the place of stages and images.
+    contexts: Vec<(String, Source)>,
 }
 
 /// The platform arguments that every Dockerfile can use.
@@ -110,14 +115,38 @@ impl Plan {
         args: &Env,
         target: Option<&str>,
         wanted: &Platform,
+        named: &[(String, Named)],
     ) -> Result<Self> {
+        // Every directory becomes a stage behind those of the file.
+        let steps = file.instructions.iter();
+        let mut count = steps
+            .filter(|step| matches!(step.kind, Kind::From { .. }))
+            .count();
+        let mut directories = Vec::new();
+        let mut contexts = Vec::new();
+        for (name, source) in named {
+            let source = match source {
+                Named::Image(image) => Source::Image(Image {
+                    name: image.clone(),
+                    platform: wanted.clone(),
+                }),
+                Named::Directory(path) => {
+                    directories.push(path.clone());
+                    count += 1;
+                    Source::Stage(count - 1)
+                }
+            };
+            contexts.push((name.clone(), source));
+        }
         let mut globals = platform_args(wanted, target);
         let predefined = globals.clone();
         let mut stages: Vec<Stage> = Vec::new();
+        let mut replaced = false;
         for step in file.instructions {
             let line = step.line;
             let Kind::From { image, name } = &step.kind else {
                 match (stages.last_mut(), &step.kind) {
+                    (Some(_), _) if replaced => {}
                     (Some(stage), _) => stage.steps.push(step),
                     (None, Kind::Arg(list)) => {
                         for (name, default) in list {
@@ -151,6 +180,15 @@ impl Plan {
             let earlier = stages
                 .iter()
                 .rposition(|s| s.name.as_deref() == Some(&*image.to_ascii_lowercase()));
+            let whole = name
+                .as_deref()
+                .and_then(|name| contexts::find(&contexts, name));
+            replaced = whole.is_some();
+            let given = whole.or_else(|| match earlier {
+                Some(_) => None,
+                None => contexts::find(&contexts, &image),
+            });
+            let earlier = earlier.filter(|_| !replaced);
             let steps = match earlier {
                 Some(stage) => triggers(&stages[stage], file.escape)?,
                 None => Vec::new(),
@@ -159,18 +197,27 @@ impl Plan {
                 Some(stage) => stages[stage].platform.clone(),
                 None => own.unwrap_or_else(|| wanted.clone()),
             };
+            let given = given.map(|(_, source)| match source {
+                Source::Image(image) => Source::Image(Image {
+                    name: image.name.clone(),
+                    platform: platform.clone(),
+                }),
+                other => other.clone(),
+            });
             stages.push(Stage {
                 name: name.clone(),
-                from: match earlier {
-                    Some(stage) => Source::Stage(stage),
-                    None if image == "scratch" => Source::Scratch,
-                    None => Source::Image(Image {
+                from: match (given, earlier) {
+                    (Some(source), _) => source,
+                    (None, Some(stage)) => Source::Stage(stage),
+                    (None, None) if image == "scratch" => Source::Scratch,
+                    (None, None) => Source::Image(Image {
                         name: image,
                         platform: platform.clone(),
                     }),
                 },
                 platform,
                 steps,
+                context: None,
             });
         }
         ensure!(!stages.is_empty(), "the Dockerfile has no FROM instruction");
@@ -185,8 +232,18 @@ impl Plan {
                 globals.set(name, value);
             }
         }
+        for path in directories {
+            stages.push(Stage {
+                name: None,
+                from: Source::Scratch,
+                platform: wanted.clone(),
+                steps: vec![dockerfile::parse_instruction("COPY . /", 0, file.escape)?],
+                context: Some(path),
+            });
+        }
         let mut plan = Self {
             stages,
+            contexts,
             order: Vec::new(),
             target,
             platform: wanted.clone(),
@@ -247,8 +304,11 @@ impl Plan {
 
     /// Where `--from` points, seen from one stage.
     pub fn source(&self, stage: usize, from: &str) -> Source {
-        match find(&self.stages, from, stage) {
-            Some(index) => Source::Stage(index),
+        if let Some(index) = find(&self.stages, from, stage) {
+            return Source::Stage(index);
+        }
+        match contexts::find(&self.contexts, from) {
+            Some((_, source)) => source.clone(),
             None if from == "scratch" => Source::Scratch,
             None => Source::Image(Image {
                 name: from.to_owned(),
@@ -386,7 +446,13 @@ mod tests {
         for (name, value) in args {
             env.set(name, value);
         }
-        Plan::new(Dockerfile::parse(text)?, &env, target, &Platform::native())
+        Plan::new(
+            Dockerfile::parse(text)?,
+            &env,
+            target,
+            &Platform::native(),
+            &[],
+        )
     }
 
     fn image(name: &str) -> Image {
@@ -439,7 +505,8 @@ mod tests {
     #[test]
     fn extra_labels_are_literal() {
         let file = Dockerfile::parse("FROM scratch AS a\nFROM a\nENV x=1").unwrap();
-        let mut plan = Plan::new(file, &Env::default(), Some("a"), &Platform::native()).unwrap();
+        let mut plan =
+            Plan::new(file, &Env::default(), Some("a"), &Platform::native(), &[]).unwrap();
         plan.label(&[("k y".into(), "$x \"q\" 'r' \\n".into())]);
         assert!(plan.stages[1].steps.len() == 1);
         let Kind::Label(pairs) = &plan.stages[0].steps[0].kind else {
@@ -450,6 +517,45 @@ mod tests {
         let word = |text: &str| expand::word(text, &env, '\\').unwrap();
         assert_eq!(word(&pairs[0].0), "k y");
         assert_eq!(word(&pairs[0].1), "$x \"q\" 'r' \\n");
+    }
+
+    #[test]
+    fn the_command_line_can_replace_stages_and_images() {
+        let text = "FROM golang AS tools\nRUN old\nFROM alpine\nCOPY --from=tools /a /\n\
+                    COPY --from=docs /b /\nRUN --mount=from=other:1,target=/o x\nFROM docs AS last";
+        let named = |list: &[&str]| {
+            let contexts: Vec<_> = list
+                .iter()
+                .map(|text| contexts::parse(text).unwrap())
+                .collect();
+            let file = Dockerfile::parse(text).unwrap();
+            Plan::new(
+                file,
+                &Env::default(),
+                Some("1"),
+                &Platform::native(),
+                &contexts,
+            )
+            .unwrap()
+        };
+        let made = named(&[
+            "tools=docker-image://t:2",
+            "docs=/",
+            "alpine=docker-image://a:3",
+        ]);
+        assert_eq!(made.stages[0].from, Source::Image(image("t:2")));
+        assert!(made.stages[0].steps.is_empty());
+        assert_eq!(made.stages[1].from, Source::Image(image("a:3")));
+        assert_eq!(made.source(1, "docs"), Source::Stage(3));
+        assert_eq!(made.stages[2].from, Source::Stage(3));
+        assert_eq!(made.stages[3].context.as_deref(), Some("/".as_ref()));
+        assert_eq!((made.stages.len(), made.target), (4, 1));
+        assert_eq!(made.order, [3, 0, 1]);
+        let mut images = names(&made);
+        images.sort();
+        assert_eq!(images, ["a:3", "other:1", "t:2"]);
+        // What nothing uses changes nothing.
+        assert_eq!(named(&["unused=/"]).stages[0].steps.len(), 1);
     }
 
     #[test]
@@ -498,7 +604,7 @@ mod tests {
                     COPY --from=u / /\nCOPY --from=img / /";
         let file = Dockerfile::parse(text).unwrap();
         let wanted = platform("linux/s390x").unwrap();
-        let plan = Plan::new(file, &Env::default(), None, &wanted).unwrap();
+        let plan = Plan::new(file, &Env::default(), None, &wanted, &[]).unwrap();
         assert_eq!(plan.stages[1].platform, Platform::native());
         assert_eq!(plan.stages[2].platform, wanted);
         assert_eq!(plan.globals.get("TARGETARCH"), Some("s390x"));
