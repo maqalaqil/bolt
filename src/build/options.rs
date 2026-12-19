@@ -52,7 +52,8 @@ pub struct Options {
     pub no_cache: bool,
     pub quiet: bool,
     pub id_file: Option<PathBuf>,
-    pub builder: Builder,
+    /// None if the command did not choose, then the saved choice counts.
+    pub builder: Option<Builder>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,6 +62,25 @@ pub enum Builder {
     Auto,
     Native,
     BuildKit,
+}
+
+impl Builder {
+    pub fn named(name: &str) -> Result<Self> {
+        Ok(match name {
+            "auto" => Self::Auto,
+            "native" => Self::Native,
+            "buildkit" => Self::BuildKit,
+            name => bail!("expected the builder auto, native or buildkit, not {name:?}"),
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Native => "native",
+            Self::BuildKit => "buildkit",
+        }
+    }
 }
 
 // Match the Docker CLI's Go boolean flags. A bare flag must leave the
@@ -202,7 +222,7 @@ impl Options {
             no_cache: false,
             quiet: false,
             id_file: None,
-            builder: Builder::Auto,
+            builder: None,
         };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -389,12 +409,7 @@ impl Options {
                 self.passed.extend([name.into(), spelled]);
             }
             "--builder" => {
-                self.builder = match value {
-                    "auto" => Builder::Auto,
-                    "native" => Builder::Native,
-                    "buildkit" => Builder::BuildKit,
-                    name => bail!("expected --builder auto, native or buildkit, not {name:?}"),
-                }
+                self.builder = Some(Builder::named(value)?);
             }
             "--target" => {
                 ensure!(

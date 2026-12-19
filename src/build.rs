@@ -233,6 +233,40 @@ pub(crate) struct Lent {
     pub secrets: Vec<(String, Vec<u8>)>,
 }
 
+/// The builder that `bolt build` uses without `--builder`. Kept in
+/// BOLT_HOME, apart from BuildKit's directory, which may be deleted.
+fn choice(store: &Path) -> PathBuf {
+    store.join("build").join("builder")
+}
+
+fn chosen(store: &Path) -> Result<Builder> {
+    match fs::read_to_string(choice(store)) {
+        Ok(name) => Builder::named(name.trim()).context("in the saved builder choice"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Builder::Auto),
+        Err(error) => Err(error).context("reading the saved builder choice"),
+    }
+}
+
+/// The saved choice, by name.
+pub(crate) fn chosen_name(base: &Path) -> Result<&'static str> {
+    chosen(base).map(Builder::name)
+}
+
+/// Save the builder for later builds without `--builder`.
+pub(crate) fn choose(base: &Path, name: &str) -> Result<&'static str> {
+    let builder = Builder::named(name)?;
+    let path = choice(base);
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path.parent().context("no parent")?)?;
+    // A new file, then a rename: a reader sees the old or the new choice.
+    let staged = path.with_extension(std::process::id().to_string());
+    fs::write(&staged, format!("{}\n", builder.name()))?;
+    fs::rename(&staged, &path)?;
+    Ok(builder.name())
+}
+
 pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     execute_with(base, args, Lent::default())
 }
@@ -368,16 +402,18 @@ impl Build {
         output: Option<&File>,
     ) -> Result<String> {
         let options = &self.options;
-        let reason = match (&options.unsupported, options.builder) {
+        let builder = match options.builder {
+            Some(builder) => builder,
+            None => chosen(store)?,
+        };
+        let reason = match (&options.unsupported, builder) {
             (Some(reason), Builder::Auto) => reason.clone(),
             (Some(reason), Builder::Native) => {
                 anyhow::bail!("the native builder does not support {reason}")
             }
             (_, Builder::BuildKit) => String::new(),
             (None, _) => match self.native(store, log, output) {
-                Err(error)
-                    if options.builder == Builder::Auto && error.is::<plan::Unsupported>() =>
-                {
+                Err(error) if builder == Builder::Auto && error.is::<plan::Unsupported>() => {
                     error.to_string()
                 }
                 result => return result,

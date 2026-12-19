@@ -53,7 +53,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
              [--secret id=ID,src=FILE] [--ssh default] [--label NAME=VALUE] [--network default|none]
              [--cache-from type=local,src=DIR] [--cache-to type=local,dest=DIR] [--pull]
              [--no-cache] [-q] [--iidfile FILE] [--builder auto|native|buildkit] CONTEXT
-  bolt builder status | start | stop | install [ARCHIVE]
+  bolt builder status | use auto|native|buildkit | start | stop | install [ARCHIVE]
   bolt volume create [--label KEY[=VALUE]]... [-o KEY=VALUE]... NAME | ls [--filter label=KEY[=VALUE]]...
   bolt volume inspect NAME | rm [-f] NAME... | prune [-a] [-f] [--filter label[!]=KEY[=VALUE]]...
   bolt pull [--lazy | --platform linux/ARCH] IMAGE [TAG] | docker-archive:FILE TAG
