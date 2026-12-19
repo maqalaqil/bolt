@@ -20,7 +20,7 @@ jobs:
     env:
       BASE: a7b8c140
       GROUPED: a7b8c140
-      BRANCH: 77d2e3e3
+      BRANCH: 8ecf05a4
       KIRI: /run/kiri/docker.sock
       MIRROR: public.ecr.aws/docker/library
     steps:
@@ -107,7 +107,7 @@ jobs:
         run: |
           python3 bench/unique.py 127.0.0.1:21050 images/redis:7-alpine pushsrc/redis:7 1
           "$HOME/bin/crane" pull --insecure 127.0.0.1:21050/pushsrc/redis:7-0 "$RUNNER_TEMP/push.tar"
-          CRANE=$HOME/bin/crane ARCHIVE=$RUNNER_TEMP/push.tar IMAGE=127.0.0.1:21050/pushsrc/redis:7-0 BOLT=$HOME/bin/bolt-BRANCH KIRI_SOCKET=$KIRI RUNS=10 RESULT=$RUNNER_TEMP/push.json python3 bench/push.py
+          CRANE=$HOME/bin/crane ARCHIVE=$RUNNER_TEMP/push.tar IMAGE=127.0.0.1:21050/pushsrc/redis:7-0 BOLT=$HOME/bin/bolt-BRANCH KIRI_SOCKET=$KIRI RUNS=30 RESULT=$RUNNER_TEMP/push.json python3 bench/push.py
       - name: Upgrade from published releases
         if: always()
         run: |
