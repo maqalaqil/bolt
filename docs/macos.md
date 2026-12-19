@@ -119,6 +119,17 @@ The app and the command use the same engine. If the app started Linux, quitting 
 
 [Docker API limits](compatibility.md) apply. Container records live as long as the engine runs.
 
+### Publish ports
+
+`docker run -p 8080:80` opens port 8080 on the Mac. The engine asks the Mac for each address before the container starts:
+
+- A port that another Mac program already uses fails the start with Docker's message. `-p 80` and `-P` pick a port that is free on the Mac.
+- TCP and UDP work, on IPv4 and IPv6, also ranges such as `-p 8000-8010:8000-8010`. A port closes when its container ends or the engine stops.
+- The address follows the engine's rules for [published ports](api.md#publish-a-port). Name one, such as `-p 127.0.0.1:8080:80`, to keep a port local to the Mac.
+- macOS lets ordinary users open TCP ports below 1024 only on every address. For a narrower address Bolt listens on every address and drops clients that used another one. UDP has no such filter, so Bolt refuses a UDP port below 1024 on a single address.
+
+Containers reach the internet through the Mac, also while a VPN is connected: Linux asks the Mac for names.
+
 ### Size of the Linux VM
 
 ```sh

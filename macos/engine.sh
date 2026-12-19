@@ -95,7 +95,7 @@ ln -s /run/resolv.conf "$work/root/etc/resolv.conf"
 printf 'RESOLV_CONF=no\n' > "$work/root/etc/udhcpc/udhcpc.conf"
 mke2fs -q -t ext4 -O ^has_journal -F -d "$work/root" "$res/guest.img" 96M
 clang -Wall -Wextra -Werror -mmacosx-version-min=13.0 -fobjc-arc -framework Foundation \
-    -framework Virtualization -framework CoreServices "$here/Offline/"{Guest,Managed,Engine,Names,Relay,Settings,Share}.m -o "$bin/BoltGuest"
+    -framework Virtualization -framework CoreServices "$here/Offline/"{Guest,Managed,Engine,Names,Ports,Relay,Settings,Share}.m -o "$bin/BoltGuest"
 install -d "$res/bin"
 install -m 755 "$here/cli/bolt" "$res/bin/bolt"
 # bolt import runs on the Mac, so Linux never gets the socket of another engine.

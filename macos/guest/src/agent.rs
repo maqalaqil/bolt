@@ -4,7 +4,7 @@ use crate::{
     boot::engine,
     docker, names,
     policy::{permitted, valid},
-    shares, ssh, sys,
+    ports, shares, ssh, sys,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -159,6 +159,7 @@ static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 pub fn run() -> io::Result<()> {
     let listener = sys::listen(PORT)?;
+    ports::run()?;
     ssh::run()?;
     shares::watch(shares::listen()?);
     let docker_listener = docker::listen()?;

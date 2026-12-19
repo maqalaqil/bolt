@@ -17,6 +17,8 @@ mod idmap;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod names;
 mod policy;
+#[cfg(target_os = "linux")]
+mod ports;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod pump;
 #[cfg(target_os = "linux")]
