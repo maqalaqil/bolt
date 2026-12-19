@@ -32,6 +32,8 @@ struct WorkspaceCommands: Commands {
         CommandMenu("Navigate") {
             Button("Containers") { actions?.show(.services) }.keyboardShortcut("1").disabled(actions == nil)
             Button("Images") { actions?.show(.images) }.keyboardShortcut("2").disabled(actions == nil)
+            Button("Volumes") { actions?.show(.volumes) }.keyboardShortcut("6").disabled(actions == nil)
+            Button("Networks") { actions?.show(.networks) }.keyboardShortcut("7").disabled(actions == nil)
             Button("Scripts") { actions?.show(.editor) }.keyboardShortcut("3").disabled(actions == nil)
             Button("History") { actions?.show(.history) }.keyboardShortcut("4").disabled(actions == nil)
             Button("Mesh") { actions?.show(.mesh) }.keyboardShortcut("6").disabled(actions == nil)
@@ -49,6 +51,15 @@ final class ApplicationState: NSObject, NSApplicationDelegate, ObservableObject 
     let changes = ServiceChanges()
     let mesh = MeshSession()
     let session: Session
+    private let menuBar = MenuBarItem()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        menuBar.update()
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil,
+                                               queue: .main) { [menuBar] _ in
+            MainActor.assumeIsolated { menuBar.update() }
+        }
+    }
 
     override init() {
         session = Session()

@@ -27,7 +27,10 @@ public struct ManagedGuest: Sendable, Hashable {
               }) else { throw BridgeError.missingGuest }
         let support = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                     appropriateFor: nil, create: false)
-        return Self(directory: directory ?? support.appendingPathComponent("Bolt/Linux", isDirectory: true),
+        // The same variable selects the folder of `bolt engine`.
+        let chosen = ProcessInfo.processInfo.environment["BOLT_ENGINE_DIR"]
+            .flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
+        return Self(directory: directory ?? chosen ?? support.appendingPathComponent("Bolt/Linux", isDirectory: true),
                     helper: helper)
         #else
         throw BridgeError.unsupportedMac

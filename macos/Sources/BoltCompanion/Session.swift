@@ -34,6 +34,7 @@ final class Session: ObservableObject {
     @Published var terminating = false
     @Published private(set) var imageDigests: [String: String] = [:]
     let managed: ManagedRuntime?
+    let docker: DockerStore?
     private let defaults: UserDefaults
     private var current: Client?
     private var timer: Task<Void, Never>?
@@ -41,6 +42,7 @@ final class Session: ObservableObject {
     init(directory: URL? = nil, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         managed = (try? ManagedGuest.bundled(directory: directory)).map { ManagedRuntime(guest: $0) }
+        docker = managed.map { DockerStore(guest: $0.guest) }
         let saved = defaults.string(forKey: "bolt.backend").flatMap(Backend.init(rawValue:))
         // A previously selected Lima installation may have been removed.
         // Prefer a working bundled guest at startup, without overwriting the preference.

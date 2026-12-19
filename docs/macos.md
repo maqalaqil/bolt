@@ -154,6 +154,20 @@ docker --context bolt run --rm -v /run/host-services:/run/host-services \
 
 The engine uses the agent that `SSH_AUTH_SOCK` named when you started it. A container with this mount can sign with every key in the agent for as long as it runs, so mount it only into containers you trust. Containers without the mount cannot reach the agent.
 
+### Memory
+
+Linux uses Mac memory only as containers need it, up to the size in **Settings → Resources**. macOS gets used memory back when Linux sleeps or stops, not while it runs.
+
+### Docker containers in the app
+
+The sidebar has pages for containers, images, volumes and networks. On **Containers** and **Images**, choose **Docker and Compose** to see what Docker clients created. **Bolt** shows the images and background containers of Bolt itself.
+
+Containers of a Compose project are grouped. Start, stop or remove one container or the whole project, and read the last 1,000 lines of a container's output. Removing anything asks first. Removing a project keeps its volumes.
+
+Set `BOLT_ENGINE_DIR` to use another private data folder, as for `bolt engine`.
+
+While Bolt is open, its menu bar item shows whether Linux is running, sleeping or stopped, and starts or stops it. Turn it off in **Settings → General**.
+
 ### Sleep when unused
 
 After 60 seconds without clients, containers and open ports, Linux sleeps. macOS gets its memory back and `bolt engine status` prints `sleeping`. The next Docker command wakes it. Asking for the status does not.
