@@ -17,10 +17,7 @@ use std::{
         unix::net::UnixStream,
     },
     process::{Child, Command, Stdio},
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        mpsc, Arc, Mutex,
-    },
+    sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -30,11 +27,12 @@ const IDLE: Duration = Duration::from_millis(320);
 const REAP: Duration = Duration::from_millis(5);
 /// For deleting files.
 const THREADS: usize = 4;
+const BACKLOG: usize = 128;
 /// For closing mounts. They only wait, and those that wait together share one
 /// write.
 const CLOSERS: usize = 128;
-/// Once pressure persists, let each thread make at most two closes
-/// in a small group. Keep the large initial drain and idle work narrower.
+/// Spread forced drains across more threads to reduce sequential waits.
+/// Quiet drains and shutdown still use the smaller budget.
 const BUSY_CLOSERS: usize = 256;
 /// A group is complete after this time or with this many mounts.
 const GATHER: Duration = Duration::from_secs(5);
@@ -218,68 +216,38 @@ fn remove(discarded: Discarded) -> Option<File> {
     discarded.root
 }
 
-/// A directory sync can stall preparation of unrelated roots in the same
-/// filesystem journal. A short burst already gets writeback when its mounts
-/// close. Only request extra commits once a drain hits a resource or time
-/// limit. This is a hint, never a condition for deletion or durability.
-#[derive(Default)]
-struct SyncHints {
-    // Zero disables hints. Otherwise count down to the next request.
-    remaining: AtomicUsize,
-    active: Mutex<()>,
+// Keep early journal transactions small while new roots and workers are
+// being created. After the first two removal queues' worth of work, amortize
+// commits over larger batches. Count only detached mounts, per helper.
+fn sync_due(removed: usize) -> bool {
+    const EARLY: usize = 8;
+    const SUSTAINED: usize = 48;
+    let interval = if removed <= 2 * BACKLOG {
+        EARLY
+    } else {
+        SUSTAINED
+    };
+    removed.is_multiple_of(interval)
 }
 
-impl SyncHints {
-    const INTERVAL: usize = 24;
-
-    fn pressure(&self, busy: bool) {
-        // Only the release thread switches modes. Do not restart a partial
-        // interval on back-to-back forced drains.
-        if busy {
-            let _ = self.remaining.compare_exchange(
-                0,
-                Self::INTERVAL,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            );
-        } else {
-            self.remaining.store(0, Ordering::Relaxed);
-        }
-    }
-
-    fn due(&self) -> bool {
-        // No other state is published through this counter. In particular a
-        // removal racing a quiet drain must not re-enable the countdown.
-        let mut current = self.remaining.load(Ordering::Relaxed);
-        while current != 0 {
-            let next = if current == 1 {
-                Self::INTERVAL
-            } else {
-                current - 1
-            };
-            match self.remaining.compare_exchange_weak(
-                current,
-                next,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return current == 1,
-                Err(observed) => current = observed,
-            }
-        }
-        false
-    }
-}
-
-fn remove_and_flush(discarded: Discarded, hints: &SyncHints) -> Option<File> {
-    let shelf = if discarded.root.is_some() && hints.due() {
+/// Request a commit of the changed parent directory while other workers
+/// continue deleting. The kernel can start a new journal transaction
+/// before metadata from a long burst fills the current one. This is a
+/// scheduling hint only: deletion and persistence never depend on it.
+fn remove_and_flush(discarded: Discarded) -> Option<File> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static REMOVED: AtomicUsize = AtomicUsize::new(1);
+    // Bound the dirty metadata per transaction. Let the other deletion
+    // workers make progress even when the disk takes longer than a batch.
+    static SYNC: Mutex<()> = Mutex::new(());
+    let shelf = if discarded.root.is_some() && sync_due(REMOVED.fetch_add(1, Ordering::Relaxed)) {
         discarded.path.parent().and_then(|dir| File::open(dir).ok())
     } else {
         None
     };
     let mount = remove(discarded);
     if let Some(shelf) = shelf {
-        if let Ok(_guard) = hints.active.try_lock() {
+        if let Ok(_guard) = SYNC.try_lock() {
             let _ = shelf.sync_all();
         }
     }
@@ -309,7 +277,7 @@ fn capacity() -> usize {
 
 /// Prefer a quiet interval for disk writeback. A continuous stream must
 /// still drain at the resource cap or time limit, even with a full queue.
-fn release(mounts: &mpsc::Receiver<File>, hints: &SyncHints) {
+fn release(mounts: &mpsc::Receiver<File>) {
     let mut ceiling = GROUP;
     while let Ok(first) = mounts.recv() {
         let complete = Instant::now() + GATHER;
@@ -326,16 +294,14 @@ fn release(mounts: &mpsc::Receiver<File>, hints: &SyncHints) {
             group.push(mount);
         }
         let next = next_ceiling(group.len(), limit, Instant::now() >= complete);
-        hints.pressure(next == STEADY);
-        close_group(group, closing_threads(ceiling, next));
+        close_group(group, closing_threads(next));
         ceiling = next;
     }
 }
 
-// Do not double the thread count at the same time as we release the
-// largest group. A quiet interval switches back immediately.
-fn closing_threads(current: usize, next: usize) -> usize {
-    if current == STEADY && next == STEADY {
+// A quiet drain resets the budget even after sustained pressure.
+fn closing_threads(next: usize) -> usize {
+    if next == STEADY {
         BUSY_CLOSERS
     } else {
         CLOSERS
@@ -375,15 +341,11 @@ pub(crate) fn run() -> Result<i32> {
     let mut receiver = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
     receiver.peer_addr()?;
     raise_file_limit();
-    let backlog = capacity().min(128);
+    let backlog = capacity().min(BACKLOG);
     let (sender, queue) = mpsc::sync_channel::<Discarded>(backlog);
     let queue = Arc::new(Mutex::new(queue));
     let (closing, gathered) = mpsc::sync_channel(backlog);
-    let hints = Arc::new(SyncHints::default());
-    let releaser = {
-        let hints = hints.clone();
-        thread::spawn(move || release(&gathered, &hints))
-    };
+    let releaser = thread::spawn(move || release(&gathered));
     let mut threads = Vec::new();
     let mut mounts = Vec::new();
     while let Ok([directory, root]) = exec::receive_fds::<2>(&receiver) {
@@ -408,7 +370,6 @@ pub(crate) fn run() -> Result<i32> {
         if threads.len() < THREADS {
             let queue = queue.clone();
             let closing = closing.clone();
-            let hints = hints.clone();
             threads.push(thread::spawn(move || loop {
                 let next = match queue.lock() {
                     Ok(queue) => queue.recv(),
@@ -416,7 +377,7 @@ pub(crate) fn run() -> Result<i32> {
                 };
                 match next {
                     Ok(discarded) => {
-                        if let Some(mount) = remove_and_flush(discarded, &hints) {
+                        if let Some(mount) = remove_and_flush(discarded) {
                             // Without a receiver it closes right here.
                             let _ = closing.send(mount);
                         }
@@ -456,31 +417,17 @@ mod tests {
         assert_eq!(next_ceiling(STEADY, STEADY, false), STEADY);
         assert_eq!(next_ceiling(3, STEADY, true), STEADY);
         assert_eq!(next_ceiling(3, STEADY, false), GROUP);
-        assert_eq!(closing_threads(GROUP, STEADY), CLOSERS);
-        assert_eq!(closing_threads(STEADY, STEADY), BUSY_CLOSERS);
-        assert_eq!(closing_threads(STEADY, GROUP), CLOSERS);
-        assert_eq!(closing_threads(GROUP, GROUP), CLOSERS);
+        assert_eq!(closing_threads(STEADY), BUSY_CLOSERS);
+        assert_eq!(closing_threads(GROUP), CLOSERS);
     }
 
     #[test]
-    fn hints_only_run_during_pressure() {
-        let hints = SyncHints::default();
-        let quiet = || (0..2 * SyncHints::INTERVAL).all(|_| !hints.due());
-        assert!(quiet());
-        hints.pressure(true);
-        for _ in 0..2 {
-            for _ in 1..SyncHints::INTERVAL {
-                assert!(!hints.due());
-            }
-            hints.pressure(true);
-            assert!(hints.due());
-        }
-        assert!(!hints.due());
-        hints.pressure(false);
-        assert!(quiet());
-        hints.pressure(true);
-        assert!((1..SyncHints::INTERVAL).all(|_| !hints.due()));
-        assert!(hints.due());
+    fn early_syncs_give_way_to_bounded_sustained_intervals() {
+        let hints: Vec<_> = (1..=400).filter(|&n| sync_due(n)).collect();
+        assert_eq!(hints.len(), 35);
+        assert_eq!(&hints[..3], &[8, 16, 24]);
+        assert_eq!(&hints[31..], &[256, 288, 336, 384]);
+        assert!(hints.windows(2).all(|w| w[1] - w[0] <= 48));
     }
 
     #[test]
@@ -493,7 +440,7 @@ mod tests {
         }
         drop(writer);
         drop(tx);
-        release(&rx, &SyncHints::default());
+        release(&rx);
         reader.set_nonblocking(true).unwrap();
         assert_eq!(reader.read(&mut [0]).unwrap(), 0);
     }
