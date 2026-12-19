@@ -17,6 +17,8 @@ mod events;
 mod filters;
 #[path = "api/health.rs"]
 mod health;
+#[path = "api/held.rs"]
+mod held;
 #[path = "api/image_list.rs"]
 mod image_list;
 #[path = "api/image_metadata.rs"]

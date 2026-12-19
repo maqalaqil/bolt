@@ -402,10 +402,8 @@ impl Monitor {
             }
             let code = match probe.child.try_wait()? {
                 Some(code) => code,
-                None if now >= probe.started + self.check.timeout + REAP_BUDGET => {
-                    probe.child.stop()?;
-                    -1
-                }
+                // Dropping the probe below kills it.
+                None if now >= probe.started + self.check.timeout + REAP_BUDGET => -1,
                 None => return Ok(()),
             };
             let started = probe.started;
