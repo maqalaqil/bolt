@@ -23,7 +23,7 @@ use std::{
 };
 
 pub(crate) const COMMAND: &str = "__reclaim";
-const IDLE: Duration = Duration::from_millis(180);
+const IDLE: Duration = Duration::from_millis(320);
 const REAP: Duration = Duration::from_millis(5);
 /// For deleting files.
 const THREADS: usize = 4;
@@ -33,7 +33,7 @@ const CLOSERS: usize = 64;
 /// A group is complete after this time or with this many mounts.
 const GATHER: Duration = Duration::from_secs(5);
 const GROUP: usize = 2048;
-const QUIET: Duration = Duration::from_millis(150);
+const QUIET: Duration = Duration::from_millis(75);
 /// Enough to close files.
 const STACK: usize = 64 << 10;
 /// Sent in place of a directory if only the mount has to go.
@@ -212,7 +212,10 @@ fn remove(discarded: Discarded) -> Option<File> {
 fn remove_and_flush(discarded: Discarded) -> Option<File> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static REMOVED: AtomicUsize = AtomicUsize::new(1);
-    const INTERVAL: usize = 192;
+    // Bound the dirty metadata per transaction. Let the other deletion
+    // workers make progress even when the disk takes longer than a batch.
+    const INTERVAL: usize = 48;
+    static SYNC: Mutex<()> = Mutex::new(());
     let shelf = if discarded.root.is_some()
         && REMOVED
             .fetch_add(1, Ordering::Relaxed)
@@ -224,7 +227,9 @@ fn remove_and_flush(discarded: Discarded) -> Option<File> {
     };
     let mount = remove(discarded);
     if let Some(shelf) = shelf {
-        let _ = shelf.sync_all();
+        if let Ok(_guard) = SYNC.try_lock() {
+            let _ = shelf.sync_all();
+        }
     }
     mount
 }

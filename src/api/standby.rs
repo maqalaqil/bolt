@@ -43,6 +43,7 @@ struct Batch {
     refresh: Instant,
     capacity: usize,
     paced: bool,
+    idle: Duration,
     pending: usize,
     ready: VecDeque<Worker>,
     preparing: VecDeque<Worker>,
@@ -71,6 +72,7 @@ impl Batch {
             refresh: now + REFRESH,
             capacity,
             paced: true,
+            idle: IDLE,
             pending: 0,
             ready: VecDeque::new(),
             preparing: VecDeque::new(),
@@ -190,12 +192,7 @@ impl Reserve {
         timeout: &mut i32,
     ) {
         if let Some(batch) = &self.batch {
-            let due = batch.last
-                + if batch.paced {
-                    IDLE
-                } else {
-                    super::retirement::LOOPBACK_IDLE
-                };
+            let due = batch.last + batch.idle;
             if due <= now {
                 self.clear();
             } else {
@@ -367,6 +364,11 @@ impl Reserve {
         if !batch.template.matches(image, job) {
             return None;
         }
+        batch.idle = if retirement.intermittent() {
+            super::retirement::LOOPBACK_IDLE
+        } else {
+            IDLE
+        };
         batch.last = now;
         if now >= batch.refresh {
             let capacity = retirement.refresh_standby_budget().min(cap);

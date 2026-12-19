@@ -29,7 +29,7 @@ const LOOKAHEAD: usize = 8;
 // Loopback-only kernels need no tunnel drain. Keep a small reserve across
 // intermittent requests without changing tunnel pacing or rearm behavior.
 const LOOPBACK_STARTS: u8 = 4;
-pub(super) const LOOPBACK_IDLE: Duration = Duration::from_millis(180);
+pub(super) const LOOPBACK_IDLE: Duration = Duration::from_millis(350);
 const SETUP_COST: Duration = Duration::from_micros(100);
 const TUNNEL_SETUP_COST: Duration = Duration::from_micros(350);
 
@@ -43,6 +43,7 @@ pub(super) struct Retirement {
     deferred: u8,
     starts: u8,
     turnover: bool,
+    gaps: u8,
     discarded: bool,
     slow_launches: u8,
 }
@@ -273,6 +274,12 @@ impl Retirement {
         self.turnover = true;
     }
 
+    // Distinguish an intermittent stream from a single scheduling stall.
+    // Forget gaps as soon as the last eight offline starts are dense again.
+    pub(super) fn intermittent(&self) -> bool {
+        self.loopback_only() && self.gaps.count_ones() >= 2
+    }
+
     // Called for every admission. Only the refill path probes the OS.
     pub(super) fn standby_capacity(&self, now: Instant) -> usize {
         let (starts, idle) = if self.loopback_only() {
@@ -325,9 +332,14 @@ impl Retirement {
             self.deferred = 0;
             self.starts = 0;
             self.turnover = false;
+            self.gaps = 0;
             self.discarded = false;
             self.slow_launches = 0;
         }
+        let gap = self
+            .last
+            .is_some_and(|last| (QUIET..rearm).contains(&now.duration_since(last)));
+        self.gaps = (self.gaps << 1) | u8::from(gap);
         self.starts = self.starts.saturating_add(1);
         self.last = Some(now);
     }
@@ -523,6 +535,18 @@ mod tests {
         q.record_start(now + LOOPBACK_IDLE);
         assert_eq!(q.standby_capacity(now + LOOPBACK_IDLE), 0);
         assert!(!q.discarded && !q.draining && !q.turnover);
+
+        let mut at = now + LOOPBACK_IDLE;
+        for expected in [false, true] {
+            at += Duration::from_millis(120);
+            q.record_start(at);
+            assert_eq!(q.intermittent(), expected);
+        }
+        for _ in 0..8 {
+            at += Duration::from_millis(1);
+            q.record_start(at);
+        }
+        assert!(!q.intermittent());
     }
 
     #[test]
