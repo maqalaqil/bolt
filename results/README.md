@@ -1,5 +1,11 @@
 # Benchmark results
 
+## Source build 04fa30f
+
+[Bolt source build 04fa30f](https://github.com/maqalaqil/bolt/commit/04fa30f7c61eb5d5666e6ccf393233a823bb64ac) led **84/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Bolt led every comparison in **5/6 rounds** against Kiri Lite and **6/6** against Docker. It led on the same **83/84 metrics against Kiri Lite** and **84/84 against Docker** in all six rounds.
+
+[Per-round scores and verification](./04fa30f/). The dev.25 downloads predate these source changes. See also the [earlier experiment with delayed directory syncs](./bda5598/).
+
 ## Source build bca5fa4
 
 [Bolt source build bca5fa4](https://github.com/maqalaqil/bolt/commit/bca5fa43fb0b0d7e7ca9563f2f80b9c47bd31b10) led **83/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Bolt led every comparison in **4/6 rounds** against Kiri Lite and **6/6** against Docker. It led on the same **83/84 metrics against Kiri Lite** and **84/84 against Docker** in all six rounds.

@@ -463,6 +463,10 @@ fn a_network_that_cannot_be_saved_is_refused() {
     let create = |server: &Server, status| {
         read_reply(server.request("POST", "/networks/create", network), status)
     };
+    // The listener binds before the daemon restores its network records.
+    // Wait for a real response before obstructing the storage directory so
+    // we exercise a failed write, not a failed startup.
+    server.call("GET", "/networks/backend", 404);
     let full = Obstacle::new(&server, "networks");
     create(&server, 500);
     server.call("GET", "/networks/backend", 404);
