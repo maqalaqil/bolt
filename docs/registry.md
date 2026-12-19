@@ -352,6 +352,8 @@ Containers are not copied. Start them again from your Compose file or your `run`
 
 On a Mac, Bolt's engine runs in a Linux VM and must not reach the socket of Docker Desktop, OrbStack or Kiri. `bolt import` on the Mac runs the program `bolt-import` of the app instead: it reads the other engine on the Mac and sends each image and volume to Bolt's API socket through [Bolt's own import routes](api.md#import-images-and-volumes). It accepts the same options as on Linux, plus `--to SOCKET` for Bolt's socket (default: `docker.sock` in `~/Library/Application Support/Bolt/Linux`, or in `BOLT_ENGINE_DIR`).
 
+If reading the source fails during a transfer, Bolt closes the incomplete upload and reports the read error immediately. It opens a new connection for the next transfer.
+
 ```console
 $ bolt import --from docker --dry-run
 app:1  would copy, 152.3 MB

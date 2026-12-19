@@ -128,10 +128,12 @@ impl Client {
             }
             socket.write_all(b"0\r\n\r\n")
         })();
-        let answer = read_head(&mut stream, "POST");
+        // A truncated upload cannot succeed. Drop this connection without
+        // waiting for a peer that may still expect the terminating chunk.
         if let Some(e) = source_failed {
             return Err(e).context("reading what to send");
         }
+        let answer = read_head(&mut stream, "POST");
         let (status, framing, reusable) = match (sent, answer) {
             (_, Ok(head)) if head.0 >= 400 => head,
             (Err(e), _) => return Err(e).context("sending the request body"),
@@ -414,7 +416,10 @@ mod tests {
     }
 
     /// Reads one chunked upload and answers with how many bytes arrived.
-    fn receiver(name: &str) -> (PathBuf, thread::JoinHandle<(Vec<u8>, bool)>) {
+    fn receiver(
+        name: &str,
+        aborted: Option<std::sync::mpsc::Receiver<()>>,
+    ) -> (PathBuf, thread::JoinHandle<(Vec<u8>, bool)>) {
         let path = std::env::temp_dir().join(format!("bolt-upload-{name}-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
@@ -446,12 +451,12 @@ mod tests {
                 )
                 .unwrap();
             } else {
-                // A failed source closes the client after it reads the
-                // headers. Sending a body after that can race its close.
-                stream
-                    .get_mut()
-                    .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
-                    .unwrap();
+                // Simulate a peer that sends no reply for an incomplete body.
+                // The caller must observe its read error before we close.
+                aborted
+                    .expect("unexpectedly incomplete upload")
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("client waited for an upload reply after a source error");
             }
             (body, complete)
         });
@@ -461,7 +466,7 @@ mod tests {
     #[test]
     fn uploads_stream_in_chunks_and_a_failing_source_ends_them_incomplete() {
         let data: Vec<u8> = (0..UPLOAD_CHUNK * 2 + 77).map(|i| i as u8).collect();
-        let (path, server) = receiver("whole");
+        let (path, server) = receiver("whole", None);
         let mut client = Client::new(&path, Some(Duration::from_secs(10)));
         let mut reply = client
             .send_stream("/up", "application/x-tar", &mut &data[..])
@@ -472,6 +477,7 @@ mod tests {
         reply.read_to_string(&mut text).unwrap();
         assert_eq!(text, format!("{{\"Bytes\":{}}}", data.len()));
         assert_eq!(server.join().unwrap(), (data, true));
+        std::fs::remove_file(path).unwrap();
 
         struct Broken(usize);
         impl Read for Broken {
@@ -485,7 +491,8 @@ mod tests {
                 Ok(n)
             }
         }
-        let (path, server) = receiver("broken");
+        let (failed, aborted) = std::sync::mpsc::channel();
+        let (path, server) = receiver("broken", Some(aborted));
         let mut client = Client::new(&path, Some(Duration::from_secs(10)));
         let error = client
             .send_stream("/up", "application/x-tar", &mut Broken(1000))
@@ -495,6 +502,8 @@ mod tests {
             format!("{error:#}").contains("source went away"),
             "{error:#}"
         );
+        failed.send(()).unwrap();
         assert_eq!(server.join().unwrap(), (vec![1; 1000], false));
+        std::fs::remove_file(path).unwrap();
     }
 }
