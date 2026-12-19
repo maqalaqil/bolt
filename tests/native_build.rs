@@ -1080,3 +1080,78 @@ fn sources_come_from_git_repositories() {
     let _ = Command::new("kill").args(["--", &group]).status();
     let _ = server.wait();
 }
+
+#[test]
+#[ignore = "needs BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn compose_files_use_every_setting_of_the_builder() {
+    let Some(p) = Project::new("compose") else {
+        return;
+    };
+    p.write("f", "context");
+    p.write("more/g", "more");
+    p.write("key", "from a file");
+    p.write(".env", "TOKEN=from .env\n");
+    // `web` comes first by name, and needs the image of `zero`.
+    p.write(
+        "compose.yaml",
+        r#"
+name: shop
+services:
+  web:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM base
+        COPY f /f
+        COPY --from=files g /g
+        COPY --from=first /made /made
+        RUN --mount=type=secret,id=one --mount=type=secret,id=TOKEN --mount=type=secret,id=text \
+            cd /run/secrets && for s in one TOKEN text; do cat $$s; echo; done > /secrets
+        RUN grep db.lan /etc/hosts | grep -o '^[0-9.]*' > /host; cat /sys/class/net/*/address | wc -l > /net
+      additional_contexts: {files: ./more, first: "service:zero"}
+      secrets: [{source: key, target: one}, TOKEN, text]
+      labels: {team: "a=b"}
+      extra_hosts: ["db.lan:10.1.2.3"]
+      network: none
+      tags: [other:2]
+  zero:
+    build: {dockerfile_inline: "FROM base\nRUN echo zero > /made"}
+secrets:
+  key: {file: ./key}
+  TOKEN: {environment: TOKEN}
+  text: {content: inline}
+"#,
+    );
+    let compose = |args: &[&str]| {
+        let mut command = p.command(&["compose"]);
+        command.current_dir(p.0.join("ctx")).args(args);
+        command.output().unwrap()
+    };
+    ok(compose(&["build", "web"]));
+    let seen = ok(p.bolt(&[
+        "run",
+        "other:2",
+        "/bin/sh",
+        "-c",
+        "cat /f /g /made /secrets /host /net",
+    ]));
+    assert_eq!(
+        seen,
+        "contextmorezero\nfrom a file\nfrom .env\ninline\n10.1.2.3\n1\n"
+    );
+    let shown = ok(p.bolt(&["image", "inspect", "shop-web"]));
+    let value: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(
+        value["Config"]["Labels"],
+        serde_json::json!({"team": "a=b"})
+    );
+
+    // Nothing runs again: one step of `zero`, the copy of `files`, and five of
+    // `web`. A missing value stops the build.
+    let output = compose(&["build"]);
+    assert_eq!(cached(&output), 7, "{output:?}");
+    ok(output);
+    p.write(".env", "");
+    let error = compose(&["build"]);
+    assert!(String::from_utf8_lossy(&error.stderr).contains("TOKEN is not set"));
+}

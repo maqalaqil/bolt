@@ -64,7 +64,7 @@ Use the same options and `BOLT_HOME` for subsequent control commands.
 | `config --volumes` or `config --networks` | Print the declared keys in alphabetical order, including unused declarations. An explicit `name` or a generated project prefix does not change the output. |
 | `config --profiles` | Print every profile named in the file. |
 | `config --quiet` or `config -q` | Validate without printing the project. A valid project returns 0, even if `up` cannot run it yet. Errors go to stderr and return 125. |
-| `build [SERVICE...]` | Build each declared local context and import its image under the specified tag. Name services to build only those. |
+| `build [SERVICE...]` | Build the image of every service that declares a `build`. Name services to build only those and the images that they copy from. |
 | `pull [SERVICE...]` | Resolve each unique tag, fetching full images for [deferred aliases](registry.md). Existing local tags stay unchanged. |
 | `up` | Build missing declared images, resolve all tags and check the resulting commands before launching any service in the foreground. Add `--build` to rebuild declared images first. |
 | `up SERVICE...` | Start only the named services and everything in their `depends_on`. A named service needs no active profile, but its dependencies do. Add `--no-deps` to leave the dependencies out. A running project must be stopped before `up` can start other services. |
@@ -227,7 +227,7 @@ A service with `profiles: [debug]` is inactive until you enable the profile with
 ### Service settings
 
 - Each service needs an `image`, a `build`, or both. A service with only `build` gets the image name `PROJECT-SERVICE`. See [image defaults and overrides](#image-defaults-and-overrides) for `command` and `entrypoint`.
-- `build` takes a local directory, or a mapping with `context`, `dockerfile`, `args`, `target`, `no_cache` and `pull`. Services can share one image name if their builds are identical.
+- `build` takes a directory, [an address or a Git repository](build.md#build-without-a-local-directory), or a mapping. The mapping supports `context`, `dockerfile`, `dockerfile_inline`, `args`, `target`, `labels`, `tags`, `additional_contexts`, `secrets`, `ssh`, `extra_hosts`, `network` (`default` or `none`), one entry in `platforms`, `no_cache`, `pull`, and `cache_from` and `cache_to` with [`type=local`](build.md#move-the-cache-between-machines). With `additional_contexts: {base: "service:NAME"}`, the image of that service is built first. Services can share one image name if their builds are identical.
 - `environment` accepts a map or a list of `NAME=VALUE`. A name without a value takes it from your [variables](#variables). If it is unset there, the container does not get it, not even from an `env_file`.
 - `env_file` accepts a path or an ordered list of [environment files](#environment-files).
 - `init: true` runs a small [init process](services.md#run-an-init-process) above the command.
@@ -242,6 +242,7 @@ A service with `profiles: [debug]` is inactive until you enable the profile with
 ### Settings that Bolt cannot run yet
 
 `up` checks the whole project first. It refuses a setting that it cannot provide, names it, and changes nothing. Examples are `secrets`, `configs`, `devices`, `ulimits`, `extra_hosts`, `tty` and more than one replica.
+`up` checks the whole project first. It refuses a setting that it cannot provide, names it, and changes nothing. Examples are `secrets` outside of `build`, `configs`, `devices`, `ulimits`, `tmpfs`, `extra_hosts`, `tty` and more than one replica.
 
 Settings without an effect in Bolt print a warning and the project runs. These are `annotations`, `attach`, `container_name`, `develop`, `expose`, `labels`, `logging`, `mem_reservation`, `pull_policy`, `stop_grace_period`, and the `deploy` settings for a cluster. Check `stop_grace_period` in particular. Pass the time to [`down -t`](services.md#graceful-shutdown) instead.
 
