@@ -6,6 +6,7 @@ use super::{
     hosts::{self, Host},
     mount,
     plan::{self, Unsupported},
+    remote::{Files, Source},
     transfer::Place,
 };
 use crate::image::{self, store::Platform};
@@ -18,12 +19,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "usage: bolt build -t TAG [-t TAG] [-f FILE|-] [--build-arg NAME[=VALUE]] [--target STAGE] [--platform linux/ARCH] [--label NAME=VALUE] [--secret id=ID[,src=FILE|,env=NAME]] [--ssh default|ID[=SOCKET]] [--network default|none] [--cache-from type=local,src=DIR] [--cache-to type=local,dest=DIR[,mode=max]] [--pull] [--no-cache] [-q] [--iidfile FILE] [--builder auto|native|buildkit] CONTEXT";
+const USAGE: &str = "usage: bolt build -t TAG [-t TAG] [-f FILE|-] [--build-arg NAME[=VALUE]] [--target STAGE] [--platform linux/ARCH] [--label NAME=VALUE] [--secret id=ID[,src=FILE|,env=NAME]] [--ssh default|ID[=SOCKET]] [--network default|none] [--cache-from type=local,src=DIR] [--cache-to type=local,dest=DIR[,mode=max]] [--pull] [--no-cache] [-q] [--iidfile FILE] [--builder auto|native|buildkit] DIRECTORY|ADDRESS|-";
 
 pub struct Options {
     pub tags: Vec<String>,
+    /// Empty until a remote one is received.
     pub context: PathBuf,
-    /// None reads it from standard input.
+    pub remote: Option<(Source, Files)>,
+    /// None reads it from standard input, unless the remote context has it.
     pub dockerfile: Option<PathBuf>,
     pub args: expand::Env,
     pub target: Option<String>,
@@ -33,6 +36,8 @@ pub struct Options {
     pub ssh: Vec<(String, PathBuf)>,
     pub hosts: Vec<Host>,
     pub contexts: Vec<(String, Named)>,
+    /// Contexts that are still to be received, by their place in `contexts`.
+    pub wanted: Vec<(usize, Source)>,
     pub cache_from: Vec<Place>,
     pub cache_to: Option<Place>,
     /// Options for BuildKit, spelled as buildctl wants them.
@@ -173,6 +178,7 @@ impl Options {
         let mut given = Self {
             tags: Vec::new(),
             context: PathBuf::new(),
+            remote: None,
             dockerfile: None,
             args: expand::Env::default(),
             target: None,
@@ -182,6 +188,7 @@ impl Options {
             ssh: Vec::new(),
             hosts: Vec::new(),
             contexts: Vec::new(),
+            wanted: Vec::new(),
             cache_from: Vec::new(),
             cache_to: None,
             passed: Vec::new(),
@@ -233,10 +240,20 @@ impl Options {
         ensure!(!tags.is_empty(), "{USAGE}");
         given.tags = tags;
         let context = context.context(USAGE)?;
-        ensure!(
-            context != "-",
-            "an archive on standard input is not supported, unpack it and name its directory"
-        );
+        if let Some(source) = Source::parse(context) {
+            let files = match file {
+                Some("-") => {
+                    ensure!(
+                        source != Source::Input,
+                        "standard input cannot be both the context and the Dockerfile"
+                    );
+                    Files::Any
+                }
+                file => Files::Dockerfile(file.map(str::to_owned)),
+            };
+            given.remote = Some((source, files));
+            return Ok(given);
+        }
         given.context = fs::canonicalize(context).context("locating build context")?;
         ensure!(
             given.context.is_dir(),
@@ -309,6 +326,16 @@ impl Options {
             "--build-context" => {
                 let (name, source) = value.split_once('=').context("expected NAME=SOURCE")?;
                 let mut source = source.to_owned();
+                let remote = Source::parse(&source)
+                    .filter(|it| *it != Source::Input && !name.is_empty() && !name.contains("::"));
+                if let Some(remote) = remote {
+                    self.wanted.push((self.contexts.len(), remote));
+                    let later = Named::Directory(PathBuf::new());
+                    self.contexts.push((name.to_owned(), later));
+                    self.passed
+                        .extend(["--opt".into(), format!("context:{name}={source}")]);
+                    return Ok(());
+                }
                 match contexts::parse(value) {
                     Ok((name, named)) => {
                         if matches!(named, Named::Directory(_)) {
@@ -489,7 +516,8 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
         let options = parse(&["--build-context=a=/", "--build-context=b=https://x"]).unwrap();
-        assert!(options.unsupported.is_some() && options.contexts.len() == 1);
+        assert!(options.unsupported.is_none() && options.contexts.len() == 2);
+        assert_eq!(options.wanted, [(1, Source::File("https://x".into()))]);
         assert_eq!(
             options.passed,
             [

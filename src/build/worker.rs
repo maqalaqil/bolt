@@ -6,7 +6,10 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     fs::File,
     io::{self, Read, Write},
-    os::fd::{AsRawFd, FromRawFd},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::net::UnixStream,
+    },
 };
 
 #[derive(Serialize, Deserialize)]
@@ -50,6 +53,38 @@ impl Worker {
         }
     }
 
+    /// Whether its result is there.
+    pub fn ended(&self) -> bool {
+        let mut own = self.waiting();
+        // SAFETY: one live entry and descriptor. This does not wait.
+        unsafe { libc::poll(&raw mut own, 1, 0) != 0 }
+    }
+
+    /// Wait for the result, but only as long as the client is there.
+    pub fn attended<T: DeserializeOwned>(self, client: &UnixStream) -> Result<T> {
+        let client = libc::pollfd {
+            fd: client.as_raw_fd(),
+            events: libc::POLLRDHUP,
+            revents: 0,
+        };
+        let mut fds = [self.waiting(), client];
+        // SAFETY: the list and its descriptors stay live during the call.
+        while unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+            let error = io::Error::last_os_error();
+            ensure!(error.kind() == io::ErrorKind::Interrupted, error);
+        }
+        ensure!(fds[0].revents != 0, "the client has cancelled the build");
+        self.result()
+    }
+
+    fn waiting(&self) -> libc::pollfd {
+        libc::pollfd {
+            fd: self.output.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }
+    }
+
     fn result<T: DeserializeOwned>(mut self) -> Result<T> {
         let mut bytes = Vec::new();
         self.output.read_to_end(&mut bytes)?;
@@ -87,14 +122,7 @@ fn child<T: Serialize>(
 
 /// Wait until one worker has finished or failed, and take it off the list.
 pub fn wait_any<T: DeserializeOwned>(workers: &mut Vec<Worker>) -> Result<(usize, T)> {
-    let mut fds: Vec<_> = workers
-        .iter()
-        .map(|worker| libc::pollfd {
-            fd: worker.output.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        })
-        .collect();
+    let mut fds: Vec<_> = workers.iter().map(Worker::waiting).collect();
     // SAFETY: the list and its descriptors stay live during the call.
     while unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
         let error = io::Error::last_os_error();

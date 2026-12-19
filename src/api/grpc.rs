@@ -5,12 +5,14 @@
 //! Like the classic endpoint, a child process owns each connection. HTTP/2
 //! and its runtime only ever run in that child.
 mod agent;
+mod graph;
 mod session;
 mod wire;
 use crate::{
     build::{
         self,
         classic::{self, Build, Options, Shared, Update},
+        remote::{Files, Remote, Source},
         Named, Worker,
     },
     image::{name, store::Platform},
@@ -18,6 +20,7 @@ use crate::{
 use agent::Agents;
 use anyhow::{bail, ensure, Context, Result};
 use bytes::Bytes;
+use graph::Graph;
 use h2::{server::SendResponse, RecvStream};
 use serde_json::json;
 use session::{Listing, Session};
@@ -41,6 +44,10 @@ const CONTEXTS: &str = "moby.buildkit.frontend.contexts";
 /// Docker's limit for a Dockerfile in a session is the same as Bolt's.
 const MAX_TEXT: u64 = build::MAX_DOCKERFILE;
 const MAX_LINE: usize = 64 * 1024;
+/// Files that the client offers in its session.
+const UPLOADS: &str = "http://buildkit-session";
+/// References to contexts that the client looks into.
+const OPENED: &str = "context-";
 
 pub(super) fn accepts(method: &str, path: &str) -> bool {
     method == "POST" && matches!(path, "/grpc" | "/session")
@@ -122,6 +129,7 @@ async fn serve(base: &Path, stream: UnixStream) -> Result<()> {
     let server = Rc::new(Server {
         base: base.to_owned(),
         solves: RefCell::default(),
+        opened: RefCell::default(),
     });
     let stream = tokio::net::UnixStream::from_std(stream)?;
     let mut connection = h2::server::Builder::new()
@@ -169,8 +177,12 @@ impl Solve {
 struct Server {
     base: PathBuf,
     solves: RefCell<HashMap<String, Rc<Solve>>>,
+    /// Contexts that the client looks into before it builds them. A build
+    /// takes its own off the list, so that it has exactly what was checked.
+    opened: RefCell<Vec<Option<Opened>>>,
 }
 
+type Opened = (Graph, Rc<Remote>);
 type Failure = (u32, String);
 
 fn failure(error: &anyhow::Error) -> Failure {
@@ -253,7 +265,24 @@ impl Server {
             "/moby.buildkit.v1.Control/ListenBuildHistory" => return Ok(()),
             "/moby.buildkit.v1.Control/Solve" => self.solve(input).await?,
             "/moby.buildkit.v1.frontend.LLBBridge/Ping" => capabilities(),
-            "/moby.buildkit.v1.frontend.LLBBridge/Solve" => self.build(build, input).await?,
+            "/moby.buildkit.v1.frontend.LLBBridge/Solve" => {
+                match Frontend::graph(input).map_err(|e| failure(&e))? {
+                    Some(graph) => self.open(graph).await.map_err(|e| failure(&e))?,
+                    None => self.build(build, input).await?,
+                }
+            }
+            "/moby.buildkit.v1.frontend.LLBBridge/StatFile" => {
+                let (path, text) = self.read(input).map_err(|e| failure(&e))?;
+                let stat = Message::default()
+                    .bytes(1, path.as_bytes())
+                    .number(2, 0o644)
+                    .number(5, text.len() as u64);
+                Message::default().message(1, &stat)
+            }
+            "/moby.buildkit.v1.frontend.LLBBridge/ReadFile" => {
+                let (_, text) = self.read(input).map_err(|e| failure(&e))?;
+                Message::default().bytes(1, text.as_bytes())
+            }
             "/moby.buildkit.v1.frontend.LLBBridge/Return" => {
                 self.finish(build, input).map_err(|e| failure(&e))?;
                 Message::default()
@@ -348,6 +377,42 @@ impl Server {
         Ok(())
     }
 
+    /// Fetch a context that the client wants to look into.
+    async fn open(&self, graph: Graph) -> Result<Message> {
+        let remote = self
+            .download(&graph.source, &Files::Undecided, graph.keep_git)
+            .await?;
+        let mut opened = self.opened.borrow_mut();
+        opened.push(Some((graph, Rc::new(remote))));
+        let reference = format!("{OPENED}{}", opened.len() - 1);
+        let reference = Message::default().bytes(1, reference.as_bytes());
+        let result = Message::default().message(3, &reference);
+        Ok(Message::default().message(3, &result))
+    }
+
+    /// One file of such a context, with its path.
+    fn read(&self, input: &[u8]) -> Result<(String, String)> {
+        let (mut reference, mut path) = (String::new(), String::new());
+        fields(input, |number, value| {
+            match number {
+                1 => reference = value.text()?,
+                2 => path = value.text()?,
+                _ => bail!("Bolt only reads whole files of a build context"),
+            }
+            Ok(())
+        })?;
+        let remote = reference
+            .strip_prefix(OPENED)
+            .and_then(|index| index.parse::<usize>().ok())
+            .and_then(|index| self.opened.borrow().get(index)?.clone())
+            .context("Bolt only reads files of a build context before its build")?
+            .1;
+        let text = remote.file(&path)?;
+        // Clients look for these words.
+        let text = text.with_context(|| format!("{path}: no such file or directory"))?;
+        Ok((path, text))
+    }
+
     async fn build(&self, build: &str, input: &[u8]) -> Result<Message, Failure> {
         let solve = self.entry(build);
         let control = solve.wait(|| solve.request.borrow().clone()).await;
@@ -358,16 +423,22 @@ impl Server {
             options.tags = control.tags()?;
             let session = Session::open(&self.base, &control.session).await?;
             progress.start("[internal] load build definition");
+            let remote = self.fetch(&session, &options, frontend.separate()).await?;
             let file = &options.dockerfile;
-            let text = session.file("dockerfile", file, MAX_TEXT).await?;
-            let text = text.with_context(|| format!("cannot locate the Dockerfile {file:?}"))?;
-            let own = format!("{file}.dockerignore");
-            let ignore = match session.file("dockerfile", &own, MAX_TEXT).await? {
-                Some(text) => text,
-                None => session
-                    .file("context", ".dockerignore", MAX_TEXT)
-                    .await?
-                    .unwrap_or_default(),
+            let (text, ignore) = match &remote {
+                Some(remote) if !frontend.separate() => (remote.text()?, None),
+                _ => {
+                    let text = session.file("dockerfile", file, MAX_TEXT).await?;
+                    let text =
+                        text.with_context(|| format!("cannot locate the Dockerfile {file:?}"))?;
+                    let own = format!("{file}.dockerignore");
+                    let mut ignore = session.file("dockerfile", &own, MAX_TEXT).await?;
+                    if ignore.is_none() && remote.is_none() {
+                        let usual = session.file("context", ".dockerignore", MAX_TEXT).await?;
+                        ignore = Some(usual.unwrap_or_default());
+                    }
+                    (text, ignore)
+                }
             };
             let wants = classic::wants(&text, &options)?;
             let answers = session.answers(&wants.secrets, &wants.registries).await?;
@@ -375,9 +446,15 @@ impl Server {
             options.credentials = answers.credentials;
             let agents = Agents::open(&self.base, &session, &wants.agents).await?;
             options.ssh = agents.sockets.clone();
-            options.files = Some((text, ignore.clone()));
-            let excluded = classic::patterns(&ignore)?;
-            self.run(&session, &options, &excluded, &mut progress).await
+            let excluded = classic::patterns(ignore.as_deref().unwrap_or_default())?;
+            if remote.is_none() || frontend.separate() {
+                options.files = Some((text, ignore));
+            }
+            let context = match &remote {
+                Some(remote) => Main::Remote(remote),
+                None => Main::Local(&excluded),
+            };
+            self.run(&session, &options, context, &mut progress).await
         }
         .await;
         match built {
@@ -402,36 +479,64 @@ impl Server {
         &self,
         session: &Session,
         options: &Options,
-        excluded: &[String],
+        context: Main<'_>,
         progress: &mut Progress<'_>,
     ) -> Result<String> {
         progress.start("[internal] load build context");
-        let (sender, main) = self.part(session, session::MAIN, excluded).await?;
-        let (mut senders, mut parts) = (vec![sender], Vec::new());
-        for (_, source) in &options.contexts {
+        let (mut senders, mut parts) = (Vec::new(), Vec::new());
+        let (main, remote) = match context {
+            Main::Remote(remote) => (None, Some(remote)),
+            Main::Local(excluded) => {
+                let (sender, part) = self.part(session, session::MAIN, excluded).await?;
+                senders.push(sender);
+                (Some(part), None)
+            }
+        };
+        let mut fetched = Vec::new();
+        for (index, address) in &options.wanted {
+            let source = Source::address(address)?;
+            let keep = options.keeps_git();
+            let context = self.download(&source, &Files::Any, keep).await?;
+            fetched.push((*index, context));
+        }
+        for (index, (_, source)) in options.contexts.iter().enumerate() {
             let Named::Directory(place) = source else {
                 continue;
             };
+            if let Some((_, context)) = fetched.iter().find(|(at, _)| *at == index) {
+                parts.push(Extra::Remote(context));
+                continue;
+            }
             let place = place.to_str().context("invalid name of a context")?;
             let rules = session.file(place, ".dockerignore", MAX_TEXT).await?;
             let excluded = classic::patterns(&rules.unwrap_or_default())?;
             let (sender, part) = self.part(session, place, &excluded).await?;
             senders.push(sender);
-            parts.push(part);
+            parts.push(Extra::Local(part));
         }
         let (output, writer) = UnixStream::pair()?;
+        // Dropping the worker stops the build, so nothing happens on these.
+        let (_open, watched) = UnixStream::pair()?;
         let mut worker = vec![Worker::start(0, || {
-            let files = &main.files;
-            let mut build = match main.shared {
-                Some(shared) => Build::update(&self.base, options, shared, &main.update, files)?,
-                None => Build::receive(&self.base, options, files, false)?,
+            let mut build = match (main, remote) {
+                (None, Some(remote)) => Build::fetched(&self.base, options, remote)?,
+                (Some(main), _) => match main.shared {
+                    Some(shared) => {
+                        Build::update(&self.base, options, shared, &main.update, &main.files)?
+                    }
+                    None => Build::receive(&self.base, options, &main.files, false)?,
+                },
+                (None, None) => bail!("missing build context"),
             };
             for part in parts {
-                build.add(part.shared, &part.update, &part.files)?;
+                match part {
+                    Extra::Local(part) => build.add(part.shared, &part.update, &part.files)?,
+                    Extra::Remote(context) => build.add_fetched(context)?,
+                }
             }
-            build.run(files, |bytes| (&writer).write_all(bytes).is_ok())
+            build.run(&watched, |bytes| (&writer).write_all(bytes).is_ok())
         })?];
-        drop((main.files, writer));
+        drop((watched, writer));
         let mut output = nonblocking(output)?;
         let mut open = Vec::new();
         let mut sent = Ok(());
@@ -466,6 +571,65 @@ impl Server {
         Ok(built)
     }
 
+    /// Get the main context from its address, if it has one. Everything else
+    /// waits for that.
+    async fn fetch(
+        &self,
+        session: &Session,
+        options: &Options,
+        separate: bool,
+    ) -> Result<Option<Remote>> {
+        let Some(address) = &options.remote else {
+            return Ok(None);
+        };
+        let files = match separate {
+            true => Files::Any,
+            false => Files::named(&options.dockerfile),
+        };
+        // What the client reads from its standard input has an address too.
+        match address
+            .strip_prefix(UPLOADS)
+            .filter(|path| path.starts_with('/'))
+        {
+            Some(path) => {
+                let archive = session.upload(&self.base, path).await?;
+                Remote::stored(&self.base, archive, &files).map(Some)
+            }
+            None => {
+                let wanted = Graph {
+                    source: Source::address(address)?,
+                    keep_git: options.keeps_git(),
+                };
+                if let Some(remote) = self.taken(&wanted) {
+                    remote.choose(&files)?;
+                    return Ok(Some(remote));
+                }
+                self.download(&wanted.source, &files, wanted.keep_git)
+                    .await
+                    .map(Some)
+            }
+        }
+    }
+
+    /// The same context, if the client has opened it already.
+    fn taken(&self, wanted: &Graph) -> Option<Remote> {
+        let mut opened = self.opened.borrow_mut();
+        let found = opened
+            .iter_mut()
+            .find(|entry| entry.as_ref().is_some_and(|(graph, _)| graph == wanted))?;
+        Rc::into_inner(found.take()?.1)
+    }
+
+    /// The client can cancel this like any other part of the build.
+    async fn download(&self, source: &Source, files: &Files, keep_git: bool) -> Result<Remote> {
+        let (remote, worker) = Remote::start(&self.base, source, files, keep_git)?;
+        while !worker.ended() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        build::wait_any::<()>(&mut vec![worker])?;
+        Ok(remote)
+    }
+
     /// One directory of the client: what this process sends, and what the
     /// build gets.
     async fn part(
@@ -487,6 +651,18 @@ impl Server {
         };
         Ok(((listing, skip, sender), part))
     }
+}
+
+/// Where the main context comes from.
+enum Main<'a> {
+    /// The client, without the files that these patterns exclude.
+    Local(&'a [String]),
+    Remote(&'a Remote),
+}
+
+enum Extra<'a> {
+    Local(Part),
+    Remote(&'a Remote),
 }
 
 /// A directory, which of its files are known, and where the others go.
@@ -533,9 +709,26 @@ fn capabilities() -> Message {
             "proto.refarray",
             "reference.output",
             "gateway.solve.metadata",
+            "statfile",
+            "readfile",
         ],
     );
-    let message = list(message, 2, &["constraints", "platform", "source.local"]);
+    let message = list(
+        message,
+        2,
+        &[
+            "constraints",
+            "platform",
+            "meta.description",
+            "source.local",
+            // Only as a build context.
+            "source.http",
+            "source.git",
+            "source.git.fullurl",
+            "source.git.keepgitdir",
+            "file.base",
+        ],
+    );
     message.message(3, &worker())
 }
 
@@ -636,6 +829,23 @@ impl Control {
 struct Frontend(BTreeMap<String, String>);
 
 impl Frontend {
+    /// Set if there is no frontend, only a graph from the client.
+    fn graph(input: &[u8]) -> Result<Option<Graph>> {
+        let (mut graph, mut frontend) = (None, false);
+        fields(input, |number, value| {
+            match number {
+                1 => graph = Some(value.bytes()?.to_vec()),
+                2 => frontend = !value.bytes()?.is_empty(),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        match graph {
+            Some(graph) if !frontend => Graph::parse(&graph).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     fn parse(input: &[u8]) -> Result<Self> {
         let mut options = BTreeMap::new();
         let mut frontend = String::new();
@@ -656,6 +866,13 @@ impl Frontend {
         Ok(Self(options))
     }
 
+    /// The Dockerfile comes from the client, and the context does not.
+    fn separate(&self) -> bool {
+        self.0
+            .get("dockerfilekey")
+            .is_some_and(|key| key == "dockerfile")
+    }
+
     fn options(&self) -> Result<Options> {
         let mut options = Options {
             dockerfile: "Dockerfile".into(),
@@ -665,6 +882,8 @@ impl Frontend {
             match name.as_str() {
                 "filename" => options.dockerfile = value.clone(),
                 "target" => options.target = Some(value.clone()),
+                "context" => options.remote = Some(value.clone()),
+                "dockerfilekey" if value == "dockerfile" => {}
                 // With a value, it names the stages.
                 "no-cache" if value.is_empty() => options.no_cache = true,
                 "image-resolve-mode" => match value.as_str() {
@@ -694,6 +913,14 @@ impl Frontend {
                     let name = &name["context:".len()..];
                     let source = match value.strip_prefix("local:") {
                         Some(place) => Named::Directory(place.into()),
+                        None if matches!(
+                            Source::parse(value),
+                            Some(Source::File(_) | Source::Repository(_))
+                        ) =>
+                        {
+                            options.wanted.push((options.contexts.len(), value.clone()));
+                            Named::Directory(PathBuf::new())
+                        }
                         None => build::context(name, value)?
                             .with_context(|| format!("invalid build context {name}={value}"))?,
                     };
@@ -892,16 +1119,23 @@ mod tests {
             ("sharedkey:localdir:docs", "docs:1b6c3f30"),
             ("frontend.caps", "moby.buildkit.frontend.contexts+forward"),
             ("context:alpine", "docker-image://alpine:3.22"),
+            ("context:other", "https://example.com/x.git"),
+            ("context", "https://example.com/c.tar"),
+            ("dockerfilekey", "dockerfile"),
         ])
         .unwrap();
         assert_eq!(options.dockerfile, "x.Dockerfile");
         assert_eq!(options.args, [("V".into(), "7".into())]);
         assert_eq!(options.labels, [("a".into(), "b".into())]);
         assert_eq!(options.hosts.len(), 2);
-        assert_eq!(options.contexts.len(), 2);
+        assert_eq!(options.contexts.len(), 3);
+        let other = (2, "https://example.com/x.git".to_owned());
+        assert_eq!(options.wanted, [other]);
+        let address = "https://example.com/c.tar";
+        assert_eq!(options.remote.as_deref(), Some(address));
         assert!(options.pull && options.no_cache && options.offline);
         for bad in [
-            ("context:other", "https://example.com/x.git"),
+            ("context:other", "oci-layout://x"),
             ("no-cache", "stage"),
             ("force-network-mode", "host"),
             ("add-hosts", "a=host-gateway"),

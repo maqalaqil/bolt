@@ -11,6 +11,7 @@
 - Builds accept [`--build-context` and `--add-host`](docs/build.md#options-and-limits), and Docker clients can also lend SSH agents with `--ssh`.
 - `ADD` in a Dockerfile downloads from [addresses and Git repositories](docs/build.md), with `--checksum`, `--unpack` and `--keep-git-dir`, and unpacks zstd, xz and bzip2 archives. `COPY` supports `--parents` and `--exclude`.
 - Bolt downloads, starts and stops [BuildKit](docs/build.md#what-buildkit-is-still-used-for) on its own for the few builds that still need it. It runs without root and stops after five idle minutes.
+- `bolt build` takes its context [from standard input, an address or a Git repository](docs/build.md#build-without-a-local-directory) too.
 
 ## 0.3.0-dev.24 · Prerelease
 

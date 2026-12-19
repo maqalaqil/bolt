@@ -506,11 +506,16 @@ impl<'a> Writer<'a> {
 
     /// ADD unpacks a local tar archive instead of copying it.
     fn unpack(&mut self, tree: &Tree, entry: &Entry, target: &OsStr) -> Result<bool> {
-        let mut source = beneath::open(
+        let source = beneath::open(
             &tree.root,
             &entry.source,
             libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
         )??;
+        self.unpack_file(source, target)
+    }
+
+    /// False if this is not an archive.
+    fn unpack_file(&mut self, mut source: File, target: &OsStr) -> Result<bool> {
         let mut start = [0; 6];
         let count = source.read(&mut start)?;
         source.rewind()?;
@@ -557,6 +562,15 @@ impl<'a> Writer<'a> {
         writer.owner = Some(ROOT);
         writer.extract(reader, OsStr::new(""))?;
         writer.settle()
+    }
+
+    /// The same for an archive in any format that ADD knows.
+    pub fn archive(root: &'a File, source: File) -> Result<bool> {
+        let mut writer = Writer::new(root, None, None)?;
+        writer.owner = Some(ROOT);
+        let known = writer.unpack_file(source, OsStr::new(""))?;
+        writer.settle()?;
+        Ok(known)
     }
 
     // These formats are rare enough to leave them to the host's programs, as
@@ -619,11 +633,15 @@ impl<'a> Writer<'a> {
             self.directories(split(&path).0)?;
             let header = entry.header().clone();
             let owner = Owner {
-                uid: u32::try_from(header.uid()?).context("invalid owner in the archive")?,
-                gid: u32::try_from(header.gid()?).context("invalid group in the archive")?,
+                uid: number(&header.as_old().uid, header.uid())
+                    .and_then(|uid| Ok(u32::try_from(uid)?))
+                    .context("invalid owner in the archive")?,
+                gid: number(&header.as_old().gid, header.gid())
+                    .and_then(|gid| Ok(u32::try_from(gid)?))
+                    .context("invalid group in the archive")?,
             };
-            let mode = header.mode()? & 0o7777;
-            let mtime = (header.mtime()? as i64, 0);
+            let mode = number(&header.as_old().mode, header.mode().map(u64::from))? as u32 & 0o7777;
+            let mtime = (number(&header.as_old().mtime, header.mtime())? as i64, 0);
             let kind = header.entry_type();
             (|| -> Result<()> {
                 if kind.is_dir() {
@@ -647,6 +665,15 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// A number of an archive's header. Some programs leave it out, which other
+/// readers take as zero.
+fn number(field: &[u8], read: io::Result<u64>) -> Result<u64> {
+    if field.iter().all(|byte| matches!(byte, 0 | b' ')) {
+        return Ok(0);
+    }
+    Ok(read?)
+}
+
 // Archive paths are relative to the destination. `..` could leave it.
 fn plain(path: &Path) -> Result<Option<OsString>> {
     let mut clean = std::path::PathBuf::new();
@@ -659,6 +686,17 @@ fn plain(path: &Path) -> Result<Option<OsString>> {
     }
     let clean = clean.into_os_string();
     Ok((!clean.is_empty()).then_some(clean))
+}
+
+/// Whether a file that starts with these bytes is an archive. They can end
+/// in the middle of the first entry.
+pub fn is_tar_start(bytes: &[u8]) -> bool {
+    let mut archive = tar::Archive::new(bytes);
+    let Ok(entries) = archive.entries() else {
+        return false;
+    };
+    let empty = bytes.len() >= 512 && bytes.iter().all(|byte| *byte == 0);
+    empty || matches!(entries.raw(true).next(), Some(Ok(_)))
 }
 
 fn is_tar(reader: impl Read) -> bool {

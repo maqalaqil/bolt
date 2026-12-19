@@ -770,6 +770,117 @@ fn sources_come_from_addresses_and_keep_their_parents() {
 }
 
 #[test]
+#[ignore = "needs xz, BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn contexts_arrive_on_standard_input_and_from_addresses() {
+    use std::io::{BufRead, BufReader, Write};
+    let Some(p) = Project::new("arrive") else {
+        return;
+    };
+    let archive = {
+        let mut tar = tar::Builder::new(Vec::new());
+        for (name, text) in [
+            ("Dockerfile", "FROM base\nCOPY . /c/\n"),
+            ("sub/Other", "FROM base\nCOPY sub /s/\n"),
+            ("sub/f", "text"),
+            ("skip", ""),
+            (".dockerignore", "skip\nDockerfile\n"),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(text.len() as u64);
+            header.set_mode(0o640);
+            header.set_uid(7);
+            tar.append_data(&mut header, name, text.as_bytes()).unwrap();
+        }
+        tar.into_inner().unwrap()
+    };
+    let pipe = |mut command: Command, input: &[u8]| {
+        let piped = std::process::Stdio::piped;
+        let mut child = command
+            .stdin(piped())
+            .stdout(piped())
+            .stderr(piped())
+            .spawn()
+            .unwrap();
+        // A refused context is not read to its end.
+        let _ = child.stdin.take().unwrap().write_all(input);
+        child.wait_with_output().unwrap()
+    };
+    let build = |extra: &[&str], input: &[u8]| {
+        let args = [&["build", "--builder=native", "-t", "app"], extra].concat();
+        pipe(p.command(&args), input)
+    };
+    let mut xz = Command::new("xz");
+    xz.arg("-c");
+    let xz = pipe(xz, &archive).stdout;
+    let mut gzip = Command::new("gzip");
+    gzip.arg("-c");
+    let gzip = pipe(gzip, &archive).stdout;
+    let script = "find /c -exec stat -c '%n %a %u' {} + | sort";
+    let expected = "/c 755 0\n/c/.dockerignore 640 0\n/c/sub 755 0\n\
+                    /c/sub/Other 640 0\n/c/sub/f 640 0\n";
+    for input in [&archive, &gzip, &xz] {
+        ok(build(&["-"], input));
+        assert_eq!(p.sh(script), expected);
+    }
+    ok(build(&["-f", "sub/Other", "-"], &archive));
+    assert_eq!(p.sh("cat /s/f"), "text");
+    ok(build(&["-"], b"FROM base\nRUN echo alone > /alone\n"));
+    assert_eq!(p.sh("cat /alone"), "alone\n");
+    for (extra, input, expected) in [
+        (&["-f", "x", "-"][..], &archive[..], "cannot locate"),
+        (
+            &["-f", "x", "-"][..],
+            &b"FROM base\n"[..],
+            "expected a tar archive",
+        ),
+        (&["-f", "-", "-"][..], &b""[..], "cannot be both"),
+        (&["-"][..], &b""[..], "is empty"),
+        (&["-"][..], &b"FROM base\nCOPY f /\n"[..], "not found"),
+    ] {
+        let output = build(extra, input);
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && text.contains(expected),
+            "{text}"
+        );
+    }
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let first = lines.next().unwrap().unwrap();
+            lines
+                .take_while(|line| !line.as_ref().unwrap().is_empty())
+                .count();
+            let body: &[u8] = if first.contains(".tar") {
+                &archive
+            } else {
+                b"FROM base\nCOPY --from=more sub/f /more\n"
+            };
+            let length = body.len();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n"
+            )
+            .unwrap();
+            stream.write_all(body).unwrap();
+        }
+    });
+    let tar = format!("{address}/c.tar");
+    ok(build(&[&tar], b""));
+    assert_eq!(p.sh(script), expected);
+    let more = format!("--build-context=more={tar}");
+    ok(build(&[&more, &format!("{address}/Dockerfile")], b""));
+    assert_eq!(p.sh("cat /more"), "text");
+    // Nothing of them is kept.
+    let left = fs::read_dir(p.0.join("store/build/contexts")).unwrap();
+    assert_eq!(left.count(), 0);
+}
+
+#[test]
 #[ignore = "needs git, BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
 fn sources_come_from_git_repositories() {
     let Some(p) = Project::new("git") else {
@@ -861,6 +972,32 @@ fn sources_come_from_git_repositories() {
     let text = String::from_utf8_lossy(&output.stderr);
     assert!(
         !output.status.success() && text.contains("expected commit"),
+        "{text}"
+    );
+    // A whole build from a directory of the repository.
+    write("docs/Other", "FROM base\nCOPY . /ctx/\n");
+    write("docs/Other.dockerignore", "Other*\n");
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "four"]);
+    publish();
+    let build = |address: &str, name: &str| {
+        let args = [
+            "build",
+            "--builder=native",
+            "-t",
+            "app",
+            "-f",
+            name,
+            address,
+        ];
+        p.bolt(&args)
+    };
+    ok(build(&format!("{address}#main:docs"), "Other"));
+    assert_eq!(p.sh("cd /ctx; ls -A; cat a"), "a\nthird");
+    let output = build(&format!("{address}#v1"), "Other");
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && text.contains("cannot locate the Dockerfile"),
         "{text}"
     );
     // The daemon is a child of `git`, in the same process group.

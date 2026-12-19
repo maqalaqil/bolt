@@ -12,7 +12,7 @@ use h2::client::SendRequest;
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, DirBuilder, File},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     os::{
         fd::AsRawFd,
         unix::{
@@ -225,6 +225,37 @@ impl Session {
         Ok(Some(
             String::from_utf8(text).with_context(|| format!("{name} is not UTF-8 text"))?,
         ))
+    }
+
+    /// Receive a file that the client offers under this path.
+    pub async fn upload(&self, base: &Path, path: &str) -> Result<File> {
+        let directory = base.join("build").join("sessions");
+        private(&directory)?;
+        let name = directory.join(format!("upload-{}", std::process::id()));
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&name)?;
+        fs::remove_file(name)?;
+        let options = [("urlpath", path), ("urlhost", "buildkit-session")];
+        let (mut sender, response) = self.call("/moby.upload.v1.Upload/Pull", &options).await?;
+        sender.send_data(Bytes::new(), true)?;
+        let (head, body) = response.await?.into_parts();
+        let mut body = Incoming::new(body);
+        while let Some(message) = body.next().await? {
+            fields(&message, |number, value| {
+                if number == 1 {
+                    (&file).write_all(value.bytes()?)?;
+                }
+                Ok(())
+            })?;
+        }
+        let trailers = body.trailers().await?.unwrap_or(head.headers);
+        let (code, text) = status(&trailers);
+        ensure!(code == 0, "{text}");
+        (&file).rewind()?;
+        Ok(file)
     }
 
     /// Ask what is in a directory of the client.

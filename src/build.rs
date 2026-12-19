@@ -18,6 +18,7 @@ mod mount;
 mod options;
 mod plan;
 mod prepared;
+pub(crate) mod remote;
 mod ssh;
 mod state;
 mod transfer;
@@ -34,6 +35,7 @@ pub(crate) use worker::{wait_any, Worker};
 use crate::{builder, image, registry};
 use anyhow::{ensure, Context, Result};
 use options::{Builder, Options};
+use remote::{Files, Remote};
 use std::{
     ffi::OsString,
     fs::{self, DirBuilder, File},
@@ -91,7 +93,7 @@ impl Build {
                 cache_from: &options.cache_from,
                 cache_to: options.cache_to.as_ref(),
                 obtain: &registry::obtain_for,
-                lasting: true,
+                lasting: options.remote.is_none(),
             },
         )
     }
@@ -211,21 +213,23 @@ fn replace(from: BorrowedFd, to: i32) -> io::Result<()> {
 }
 
 pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
-    let options = Options::parse(args)?;
+    let mut options = Options::parse(args)?;
     DirBuilder::new().recursive(true).mode(0o700).create(base)?;
     let store = fs::canonicalize(base)?;
+    let apart = |path: &Path| !store.starts_with(path) && !path.starts_with(&store);
     ensure!(
-        !store.starts_with(&options.context) && !options.context.starts_with(&store),
+        options.remote.is_some() || apart(&options.context),
         "keep the build context and BOLT_HOME in separate directories"
     );
     for (name, context) in &options.contexts {
         if let Named::Directory(path) = context {
             ensure!(
-                !store.starts_with(path) && !path.starts_with(&store),
+                path.as_os_str().is_empty() || apart(path),
                 "keep the build context {name} and BOLT_HOME in separate directories"
             );
         }
     }
+    let _received = receive(&store, &mut options)?;
     let scratch = registry::Temp::new(&store)?;
     let dockerfile = match &options.dockerfile {
         Some(path) => path.clone(),
@@ -263,6 +267,29 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// Fetch what is not here yet. The files go away with the returned values.
+fn receive(store: &Path, options: &mut Options) -> Result<Vec<Remote>> {
+    let keep = options.args.get("BUILDKIT_CONTEXT_KEEP_GIT_DIR");
+    let keep = matches!(keep, Some("1" | "true"));
+    let mut received = Vec::new();
+    for (index, source) in &options.wanted {
+        let (name, context) = &mut options.contexts[*index];
+        let remote = Remote::receive(store, source, &Files::Any, keep)
+            .with_context(|| format!("build context {name}"))?;
+        *context = Named::Directory(remote.context());
+        received.push(remote);
+    }
+    if let Some((source, files)) = &options.remote {
+        let remote = Remote::receive(store, source, files, keep)?;
+        options.context = remote.context();
+        if *files != Files::Any {
+            options.dockerfile = Some(remote.dockerfile());
+        }
+        received.push(remote);
+    }
+    Ok(received)
 }
 
 fn hidden_file(directory: &Path) -> Result<File> {
