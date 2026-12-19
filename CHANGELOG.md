@@ -16,6 +16,7 @@
 - Set the CPUs, memory, swap and disk size of the Mac engine with [`bolt engine set`](docs/macos.md#size-of-the-linux-vm). New Linux disks are sparse 64 GiB files that keep 2 GiB of the Mac free; existing disks grow when you choose a larger size.
 - Choose [addresses, names and DNS servers](docs/networking.md#choose-addresses-names-and-dns-servers) for Docker networks: `--subnet`, `--ip-range`, `--gateway`, `--aux-address`, `--ip`, `--mac-address`, `--link`, `--gw-priority`, `--dns`, `--dns-search`, `--dns-option`, `--add-host`, `--domainname` and Docker’s bridge options.
 - Containers reach services on the host as [`host.docker.internal`](docs/networking.md#reach-a-service-on-the-host). Services on the host’s loopback stay private.
+- Start a container on [the host’s network or that of another container](docs/networking.md#share-a-network-with-the-host-or-a-container) with `--network host` and `--network container:NAME`.
 - Give a container a [local name](docs/networking.md#open-containers-by-name-in-a-browser) of its own with the label `bolt.domain`, and save the ports of the router with `bolt domains set`.
 - The API server keeps answering while the kernel holds a killed process, for example because of a dead network mount. It used to wait for that process.
 - `docker start` succeeds for a container that already runs, as in Docker. It failed with "already started".

@@ -176,7 +176,6 @@ pub(super) fn bridge_child(
     group: Option<RawFd>,
     link: &mut Option<crate::network::Link>,
 ) -> Result<libc::pid_t> {
-    ensure!(link.is_some(), "missing bridge mapping barrier");
     let handoff = Handoff::new()?;
     // SAFETY: the single-threaded runtime owns all descriptors and waits
     // synchronously. Only the nested child returns into launch().
@@ -198,11 +197,8 @@ pub(super) fn bridge_child(
         match launch() {
             Ok(0) => return Ok(0),
             Ok(pid) => {
-                if let Err(e) = link
-                    .take()
-                    .context("missing bridge peer")
-                    .and_then(|l| l.attach(pid))
-                {
+                // A container that shares another's network needs no device.
+                if let Err(e) = link.take().map_or(Ok(()), |l| l.attach(pid)) {
                     // The daemon already owns this child. Closing both ends
                     // without the ready byte prevents the payload running.
                     eprintln!("bolt: attaching a network: {e:#}");
@@ -375,7 +371,7 @@ fn join(
         | libc::CLONE_NEWPID
         | libc::CLONE_NEWIPC
         | libc::CLONE_NEWUTS
-        | job.network.clone_flags()?;
+        | job.network.join_flags()?;
     // SAFETY: a pidfd for the unreaped child, never an untrusted /proc path.
     check(unsafe { libc::setns(target.as_raw_fd(), flags) })
         .context("entering container namespaces with setns (requires Linux 5.8+)")?;

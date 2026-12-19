@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 fn network_discovery_is_bounded_and_never_exposes_host_networks() {
     let mut server = Server::start("networks");
     let rows = server.call("GET", "/v1.44/networks", 200);
-    assert_eq!(rows.as_array().unwrap().len(), 3);
+    assert_eq!(rows.as_array().unwrap().len(), 4);
     let bridge = server.call("GET", "/networks/bridge", 200);
     assert_eq!(bridge, rows[0]);
     assert_eq!(
@@ -14,7 +14,10 @@ fn network_discovery_is_bounded_and_never_exposes_host_networks() {
         (&json!("bridge"), &json!("bridge"))
     );
     assert_eq!(bridge["Internal"], false);
-    let rows = json!([rows[1], rows[2]]);
+    assert_eq!(rows[1]["Driver"], "host");
+    assert_eq!(rows[1]["Internal"], false);
+    assert_eq!(server.call("GET", "/networks/host", 200), rows[1]);
+    let rows = json!([rows[2], rows[3]]);
     assert_eq!(rows[0]["Name"], "none");
     assert_eq!(rows[0]["Driver"], "null");
     assert_eq!(rows[1]["Name"], "bolt-loopback");
@@ -73,7 +76,6 @@ fn network_discovery_is_bounded_and_never_exposes_host_networks() {
     }
     read_reply(server.request("GET", "/networks", "{}"), 400);
     server.call("GET", "/networks/lab_default", 404);
-    server.call("GET", "/networks/host", 404);
     server.call("GET", "/networks/none?scope=swarm", 404);
     server.shutdown();
 }
@@ -98,7 +100,7 @@ fn docker_networks_track_live_jobs_across_rename_and_exit() {
     );
     let mut names = names.lines().collect::<Vec<_>>();
     names.sort_unstable();
-    assert_eq!(names, ["bolt-loopback", "bridge", "none"]);
+    assert_eq!(names, ["bolt-loopback", "bridge", "host", "none"]);
     assert!(docker(
         &server,
         &[
@@ -249,7 +251,7 @@ fn unsupported_bridges_and_endpoint_overrides_fail_before_launch() {
             .as_array()
             .unwrap()
             .len(),
-        3
+        4
     );
     server.shutdown();
 }
