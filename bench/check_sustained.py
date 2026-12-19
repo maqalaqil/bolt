@@ -56,9 +56,17 @@ def read_guest(directory, peer):
 def samples(directories, peer):
     guests = [read_guest(path, peer) for path in directories]
     require(all(g[0] == guests[0][0] for g in guests), "different builds or guest settings")
-    for field in (1, 2):
-        ids = {g[field] for g in guests}
-        require(all(ids) and len(ids) == len(guests), "missing or repeated guest ID or timestamp")
+    # Parallel runners can start in the same UTC second. Check the trial
+    # identities and the actual samples independently of that coarse clock.
+    nonces, observations = set(), set()
+    for _, nonce, utc, measurements in guests:
+        require(isinstance(utc, str) and utc.strip(), "missing guest timestamp")
+        require(isinstance(nonce, str) and nonce.strip() and nonce not in nonces,
+                "missing or repeated guest ID")
+        nonces.add(nonce)
+        sample = tuple(tuple(measurements[k]["raw_ms"]) for k in sorted(measurements))
+        require(sample not in observations, "repeated guest observations")
+        observations.add(sample)
     blocks = [guest[3] for guest in guests]
     yield "Combined", blocks
     if len(blocks) > 1:

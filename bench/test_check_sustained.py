@@ -30,16 +30,17 @@ class SustainedTests(unittest.TestCase):
                                       raw_ms=[i]*1200, elapsed_ns=i*1200000000)
                                  for e, i in (("bolt", 1), ("kiri", 2)) for w, n in check.CELLS])
 
-    def write(self, name, data=None, nonce=None):
+    def write(self, name, data=None, nonce=None, utc=None):
         path = self.root / name
         path.mkdir()
-        payload = dict(data or self.data, nonce=nonce or name, utc=name)
+        payload = dict(data or self.data, nonce=nonce or name, utc=name if utc is None else utc)
         (path / "setup.json").write_text(json.dumps(self.setup))
         (path / "throughput.json").write_text(json.dumps(payload))
         return path
 
     def test_recompute_from_raw_and_keep_all_guests(self):
         first = self.write("first")
+        self.data["blocks"][0]["raw_ms"][0] = 0.9
         second = self.write("second")
         self.data["blocks"][0]["raw_ms"][-1] = 50
         third = self.write("third")
@@ -51,6 +52,20 @@ class SustainedTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(check.main([str(first), "--peer", "kiri", "--strict"]), 0)
             self.assertEqual(check.main([str(third), "--peer", "kiri", "--strict"]), 1)
+
+    def test_simultaneous_guests_need_distinct_ids_and_observations(self):
+        stamp = "2026-12-19T04:03:58Z"
+        first = self.write("first", utc=stamp)
+        copied = self.write("copied", utc="2026-12-19T04:03:59Z")
+        with self.assertRaisesRegex(ValueError, "repeated guest observations"):
+            list(check.samples([first, copied], "kiri"))
+        self.data["blocks"][0]["raw_ms"][0] = 0.9
+        second = self.write("second", utc=stamp)
+        self.assertEqual(len(next(check.samples([first, second], "kiri"))[1]), 2)
+        with self.assertRaisesRegex(ValueError, "missing guest timestamp"):
+            list(check.samples([self.write("empty", utc="")], "kiri"))
+        with self.assertRaisesRegex(ValueError, "repeated guest ID"):
+            list(check.samples([first, self.write("reused", nonce="first", utc=stamp)], "kiri"))
 
     def test_ties_do_not_count_as_wins(self):
         self.data["blocks"][0]["raw_ms"] = [2]*1200

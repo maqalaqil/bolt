@@ -137,9 +137,9 @@ async () => (await bolt.containers.list())
 
 ## Repeat the benchmarks
 
-The [released dev.22 Linux ARM64 CLI](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.22) led **84/84 comparisons against Kiri Lite 0.3.3 and 84/84 against Docker Engine 29.10.2** in each of six rounds. The tests covered 280,800 container jobs on 18 fresh Ubuntu ARM64 VMs, with cached images and job networking disabled.
+The [dev.25 Linux ARM64 release](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.25) led **70/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Across all six rounds, Bolt led on the same **67/84 metrics against Kiri Lite** and **84/84 against Docker**.
 
-In the fixed-image comparison with Kiri Lite, the slowest sustained single-client no-op took **14.734 ms** for Bolt and **21.075 ms** for Kiri Lite. Latency spikes still occur. [See all six rounds and the paired comparison with dev.21](results/0.3-dev.22/).
+The six rounds covered 280,800 container jobs on 18 fresh Ubuntu ARM64 VMs with cached images and networking disabled. In the fixed series, the slowest of 3,600 sustained single-client no-ops per engine took **102.416 ms** for Bolt and **17.369 ms** for Kiri Lite. The p99 was 3.986 ms and 6.432 ms respectively. [See the individual results and latency diagnostics](results/0.3-dev.25/).
 
 [Explore the results](https://boltrun.dev/benchmarks/) · [Reproduce the tests](docs/benchmarking.md) · [Raw data](results/)
 
