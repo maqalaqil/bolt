@@ -2,6 +2,7 @@
 
 ## 0.3.0-dev.25 · Unreleased
 
+- Run a [local Kubernetes cluster](docs/kubernetes.md) with `bolt k8s start`. It is one k3s node in a container without root access, with a `bolt` context for `kubectl`.
 - Bolt's API socket accepts images and volumes for [`bolt import` on a Mac](docs/api.md#import-images-and-volumes), through its own routes under `/bolt/import/`.
 - Use the [SSH agent of the Mac](docs/macos.md#use-the-ssh-agent-of-the-mac) in containers that mount its socket.
 - Connect a container to [several networks](docs/networking.md#join-several-networks), also while it runs, with `docker network connect` and `disconnect`. Each API network now has its own subnet, and containers can share an alias.
