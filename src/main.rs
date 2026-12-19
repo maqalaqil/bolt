@@ -9,6 +9,7 @@ mod client;
 mod cluster;
 mod compose;
 mod config;
+mod cri;
 mod doctor;
 mod domains;
 mod exec;
@@ -94,6 +95,8 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt domains set [--http PORT] [--https PORT] | reset
                              Save the ports for bolt domains serve, or show them with no argument
   bolt domains certificate   Print the certificate that browsers need to trust for https
+  bolt node serve [--socket PATH]
+                             Serve the Kubernetes container runtime API (CRI) for a kubelet
   bolt unshare PROGRAM [args...]         Run a host command with the container ID mapping
   bolt bench [--runs N] [--warmups N] [--network MODE] [--compare SOCKET]... [--json]
                              Measure container start on this machine
@@ -638,6 +641,7 @@ fn execute() -> Result<i32> {
         Some("help" | "--help" | "-h") | None => println!("{HELP}"),
         Some("domains") => return domains::execute(&store()?, args.collect()),
         Some("k8s") => return cluster::execute(&store()?, args.collect()),
+        Some("node") => return cri::execute(&store()?, args.collect()),
         Some("scan") => return scan::execute(&store()?, args.collect()),
         Some(cmd) if cli::handles(cmd) => return cli::execute(&store()?, cmd, args.collect()),
         Some(cmd) => bail!("unknown command {cmd:?}. Try bolt --help"),
