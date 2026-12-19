@@ -118,6 +118,9 @@ pub(super) fn endpoint(network: &str, value: &Value) -> Result<NetworkRequest> {
             "NetworkID" | "EndpointID" | "Gateway" | "IPAddress" | "MacAddress" | "IPv6Gateway"
             | "GlobalIPv6Address"
                 if value == "" => {}
+            // Testcontainers for Go repeats the ID of the network that it
+            // names. State::check_network_ids compares the two.
+            "NetworkID" if value.as_str().is_some_and(is_id_prefix) => (),
             "IPPrefixLen" | "GlobalIPv6PrefixLen" if value == 0 => (),
             _ => anyhow::bail!("unsupported network endpoint field {key}"),
         }
@@ -158,6 +161,19 @@ pub(super) fn hardware(text: &str) -> Result<[u8; 6]> {
         "MAC address {text} does not belong to one device"
     );
     Ok(bytes)
+}
+
+/// The network IDs that a client repeated in its endpoints, by network.
+pub(super) fn repeated_ids(body: &Value) -> Vec<(String, String)> {
+    let all = body["NetworkingConfig"]["EndpointsConfig"].as_object();
+    all.into_iter()
+        .flatten()
+        .filter_map(|(name, value)| {
+            let id = value["NetworkID"].as_str().filter(|id| !id.is_empty())?;
+            let name = if name == "default" { DEFAULT } else { name };
+            Some((name.to_owned(), id.to_owned()))
+        })
+        .collect()
 }
 
 /// The networks of a new container, the one in HostConfig first.
@@ -662,6 +678,18 @@ impl State {
             "a container can join a network only once"
         );
         mode.settle_networks();
+        Ok(())
+    }
+
+    /// A network ID in an endpoint must belong to the network it is listed under.
+    pub(super) fn check_network_ids(&self, ids: &[(String, String)]) -> Result<()> {
+        for (key, id) in ids {
+            let found = self.bridge_lookup(key)?.map(|(_, bridge)| &bridge.id);
+            ensure!(
+                found.is_some_and(|found| found.starts_with(id.as_str())),
+                "NetworkID does not name network {key}"
+            );
+        }
         Ok(())
     }
 

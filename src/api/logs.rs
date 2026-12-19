@@ -622,9 +622,11 @@ impl Logs {
             timestamps,
             partial: [false; 2],
         });
+        // The Docker Go SDK always sends tail, empty unless the caller set it.
+        // Testcontainers for Node.js sends -1. Docker reads both as all.
         let tail = match args.remove("tail") {
-            None | Some("all") => None,
-            Some(n) => Some(n.parse::<usize>()?),
+            None | Some("all" | "") => None,
+            Some(n) => usize::try_from(n.parse::<i64>()?).ok(),
         };
         ensure!(args.is_empty(), "unsupported logs query");
         let data = self.bytes.make_contiguous();
@@ -794,11 +796,21 @@ mod tests {
         assert!(
             matches!(logs.reply("stderr=true&tail=0", None)?, Reply::Logs(b, false, false) if b.is_empty())
         );
+        // The Docker Go SDK always sends tail; empty means every line, and
+        // so does -1 from Testcontainers for Node.js.
+        for every in ["", "-1"] {
+            let all = logs.reply("stderr=1&stdout=1&tail=all", None)?;
+            let other = logs.reply(&format!("stderr=1&stdout=1&tail={every}"), None)?;
+            assert!(
+                matches!((all, other), (Reply::Logs(a, false, false), Reply::Logs(b, false, false)) if a == b && !a.is_empty())
+            );
+        }
         for bad in [
             "",
             "stdout=0",
             "stdout=1&follow=bad",
-            "stdout=1&tail=-1",
+            "stdout=1&tail=x",
+            "stdout=1&tail=1.5",
             "stdout=1&stdout=0",
             "stderr=yes",
         ] {

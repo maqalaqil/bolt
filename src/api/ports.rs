@@ -42,6 +42,8 @@ pub(super) struct Config {
     /// Port options that have no effect on the host's network.
     discarded: bool,
     networks: Vec<network::NetworkRequest>,
+    /// Network IDs that the client repeated in its endpoints, by network.
+    network_ids: Vec<(String, String)>,
     exposed: BTreeSet<Port>,
     requested: Vec<Request>,
     /// The client's bindings, for inspection.
@@ -87,6 +89,10 @@ fn binding(value: &Value, (target, protocol): Port) -> Result<(Request, Value)> 
 }
 
 impl Config {
+    pub(super) fn network_ids(&self) -> &[(String, String)] {
+        &self.network_ids
+    }
+
     pub(super) fn parse(body: &Value) -> Result<Option<Box<Self>>> {
         let host = &body["HostConfig"];
         let mode = match &host["NetworkMode"] {
@@ -123,6 +129,7 @@ impl Config {
             Value::Null => false,
             all => all.as_bool().context("PublishAllPorts must be a boolean")?,
         };
+        let network_ids = super::networks::repeated_ids(body);
         let connected = loopback || !networks.is_empty();
         if let Some(share) = share {
             return Self::shared(share, body).map(Some);
@@ -134,6 +141,7 @@ impl Config {
         let mut config = Self {
             loopback,
             networks,
+            network_ids,
             all,
             ..Self::default()
         };

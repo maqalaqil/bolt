@@ -769,11 +769,8 @@ fn api_exec_status_output_reaping_and_cleanup() {
         created["ContainerID"],
         owner.strip_prefix("/containers/").unwrap()
     );
-    for bad in [
-        r#"{"Tty":true}"#,
-        r#"{"Extra":true}"#,
-        r#"{"Detach":"true"}"#,
-    ] {
+    // A start with "Tty":true would only change the framing, as in Docker.
+    for bad in [r#"{"Extra":true}"#, r#"{"Detach":"true"}"#] {
         read_reply(server.request("POST", &start, bad), 400);
     }
     let mut data = Vec::new();
@@ -992,10 +989,14 @@ fn negotiate_and_reject_unsupported_queries() {
         "/containers/json?all=0&all=1",
         "/containers/json?filters=oops",
         "/containers/json?size=1",
-        "/containers/json?limit=-1",
+        "/containers/json?limit=x",
+        "/containers/json?limit=1.5",
     ] {
         server.call("GET", path, 400);
     }
+    // The Python SDK lists with limit=-1, which Docker reads as no limit.
+    let python = "/containers/json?limit=-1&all=1&size=0&trunc_cmd=0";
+    assert_eq!(server.call("GET", python, 200), json!([]));
     server.shutdown();
 }
 

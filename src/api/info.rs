@@ -5,7 +5,7 @@ use anyhow::{ensure, Result};
 use serde_json::json;
 use std::{ffi::CStr, mem::MaybeUninit, path::Path};
 
-fn kernel_release() -> Option<String> {
+pub(super) fn kernel_release() -> Option<String> {
     let mut uts = MaybeUninit::<libc::utsname>::uninit();
     // SAFETY: uname initializes the supplied struct on success. Its release
     // field is a NUL-terminated string valid until the local struct is dropped.
@@ -55,6 +55,9 @@ impl State {
             "Images": images,
             "Driver": "overlay",
             "Swarm": {"LocalNodeState": "inactive"},
+            // The Python SDK reads these without checking.
+            "Debug": false,
+            "ExperimentalBuild": false,
             "Warnings": ["Bolt supports a subset of the Docker Engine API. CPU and memory totals describe the Linux host. Individual job limits may differ."]
         });
         if let (Some(reason), Some(warnings)) = (

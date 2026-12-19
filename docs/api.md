@@ -302,6 +302,8 @@ docker -H "unix://$BOLT_HOME/run/api.sock" run --rm --network none --pull never 
   -v /var/run/docker.sock:/var/run/docker.sock local:demo ls -l /var/run/docker.sock
 ```
 
+Testcontainers starts its cleanup container Ryuk this way. Start the server with `--allow-api-socket`, or set `TESTCONTAINERS_RYUK_DISABLED=true` and remove leftover containers yourself.
+
 As a source, `/var/run/docker.sock` stands for the socket of the Bolt server if that path does not exist on the host. If Docker is installed too, name the Bolt socket's own path instead, so that the container cannot end up with the wrong engine. The socket belongs to the container's root user. A container keeps the socket it started with, so restart the container after restarting the server. A native job with `bolt run -v` needs no grant, because whoever starts it already controls the engine.
 
 ### Mount options
@@ -538,6 +540,10 @@ Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.co
 Docker sends `Entrypoint: [""]` for `--entrypoint ""`. This clears both defaults and requires a command. The API also accepts `Entrypoint: []` to clear just the entrypoint and keep the image command if one is available. Bolt passes the combined argument list directly to the executable. It returns HTTP 400 if the result has no executable or if the effective user is unsupported. The API never supplies an implicit shell.
 
 Container inspect shows the effective `Config.Entrypoint` and `Config.Cmd` separately. `Path` is the executable and `Args` contains the remaining arguments.
+
+### Docker clients and their version check
+
+`GET /version` reports `Version` 25.0.0, the Docker Engine release that brought API 1.44, because clients such as Testcontainers for Java refuse servers older than a Docker release they know. Bolt's own version is in `BoltVersion` and in `Components`. `docker info` still shows Bolt's version as the server version.
 
 ### Unset fields
 

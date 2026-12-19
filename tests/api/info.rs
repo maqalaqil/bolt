@@ -12,6 +12,10 @@ fn info_reports_materialized_images_and_created_jobs_without_host_identity() {
     assert_eq!(empty["Containers"], 0);
     assert_eq!(empty["ServerVersion"], env!("CARGO_PKG_VERSION"));
     assert_eq!(empty["OSType"], "linux");
+    assert_eq!(
+        (&empty["Debug"], &empty["ExperimentalBuild"]),
+        (&json!(false), &json!(false))
+    );
     assert_eq!(empty["Architecture"], std::env::consts::ARCH);
     assert!(empty["NCPU"].as_u64().unwrap() > 0);
     assert!(empty["MemTotal"].as_u64().unwrap() > 0);

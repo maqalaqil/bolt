@@ -162,12 +162,16 @@ impl State {
     pub(super) fn list(&self, base: &std::path::Path, query: &str) -> Result<Reply> {
         let mut args = query_args(query)?;
         let all = boolean(args.remove("all"))?;
+        // The Python SDK sends limit=-1. As in Docker, only a positive
+        // limit limits.
         let limit = args
             .remove("limit")
-            .map(str::parse::<usize>)
+            .map(str::parse::<i64>)
             .transpose()?
-            .unwrap_or(0);
+            .map_or(0, |n| usize::try_from(n).unwrap_or(0));
         let filters = super::filters::Filters::parse(args.remove("filters"))?;
+        // The Python SDK also sends trunc_cmd, which Docker no longer reads.
+        boolean(args.remove("trunc_cmd"))?;
         ensure!(
             !boolean(args.remove("size"))? && args.is_empty(),
             "unsupported list query"

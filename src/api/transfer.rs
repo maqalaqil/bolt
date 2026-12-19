@@ -287,6 +287,12 @@ impl Create {
         let name = name.context("only pulls are supported here, use bolt import for an archive")?;
         let tag = text("tag")?.filter(|tag| !tag.is_empty());
         let platform = text("platform")?.filter(|platform| !platform.is_empty());
+        // Dockerode leaves an empty authconfig in the query when it has no
+        // credentials; they travel in X-Registry-Auth.
+        ensure!(
+            text("authconfig")?.is_none_or(|auth| auth.is_empty()),
+            "credentials belong in the X-Registry-Auth header"
+        );
         ensure!(args.is_empty(), "unsupported image pull option");
         let full = match &tag {
             Some(digest) if digest.contains(':') => format!("{name}@{digest}"),
@@ -376,7 +382,11 @@ mod tests {
         assert_eq!(request.remote.local(), format!("reg.lan:5000/a/b@{digest}"));
         let request = parse("fromImage=alpine:3&platform=linux%2Famd64").unwrap();
         assert_eq!(request.platform.architecture, "amd64");
+        // Dockerode, as Testcontainers for Node.js calls it without credentials.
+        let request = parse("authconfig=&platform=&fromImage=alpine&tag=3").unwrap();
+        assert_eq!(request.remote.local(), "alpine:3");
         for bad in [
+            "fromImage=alpine&tag=3&authconfig=e30%3D",
             "fromSrc=-&repo=x",
             "fromImage=alpine",
             "fromImage=alpine&tag=3&changes=x",

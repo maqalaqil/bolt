@@ -65,6 +65,21 @@ fn tty_exec_is_raw_resizable_and_scoped_to_its_owner() {
     );
     drop(server.upgrade(&format!("{blocked}/start"), r#"{"Tty":true}"#, 101));
     assert!(server.exec_wait(&blocked)["ExitCode"].as_i64().unwrap() > 0);
+    // The Python SDK starts with Tty false unless told otherwise. As in
+    // Docker, the command keeps its terminal and the output gets frames.
+    let framed = server.exec_create(
+        &owner,
+        json!({"Cmd":["echo","hi"],"AttachStdout":true,"Tty":true}),
+    );
+    let mut reply = Vec::new();
+    server
+        .request("POST", &format!("{framed}/start"), r#"{"Tty":false}"#)
+        .read_to_end(&mut reply)
+        .unwrap();
+    let reply = String::from_utf8_lossy(&reply);
+    assert!(reply.contains("multiplexed-stream"), "{reply}");
+    assert!(reply.ends_with("\x01\0\0\0\0\0\0\x04hi\r\n"), "{reply:?}");
+    assert_eq!(server.exec_wait(&framed)["ExitCode"], 0);
     assert_eq!(
         server.call("GET", &format!("{owner}/json"), 200)["State"]["Running"],
         true
