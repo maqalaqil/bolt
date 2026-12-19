@@ -152,6 +152,52 @@ pub(super) fn lock_file(path: &Path) -> Result<File> {
         .context("opening the container records")
 }
 
+const LEFT_OVER_LIMIT: Duration = Duration::from_secs(60);
+const LEFT_OVER_NOTICE: Duration = Duration::from_secs(2);
+const LEFT_OVER_PAUSE: Duration = Duration::from_millis(10);
+
+/// The process that took the lock of a file, as the kernel lists it. Its
+/// children share the lock.
+fn lock_owner(file: &File) -> Option<i32> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().ok()?;
+    let locks = fs::read_to_string("/proc/locks").ok()?;
+    let device = (libc::major(meta.dev()), libc::minor(meta.dev()));
+    owner_in(&locks, device, meta.ino())
+}
+
+/// Lines such as `1: FLOCK  ADVISORY  WRITE 1234 08:01:5678 0 EOF`, with the
+/// device in hexadecimal. Waiting requests start with `->`.
+fn owner_in(locks: &str, (major, minor): (u32, u32), inode: u64) -> Option<i32> {
+    locks.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [_, "FLOCK", _, _, pid, id, ..] = fields.as_slice() else {
+            return None;
+        };
+        let mut parts = id.split(':');
+        let found = (
+            u32::from_str_radix(parts.next()?, 16).ok()?,
+            u32::from_str_radix(parts.next()?, 16).ok()?,
+            parts.next()?.parse::<u64>().ok()?,
+        );
+        // An owner outside this PID namespace has no number here.
+        let pid = pid.parse().ok().filter(|pid| *pid > 0)?;
+        (found == (major, minor, inode)).then_some(pid)
+    })
+}
+
+/// Whether a process runs and has not just ended.
+fn alive(pid: i32) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    // The state follows the name, which can contain anything.
+    let state = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().next());
+    !matches!(state, Some("Z" | "X"))
+}
+
 /// Return false if another process has the lock.
 pub(super) fn try_lock(file: &File) -> Result<bool> {
     // SAFETY: a live descriptor and integer flags.
@@ -176,10 +222,22 @@ impl Records {
             .and_then(|()| create_private(&store.join(NETWORKS)))
             .context("opening the container records")?;
         let lock = lock_file(&containers.join("lock"))?;
-        ensure!(
-            try_lock(&lock)?,
-            "another server already uses {store:?}, connect to its socket or set BOLT_HOME"
-        );
+        let started = Instant::now();
+        let mut reported = false;
+        while !try_lock(&lock)? {
+            // Helpers of a killed server hold its lock until they end, which
+            // a busy disk can delay.
+            let left_over = lock_owner(&lock).is_some_and(|pid| !alive(pid));
+            ensure!(
+                left_over && started.elapsed() < LEFT_OVER_LIMIT,
+                "another server already uses {store:?}, connect to its socket or set BOLT_HOME"
+            );
+            if !reported && started.elapsed() > LEFT_OVER_NOTICE {
+                eprintln!("bolt: waiting for the helpers of an earlier server to end");
+                reported = true;
+            }
+            std::thread::sleep(LEFT_OVER_PAUSE);
+        }
         Ok(Self(Some(Owner {
             store: store.to_owned(),
             _lock: lock,
@@ -632,4 +690,20 @@ fn abandoned(store: &Path, used: &HashSet<String>) -> io::Result<Vec<PathBuf>> {
         name.is_none_or(|name| !used.contains(name))
     });
     Ok(found)
+}
+
+#[cfg(test)]
+mod lock_tests {
+    #[test]
+    fn the_owner_of_a_lock_comes_from_the_kernel_list() {
+        let list = "1: POSIX  ADVISORY  WRITE 77 08:01:5678 0 EOF\n\
+            2: FLOCK  ADVISORY  WRITE 1234 fd:1a:5678 0 EOF\n\
+            2: -> FLOCK  ADVISORY  WRITE 99 fd:1a:5678 0 EOF\n\
+            3: FLOCK  ADVISORY  WRITE 0 08:01:42 0 EOF\n";
+        assert_eq!(super::owner_in(list, (0xfd, 0x1a), 5678), Some(1234));
+        assert_eq!(super::owner_in(list, (8, 1), 5678), None);
+        assert_eq!(super::owner_in(list, (8, 1), 42), None);
+        assert!(super::alive(std::process::id() as i32));
+        assert!(!super::alive(i32::MAX));
+    }
 }

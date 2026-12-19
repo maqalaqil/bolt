@@ -603,3 +603,32 @@ fn docker_client_finds_its_containers_again() {
     assert_eq!(docker(&server, &["ps", "-aq"]), "");
     server.shutdown();
 }
+
+/// Helpers of a killed server keep its lock until they end. The next server
+/// waits for them instead of refusing the store.
+#[test]
+#[ignore = "requires Linux"]
+fn a_new_server_waits_for_the_helpers_of_a_killed_one() {
+    let mut server = Server::start("durable-left-over");
+    server.shutdown();
+    // A shell takes the lock, leaves it to a child that ends a little later,
+    // and dies.
+    let status = Command::new("sh")
+        .args([
+            "-c",
+            "exec 9>\"$1\"; flock -x 9; sleep 1.5 & kill -9 $$",
+            "sh",
+        ])
+        .arg(server.base.join("containers/lock"))
+        .status()
+        .unwrap();
+    assert!(!status.success());
+    let started = Instant::now();
+    server.process = Server::spawn(&server.base, &[]);
+    server.await_socket();
+    assert!(
+        started.elapsed() > Duration::from_millis(500),
+        "the server did not wait"
+    );
+    server.shutdown();
+}
