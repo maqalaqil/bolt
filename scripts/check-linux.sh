@@ -123,8 +123,9 @@ if [[ -n ${BOLT_TEST_DOCKER_CLI:-} ]]; then
     DOCKER_CONFIG="$work" "$BOLT_TEST_DOCKER_CLI" -H "unix://$work/pull.sock" \
         run --rm --network none "$registry/team/alpine:2" /bin/cat /etc/alpine-release |
         grep -qx "$output"
+    # grep must read everything: with -q it ends at the match and the client can meet a closed pipe.
     DOCKER_CONFIG="$work" "$BOLT_TEST_DOCKER_CLI" -H "unix://$work/pull.sock" \
-        pull "$registry/team/alpine:2" | grep -q 'Image is up to date'
+        pull "$registry/team/alpine:2" | grep 'Image is up to date' >/dev/null
     kill "$api_pid"
     wait "$api_pid" || true
 fi

@@ -142,8 +142,14 @@ impl State {
         };
         let repeated = c.child.is_some();
         if repeated {
-            if c.stopping.is_some() || c.reap(false)?.is_none() {
-                return Ok(error(409, "already started"));
+            if self.removals.iter().any(|(removed, ..)| removed == id) {
+                return Ok(error(409, "container is being removed"));
+            }
+            if c.stopping.is_some() {
+                return Ok(error(409, "container is stopping"));
+            }
+            if c.reap(false)?.is_none() {
+                return Ok(Http(304, Value::Null));
             }
             if let Some(denied) = c.restart_denial() {
                 return Ok(denied);

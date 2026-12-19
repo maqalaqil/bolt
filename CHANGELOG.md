@@ -16,6 +16,8 @@
 - Choose [addresses, names and DNS servers](docs/networking.md#choose-addresses-names-and-dns-servers) for Docker networks: `--subnet`, `--ip-range`, `--gateway`, `--aux-address`, `--ip`, `--mac-address`, `--link`, `--gw-priority`, `--dns`, `--dns-search`, `--dns-option`, `--add-host`, `--domainname` and Docker’s bridge options.
 - Containers reach services on the host as [`host.docker.internal`](docs/networking.md#reach-a-service-on-the-host). Services on the host’s loopback stay private.
 - Give a container a [local name](docs/networking.md#open-containers-by-name-in-a-browser) of its own with the label `bolt.domain`, and save the ports of the router with `bolt domains set`.
+- The API server keeps answering while the kernel holds a killed process, for example because of a dead network mount. It used to wait for that process.
+- `docker start` succeeds for a container that already runs, as in Docker. It failed with "already started".
 
 ## 0.3.0-dev.24 · Prerelease
 
