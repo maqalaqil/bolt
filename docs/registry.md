@@ -269,7 +269,7 @@ app:1  copied, sha256:5c1f0e...
 - The other engine keeps its images, volumes and containers as they are.
 - A name that Bolt already has stays unchanged. `--replace` copies it again.
 - `--image NAME` picks images and can be repeated. One failed image is reported, the others are still copied, and the exit status is 1.
-- The other engine must run on this Linux host. On a Mac, run `docker save app:1 | bolt load` with Bolt's side inside its Linux VM.
+- On Linux, the other engine runs on the same host. On a Mac, see [Copy from an engine on a Mac](#copy-from-an-engine-on-a-mac).
 
 Volumes:
 
@@ -285,6 +285,22 @@ volume shop_database  copied
 - A copy that fails leaves no volume behind. A volume that Bolt already has is never replaced.
 
 Containers are not copied. Start them again from your Compose file or your `run` commands.
+
+### Copy from an engine on a Mac
+
+On a Mac, Bolt's engine runs in a Linux VM and must not reach the socket of Docker Desktop, OrbStack or Kiri. `bolt import` on the Mac runs the program `bolt-import` of the app instead: it reads the other engine on the Mac and sends each image and volume to Bolt's API socket through [Bolt's own import routes](api.md#import-images-and-volumes). It accepts the same options as on Linux, plus `--to SOCKET` for Bolt's socket (default: `docker.sock` in `~/Library/Application Support/Bolt/Linux`, or in `BOLT_ENGINE_DIR`).
+
+```console
+$ bolt import --from docker --dry-run
+app:1  would copy, 152.3 MB
+$ bolt import --from orbstack --image app:1 --volume shop_database
+app:1  copied, sha256:5c1f0e...
+volume shop_database  copied
+```
+
+- `bolt import` starts Bolt's engine if it is stopped or asleep. Nothing is stored twice on the Mac: every image and volume streams from the other engine into the VM.
+- Before it copies images, `bolt import` compares their size with the free space of the Linux disk and stops with a message if they do not fit.
+- The rules above apply: the other engine is only read, running containers that use a volume are refused, and a failed copy leaves nothing behind.
 
 ## Scan an image for vulnerabilities
 

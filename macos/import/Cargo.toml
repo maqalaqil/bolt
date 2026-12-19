@@ -1,0 +1,23 @@
+[package]
+name = "bolt-import"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Copies images and volumes from Docker Desktop, OrbStack or Kiri on a Mac into Bolt's Linux engine"
+license = "MIT"
+publish = false
+
+# Keep this crate out of the engine's dependency graph and release builds.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+httparse = "1"
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
