@@ -175,6 +175,7 @@ pub(super) fn bridge_child(
     flags: i32,
     group: Option<RawFd>,
     link: &mut Option<crate::network::Link>,
+    reused: Option<&OwnedFd>,
 ) -> Result<libc::pid_t> {
     let handoff = Handoff::new()?;
     // SAFETY: the single-threaded runtime owns all descriptors and waits
@@ -192,7 +193,22 @@ pub(super) fn bridge_child(
                 )
             })
             .context("joining the network")?;
-            clone_sibling(flags, group, &handoff).context("cloning bridge container")
+            let Some(reused) = reused else {
+                return clone_sibling(flags, group, &handoff).context("cloning bridge container");
+            };
+            // The container takes a checked namespace of the same network.
+            // SAFETY: a namespace handle; failure never falls back.
+            check(unsafe { libc::setns(reused.as_raw_fd(), libc::CLONE_NEWNET) })
+                .context("entering a reused network")?;
+            let pid = clone_sibling(flags & !libc::CLONE_NEWNET, group, &handoff)
+                .context("cloning bridge container")?;
+            if pid != 0 {
+                // Back to the bridge, to plug the container in.
+                // SAFETY: as above.
+                check(unsafe { libc::setns(owner.as_raw_fd(), libc::CLONE_NEWNET) })
+                    .context("joining the network")?;
+            }
+            Ok(pid)
         };
         match launch() {
             Ok(0) => return Ok(0),

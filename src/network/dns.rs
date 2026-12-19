@@ -260,6 +260,10 @@ impl Server {
                 names().set(ip, Vec::new(), None);
                 names().blind(ip);
                 publisher.close(ip);
+                // The next holder of the address must not inherit them.
+                if let Err(error) = super::reuse::conntrack::forget(ip) {
+                    eprintln!("bolt: forgetting connections of {ip}: {error}");
+                }
             }
             Order::Withdraw(ip) => publisher.close(ip),
         }

@@ -126,8 +126,13 @@ fn same_image_starts_release_idle_workers_and_pins_while_one_job_runs() {
         let options: &[&str] = if disabled { &["--no-standby"] } else { &[] };
         let mut server = Server::with_demo_options("offline-live", options);
         let daemon = server.process.id();
-        let children =
-            || fs::read_to_string(format!("/proc/{daemon}/task/{daemon}/children")).unwrap();
+        let children = || {
+            let list = super::server_children(daemon);
+            list.iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         let run = |index: usize| {
             let token = format!("job-{index}");
             let code = index % 17;
@@ -304,7 +309,11 @@ fn sustained_offline_starts_keep_job_inputs_separate_and_release_idle_resources(
     // Idle cleanup must complete without another API request or daemon exit.
     let deadline = Instant::now() + TIMEOUT;
     loop {
-        let children = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap();
+        let children = super::server_children(pid)
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
         let count = fds();
         if children.trim().is_empty() && count <= baseline {
             break;

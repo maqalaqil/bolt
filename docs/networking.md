@@ -277,6 +277,16 @@ Chrome and Firefox on Linux keep their own list. Import the file in their certif
 
 The authority can only vouch for names below `bolt.localhost`. A certificate for another site or an IP address fails even if someone copies the key. The key is in `domains/authority` in the Bolt store and only your account can read it. To replace the authority, stop the router, delete that folder and remove the old certificate from each place where you added it.
 
+### Reuse of network namespaces
+
+Linux removes the network namespace of a finished container later, while it holds a lock that every new network device also needs. Many starts in a row then wait for that cleanup. The API server instead gives the namespace of a finished container to the next container of the same networks, if nothing of the first one is left in it. Each server keeps at most 8 namespaces for one set of networks, and 32 in all.
+
+A helper process checks each namespace after its container has ended, away from starts. It deletes the container's network devices, forgets the connections that the kernel tracked for its addresses, and compares everything else with a namespace that was just made: devices, addresses, routes, rules, neighbours, queueing disciplines, IPsec states and policies, nftables and legacy tables, every readable `net.*` setting, sockets of every kind and any process that joined it. On any difference the namespace is removed as before.
+
+- Only containers with the default privileges, their own process namespace and a fixed set of IPv4 bridge networks take part. A container whose network another container shares, or that joins or leaves a network while it runs, never passes its namespace on.
+- The next container gets new devices, with the MAC address of its own IP address and the device numbers of a new namespace.
+- A reused namespace keeps its identity: the inode that `/proc/self/ns/net` shows, its cookie and the counters of `/proc/net/snmp` and `/proc/net/netstat`. Containers of the same user, store and networks can tell that they ran in the same namespace one after the other. Nothing else that one container set reaches the next.
+
 ## Limits and troubleshooting
 
 - Both bridged modes require Linux 5.12 or newer and rootless OverlayFS. Bolt configures them itself and runs no network tools from the host.

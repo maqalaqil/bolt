@@ -20,6 +20,7 @@ pub(crate) mod ports;
 mod project;
 mod publish;
 mod resolv;
+pub(crate) mod reuse;
 mod share;
 mod stream;
 mod subnet;

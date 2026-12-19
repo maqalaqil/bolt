@@ -202,6 +202,8 @@ pub(super) struct Peer<'a> {
     pub(super) pid: libc::pid_t,
     pub(super) device: &'a str,
     pub(super) mac: [u8; 6],
+    /// The number of the device in the container, if not the next free one.
+    pub(super) index: Option<u32>,
 }
 
 /// Routes that a namespace needs besides its connected subnet.
@@ -245,7 +247,7 @@ impl Batch {
             b.text(IFLA_INFO_KIND, "veth");
             b.nest(IFLA_INFO_DATA, |b| {
                 b.nest(VETH_INFO_PEER, |b| {
-                    b.bytes.extend(link(0, None));
+                    b.bytes.extend(link(peer.index.unwrap_or(0), None));
                     b.text(libc::IFLA_IFNAME, peer.device);
                     b.attribute(libc::IFLA_ADDRESS, &peer.mac);
                     b.size(mtu);

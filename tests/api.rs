@@ -65,6 +65,8 @@ mod refusal;
 mod relay;
 #[path = "api/restart.rs"]
 mod restart;
+#[path = "api/reuse.rs"]
+mod reuse;
 #[path = "api/security.rs"]
 mod security;
 #[path = "api/share.rs"]
@@ -1827,4 +1829,18 @@ fn api_exec_forwards_binary_input_and_output_concurrently() {
     assert!(server.exec_wait(&abandoned)["ExitCode"].as_i64().unwrap() > 0);
     server.call("DELETE", &format!("{owner}?force=1"), 204);
     server.shutdown();
+}
+
+/// Direct children of a server, without the helper that checks network
+/// namespaces for reuse: it lives as long as the server.
+fn server_children(pid: u32) -> Vec<u32> {
+    fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+        .expect("Linux procfs child enumeration")
+        .split_whitespace()
+        .filter_map(|word| word.parse::<u32>().ok())
+        .filter(|child| {
+            let name = fs::read_to_string(format!("/proc/{child}/comm")).unwrap_or_default();
+            name.trim_end() != "bolt-netns"
+        })
+        .collect()
 }

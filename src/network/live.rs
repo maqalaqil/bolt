@@ -102,11 +102,13 @@ impl Mode {
         let Some(target) = running else {
             return Ok(false);
         };
+        // Its namespace no longer belongs to the networks it started with.
+        super::reuse::forget(target.pid);
         let after = self.cables()?;
         let moved = !same_home(&before, &after);
         let (owner, cable) = self.last_cable()?;
         let result = errand(&[&owner, target.handle], || {
-            enter(&owner, target.handle, || cable.plug(target.pid))?;
+            enter(&owner, target.handle, || cable.plug(target.pid, None))?;
             let mut batch = Batch::new();
             cable.enable(&mut batch)?;
             netlink::configure(&batch)?;
@@ -142,6 +144,7 @@ impl Mode {
             self.refresh_kind();
             return Ok(false);
         };
+        super::reuse::forget(target.pid);
         let mut after = self.cables()?;
         let cable = after.remove(index);
         let moved = !same_home(&before, &after);

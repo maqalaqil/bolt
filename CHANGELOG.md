@@ -20,6 +20,7 @@
 - Give a container a [local name](docs/networking.md#open-containers-by-name-in-a-browser) of its own with the label `bolt.domain`, and save the ports of the router with `bolt domains set`.
 - The API server keeps answering while the kernel holds a killed process, for example because of a dead network mount. It used to wait for that process.
 - `docker start` succeeds for a container that already runs, as in Docker. It failed with "already started".
+- Starts on API networks wait less for the kernel to remove the network namespaces of finished containers: a [clean namespace serves the next container](docs/networking.md#reuse-of-network-namespaces) of the same networks.
 - Fix: volumes sent through the [import routes](docs/api.md#import-images-and-volumes) failed with "joining the mapped user namespace: Invalid argument" when the server kept its namespace record in the store, as on the Mac and on Linux hosts without `/run/user/UID`. Files of other container users now keep their owners there.
 
 ## 0.3.0-dev.24 · Prerelease

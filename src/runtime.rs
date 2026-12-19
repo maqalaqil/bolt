@@ -1010,15 +1010,29 @@ fn launch(
         });
     }
     let (pid, handle) = if let Some(owner) = owner {
-        (
-            exec::bridge_child(
-                owner,
-                flags,
-                group.as_ref().map(crate::limits::Group::descriptor),
-                &mut link,
-            )?,
-            None,
-        )
+        // A clean network namespace that a finished container left.
+        // Only a container with its own process namespace leaves none behind
+        // in its network namespace when it ends.
+        let own = libc::CLONE_NEWNET | libc::CLONE_NEWPID;
+        let reuse = (flags & own == own && identity::namespace_flag() == 0)
+            .then(|| crate::network::reuse::plan(&job.network, job.privileges.is_default()))
+            .flatten();
+        let reused = reuse.as_ref().and_then(crate::network::reuse::Plan::take);
+        if let (Some(link), Some(reused)) = (link.as_mut(), &reused) {
+            link.number_from(reused.first);
+        }
+        let pid = exec::bridge_child(
+            owner,
+            flags,
+            group.as_ref().map(crate::limits::Group::descriptor),
+            &mut link,
+            reused.as_ref().map(|reused| &reused.namespace),
+        )?;
+        // The container's own process returns here with 0.
+        if let (Some(reuse), true) = (reuse, pid > 0) {
+            reuse.pin(pid, reused);
+        }
+        (pid, None)
     } else {
         let mut cloned = clone_job(flags, monitored, group.as_ref());
         if cloned.0 < 0 && group.as_ref().is_some_and(|g| !g.private_view()) {
@@ -1142,6 +1156,8 @@ impl Child {
             self.out_of_memory = group.out_of_memory();
             group.release();
         }
+        // No process is left in the container's namespaces.
+        crate::network::reuse::ended(self.pid);
         self.volumes.clear();
         self.code = Some(if libc::WIFEXITED(status) {
             libc::WEXITSTATUS(status)

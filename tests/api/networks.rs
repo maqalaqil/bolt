@@ -457,10 +457,9 @@ fn loss_of_bridge_helper_stops_only_its_own_members() {
     let mut server = Server::with_demo("bridge-loss");
     let parent = server.process.id();
     let children = || {
-        fs::read_to_string(format!("/proc/{parent}/task/{parent}/children"))
-            .unwrap()
-            .split_whitespace()
-            .map(|n| n.parse::<i32>().unwrap())
+        super::server_children(parent)
+            .into_iter()
+            .map(|pid| pid as i32)
             .collect::<Vec<_>>()
     };
     let create = |name: &str| {
@@ -474,6 +473,14 @@ fn loss_of_bridge_helper_stops_only_its_own_members() {
         );
     };
     create("first");
+    // The helper that checks network namespaces for reuse lives apart.
+    let all = fs::read_to_string(format!("/proc/{parent}/task/{parent}/children")).unwrap();
+    let named = |pid: &str| fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    assert!(
+        all.split_whitespace()
+            .any(|pid| named(pid).trim_end() == "bolt-netns"),
+        "no namespace helper among {all}"
+    );
     // Before launching jobs there is exactly one direct helper. Pin its
     // identity and recheck parentage before signalling it through its pidfd.
     let [helper]: [i32; 1] = children().try_into().unwrap();

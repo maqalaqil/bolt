@@ -97,6 +97,8 @@ impl Mode {
 
 impl Lender {
     pub(crate) fn new(pidfd: &OwnedFd, mode: &Mode, hostname: &str) -> Result<Self> {
+        // The other container's namespace is no longer its own.
+        super::reuse::lent(pidfd);
         Ok(Self {
             pidfd: pidfd.as_fd().try_clone_to_owned()?,
             resolver: mode.resolver(),

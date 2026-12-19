@@ -225,12 +225,13 @@ impl Cable {
     }
 
     /// Called in the namespace of the bridge.
-    pub(super) fn plug(&self, pid: libc::pid_t) -> Result<()> {
+    pub(super) fn plug(&self, pid: libc::pid_t, index: Option<u32>) -> Result<()> {
         let name = format!("veth{:08x}", u32::from(self.address));
         let peer = Peer {
             pid,
             device: &self.device,
             mac: self.mac,
+            index,
         };
         netlink::plug(&name, &peer, self.mtu, self.isolated)
     }
@@ -280,6 +281,8 @@ pub struct Link {
     resolver: bool,
     parent: UnixStream,
     child: UnixStream,
+    /// The number of the first device, as in a namespace just made.
+    first: Option<u32>,
 }
 
 impl Link {
@@ -290,17 +293,24 @@ impl Link {
             resolver,
             parent,
             child,
+            first: None,
         })
+    }
+
+    /// Number the devices from `first` on, as a namespace just made would.
+    /// A reused namespace counts on from the devices it had before.
+    pub fn number_from(&mut self, first: u32) {
+        self.first = Some(first);
     }
 
     /// Runs where the first network lives, with authority over all of them.
     pub fn attach(mut self, pid: libc::pid_t) -> Result<()> {
         drop(self.child);
-        for cable in &self.cables {
+        for (number, cable) in (0..).zip(&self.cables) {
             if let Some(owner) = &cable.owner {
                 join(owner, libc::CLONE_NEWNET).context("joining another network")?;
             }
-            cable.plug(pid)?;
+            cable.plug(pid, self.first.map(|first| first + number))?;
         }
         self.parent.write_all(b"R").context("releasing bridge peer")
     }

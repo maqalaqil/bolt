@@ -4,7 +4,7 @@ use super::{
     Server,
 };
 use std::{
-    env, fs,
+    env,
     net::TcpStream,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
@@ -13,13 +13,7 @@ use std::{
 // others. Its PID 1 and relay are the only two direct daemon children.
 fn relay_handle(server: &Server, payload: u32) -> OwnedFd {
     let parent = server.process.id();
-    let children = || {
-        fs::read_to_string(format!("/proc/{parent}/task/{parent}/children"))
-            .expect("Linux procfs child enumeration")
-            .split_whitespace()
-            .map(|word| word.parse::<u32>().unwrap())
-            .collect::<Vec<_>>()
-    };
+    let children = || super::server_children(parent);
     let before = children();
     assert_eq!(before.len(), 2, "unexpected daemon children {before:?}");
     assert!(payload > 1 && before.contains(&payload));
