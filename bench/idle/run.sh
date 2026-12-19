@@ -15,7 +15,13 @@ fetch alpine.tgz 36091efacd083c1cf5a8c837272530bff4fc72db1fbfdef559f52de0d890bca
     https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/alpine-minirootfs-3.22.8-aarch64.tar.gz
 NOTES=$(sha256sum /sys/kernel/notes | cut -d' ' -f1)
 export NOTES
-if [[ $BUILD == dev.21 || $SERIES == phases ]]; then
+if [[ $SERIES == phases && $BUILD == source ]]; then
+    export PHASE_BASELINE=dev.25
+    fetch cli.tgz 8ffd3473176de56df7ddee31a33fed33c74bd4addcffebc947638c8ff9839646 \
+        https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/bolt-0.3.0-dev.25-linux-aarch64.tar.gz
+    tar -xzf "$work/cli.tgz" -C "$work" --strip-components=1 bolt-0.3.0-dev.25-linux-aarch64/bolt
+    [[ $("$work/bolt" --version) == "bolt 0.3.0-dev.25" ]]
+elif [[ $BUILD == dev.21 || $SERIES == phases ]]; then
     fetch cli.tgz 494a28d39b50ccc4c7357230ef3efe2b9118855a45b5e65a87016fecc1d8d793 \
         https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/bolt-0.3.0-dev.21-linux-aarch64.tar.gz
     tar -xzf "$work/cli.tgz" -C "$work" --strip-components=1 bolt-0.3.0-dev.21-linux-aarch64/bolt

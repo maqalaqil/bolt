@@ -190,7 +190,12 @@ impl Reserve {
         timeout: &mut i32,
     ) {
         if let Some(batch) = &self.batch {
-            let due = batch.last + IDLE;
+            let due = batch.last
+                + if batch.paced {
+                    IDLE
+                } else {
+                    super::retirement::LOOPBACK_IDLE
+                };
             if due <= now {
                 self.clear();
             } else {

@@ -55,7 +55,7 @@ def server(binary):
 
 def main(output, layer, release, *candidate):
     subprocess.run([release, "import", IMAGE, layer], check=True)
-    variants = {"dev.21": release}
+    variants = {os.environ.get("PHASE_BASELINE", "dev.21"): release}
     if candidate:
         variants[os.environ.get("BUILD", "source")] = candidate[0]
     # Reverse the order in every other pair. Each block starts a fresh daemon.

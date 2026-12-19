@@ -202,7 +202,7 @@ Containers and internal networks belong to the store in `BOLT_HOME`. A new serve
 - When the server exits, everything that the containers wrote is in the store, and every program that reads the store sees it. The system may still be writing it to the disk. Run `sync -f` with the directory of the store to wait for that, for example before you cut the power or take a snapshot of the disk.
 - If the disk is busy, a container that you start again right away can wait for its old files to be released. Other containers do not wait. After two seconds the server writes a line to its standard error that names the container. Stop, kill or remove the container to end the wait at once.
 - [Logs](docker-cli.md#retention-and-delivery) stay. Events and exec sessions start empty. `docker run --rm` containers are gone.
-- Files on disk cost time when many containers are created and removed at once, because each removal makes the kernel commit the file system journal. On GitHub's 4-CPU runners with 4 clients that create, start and remove containers in a loop, a kept container took 0.2 to 0.4 ms longer at the median than one with `--rm`, its 99th percentile was 2.4 to 4.1 times as long, and 12 % to 20 % fewer jobs finished per second (three runs each on ARM64 and x86-64). The slowest single job took 132 to 170 ms in the latest run, longer than Kiri's slowest, and once 542 ms on x86-64 for a reason that is not known. Use `docker run --rm` for jobs whose container you do not need afterwards: their files stay in memory.
+- Files on disk cost time when many containers are created and removed at once, because each removal makes the kernel commit the file system journal. On GitHub's 4-CPU runners with 4 clients that create, start and remove containers in a loop, a kept container took 0.2 to 0.4 ms longer at the median than one with `--rm`, its 99th percentile was 2.4 to 4.1 times as long, and 12 % to 20 % fewer jobs finished per second (three runs each on ARM64 and x86-64). The slowest single job took 132 to 170 ms in that earlier test, longer than Kiri's slowest, and once 542 ms on x86-64 for a reason that is not known. Use `docker run --rm` for jobs whose container you do not need afterwards: their files stay in memory.
 - The disk space of a removed container comes back within about 1 s when the machine is idle and up to about 5 s under heavy load. `docker rm` answers at once; a short-lived helper frees the space afterwards.
 
 ## Names and list filters
@@ -556,12 +556,12 @@ On some kernels, every fresh network namespace contains several dormant tunnel d
 
 ### Standby workers for sustained offline jobs
 
-In the current source build, `bolt serve` can prepare single-use workers after eight offline starts in a burst. The last start must be less than 32 ms old. Bolt checks [available resources](operations.md#budget-for-standby-workers) before preparing workers. The policy depends on the interfaces detected in a fresh offline network namespace.
+In the current source build, `bolt serve` can prepare single-use workers when offline launches repeatedly spend time setting up namespaces. Bolt checks [available resources](operations.md#budget-for-standby-workers) before preparing workers. The policy depends on the interfaces detected in a fresh offline network namespace.
 
 | Interfaces | When preparation can start | Maximum unused workers |
 | --- | --- | ---: |
-| Loopback only | At least two of the last eight eligible foreground launches took 160 microseconds or more | 8 |
-| Fallback tunnels | Network cleanup has started. Two of the last eight eligible foreground launches taking at least 350 microseconds each can start cleanup early. | 12 |
+| Loopback only | At least four starts, the latest less than 350 ms ago. Two of the last eight eligible foreground launches took at least 100 microseconds each. | 8 |
+| Fallback tunnels | At least eight starts, the latest less than 32 ms ago. Network cleanup has started. Two of the last eight eligible foreground launches taking at least 350 microseconds each can start cleanup early. | 12 |
 
 Loopback-only jobs have no admission pacing or deferred network cleanup. A failed probe cannot enable that policy. The published dev.22 binary waits for at least 64 starts and uses thresholds of 250 and 760 microseconds, with up to four and 32 workers respectively.
 

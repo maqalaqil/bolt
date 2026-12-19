@@ -2,6 +2,8 @@
 
 The native benchmark compares complete container lifecycles on a single Linux host. It records throughput, median, p95 and p99 latency for both a no-op and a shell job that checks that the target file is absent, writes a unique token, reads it back and verifies the value.
 
+For a source build, the idle benchmark workflow’s separate `phases` run alternates that build with the checksum-verified dev.25 ARM64 release on each host. This diagnostic times individual API requests. It does not affect the Kiri or Docker scores. Release comparisons below retain their original baselines.
+
 ## Published dev.25 results
 
 The [dev.25 Linux ARM64 release](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.25) led **70/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Across all six rounds, Bolt led on the same **67/84 metrics against Kiri Lite** and **84/84 against Docker**.

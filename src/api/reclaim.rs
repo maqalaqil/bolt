@@ -23,16 +23,17 @@ use std::{
 };
 
 pub(crate) const COMMAND: &str = "__reclaim";
-const IDLE: Duration = Duration::from_millis(40);
+const IDLE: Duration = Duration::from_millis(320);
 const REAP: Duration = Duration::from_millis(5);
 /// For deleting files.
-const THREADS: usize = 16;
+const THREADS: usize = 4;
 /// For closing mounts. They only wait, and those that wait together share one
 /// write.
-const CLOSERS: usize = 256;
+const CLOSERS: usize = 64;
 /// A group is complete after this time or with this many mounts.
-const GATHER: Duration = Duration::from_secs(1);
-const GROUP: usize = 512;
+const GATHER: Duration = Duration::from_secs(5);
+const GROUP: usize = 2048;
+const QUIET: Duration = Duration::from_millis(75);
 /// Enough to close files.
 const STACK: usize = 64 << 10;
 /// Sent in place of a directory if only the mount has to go.
@@ -63,7 +64,7 @@ impl Reclaimer {
         if let Err(error) = self.send(&discarded) {
             // A full queue or a failed launch only costs time here.
             eprintln!("bolt: deleting container files in the server: {error:#}");
-            self.worker = None;
+            self.retire();
             drop(remove(discarded));
             return;
         }
@@ -204,15 +205,40 @@ fn remove(discarded: Discarded) -> Option<File> {
     discarded.root
 }
 
-/// Close mounts whose files are gone.
+// Reserve room for incoming SCM_RIGHTS descriptors and the deletion queues.
+// Fall back to immediate close when any of the limits cannot be determined.
+fn group_limit(files: usize, free_mib: usize, users: usize) -> usize {
+    (files / 4)
+        .min(free_mib.saturating_sub(128) / 2)
+        .min(users / 8)
+        .clamp(1, GROUP)
+}
+
+fn capacity() -> usize {
+    use super::retirement::{available_mib, quota, soft_limit};
+    let free = fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|s| available_mib(&s));
+    group_limit(
+        soft_limit(libc::RLIMIT_NOFILE as _).unwrap_or(0),
+        free.unwrap_or(0),
+        quota("/proc/sys/user/max_user_namespaces"),
+    )
+}
+
+/// Prefer a quiet interval for disk writeback. A continuous stream must
+/// still drain at the resource cap or time limit, even with a full queue.
 fn release(mounts: &mpsc::Receiver<File>) {
     while let Ok(first) = mounts.recv() {
         let complete = Instant::now() + GATHER;
         let mut group = vec![first];
-        while group.len() < GROUP {
+        let limit = capacity();
+        while group.len() < limit {
             let left = complete.saturating_duration_since(Instant::now());
-            // It also ends at once when nobody can send more.
-            let Ok(mount) = mounts.recv_timeout(left) else {
+            if left.is_zero() {
+                break;
+            }
+            let Ok(mount) = mounts.recv_timeout(left.min(QUIET)) else {
                 break;
             };
             group.push(mount);
@@ -244,9 +270,10 @@ pub(crate) fn run() -> Result<i32> {
     let mut receiver = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
     receiver.peer_addr()?;
     raise_file_limit();
-    let (sender, queue) = mpsc::channel::<Discarded>();
+    let backlog = capacity().min(128);
+    let (sender, queue) = mpsc::sync_channel::<Discarded>(backlog);
     let queue = Arc::new(Mutex::new(queue));
-    let (closing, gathered) = mpsc::channel();
+    let (closing, gathered) = mpsc::sync_channel(backlog);
     let releaser = thread::spawn(move || release(&gathered));
     let mut threads = Vec::new();
     let mut mounts = Vec::new();
@@ -298,4 +325,33 @@ pub(crate) fn run() -> Result<i32> {
     drop(closing);
     let _ = releaser.join();
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writeback_respects_the_tightest_budget() {
+        assert_eq!(group_limit(65536, 8192, 65536), GROUP);
+        assert_eq!(group_limit(128, 8192, 65536), 32);
+        assert_eq!(group_limit(65536, 256, 65536), 64);
+        assert_eq!(group_limit(65536, 8192, 128), 16);
+        assert_eq!(group_limit(0, 0, 0), 1);
+    }
+
+    #[test]
+    fn disconnect_drains_every_descriptor() {
+        let (tx, rx) = mpsc::channel();
+        let (mut reader, writer) = UnixStream::pair().unwrap();
+        for _ in 0..(CLOSERS + 1) {
+            tx.send(File::from(OwnedFd::from(writer.try_clone().unwrap())))
+                .unwrap();
+        }
+        drop(writer);
+        drop(tx);
+        release(&rx);
+        reader.set_nonblocking(true).unwrap();
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+    }
 }

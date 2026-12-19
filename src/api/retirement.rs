@@ -26,7 +26,11 @@ const MAX_STANDBY: usize = 12;
 // Without tunnel teardown, only overlap foreground namespace creation.
 // Still require the full minimum safety budget before doing any work.
 const LOOKAHEAD: usize = 8;
-const SETUP_COST: Duration = Duration::from_micros(160);
+// Loopback-only kernels need no tunnel drain. Keep a small reserve across
+// intermittent requests without changing tunnel pacing or rearm behavior.
+const LOOPBACK_STARTS: u8 = 4;
+pub(super) const LOOPBACK_IDLE: Duration = Duration::from_millis(350);
+const SETUP_COST: Duration = Duration::from_micros(100);
 const TUNNEL_SETUP_COST: Duration = Duration::from_micros(350);
 
 #[derive(Default)]
@@ -82,7 +86,7 @@ fn cgroup_free(root: &Path, groups: &str, limit: &str, current: &str) -> Option<
 }
 
 // Host MemAvailable is only an upper bound for a service in a cgroup.
-fn available_mib(groups: &str) -> Option<usize> {
+pub(super) fn available_mib(groups: &str) -> Option<usize> {
     let mem = fs::read_to_string("/proc/meminfo").ok()?;
     let mib = mem
         .lines()
@@ -117,7 +121,7 @@ fn standby_cap(slots: usize) -> usize {
     }
 }
 
-fn quota(path: &str) -> usize {
+pub(super) fn quota(path: &str) -> usize {
     fs::read_to_string(path)
         .ok()
         .and_then(|s| s.trim().parse().ok())
@@ -125,7 +129,7 @@ fn quota(path: &str) -> usize {
 }
 
 // The resource argument is signed on musl and unsigned on glibc.
-fn soft_limit(resource: u32) -> Option<usize> {
+pub(super) fn soft_limit(resource: u32) -> Option<usize> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -264,12 +268,17 @@ impl Retirement {
 
     // Called for every admission. Only the refill path probes the OS.
     pub(super) fn standby_capacity(&self, now: Instant) -> usize {
+        let (starts, idle) = if self.loopback_only() {
+            (LOOPBACK_STARTS, LOOPBACK_IDLE)
+        } else {
+            (MIN_STARTS, QUIET)
+        };
         if !self.draining
             || self.discarded
-            || self.starts < MIN_STARTS
+            || self.starts < starts
             || self
                 .last
-                .is_none_or(|last| now.duration_since(last) >= QUIET)
+                .is_none_or(|last| now.duration_since(last) >= idle)
         {
             return 0;
         }
@@ -288,9 +297,14 @@ impl Retirement {
     }
 
     fn record_start(&mut self, now: Instant) {
+        let rearm = if self.loopback_only() {
+            LOOPBACK_IDLE
+        } else {
+            REARM
+        };
         if self
             .last
-            .is_none_or(|last| now.duration_since(last) >= REARM)
+            .is_none_or(|last| now.duration_since(last) >= rearm)
             && self.held.is_empty()
         {
             self.draining = false;
@@ -314,7 +328,8 @@ impl Retirement {
         if self.loopback_only() {
             if !self.draining && !self.discarded {
                 self.slow_launches = (self.slow_launches << 1) | u8::from(elapsed >= SETUP_COST);
-                self.draining = self.starts >= MIN_STARTS && self.slow_launches.count_ones() >= 2;
+                self.draining =
+                    self.starts >= LOOPBACK_STARTS && self.slow_launches.count_ones() >= 2;
             }
             return;
         }
@@ -470,7 +485,7 @@ mod tests {
             }),
             ..Retirement::default()
         };
-        for _ in 1..MIN_STARTS {
+        for _ in 1..LOOPBACK_STARTS {
             q.record_start(now);
             q.observe_launch(Duration::ZERO);
         }
@@ -481,11 +496,15 @@ mod tests {
         q.observe_launch(SETUP_COST);
         assert_eq!(q.standby_capacity(now), LOOKAHEAD);
         assert!(q.held.is_empty() && q.next.is_none());
-        assert_eq!(q.standby_capacity(now + QUIET), 0);
+        assert_eq!(
+            q.standby_capacity(now + Duration::from_millis(150)),
+            LOOKAHEAD
+        );
+        assert_eq!(q.standby_capacity(now + LOOPBACK_IDLE), 0);
         q.discard();
         assert_eq!(q.standby_capacity(now), 0);
-        q.record_start(now + REARM);
-        assert_eq!(q.standby_capacity(now + REARM), 0);
+        q.record_start(now + LOOPBACK_IDLE);
+        assert_eq!(q.standby_capacity(now + LOOPBACK_IDLE), 0);
         assert!(!q.discarded && !q.draining);
     }
 
