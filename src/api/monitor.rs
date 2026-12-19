@@ -1,5 +1,5 @@
 //! Read-only Docker metadata for the live, in-memory job table.
-use super::{boolean, error, query_args, Container, Http, Reply, State};
+use super::{boolean, error, query_args, resolver, Container, Http, Reply, State};
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -109,7 +109,7 @@ impl Container {
                 "StartedAt":timestamp(self.started), "FinishedAt":timestamp(self.finished)
             },
             "Config":{
-                "Image":self.tag, "User":job.user.as_str(), "Hostname":job.hostname, "Env":env,
+                "Image":self.tag, "User":job.user.as_str(), "Hostname":job.hostname, "Domainname":job.network.dns().domain, "Env":env,
                 "ExposedPorts":self.options.exposed_ports(),
                 "AttachStdout":self.options.attach[0], "AttachStderr":self.options.attach[1], "AttachStdin":self.options.stdio.attach,
                 "OpenStdin":self.options.stdio.open, "StdinOnce":self.options.stdio.once,
@@ -125,6 +125,8 @@ impl Container {
                 "NetworkMode":self.network_mode(), "ReadonlyRootfs":job.read_only, "Init":job.init.then_some(true),
                 "PortBindings":self.options.ports.as_ref().map(|p|p.bindings()),
                 "PublishAllPorts":self.options.ports.as_ref().is_some_and(|p|p.all()),
+                "Dns":resolver::servers(job), "DnsSearch":job.network.dns().search, "DnsOptions":job.network.dns().options,
+                "ExtraHosts":resolver::added(job),
                 "Binds":self.options.mounts.as_ref().map(|info|&info.binds),
                 "Mounts":self.options.mounts.as_ref().map(|info|&info.mounts),
                 "VolumesFrom":self.options.mounts.as_ref().filter(|info| !info.others.is_empty()).map(|info|&info.others),

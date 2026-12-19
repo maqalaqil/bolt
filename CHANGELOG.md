@@ -13,6 +13,8 @@
 - Bolt downloads, starts and stops [BuildKit](docs/build.md#what-buildkit-is-still-used-for) on its own for the few builds that still need it. It runs without root and stops after five idle minutes.
 - `bolt build` takes its context [from standard input, an address or a Git repository](docs/build.md#build-without-a-local-directory) too.
 - Set the CPUs, memory, swap and disk size of the Mac engine with [`bolt engine set`](docs/macos.md#size-of-the-linux-vm). New Linux disks are sparse 64 GiB files that keep 2 GiB of the Mac free; existing disks grow when you choose a larger size.
+- Choose [addresses, names and DNS servers](docs/networking.md#choose-addresses-names-and-dns-servers) for Docker networks: `--subnet`, `--ip-range`, `--gateway`, `--aux-address`, `--ip`, `--mac-address`, `--link`, `--gw-priority`, `--dns`, `--dns-search`, `--dns-option`, `--add-host`, `--domainname` and Docker’s bridge options.
+- Containers reach services on the host as [`host.docker.internal`](docs/networking.md#reach-a-service-on-the-host). Services on the host’s loopback stay private.
 
 ## 0.3.0-dev.24 · Prerelease
 
@@ -28,6 +30,7 @@
 - Publish [UDP ports, port ranges and addresses other than localhost](docs/api.md#publish-a-port), also with `-P`. **Through the Docker API, `-p 8080:80` now accepts connections from other machines, as with Docker.** Use `bolt serve --publish-ip 127.0.0.1` to keep such ports local. Native `bolt run` and `bolt compose` still publish on localhost unless you name an address.
 - Long command lines in Docker’s process list now show the beginning of the command. Linux guest ID mapping helpers match the distribution’s behavior.
 - Pausing a container with hundreds of processes no longer holds up other API clients. The kernel's work moves to a short-lived helper process.
+- Connect a container to [several networks](docs/networking.md#join-several-networks), also while it runs, with `docker network connect` and `disconnect`. Each API network now has its own subnet, and containers can share an alias.
 
 ## 0.3.0-dev.23 · Prerelease
 

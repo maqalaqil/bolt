@@ -127,7 +127,7 @@ impl State {
     }
 
     fn connect(&mut self, id: &str, request: NetworkRequest) -> Result<()> {
-        let mut endpoint = Endpoint::new(request, 0);
+        let mut endpoint = Endpoint::new(request);
         let name = self.jobs.get(id).and_then(|c| c.custom_name.clone());
         self.assign_endpoint(&mut endpoint, name.as_deref())?;
         let c = self.jobs.get_mut(id).context("lost container")?;

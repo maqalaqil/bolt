@@ -387,6 +387,7 @@ fn compatible(job: &Job) -> bool {
         && job.groups.is_empty()
         && job.privileges.is_default()
         && !job.network.enabled()
+        && *job.network.dns() == Default::default()
         && job.mounts.is_empty()
         && job.snapshot.is_none()
         && !job.init
