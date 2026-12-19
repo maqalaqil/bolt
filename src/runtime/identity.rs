@@ -269,6 +269,12 @@ pub(crate) fn enter(base: &Path) -> Result<()> {
             }
         },
     };
+    // A program started by one that has joined, such as an upload of the
+    // server, is a member already. Joining again would fail with EINVAL.
+    if member_of(&namespace) {
+        JOINED.store(true, Ordering::Relaxed);
+        return Ok(());
+    }
     // SAFETY: a user namespace of this account, entered before any clone.
     // A change of credentials clears the dumpable flag, which the parent
     // of a container needs to pin that container's mount namespace.
@@ -283,6 +289,19 @@ pub(crate) fn enter(base: &Path) -> Result<()> {
     }
     JOINED.store(true, Ordering::Relaxed);
     Ok(())
+}
+
+/// True if this process is in that user namespace already.
+/// It allocates nothing, so a forked child of a threaded process may call it.
+fn member_of(namespace: &File) -> bool {
+    // SAFETY: both calls fill zeroed structures; the path ends with zero.
+    unsafe {
+        let (mut joined, mut own): (libc::stat, libc::stat) =
+            (std::mem::zeroed(), std::mem::zeroed());
+        libc::fstat(namespace.as_raw_fd(), &mut joined) == 0
+            && libc::stat(c"/proc/self/ns/user".as_ptr(), &mut own) == 0
+            && (joined.st_dev, joined.st_ino) == (own.st_dev, own.st_ino)
+    }
 }
 
 // Start a detached keeper and publish it only after both maps are complete.
@@ -466,5 +485,35 @@ mod tests {
             range("1000:150000:65536", "app", 1000, 2000).unwrap(),
             150000
         );
+    }
+
+    #[test]
+    fn a_member_is_recognised_and_a_stranger_is_not() {
+        let own = File::open("/proc/self/ns/user").unwrap();
+        assert!(member_of(&own));
+        // The init process of a test machine is in the first user namespace,
+        // and a new namespace is never that one.
+        // SAFETY: the child only calls async-signal-safe functions and exits.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            // SAFETY: a single-threaded child changes only itself.
+            let unshared = unsafe { libc::unshare(libc::CLONE_NEWUSER) } == 0;
+            let code = match (unshared, member_of(&own)) {
+                (false, _) => 2,
+                (true, false) => 0,
+                (true, true) => 1,
+            };
+            // SAFETY: end the child without the test harness's destructors.
+            unsafe { libc::_exit(code) }
+        }
+        let mut status = 0;
+        // SAFETY: wait for the child forked above.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        let code = libc::WEXITSTATUS(status);
+        assert!(code != 1, "a new namespace counted as the old one");
+        if code == 2 && std::env::var_os("CI").is_some() {
+            panic!("CI must allow unprivileged user namespaces");
+        }
     }
 }

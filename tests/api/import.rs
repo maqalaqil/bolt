@@ -189,3 +189,74 @@ fn images_arrive_under_their_name_and_replace_only_on_request() {
     assert_eq!(code, 500);
     server.call("GET", "/v1.44/version", 200);
 }
+
+/// A server on a delegated host without `/run/user/UID`, as under a service
+/// manager or in the Mac's VM, keeps the record of its mapped namespace in the
+/// store. Its upload process is a member of that namespace already and must
+/// not try to join it again. Needs `sudo` for a private mount of /run/user.
+#[test]
+fn uploads_of_a_server_without_a_login_runtime_folder_keep_container_users() {
+    use std::{os::unix::fs::DirBuilderExt, process::Command, time::Instant};
+    let usable = Command::new("sudo")
+        .args(["-n", "true"])
+        .status()
+        .is_ok_and(|s| s.success());
+    let user = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout).unwrap();
+    let delegated = fs::read_to_string("/etc/subuid").is_ok_and(|text| {
+        text.lines()
+            .any(|l| l.starts_with(&format!("{}:", user.trim())))
+    });
+    if !usable || !delegated {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI needs sudo and subuid delegation"
+        );
+        eprintln!("skipped: needs sudo and subuid delegation");
+        return;
+    }
+    let base = std::env::temp_dir().join(format!("bolt-api-import-norun-{}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    let socket = base.join("api.sock");
+    // SAFETY: these calls have no arguments or failure mode.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let serve = format!(
+        "mount -t tmpfs none /run/user && exec setpriv --reuid={uid} --regid={gid} --init-groups \
+         env BOLT_HOME={} {} serve --socket {}",
+        base.display(),
+        env!("CARGO_BIN_EXE_bolt"),
+        socket.display()
+    );
+    let process = Command::new("sudo")
+        .args(["-n", "unshare", "-m", "sh", "-c", &serve])
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let server = Server { base, process };
+    // The server runs as this account under a root sudo: end it by its socket.
+    struct Stop(std::path::PathBuf);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = Command::new("pkill")
+                .args([
+                    "-TERM",
+                    "-f",
+                    &format!("serve --socket {}", self.0.display()),
+                ])
+                .status();
+        }
+    }
+    let _stop = Stop(socket.clone());
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+        assert!(Instant::now() < deadline, "daemon did not start");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let files = tar_owned(&[("mine.txt", b"one", 0), ("theirs.txt", b"two", 1000)]);
+    let (code, reply) = upload(&server, "/bolt/import/volume?name=kept", &files, None);
+    assert_eq!((code, &reply), (200, &json!({"Name": "kept"})));
+    let root = server.base.join("volumes/kept");
+    let mine = fs::metadata(root.join("mine.txt")).unwrap();
+    let theirs = fs::metadata(root.join("theirs.txt")).unwrap();
+    assert_eq!(mine.uid(), uid);
+    assert_ne!(theirs.uid(), uid);
+}
