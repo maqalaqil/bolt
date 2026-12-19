@@ -10,7 +10,7 @@ use std::{
     fs::{self, DirBuilder},
     io,
     os::unix::{
-        fs::{DirBuilderExt, FileTypeExt, PermissionsExt},
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
         net::UnixStream as StdStream,
     },
     path::{Path, PathBuf},
@@ -33,16 +33,42 @@ fn failed(error: anyhow::Error) -> Failure {
     (UNKNOWN, format!("{error:#}"))
 }
 
+/// Only the owner may reach the runtime: whoever can connect controls every
+/// pod. The folder must be the owner's and closed to others, as for the API
+/// socket, and a socket of another user is never replaced.
+fn private_folder(folder: &Path, meta: &fs::Metadata, uid: u32) -> Result<()> {
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        bail!(
+            "{} must be a folder of your own that others cannot open (chmod 700)",
+            folder.display()
+        );
+    }
+    Ok(())
+}
+
+fn own_socket(socket: &Path, meta: &fs::Metadata, uid: u32) -> Result<()> {
+    if meta.uid() != uid {
+        bail!("{} belongs to another user", socket.display());
+    }
+    Ok(())
+}
+
 /// Refuse to take over a socket that another runtime still serves.
 fn claim(socket: &Path) -> Result<tokio::net::UnixListener> {
-    if let Some(parent) = socket.parent() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)?;
-    }
+    // SAFETY: geteuid has no arguments or failure mode.
+    let uid = unsafe { libc::geteuid() };
+    let folder = socket
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .context("the socket needs a folder")?;
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)?;
+    private_folder(folder, &fs::symlink_metadata(folder)?, uid)?;
     match fs::symlink_metadata(socket) {
         Ok(meta) if meta.file_type().is_socket() => {
+            own_socket(socket, &meta, uid)?;
             if StdStream::connect(socket).is_ok() {
                 bail!("{} is in use by another server", socket.display());
             }
@@ -250,6 +276,28 @@ mod tests {
         fs::remove_file(&socket).unwrap();
         fs::write(&socket, b"").unwrap();
         assert!(runtime.block_on(async { claim(&socket) }).is_err());
+        fs::remove_file(&socket).unwrap();
+
+        // A folder that others can open is refused, and nothing is created.
+        fs::set_permissions(dir.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
+        let error = runtime.block_on(async { claim(&socket) }).unwrap_err();
+        assert!(error.to_string().contains("chmod 700"), "{error}");
+        assert!(!socket.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn folders_and_sockets_of_others_are_refused() {
+        // SAFETY: geteuid has no arguments or failure mode.
+        let uid = unsafe { libc::geteuid() };
+        let dir = std::env::temp_dir().join(format!("bolt-cri-owner-{}", std::process::id()));
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let meta = fs::metadata(&dir).unwrap();
+        private_folder(&dir, &meta, uid).unwrap();
+        assert!(private_folder(&dir, &meta, uid + 1).is_err());
+        own_socket(&dir, &meta, uid).unwrap();
+        let error = own_socket(&dir, &meta, uid + 1).unwrap_err();
+        assert!(error.to_string().contains("another user"), "{error}");
         fs::remove_dir_all(&dir).unwrap();
     }
 

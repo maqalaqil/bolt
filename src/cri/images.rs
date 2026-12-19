@@ -140,7 +140,7 @@ struct Quiet;
 impl Progress for Quiet {
     fn message(&self, _text: &str) {}
     fn layer(&self, _id: &str, _state: &str) {}
-    fn bytes(&self, _id: &str, _done: u64, _total: u64) {}
+    fn bytes(&self, _id: &str, _state: &str, _done: u64, _total: u64) {}
 }
 
 /// Pull for the kubelet. Returns the image ID, which the kubelet then uses.

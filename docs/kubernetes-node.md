@@ -8,6 +8,8 @@ bolt node serve --socket /path/cri.sock
 crictl --runtime-endpoint unix://$HOME/.local/share/bolt/run/cri.sock version
 ```
 
+For a ready-made local cluster use [`bolt k8s`](kubernetes.md), which runs k3s with its own runtime inside one Bolt container. `bolt node serve` is for the other case: a kubelet on this machine that runs its pods in Bolt containers.
+
 Point the kubelet at the socket with `--container-runtime-endpoint unix://PATH`, for example `k3s agent --container-runtime-endpoint unix://PATH`.
 
 ## What works so far
@@ -21,6 +23,7 @@ Every other call, including pod sandboxes and containers, answers `UNIMPLEMENTED
 
 ## Notes
 
-- The socket is created with mode 0600 in a folder with mode 0700. Run the kubelet as the same user, or choose a path it can reach.
-- A second `bolt node serve` never takes over a socket that another server still answers on. A socket left behind by a stopped server is replaced.
+- Whoever can connect to the socket controls every pod, so only its owner may. The socket gets mode 0600, and its folder must belong to you and be closed to others (mode 0700); Bolt refuses to start otherwise. Run the kubelet as the same user.
+- A second `bolt node serve` never takes over a socket that another server still answers on, nor a socket of another user. A socket that you left behind with a stopped server is replaced.
+- Credentials that the kubelet sends with a pull are used for that pull only and are never logged or kept.
 - Image sizes are the disk use of the image's layers. Layers shared by several images count for each of them.

@@ -36,6 +36,7 @@ impl Node {
             .args(["node", "serve", "--socket"])
             .arg(&socket)
             .stdin(Stdio::null())
+            .stderr(fs::File::create(base.join("server.log")).unwrap())
             .spawn()
             .unwrap();
         for _ in 0..500 {
@@ -154,6 +155,15 @@ fn call(socket: &Path, method: &str, request: &[u8]) -> (String, Vec<u8>) {
         }
         let trailers = response.trailers().await.unwrap().unwrap_or_default();
         let status = trailers["grpc-status"].to_str().unwrap().to_owned();
+        let text = trailers
+            .get("grpc-message")
+            .map(|m| m.to_str().unwrap().to_owned())
+            .unwrap_or_default();
+        let status = if text.is_empty() {
+            status
+        } else {
+            format!("{status} {text}")
+        };
         let reply = if data.is_empty() {
             Vec::new()
         } else {
@@ -234,7 +244,18 @@ fn a_kubelet_sees_the_runtime_and_its_images() {
     assert!(mountpoint.ends_with(b"/images"));
 
     let (status, _) = call(socket, "/runtime.v1.RuntimeService/RunPodSandbox", b"");
-    assert_eq!(status, "12");
+    assert!(status.starts_with("12 "), "{status}");
+
+    // Credentials of a failed pull appear neither in the answer nor in the log.
+    let spec = message(&[(1, b"127.0.0.1:9/none/image:1")]);
+    let auth = message(&[(1, b"someone"), (2, b"pw-c4d8e1f2")]);
+    let (status, _) = call(
+        socket,
+        "/runtime.v1.ImageService/PullImage",
+        &message(&[(1, &spec), (2, &auth)]),
+    );
+    assert!(status.starts_with("2 "), "{status}");
+    assert!(!status.contains("pw-c4d8e1f2"), "{status}");
 
     // A second runtime never takes over a socket in use.
     let out = bolt(&node.base)
@@ -244,4 +265,7 @@ fn a_kubelet_sees_the_runtime_and_its_images() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("in use"));
+    let log = fs::read_to_string(node.base.join("server.log")).unwrap();
+    assert!(!log.contains("pw-c4d8e1f2"), "{log}");
+    assert!(log.contains("serving the container runtime"), "{log}");
 }
