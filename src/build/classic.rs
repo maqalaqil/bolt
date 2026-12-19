@@ -745,6 +745,8 @@ impl<'a> Build<'a> {
                 offline: options.offline,
                 obtain: &obtain,
                 lasting: self.upload.keep,
+                // Kept and fetched contexts are Bolt's own directories.
+                private: self.upload.keep,
             },
         )
     }

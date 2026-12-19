@@ -98,6 +98,7 @@ impl Build {
                 cache_to: options.cache_to.as_ref(),
                 obtain: &registry::obtain_for,
                 lasting: options.remote.is_none(),
+                private: false,
             },
         )
     }
