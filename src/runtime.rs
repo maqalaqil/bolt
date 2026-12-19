@@ -142,6 +142,36 @@ fn mount_sys(flags: libc::c_ulong) -> Result<()> {
     }
 }
 
+/// Only the host's own user namespace may mount a new sysfs for its network.
+fn share_sys(read_only: bool) -> Result<()> {
+    if !Path::new("sys").is_dir() && fs::create_dir("sys").is_err() {
+        return Ok(());
+    }
+    mount(c"/sys", c"sys", c"", libc::MS_BIND | libc::MS_REC, None)?;
+    let mut attributes = libc::mount_attr {
+        attr_set: libc::MOUNT_ATTR_NODEV | libc::MOUNT_ATTR_NOSUID | libc::MOUNT_ATTR_NOEXEC,
+        attr_clr: 0,
+        propagation: 0,
+        userns_fd: 0,
+    };
+    if read_only {
+        // This includes the mounts below, such as the account's own cgroups.
+        attributes.attr_set |= libc::MOUNT_ATTR_RDONLY;
+    }
+    // SAFETY: a live path and an initialized structure of the stated size.
+    check(unsafe {
+        libc::syscall(
+            libc::SYS_mount_setattr,
+            libc::AT_FDCWD,
+            c"sys".as_ptr(),
+            libc::AT_RECURSIVE,
+            &attributes,
+            size_of_val(&attributes),
+        )
+    } as i32)
+    .context("protecting the host's /sys (requires Linux 5.12+)")
+}
+
 /// Give a privileged container the host's device nodes. The launching
 /// account's own permissions still decide which of them can be opened.
 fn share_devices(host: &Path, target: &Path) -> Result<()> {
@@ -321,12 +351,16 @@ fn setup_root(
     };
     let unconfined = job.privileges.privileged || job.privileges.paths_unconfined;
     paths::mount_proc(unconfined)?;
-    mount_sys(SAFE | libc::MS_NOEXEC | kernel_flags)?;
-    if own_cgroup && Path::new("sys/fs/cgroup").exists() {
-        // Language runtimes size their heaps and pools from this. A privileged
-        // container may divide it further, as systemd and Kubernetes do.
-        let flags = SAFE | libc::MS_NOEXEC | kernel_flags;
-        mount(c"cgroup2", c"sys/fs/cgroup", c"cgroup2", flags, None)?;
+    if job.network.on_host() {
+        share_sys(!job.privileges.privileged)?;
+    } else {
+        mount_sys(SAFE | libc::MS_NOEXEC | kernel_flags)?;
+        if own_cgroup && Path::new("sys/fs/cgroup").exists() {
+            // Language runtimes size their heaps and pools from this. A privileged
+            // container may divide it further, as systemd and Kubernetes do.
+            let flags = SAFE | libc::MS_NOEXEC | kernel_flags;
+            mount(c"cgroup2", c"sys/fs/cgroup", c"cgroup2", flags, None)?;
+        }
     }
     mount(
         c"tmpfs",
@@ -417,6 +451,12 @@ fn die_with_parent() -> io::Result<()> {
     check(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) })
 }
 
+/// The name of this machine.
+pub(crate) fn hostname() -> Result<String> {
+    let name = fs::read_to_string("/proc/sys/kernel/hostname")?;
+    Ok(name.trim().to_owned())
+}
+
 fn set_hostname(name: &str) -> io::Result<()> {
     // SAFETY: in our own UTS namespace. The hostname is passed by length.
     check(unsafe { libc::sethostname(name.as_ptr().cast(), name.len()) })
@@ -459,7 +499,7 @@ fn child(
     unsafe { libc::umask(0o022) };
     set_hostname(&job.hostname)?;
     job.network.set_domain()?;
-    if !identity::mapped() {
+    if !identity::mapped() && job.network.lender()?.is_none() {
         map_identity(uid, gid)?;
     }
     job.network.configure_api_loopback()?;
@@ -468,7 +508,8 @@ fn child(
     }
     // A shared loopback already has this. Offline root jobs need no extra
     // work, because root may use low ports and can drop to another user.
-    if job.network.owns_namespace() || !job.user.is_root() {
+    let own = job.network.shared().is_none();
+    if own && (job.network.owns_namespace() || !job.user.is_root()) {
         crate::network::allow_low_ports()?;
     }
     if let Some(group) = group.filter(|g| g.private_view()) {
@@ -914,9 +955,15 @@ fn launch(
     let account = prepare_identity(image, job)?;
     let scratch = writable_layer(image, job)?;
     let disk = scratch.as_ref().and_then(|directory| directory.relative());
-    let flags = identity::namespace_flag() | PRIVATE_NAMESPACES | job.network.clone_flags()?;
+    let lender = job.network.lender()?;
+    // Only the other container's user namespace has authority over its network.
+    let user = match lender {
+        Some(_) => 0,
+        None => identity::namespace_flag(),
+    };
+    let flags = user | PRIVATE_NAMESPACES | job.network.clone_flags()?;
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-    let owner = job.network.bridge_owner();
+    let owner = lender.or(job.network.bridge_owner());
     let mut link = job.network.link()?;
     // An init process keeps running, so it cannot borrow the launcher's memory.
     if matches!(io, JobIo::Inherited)

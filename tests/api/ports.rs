@@ -26,7 +26,7 @@ fn invalid_port_bindings_are_rejected_before_image_resolution() {
     let mut server = Server::start("port-policy");
     for body in [
         binding("none", "tcp", "127.0.0.1", "0"),
-        binding("host", "tcp", "127.0.0.1", ""),
+        binding("container:web", "tcp", "127.0.0.1", ""),
         binding(LOOPBACK, "sctp", "127.0.0.1", "0"),
         binding(LOOPBACK, "tcp", "localhost", ""),
         binding(LOOPBACK, "tcp", "127.0.0.1", "65536"),
