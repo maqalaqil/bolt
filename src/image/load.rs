@@ -15,10 +15,13 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
 };
 
 const MAX_DOCUMENT: u64 = 16 * 1024 * 1024;
+/// Stored layers compared with their digest at once.
+const CHECKS: usize = 4;
 
 /// The archive's files by name. Contents wait in numbered files, so names in
 /// the archive never become paths.
@@ -290,15 +293,9 @@ fn files(members: &Members, layers: &[String], diffs: &[String]) -> Result<Vec<L
                 size += count as u64;
             }
             let hex = hash.finish();
-            // Layers that are stored already are not extracted again, so
-            // nobody else would notice a damaged file.
             let intact = match path.strip_prefix("blobs/sha256/") {
                 Some(name) => name == hex,
-                None if suffix.is_empty() => hex == *diff,
-                None => {
-                    let check = |reader: &mut dyn Read| Ok(io::copy(reader, &mut io::sink())?);
-                    stream::digested(members.open(path)?, check)?.1 == *diff
-                }
+                None => !suffix.is_empty() || hex == *diff,
             };
             ensure!(
                 intact,
@@ -307,6 +304,48 @@ fn files(members: &Members, layers: &[String], diffs: &[String]) -> Result<Vec<L
             Ok(LayerFile { hex, size, suffix })
         })
         .collect()
+}
+
+/// Compressed layers that were not extracted, because they are stored
+/// already, were never compared with their digest. Nobody else would notice a
+/// damaged file, so decompress them here, several at once. Extracted layers
+/// were compared then.
+fn check_skipped(
+    members: &Members,
+    layers: &[String],
+    diffs: &[String],
+    files: &[LayerFile],
+    extracted: &[AtomicBool],
+) -> Result<()> {
+    let skipped: Vec<_> = (0..layers.len())
+        .filter(|&index| {
+            !extracted[index].load(Ordering::Relaxed)
+                && !layers[index].starts_with("blobs/sha256/")
+                && !files[index].suffix.is_empty()
+        })
+        .collect();
+    let check = |index: usize| {
+        let path = &layers[index];
+        let sink = |reader: &mut dyn Read| Ok(io::copy(reader, &mut io::sink())?);
+        ensure!(
+            stream::digested(members.open(path)?, sink)?.1 == diffs[index],
+            "damaged archive: layer {path} does not match its digest"
+        );
+        Ok(())
+    };
+    skipped.chunks(CHECKS).try_for_each(|group| {
+        thread::scope(|scope| {
+            let running: Vec<_> = group
+                .iter()
+                .map(|&i| scope.spawn(move || check(i)))
+                .collect();
+            running.into_iter().try_for_each(|thread| {
+                thread
+                    .join()
+                    .map_err(|_| anyhow!("checking a layer failed"))?
+            })
+        })
+    })
 }
 
 /// Keep the layer files, so that the image can be saved and pushed unchanged.
@@ -353,14 +392,21 @@ fn add_one(
         image.layers.len(),
         config.layers.len()
     );
+    let extracted: Vec<_> = image
+        .layers
+        .iter()
+        .map(|_| AtomicBool::new(false))
+        .collect();
     let (files, reference) = thread::scope(|scope| {
         let files = scope.spawn(|| files(members, &image.layers, &config.layers));
         let reference = store::add(base, stage, &config, Origin::default(), |index| {
+            extracted[index].store(true, Ordering::Relaxed);
             members.open(&image.layers[index])
         });
         let files = files.join().map_err(|_| anyhow!("reading layers failed"))?;
         anyhow::Ok((files?, reference?))
     })?;
+    check_skipped(members, &image.layers, &config.layers, &files, &extracted)?;
     let manifest = image
         .manifest
         .unwrap_or_else(|| export::describe(&config.bytes, &files));

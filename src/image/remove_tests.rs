@@ -56,10 +56,13 @@ fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 fn archive(names: &[&str], layers: &[&[u8]]) -> Vec<u8> {
-    let diffs: Vec<_> = layers
-        .iter()
-        .map(|layer| format!("sha256:{}", digest::of(layer)))
-        .collect();
+    let diffs: Vec<_> = layers.iter().map(|layer| digest::of(layer)).collect();
+    archive_with(names, layers, &diffs)
+}
+
+/// `diffs` are the digests of the uncompressed layers, which `layers` may compress.
+fn archive_with(names: &[&str], layers: &[&[u8]], diffs: &[String]) -> Vec<u8> {
+    let diffs: Vec<_> = diffs.iter().map(|hex| format!("sha256:{hex}")).collect();
     let config = json!({
         "architecture": store::Platform::native().architecture, "os": "linux",
         "created": "2026-03-01T00:00:00Z",
@@ -85,6 +88,40 @@ fn system() -> Vec<u8> {
 
 fn change(data: &[u8]) -> Vec<u8> {
     tar(&[("opt/", b""), ("opt/b", data)])
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[test]
+fn compressed_layers_are_checked_new_or_stored() {
+    let store = Store::new("compressed");
+    let (base, other) = (system(), change(b"2"));
+    let diffs = [digest::of(&base), digest::of(&other)];
+    let good = |name| {
+        let archive = archive_with(&[name], &[&gzip(&base), &gzip(&other)], &diffs);
+        load::load(&store.0, &archive[..], None).unwrap()[0]
+            .id
+            .clone()
+    };
+    assert_eq!(good("good:1"), good("again:1"));
+    // The second layer claims to be `other`, which is stored, but is not.
+    let lie = archive_with(&["lie:1"], &[&gzip(&base), &gzip(&change(b"3"))], &diffs);
+    let error = load::load(&store.0, &lie[..], None).unwrap_err();
+    assert!(format!("{error:#}").contains("does not match"), "{error:#}");
+    // The same lie about a layer that is new.
+    let diffs = [digest::of(&base), digest::of(&change(b"4"))];
+    let lie = archive_with(&["new:1"], &[&gzip(&base), &gzip(&change(b"5"))], &diffs);
+    let error = load::load(&store.0, &lie[..], None).unwrap_err();
+    assert!(format!("{error:#}").contains("does not match"), "{error:#}");
+    assert!(!store
+        .names()
+        .iter()
+        .any(|name| name.contains("lie") || name.contains("new")));
 }
 
 #[test]
