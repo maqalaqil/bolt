@@ -18,15 +18,15 @@ Bolt is an open-source container engine written in Rust. Run a database for a pr
 
 ## Desktop apps
 
-The [dev.27 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.27) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/SHA256SUMS) before installing.
+The [dev.28 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.28) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.28/SHA256SUMS) before installing.
 
 | Platform | Download | Runtime |
 | --- | --- | --- |
-| [macOS](docs/macos.md) | [Apple Silicon app ZIP · dev.27](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-macOS-arm64.zip) · [Source ZIP · dev.27](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-macOS-arm64-source.zip) | Built-in Linux VM |
-| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
-| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-linux-aarch64.deb) | Native Linux |
+| [macOS](docs/macos.md) | [Apple Silicon app ZIP · dev.28](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.28/Bolt-macOS-arm64.zip) · [Source ZIP · dev.28](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.28/Bolt-macOS-arm64-source.zip) | Built-in Linux VM |
+| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.28/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
+| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.28/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.28/Bolt-linux-aarch64.deb) | Native Linux |
 
-The dev.27 Apple Silicon app is signed with Developer ID and notarized by Apple. [Verify the Mac ZIP](docs/macos.md) before installing. Extract the app ZIP and drag Bolt into Applications. The Windows and Linux builds are unsigned.
+The dev.28 Apple Silicon app is signed with Developer ID and notarized by Apple. [Verify the Mac ZIP](docs/macos.md) before installing. Extract the app ZIP and drag Bolt into Applications. The Windows and Linux builds are unsigned.
 
 **Try it offline.** Open **Containers → Run container**, keep `alpine:demo` and **Keep running**, then click **Run**. Select the row to watch the clock print a line every five seconds. Click **Stop** when you’re done.
 
@@ -34,13 +34,18 @@ The dev.27 Apple Silicon app is signed with Developer ID and notarized by Apple.
 
 Closing the window leaves background services running while their Linux host stays up. Quitting the managed Mac app shuts down its VM and containers.
 
-## New in dev.27
+## New in dev.28
+
+- **[Start sibling containers on Mac](docs/macos.md#let-a-trusted-container-control-bolt).** Enable the engine socket for one boot. The guide includes a tested Floci 2.2.0 Compose override.
+- **[Reduce cleanup delays](docs/benchmarking.md#source-build-c9d92a9).** Bolt combines filesystem sync requests and limits how many CPUs wake up after a batch of mount closures. The long-run test shows both the improvement at p99 and the cost at p99.9.
+- **[Pull images with older clients](docs/registry.md#interrupted-pulls).** Docker API versions v1.24 through v1.43 now return the same pull result as v1.44.
+
+## Earlier improvements
 
 - **[Recover a damaged download](docs/registry.md#interrupted-pulls).** Retry the same pull. Bolt checks a resumed layer before unpacking and downloads it again if the saved bytes fail verification.
 - **[Catch pull failures in Docker clients](docs/api.md#use-the-docker-cli).** A failed pull now returns an HTTP error even if the registry had already sent layers. Successful pulls report the result after extraction.
 - **[Check image size](docs/docker-cli.md#list-and-tag-local-images-through-the-docker-cli).** `docker image inspect --format '{{.Size}}' IMAGE` reports the extracted size in bytes, using the same measurement as `docker image ls`.
 
-## Earlier improvements
 
 - **[Keep containers across restarts](docs/api.md#containers-after-a-server-restart).** Bolt restores retained containers, files, logs and networks. Set [restart policies](docs/api.md#restart-policies) with Docker or Compose.
 - **[Copy files](docs/docker-cli.md#copy-files-and-compare-a-container)** with `docker cp`, even when the container is stopped. Save, load, remove and [push images](docs/registry.md#push-an-image) with Docker or Bolt.
@@ -123,7 +128,7 @@ Bolt supports a [subset of Docker and Compose](docs/compatibility.md). Manage ea
 
 For the Docker row, [start the Bolt API and point the client at its private socket](docs/api.md#use-the-docker-cli) first. Otherwise Docker commands act on your current Docker context. Stopping `bolt serve` stops its API containers. Containers on the socket can [reach other machines](docs/networking.md#use-the-default-bridge-with-docker) unless you select `--network none`.
 
-**Mac source builds after dev.27** · For trusted tools that create sibling containers, start a stopped engine with `bolt engine start --allow-api-socket`. Mount Bolt’s Docker context socket at `/var/run/docker.sock`. See the [Mac instructions and tested Floci override](docs/macos.md#let-a-trusted-container-control-bolt). This grants full engine control even with `:ro`. The grant expires when you stop the engine and is off by default.
+**Mac dev.28** · For trusted tools that create sibling containers, start a stopped engine with `bolt engine start --allow-api-socket`. Mount Bolt’s Docker context socket at `/var/run/docker.sock`. See the [Mac instructions and tested Floci override](docs/macos.md#let-a-trusted-container-control-bolt). This grants full engine control even with `:ro`. The grant expires when you stop the engine and is off by default.
 
 ## Mesh in Bolt Desktop
 
@@ -155,7 +160,7 @@ Each score counts comparisons where Bolt had higher throughput or lower latency.
 | [Source 04fa30f](results/04fa30f/) | 84/84 | 84/84 | 83/84 · 84/84 |
 | [Release dev.25](results/0.3-dev.25/) | 70/84 | 84/84 | 67/84 · 84/84 |
 
-**Source c9d92a9** led all 84 comparisons against each engine in [each of six rounds](results/c9d92a9/). That’s **504/504 against Kiri Lite** and **504/504 against Docker**. Several metrics share the same jobs. The dev.27 downloads predate these changes.
+**Source c9d92a9** led all 84 comparisons against each engine in [each of six rounds](results/c9d92a9/). That’s **504/504 against Kiri Lite** and **504/504 against Docker**. Several metrics share the same jobs. The dev.28 downloads include the changes. Scores refer to the tested source build.
 
 With one client running sustained shell jobs, pooled p99 was **3.606 ms for Bolt** and **7.753 ms for Kiri Lite**. In the separate [6,400-job test](results/c9d92a9/README.md#longer-uninterrupted-jobs), p99 improved in all six pairs against dev.27, from **5.476 to 4.627 ms** pooled. Longer stalls were more frequent. Of 38,400 jobs per build, 176 exceeded 10 ms, up from 114 on dev.27. The p99.9 rose from 17.656 to 26.267 ms.
 

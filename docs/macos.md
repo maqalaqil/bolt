@@ -1,6 +1,6 @@
 # Bolt for macOS
 
-Open [Mesh](../mesh/README.md) with Command+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.27 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
+Open [Mesh](../mesh/README.md) with Command+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.28 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
 
 Choose **Environments** in Bolt Desktop to [manage a remote Linux host](remote.md) through the Mac’s system SSH client. This connection runs outside the private VM. Closing the app leaves remote workloads running.
 
@@ -8,7 +8,7 @@ The complete Apple silicon app includes the Linux engine, an Alpine image, a ker
 
 ## Start here
 
-Download the [Apple Silicon app ZIP · dev.27](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-macOS-arm64.zip.sha256). The dev.27 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
+Download the [Apple Silicon app ZIP · dev.28](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.28/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.28/Bolt-macOS-arm64.zip.sha256). The dev.28 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.28/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
 
 In the download folder, run `shasum -a 256 -c Bolt-macOS-arm64.zip.sha256`. If the checksum passes, extract the ZIP with Archive Utility and drag **Bolt** into **Applications**. Keep macOS security checks enabled.
 
@@ -95,6 +95,7 @@ Bolt Linux also serves the [Docker API](api.md) on a private Unix socket. Any Do
 
 ```sh
 bolt=/Applications/Bolt.app/Contents/Resources/bin/bolt
+if [ ! -x "$bolt" ]; then bolt="$HOME/Applications/Bolt.app/Contents/Resources/bin/bolt"; fi
 "$bolt" engine start
 "$bolt" engine status --json
 "$bolt" context create
@@ -121,14 +122,15 @@ The app and the command use the same engine. If the app started Linux, quitting 
 
 ### Let a trusted container control Bolt
 
-**Requires a source build after dev.27.** The dev.27 Mac download does not have this flag. The example uses a [locally built engine](#build-only-the-engine) and the `bolt` Docker context created above.
+**Available in dev.28.** Use the installed app and the `bolt` Docker context created above.
 
 Some tools, including Floci and Testcontainers, start sibling containers through a Docker socket. By default the Mac engine refuses to mount its API socket. **A container with this mount controls the entire engine, even with `:ro`.** It can read volumes and use your shared Mac folders. Enable this only for trusted projects and clients.
 
 Start a stopped engine with `bolt engine start --allow-api-socket`. If it is running, check your workloads first. Restarting stops all containers, including unrelated ones.
 
 ```sh
-bolt="$PWD/target/Engine.app/Contents/Resources/bin/bolt"
+bolt=/Applications/Bolt.app/Contents/Resources/bin/bolt
+if [ ! -x "$bolt" ]; then bolt="$HOME/Applications/Bolt.app/Contents/Resources/bin/bolt"; fi
 docker --context bolt ps
 # Only when it is safe to interrupt the listed workloads
 "$bolt" engine restart --allow-api-socket

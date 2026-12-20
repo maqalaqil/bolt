@@ -1,14 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-dev.28 · Prerelease
 
+- [Mount the engine socket on macOS](docs/macos.md#let-a-trusted-container-control-bolt) for trusted tools that manage sibling containers. The grant defaults to off and expires when the VM stops. Even a read-only socket gives full engine control.
+- Support non-root controllers with the socket group and accept docker-java’s null `containerConfig` on network attachment. Floci 2.2.0 created a Valkey sibling and passed SET and GET with `container=bolt`.
+- Combine directory sync requests with mount cleanup and limit bursts of closing threads on Linux. [Pre-release source measurements](results/c9d92a9/) showed lower 6,400-job p99 in six matched pairs against dev.27. Stalls over 10 ms increased from 114 to 176 out of 38,400 jobs.
 - Route image pulls for clients pinned to Docker API v1.24 through v1.43. They now receive the same pull result as v1.44 clients, including the specific error if a layer cannot be extracted.
 
 ## 0.3.0-dev.27 · Prerelease
 
 - Verify [resumed layers](docs/registry.md#interrupted-pulls) before extraction. If the saved part is damaged, Bolt downloads the layer again once. Short reads at the start of a layer no longer hide its compression format.
 - Return an HTTP error and a JSON message when a Docker API pull fails during download or extraction. Successful pulls send the layer summary and digest after publication. Push and build progress still streams live.
-
 - Report extracted image size in bytes in [`docker image inspect`](docs/docker-cli.md#list-and-tag-local-images-through-the-docker-cli). Older stores can fill in missing sizes on first inspection.
 
 ## 0.3.0-dev.26 · Prerelease

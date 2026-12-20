@@ -6,7 +6,7 @@ For a source build, the idle benchmark workflow’s separate `phases` run altern
 
 ## Source build c9d92a9
 
-These are measurements of the source after dev.27. The [published dev.27 binary](#release-dev27) has separate results.
+Dev.28 includes these optimizations. These runs measured source commit `c9d92a9` before packaging. The [published dev.27 binary](#release-dev27) has separate results.
 
 Bolt source build c9d92a9 on Linux ARM64 led **84/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2. Bolt led the same **84/84** metrics against Kiri Lite and **84/84** against Docker in all six rounds.
 
