@@ -2,7 +2,9 @@
 
 The native benchmark compares complete container lifecycles on a single Linux host. It records throughput, median, p95 and p99 latency for both a no-op and a shell job that checks that the target file is absent, writes a unique token, reads it back and verifies the value.
 
-For a source build, the idle benchmark workflow’s separate `phases` run alternates that build with the checksum-verified dev.25 ARM64 release on each host. This diagnostic times individual API requests. It does not affect the Kiri or Docker scores. Release comparisons below retain their original baselines.
+For a source build or dev.27, the idle benchmark workflow’s separate `phases` run alternates the selected build with the checksum-verified dev.25 ARM64 release on each host. This diagnostic times individual API requests. It does not affect the Kiri or Docker scores. Release comparisons below retain their original baselines.
+
+To test the published dev.27 binary, select `dev.27` and `full` in the [idle workflow](../.github/workflows/idle-bench.yml). Enter the Linux ARM64 archive SHA-256 `d6e00d6a44cbe1c17e9eb3e9848978c943bc090ef8dd7b9d205be316696eca6d`. Use `phases` separately for the 1,200-job and 6,400-job diagnostics.
 
 ## Source build 04fa30f
 

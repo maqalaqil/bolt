@@ -59,7 +59,7 @@ def main(output, layer, release, *candidate):
     if candidate:
         variants[os.environ.get("BUILD", "source")] = candidate[0]
     measure(output, variants, pairs=6, runs=1200, rest=.5)
-    if candidate and os.environ.get("BUILD") == "source":
+    if candidate and os.environ.get("BUILD") in ("source", "dev.27"):
         # Recheck the host after the short blocks. Keep this diagnostic out
         # of both the original paired series and the competitive scores.
         from quiet import main as preflight

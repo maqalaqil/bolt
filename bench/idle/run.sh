@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_ACTIONS:-} == true ]]
 [[ $(uname -m) == aarch64 && $TRIAL =~ ^[0-3]$ && $SERIES =~ ^(short|docker|kiri|phases)$ ]]
-[[ $BUILD =~ ^(dev[.]21|dev[.]22|dev[.]25|source)$ ]]
+[[ $BUILD =~ ^(dev[.]21|dev[.]22|dev[.]25|dev[.]27|source)$ ]]
 work=$(mktemp -d)
 export RESULT_DIR="$PWD/measurements" BOLT_BIN="$work/bolt" PYTHONUNBUFFERED=1
 export BOLT_FIXTURE="$work/alpine.tgz"
@@ -15,7 +15,7 @@ fetch alpine.tgz 36091efacd083c1cf5a8c837272530bff4fc72db1fbfdef559f52de0d890bca
     https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/alpine-minirootfs-3.22.8-aarch64.tar.gz
 NOTES=$(sha256sum /sys/kernel/notes | cut -d' ' -f1)
 export NOTES
-if [[ $SERIES == phases && $BUILD == source ]]; then
+if [[ $SERIES == phases && ( $BUILD == source || $BUILD == dev.27 ) ]]; then
     export PHASE_BASELINE=dev.25
     fetch cli.tgz 8ffd3473176de56df7ddee31a33fed33c74bd4addcffebc947638c8ff9839646 \
         https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/bolt-0.3.0-dev.25-linux-aarch64.tar.gz
@@ -26,7 +26,7 @@ elif [[ $BUILD == dev.21 || $SERIES == phases ]]; then
         https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/bolt-0.3.0-dev.21-linux-aarch64.tar.gz
     tar -xzf "$work/cli.tgz" -C "$work" --strip-components=1 bolt-0.3.0-dev.21-linux-aarch64/bolt
 fi
-if [[ $BUILD == dev.22 || $BUILD == dev.25 ]]; then
+if [[ $BUILD == dev.22 || $BUILD == dev.25 || $BUILD == dev.27 ]]; then
     [[ ${ARCHIVE_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || { echo "Missing or invalid $BUILD archive SHA-256" >&2; exit 1; }
     package="bolt-0.3.0-$BUILD-linux-aarch64"
     fetch release.tgz "$ARCHIVE_SHA256" "https://github.com/maqalaqil/bolt/releases/download/v0.3.0-$BUILD/$package.tar.gz"
@@ -43,7 +43,7 @@ if [[ $SERIES == phases ]]; then
     export BOLT_HOME="$work/store"
     bins=("$BOLT_BIN")
     if [[ $BUILD == source ]]; then bins+=(target/aarch64-unknown-linux-musl/release/bolt); fi
-    if [[ $BUILD == dev.22 || $BUILD == dev.25 ]]; then bins+=("$released"); fi
+    if [[ $BUILD == dev.22 || $BUILD == dev.25 || $BUILD == dev.27 ]]; then bins+=("$released"); fi
     sha256sum "${bins[@]}" >"$RESULT_DIR/bolt.sha256"
     python3 bench/idle/quiet.py
     mv preflight.json "$RESULT_DIR/"
