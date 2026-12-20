@@ -56,21 +56,32 @@ mod tests {
     #[test]
     #[ignore = "requires Linux user namespaces"]
     fn connections_open_inside_the_other_network() {
+        // A port chosen in a private network may already have a listener on
+        // the host. Reserve it on the host without listening, then bind the
+        // same address in the private network. No other host listener can take
+        // that address while the test is running.
+        let reservation = socket(libc::AF_INET, libc::SOCK_STREAM, 0).unwrap();
+        super::super::address::bind(&reservation, (Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = super::super::address::local(&reservation).unwrap().port();
+        let target = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
         let (mut ours, mut theirs) = UnixStream::pair().unwrap();
         let mut session = Session::default();
         session
             .spawn("service", move |_| {
                 super::super::private_loopback()?;
-                let service = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-                theirs.write_all(&service.local_addr()?.port().to_be_bytes())?;
+                let service = TcpListener::bind(target)?;
+                theirs.write_all(b"R")?;
                 let (mut client, _) = service.accept()?;
                 client.write_all(b"inside")?;
                 Ok(())
             })
             .unwrap();
-        let mut port = [0; 2];
-        ours.read_exact(&mut port).unwrap();
-        let target = SocketAddrV4::new(Ipv4Addr::LOCALHOST, u16::from_be_bytes(port));
+        ours.read_exact(&mut [0]).unwrap();
+        // Check the host while the container is still listening.
+        assert_eq!(
+            TcpStream::connect(target).unwrap_err().kind(),
+            io::ErrorKind::ConnectionRefused
+        );
         // SAFETY: the session owns this unreaped child.
         let pidfd = unsafe {
             let fd = libc::syscall(libc::SYS_pidfd_open, session.0[0].0, 0u32) as i32;
@@ -82,9 +93,7 @@ mod tests {
         let mut text = String::new();
         stream.read_to_string(&mut text).unwrap();
         assert_eq!(text, "inside");
-        // The same address on the host leads nowhere, and neither does a
-        // container that has exited.
-        assert!(TcpStream::connect(target).is_err());
+        // A container that has exited is no longer reachable.
         drop(session);
         assert!(dial(&pidfd, target).is_err());
     }
