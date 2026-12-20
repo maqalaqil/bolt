@@ -2,7 +2,7 @@
 use serde_json::json;
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{Read, Write},
     os::unix::net::UnixStream,
     process::Stdio,
     thread,
@@ -469,24 +469,92 @@ fn final_answers_are_not_asked_for_again() {
 }
 
 #[test]
-fn a_waiting_api_pull_informs_its_client_and_ends_with_it() {
+fn a_waiting_api_pull_defers_headers_and_ends_with_its_client() {
     let (store, registry) = (Store::new(), Registry::new());
     registry.image("app", "1", &[tar(&[("a", b"b")])]);
     let server = Server::new(&store);
     let limited = "429 Too Many Requests";
     registry.refuse("/manifests/", 1, limited, "Retry-After: 2\r\n");
-    let mut stream = BufReader::new(UnixStream::connect(&server.1).unwrap());
+    let mut stream = UnixStream::connect(&server.1).unwrap();
     let host = &registry.host;
     let request = format!(
         "POST /v1.44/images/create?fromImage={host}%2Fapp&tag=1 HTTP/1.1\r\nHost: x\r\n\r\n"
     );
-    stream.get_mut().write_all(request.as_bytes()).unwrap();
-    let mut line = String::new();
-    while !line.contains("waiting") {
-        line.clear();
-        assert_ne!(stream.read_line(&mut line).unwrap(), 0, "no explanation");
+    stream.write_all(request.as_bytes()).unwrap();
+    let start = Instant::now();
+    while registry.content.lock().unwrap().log.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(5));
     }
+    stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    let error = stream.read(&mut [0]).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ));
     drop(stream);
     thread::sleep(Duration::from_secs(4));
     assert_eq!(registry.log().len(), 1);
+}
+
+#[test]
+fn a_bad_partial_layer_is_replaced_before_extraction() {
+    let (store, registry) = (Store::new(), Registry::new());
+    let data = noise(900_000);
+    let layer = tar(&[("payload", &data)]);
+    registry.image("app", "1", std::slice::from_ref(&layer));
+    let blob = gzip(&layer);
+    let hash = sha(&blob);
+    let partial = store.0.join("store/blobs/partial");
+    fs::create_dir_all(&partial).unwrap();
+    let file = partial.join(hash.strip_prefix("sha256:").unwrap());
+    // This looks like a broken tar header if the extractor sees the
+    // partial file before the resumed download has been verified.
+    let mut prefix = blob[..32_768].to_vec();
+    prefix[0] = 0;
+    fs::write(&file, prefix).unwrap();
+    store.ok(&["pull", &format!("{}/app:1", registry.host), "recovered"]);
+    assert_eq!(
+        fs::read(store.root("recovered").join("payload")).unwrap(),
+        data
+    );
+    assert!(!file.exists());
+    let log = registry.log();
+    assert!(
+        log.iter().any(|line| line.contains("bytes=32768-")),
+        "{log:?}"
+    );
+    assert_eq!(
+        log.iter().filter(|line| line.contains(&hash)).count(),
+        2,
+        "{log:?}"
+    );
+}
+
+#[test]
+fn extraction_failure_returns_an_http_error_without_publishing_a_tag() {
+    let (store, registry) = (Store::new(), Registry::new());
+    // The registry digests match. Only parsing the seventh tar can fail.
+    let mut layers = vec![tar(&[("ok", b"yes")]); 7];
+    layers[6][148..156].copy_from_slice(b"badcksum");
+    registry.image("broken", "1", &layers);
+    let server = Server::new(&store);
+    let url = format!(
+        "/v1.44/images/create?fromImage={}%2Fbroken&tag=1",
+        registry.host
+    );
+    let reply = server.post(&url, "");
+    assert!(reply.starts_with("HTTP/1.1 500 "), "{reply}");
+    let (_, json) = reply.split_once("\r\n\r\n").unwrap();
+    let body: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("extracting layer 7"),
+        "{reply}"
+    );
+    assert!(!server.2.ok(&["images"]).contains("/broken:1 "));
 }

@@ -13,9 +13,15 @@ bolt run base /bin/sh -ec 'echo "$$"'
 
 The first argument is the image. An optional second one stores it under a [name of your choice](#name-an-image). For reproducible deployments pull by digest, such as `alpine@sha256:…`. A repeated pull asks the registry for the current digest and downloads nothing if the image is complete.
 
-Layers download in parallel, and extraction starts before they are complete. Each layer is checked against its digest twice, compressed and uncompressed, before any name changes. An interrupted download continues where it stopped, also in a later `bolt pull`, if the registry supports byte ranges. gzip, zstd and uncompressed layers work.
+Layers download in parallel. Bolt can start extracting fresh layers while downloading them. Each layer is checked against its digest twice, compressed and uncompressed, before any name changes. An interrupted download continues where it stopped, also in a later `bolt pull`, if the registry supports byte ranges. gzip, zstd and uncompressed layers work.
 
 Bolt picks the image for this machine's architecture. `bolt pull --platform linux/amd64 IMAGE` stores another one. Running it needs a matching processor or an emulator that the host provides.
+
+### Interrupted pulls
+
+Retry the same image name, for example `docker pull mongo:7` against Bolt or `bolt pull mongo:7` on Linux. Bolt verifies the complete compressed layer before extracting resumed data. A digest mismatch causes one fresh download of that layer. An invalid archive or a second mismatch fails the pull. Bolt keeps any previous tag intact. A checksum error can also indicate a genuinely damaged archive.
+
+For Docker API pulls, dev.27 sends the HTTP status after the pull finishes. Success returns a chunked JSON summary with the digest. Clients receive no live byte updates while waiting, so allow time for slow downloads and extraction. A failed pull returns a non-success status and a JSON `message` even if a layer was already downloading. Check this response before creating a container. The native CLI continues to show live progress.
 
 ### Pull on first use
 

@@ -14,7 +14,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom},
     os::{
         fd::AsRawFd,
         unix::fs::{FileExt, OpenOptionsExt},
@@ -111,7 +111,10 @@ impl Read for Follow<'_> {
             .download
             .changed
             .wait_while(self.download.status.lock().unwrap(), |s| {
-                s.written <= self.at && !s.done && !s.failed
+                // The decompressor sniffs up to four bytes. A short first
+                // network read must not turn a gzip or zstd layer into tar.
+                let need = if self.at == 0 { 4 } else { self.at + 1 };
+                s.written < need && !s.done && !s.failed
             })
             .unwrap();
         if status.failed {
@@ -200,30 +203,52 @@ impl Fetcher<'_> {
     ) -> Result<()> {
         let (mut hasher, mut at) = resume(file, layer.size)?;
         *download.file.lock().unwrap() = Some(file.try_clone()?);
-        download.update(|s| s.written = at);
+        // An interrupted write can leave an invalid prefix on disk. If tar
+        // sees it first, extraction can abort every pull before the digest
+        // check ever gets a chance to reject it. Only pipeline fresh bytes.
+        let mut resumed = at != 0;
         let mut attempt = 0;
-        while at < layer.size {
-            let before = at;
-            let result = self.receive(layer, download, file, &mut hasher, &mut at);
-            let Err(e) = result else { continue };
-            ensure!(!self.stop.load(Ordering::Relaxed), "stopped");
-            // A refused request will be refused again.
-            let permanent = e.is::<super::client::Denied>()
-                || e.is::<super::client::NotFound>()
-                || e.is::<super::patience::Limited>();
-            attempt = if at > before { 1 } else { attempt + 1 };
-            if permanent || attempt == ATTEMPTS {
-                return Err(e);
+        loop {
+            while at < layer.size {
+                let before = at;
+                let live = (!resumed).then_some(download);
+                let result = self.receive(layer, live, file, &mut hasher, &mut at);
+                let Err(e) = result else { continue };
+                ensure!(!self.stop.load(Ordering::Relaxed), "stopped");
+                let permanent = e.is::<super::client::Denied>()
+                    || e.is::<super::client::NotFound>()
+                    || e.is::<super::patience::Limited>()
+                    || e.downcast_ref::<io::Error>().is_some_and(|err| {
+                        matches!(err.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT))
+                    });
+                attempt = if at > before { 1 } else { attempt + 1 };
+                if permanent || attempt == ATTEMPTS {
+                    return Err(e);
+                }
+                self.progress.layer(layer.short(), "Retrying");
+                thread::sleep(Duration::from_millis(250 << attempt));
             }
+            if hasher.finish() == layer.hex {
+                break;
+            }
+            if !resumed {
+                let _ = fs::remove_file(partial);
+                bail!("layer {} is damaged, pull again", layer.short());
+            }
+            // Retry once under the same exclusive lock. No reader has
+            // observed the rejected prefix.
+            file.set_len(0)?;
+            at = 0;
+            hasher = digest::Hasher::new();
+            resumed = false;
+            attempt = 0;
             self.progress.layer(layer.short(), "Retrying");
-            thread::sleep(Duration::from_millis(250 << attempt));
-        }
-        if hasher.finish() != layer.hex {
-            let _ = fs::remove_file(partial);
-            bail!("layer {} is damaged, pull again", layer.short());
         }
         fs::rename(partial, path)?;
-        download.update(|s| s.done = true);
+        download.update(|s| {
+            s.written = at;
+            s.done = true;
+        });
         self.progress.layer(layer.short(), "Download complete");
         Ok(())
     }
@@ -246,7 +271,7 @@ impl Fetcher<'_> {
     fn receive(
         &self,
         layer: &Layer,
-        download: &Download,
+        download: Option<&Download>,
         file: &mut File,
         hasher: &mut digest::Hasher,
         at: &mut u64,
@@ -269,10 +294,15 @@ impl Fetcher<'_> {
                 .min(usize::try_from(layer.size - *at).unwrap_or(usize::MAX));
             let count = body.read(&mut buffer[..want])?;
             ensure!(count > 0, "registry closed the connection early");
-            file.write_all(&buffer[..count])?;
+            // A failed write may have advanced the offset by only part of
+            // the chunk. Retries must overwrite that tail, never append to it.
+            file.write_all_at(&buffer[..count], *at)
+                .context("writing image layer")?;
             hasher.update(&buffer[..count]);
             *at += count as u64;
-            download.update(|s| s.written = *at);
+            if let Some(download) = download {
+                download.update(|s| s.written = *at);
+            }
             self.progress
                 .bytes(layer.short(), "Downloading", *at, layer.size);
         }

@@ -20,7 +20,7 @@ The Mac build downloads [Alpine Linux 3.22.8 for aarch64](https://dl-cdn.alpinel
 
 Alpine includes separately licensed components, including Linux, BusyBox and musl. Linux is distributed under GPL-2.0-only with the syscall exception. The Alpine package database in the guest lists the installed packages, versions and licenses. The kernel and its modules come from the ISO. See [Alpine's package recipes](https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.22-stable), [source archive](https://distfiles.alpinelinux.org/distfiles/) and the [Linux license](https://www.kernel.org/doc/html/latest/process/license-rules.html).
 
-The [dev.26 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.26) includes `Bolt-Alpine-3.22.8-sources.tar.gz` with selected Alpine v3.22.8 package recipes, boot files, kernel configuration, patches and source archives verified against their APKBUILD checksums. See `macos/Offline` and `macos/package.sh` in the matching Bolt source for guest changes.
+The [dev.27 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.27) includes `Bolt-Alpine-3.22.8-sources.tar.gz` with selected Alpine v3.22.8 package recipes, boot files, kernel configuration, patches and source archives verified against their APKBUILD checksums. See `macos/Offline` and `macos/package.sh` in the matching Bolt source for guest changes.
 
 The public Bolt source tree contains the build instructions and original code. It does not contain Alpine binaries. Before distributing a desktop package, review the licenses of every included package and make the corresponding source, build scripts, modifications and required notices available under their applicable terms. Signing and notarization are separate steps.
 

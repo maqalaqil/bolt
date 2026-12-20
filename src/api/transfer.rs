@@ -285,8 +285,8 @@ struct Output {
     last: Instant,
 }
 
-/// Docker's stream of JSON progress messages. A failure before the first
-/// layer still gets a proper HTTP status.
+/// Docker's stream of JSON progress messages. Pulls defer their response
+/// until the registry has verified, extracted and published the image.
 struct Reply(Mutex<Output>);
 
 impl Reply {
@@ -477,6 +477,33 @@ impl Create {
     }
 }
 
+/// Committing the HTTP headers before unpacking would turn late errors
+/// into HTTP 200. Keep one final message per layer (bounded by MAX_LAYERS)
+/// and discard byte updates. Push and build responses still stream live.
+struct PullReply<'a> {
+    reply: &'a Reply,
+}
+
+impl pull::Progress for PullReply<'_> {
+    fn message(&self, text: &str) {
+        self.reply.message(text);
+    }
+
+    fn layer(&self, id: &str, state: &str) {
+        if state == "Pull complete" {
+            self.reply.0.lock().unwrap().held.push(json!({
+                "status": state, "progressDetail": {}, "id": id,
+            }));
+        }
+    }
+
+    fn bytes(&self, _: &str, _: &str, _: u64, _: u64) {}
+
+    fn cancelled(&self) -> bool {
+        self.reply.cancelled()
+    }
+}
+
 fn create(base: &Path, head: &Head, reply: &Reply) -> Result<()> {
     use pull::Progress;
     let request = Create::parse(head).map_err(|e| Invalid(format!("{e:#}")))?;
@@ -486,7 +513,7 @@ fn create(base: &Path, head: &Head, reply: &Reply) -> Result<()> {
         &request.remote,
         request.platform,
         request.credentials,
-        reply,
+        &PullReply { reply },
     )?;
     reply.message(&format!("Digest: {}", pulled.digest));
     reply.message(&if pulled.changed {

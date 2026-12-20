@@ -1,6 +1,6 @@
 # Bolt for macOS
 
-Open [Mesh](../mesh/README.md) with Command+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.26 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
+Open [Mesh](../mesh/README.md) with Command+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.27 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
 
 Choose **Environments** in Bolt Desktop to [manage a remote Linux host](remote.md) through the Mac’s system SSH client. This connection runs outside the private VM. Closing the app leaves remote workloads running.
 
@@ -8,7 +8,7 @@ The complete Apple silicon app includes the Linux engine, an Alpine image, a ker
 
 ## Start here
 
-Download the [Apple Silicon app ZIP · dev.26](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64.zip.sha256). The dev.26 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
+Download the [Apple Silicon app ZIP · dev.27](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-macOS-arm64.zip.sha256). The dev.27 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
 
 In the download folder, run `shasum -a 256 -c Bolt-macOS-arm64.zip.sha256`. If the checksum passes, extract the ZIP with Archive Utility and drag **Bolt** into **Applications**. Keep macOS security checks enabled.
 
@@ -145,6 +145,8 @@ Containers reach the internet through the Mac, also while a VPN is connected: Li
 | `--disk` | 64 GiB | 4 to 2048 GiB. It can only grow. |
 
 For a larger local build, for example, use `bolt engine set --cpus 4 --memory 6 --disk 64` and then `bolt engine restart` when it is safe to stop all containers. An older 4 GiB disk keeps its original limit until you expand it. A sparse 64 GiB disk does not reserve that much space. Check `storageRoomBytes` in `bolt engine status --json` for the current host storage budget.
+
+If a build or pull reports `No space left on device`, check `df -h "$HOME"` as well as `bolt engine status --json`. A 64 GiB virtual disk can still run out of space when the Mac is full. Removing an image may leave shared layers in use, and the Mac may reclaim disk blocks later. Free space on the Mac before retrying. Increasing the virtual disk limit alone cannot add host storage.
 
 Give any of the options. The others keep their values. `status --json` lists the saved values under `settings` and the sizes in use beside them. When the app starts Linux, the CPUs and memory come from the app's settings. Swap and disk size are shared. You can also change them under **Settings → Resources**.
 

@@ -18,15 +18,15 @@ Bolt is an open-source container engine written in Rust. Run a database for a pr
 
 ## Desktop apps
 
-The [dev.26 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.26) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/SHA256SUMS) before installing.
+The [dev.27 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.27) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/SHA256SUMS) before installing.
 
 | Platform | Download | Runtime |
 | --- | --- | --- |
-| [macOS](docs/macos.md) | [Apple Silicon app ZIP · dev.26](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64.zip) · [Source ZIP · dev.26](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-macOS-arm64-source.zip) | Built-in Linux VM |
-| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
-| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.26/Bolt-linux-aarch64.deb) | Native Linux |
+| [macOS](docs/macos.md) | [Apple Silicon app ZIP · dev.27](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-macOS-arm64.zip) · [Source ZIP · dev.27](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-macOS-arm64-source.zip) | Built-in Linux VM |
+| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
+| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/Bolt-linux-aarch64.deb) | Native Linux |
 
-The dev.26 Apple Silicon app is signed with Developer ID and notarized by Apple. [Verify the Mac ZIP](docs/macos.md) before installing. Extract the app ZIP and drag Bolt into Applications. The Windows and Linux builds are unsigned.
+The dev.27 Apple Silicon app is signed with Developer ID and notarized by Apple. [Verify the Mac ZIP](docs/macos.md) before installing. Extract the app ZIP and drag Bolt into Applications. The Windows and Linux builds are unsigned.
 
 **Try it offline.** Open **Containers → Run container**, keep `alpine:demo` and **Keep running**, then click **Run**. Select the row to watch the clock print a line every five seconds. Click **Stop** when you’re done.
 
@@ -34,15 +34,13 @@ The dev.26 Apple Silicon app is signed with Developer ID and notarized by Apple.
 
 Closing the window leaves background services running while their Linux host stays up. Quitting the managed Mac app shuts down its VM and containers.
 
-## New in dev.26
+## New in dev.27
 
-- **[Open published ports on your Mac](docs/macos.md#publish-ports).** Reach TCP and UDP services from macOS. Use `-p 127.0.0.1:8080:80` to keep a web service local.
-- **[Build inside Git repositories](docs/docker-cli.md#build-an-image-through-the-docker-api).** Run plain `docker build` with Buildx Git metadata enabled. [Choose a default builder](docs/build.md#choose-the-builder) for `bolt build` and override it per command.
-- **[Reach local Kubernetes services](docs/kubernetes.md#reach-services-from-the-host).** LoadBalancer services get localhost ports. The separate [CRI endpoint](docs/kubernetes-node.md) supports status and image operations. It cannot run pods yet.
-- **[Inspect the latency results](docs/benchmarking.md).** Changes to worker reuse and mount cleanup reduce some spikes. The published comparisons cover specific source builds and dev.25.
+- **[Recover a damaged download](docs/registry.md#interrupted-pulls).** Retry the same pull. Bolt checks a resumed layer before unpacking and downloads it again if the saved bytes fail verification.
+- **[Catch pull failures in Docker clients](docs/api.md#use-the-docker-cli).** A failed pull now returns an HTTP error even if the registry had already sent layers. Successful pulls report the result after extraction.
+- **[Check image size](docs/docker-cli.md#list-and-tag-local-images-through-the-docker-cli).** `docker image inspect --format '{{.Size}}' IMAGE` reports the extracted size in bytes, using the same measurement as `docker image ls`.
 
-## Docker compatibility
-
+## Earlier improvements
 
 - **[Keep containers across restarts](docs/api.md#containers-after-a-server-restart).** Bolt restores retained containers, files, logs and networks. Set [restart policies](docs/api.md#restart-policies) with Docker or Compose.
 - **[Copy files](docs/docker-cli.md#copy-files-and-compare-a-container)** with `docker cp`, even when the container is stopped. Save, load, remove and [push images](docs/registry.md#push-an-image) with Docker or Bolt.

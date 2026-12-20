@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-dev.27 · Prerelease
+
+- Verify [resumed layers](docs/registry.md#interrupted-pulls) before extraction. If the saved part is damaged, Bolt downloads the layer again once. Short reads at the start of a layer no longer hide its compression format.
+- Return an HTTP error and a JSON message when a Docker API pull fails during download or extraction. Successful pulls send the layer summary and digest after publication. Push and build progress still streams live.
 
 - Report extracted image size in bytes in [`docker image inspect`](docs/docker-cli.md#list-and-tag-local-images-through-the-docker-cli). Older stores can fill in missing sizes on first inspection.
 
