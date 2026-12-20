@@ -6,7 +6,7 @@ For a source build, the idle benchmark workflow’s separate `phases` run altern
 
 ## Cleanup after dev.27
 
-The source build combines directory sync hints with mount cleanup. After 128 discarded layers it requests a sync only if no prior sync or mount drain holds the writeback lock. A drain resets the counter when it acquires the lock. The closing threads request Linux batch scheduling so foreground jobs can run first. These changes apply to discarded layers. Retained layers and the record writer keep their existing persistence rules.
+The source build combines directory sync hints with mount cleanup. After 128 discarded layers it requests a sync only if no prior sync or mount drain holds the writeback lock. A drain resets the counter when it acquires the lock. The closing threads request Linux batch scheduling so foreground jobs can run first. When the kernel allows at least four CPUs, the helper asks to keep its mount closers on one of them. This limits the number of CPUs that wake together after a journal commit. A refused scheduling hint leaves the original CPU set in place. The API, running containers and file deletion threads keep their original CPU access. These changes apply to discarded layers. Retained layers and the record writer keep their existing persistence rules.
 
 ## Release dev.27
 

@@ -274,6 +274,29 @@ fn capacity() -> usize {
     )
 }
 
+/// Mount closers sleep in the kernel together and can all wake on the
+/// same journal commit. Keep this burst of runnable threads on one CPU when
+/// there are several others available for the API and the containers.
+/// Only this dedicated thread and its children inherit the narrower mask.
+fn localize_closes() {
+    // SAFETY: pid zero selects the current thread. Both masks have the
+    // advertised size. Only an in-bounds CPU in the allowed set is used.
+    unsafe {
+        let mut allowed: libc::cpu_set_t = std::mem::zeroed();
+        let size = std::mem::size_of_val(&allowed);
+        if libc::sched_getaffinity(0, size, &mut allowed) != 0 || libc::CPU_COUNT(&allowed) < 4 {
+            return;
+        }
+        let cpu = libc::sched_getcpu() as usize;
+        if cpu < size * 8 && libc::CPU_ISSET(cpu, &allowed) {
+            let mut single: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_SET(cpu, &mut single);
+            // An unavailable CPU or a denied hint leaves the old mask intact.
+            libc::sched_setaffinity(0, size, &single);
+        }
+    }
+}
+
 /// Prefer a quiet interval for disk writeback. A continuous stream must
 /// still drain at the resource cap or time limit, even with a full queue.
 fn release(mounts: &mpsc::Receiver<File>) {
@@ -358,6 +381,7 @@ pub(crate) fn run() -> Result<i32> {
             let params: libc::sched_param = std::mem::zeroed();
             libc::sched_setscheduler(0, libc::SCHED_BATCH, &params);
         }
+        localize_closes();
         release(&gathered)
     });
     let mut threads = Vec::new();
@@ -443,6 +467,39 @@ mod tests {
         assert!((1..BACKLOG).all(|_| !state.removed()));
         assert!(state.removed());
         assert!(!state.removed());
+    }
+
+    #[test]
+    fn closure_affinity_is_local_to_the_helper_and_never_widens() {
+        fn mask() -> Option<Vec<usize>> {
+            // SAFETY: the kernel fills a local cpu_set_t and we inspect only its bits.
+            unsafe {
+                let mut set: libc::cpu_set_t = std::mem::zeroed();
+                let bytes = std::mem::size_of_val(&set);
+                (libc::sched_getaffinity(0, bytes, &mut set) == 0).then(|| {
+                    (0..bytes * 8)
+                        .filter(|&i| libc::CPU_ISSET(i, &set))
+                        .collect()
+                })
+            }
+        }
+
+        let Some(parent) = mask() else { return };
+        let initial = parent.clone();
+        thread::spawn(move || {
+            localize_closes();
+            let active = mask().unwrap();
+            // An unavailable hint leaves the original mask unchanged.
+            if active != initial {
+                assert!(initial.len() >= 4);
+                assert_eq!(active.len(), 1);
+                assert!(initial.contains(&active[0]));
+            }
+            assert_eq!(thread::spawn(mask).join().unwrap().unwrap(), active);
+        })
+        .join()
+        .unwrap();
+        assert_eq!(mask().unwrap(), parent);
     }
 
     #[test]
