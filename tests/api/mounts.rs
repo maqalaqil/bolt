@@ -3,7 +3,7 @@ use super::{docker, read_reply, tty, Server};
 use serde_json::{json, Value};
 use std::{
     env, fs,
-    os::unix::fs::{symlink, DirBuilderExt},
+    os::unix::fs::{symlink, DirBuilderExt, PermissionsExt},
     path::PathBuf,
     process::{Command, Stdio},
 };
@@ -60,6 +60,31 @@ fn daemon_rejects_unsafe_or_ambiguous_shares_before_serving() {
     fs::write(&file, "").unwrap();
     symlink(&work, &link).unwrap();
     for options in [
+        vec!["--api-socket-alias", "/tmp/docker.sock"],
+        vec![
+            "--allow-api-socket",
+            "--api-socket-alias",
+            "proxy/docker.sock",
+        ],
+        vec![
+            "--allow-api-socket",
+            "--api-socket-alias",
+            "/tmp/other.sock",
+        ],
+        vec![
+            "--allow-api-socket",
+            "--api-socket-alias",
+            "/tmp/../docker.sock",
+        ],
+        vec![
+            "--allow-api-socket",
+            "--api-socket-alias",
+            "/a/docker.sock",
+            "--api-socket-alias",
+            "/b/docker.sock",
+            "--api-socket-alias",
+            "/c/docker.sock",
+        ],
         vec!["--allow-bind", "relative"],
         vec!["--allow-bind", &link],
         vec!["--allow-bind", &work, "--allow-bind-ro", &nested],
@@ -85,6 +110,39 @@ fn daemon_rejects_unsafe_or_ambiguous_shares_before_serving() {
         assert_eq!(status.code(), Some(125), "{options:?}");
         assert!(!std::path::Path::new(&socket).exists());
     }
+}
+
+#[test]
+fn proxy_aliases_require_a_private_listener_directory() {
+    let project = Project::new("proxy-private");
+    let socket = project.path("work-other/api.sock");
+    fs::set_permissions(
+        project.path("work-other"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let mut client = tty::Client(
+        Command::new(env!("CARGO_BIN_EXE_bolt"))
+            .env("BOLT_HOME", project.path("store"))
+            .args([
+                "serve",
+                "--socket",
+                &socket,
+                "--allow-api-socket",
+                "--api-socket-alias",
+                "/tmp/docker.sock",
+            ])
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let status = client.wait().expect("daemon accepted a public directory");
+    assert_eq!(status.code(), Some(125));
+    let mut error = String::new();
+    std::io::Read::read_to_string(client.0.stderr.as_mut().unwrap(), &mut error).unwrap();
+    assert!(error.contains("private 0700 socket directory"), "{error}");
+    assert!(!std::path::Path::new(&socket).exists());
 }
 
 #[test]

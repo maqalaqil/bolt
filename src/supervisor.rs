@@ -30,7 +30,7 @@ use std::{
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::{
-            fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+            fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
             net::{UnixListener, UnixStream},
         },
     },
@@ -80,13 +80,43 @@ impl Endpoint {
     }
 }
 
-// UnixListener::bind starts listening before returning. Set the creation
-// mask up front so even the first successful connection sees mode 0600.
-// Both callers are dedicated single-threaded launchers. Restore their mask
-// before any service, helper or API job can inherit it.
 pub(crate) fn private_listener(path: &Path) -> Result<(UnixListener, fs::Metadata)> {
+    bind_listener(path, 0o600)
+}
+
+/// Controllers that drop UID can retain the socket group. Only the opt-in
+/// guest listener allows this, behind a private directory pinned across bind.
+pub(crate) fn guest_listener(path: &Path) -> Result<(UnixListener, fs::Metadata)> {
+    let parent = path.parent().context("missing socket directory")?;
+    let dir = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(parent)?;
+    let md = dir.metadata()?;
+    ensure!(
+        md.mode() & 0o7777 == 0o700 && md.uid() == unsafe { libc::geteuid() },
+        "API socket aliases require a private 0700 socket directory owned by the server"
+    );
+    let pinned = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+        .join(path.file_name().context("missing socket name")?);
+    let (listener, bound) = bind_listener(&pinned, 0o660)?;
+    let actual = fs::symlink_metadata(path)?;
+    ensure!(
+        (actual.dev(), actual.ino()) == (bound.dev(), bound.ino())
+            && bound.uid() == md.uid()
+            && bound.gid() == unsafe { libc::getegid() },
+        "unexpected API socket or group"
+    );
+    Ok((listener, bound))
+}
+
+// UnixListener::bind starts listening before returning. Set the creation
+// mask up front so even the first successful connection sees the right mode.
+// All callers are dedicated single-threaded launchers. Restore their mask
+// before any service, helper or API job can inherit it.
+fn bind_listener(path: &Path, mode: u32) -> Result<(UnixListener, fs::Metadata)> {
     // SAFETY: no concurrent filesystem or thread creation in this process.
-    let previous = unsafe { libc::umask(0o177) };
+    let previous = unsafe { libc::umask(0o777 & !mode) };
     let listener = UnixListener::bind(path);
     unsafe {
         libc::umask(previous);
@@ -94,7 +124,7 @@ pub(crate) fn private_listener(path: &Path) -> Result<(UnixListener, fs::Metadat
     let listener = listener.context("binding Unix socket (path must be unused)")?;
     let bound = fs::symlink_metadata(path)?;
     ensure!(
-        bound.file_type().is_socket() && bound.mode() & 0o777 == 0o600,
+        bound.file_type().is_socket() && bound.mode() & 0o777 == mode,
         "expected a private control socket"
     );
     Ok((listener, bound))

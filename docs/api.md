@@ -340,7 +340,7 @@ Choose up to 64 existing, non-overlapping absolute directories. The shares canno
 
 Tools such as Portainer, Traefik or Testcontainers expect the API socket inside their container. **This gives the container full control of the engine.** It can start other containers, read every volume and use all folders shared by the server, in effect with your own rights to them. `:ro` does not limit this, since it protects only the file and not what is sent through it. Use images that you trust.
 
-The server refuses it unless it was started with `--allow-api-socket`.
+The server refuses it unless it was started with `--allow-api-socket`. On macOS, follow the [per-boot engine instructions](macos.md#let-a-trusted-container-control-bolt). Use the following command on a native Linux server.
 
 ```sh
 bolt serve --socket "$BOLT_HOME/run/api.sock" --allow-api-socket
@@ -351,6 +351,8 @@ docker -H "unix://$BOLT_HOME/run/api.sock" run --rm --network none --pull never 
 Testcontainers starts its cleanup container Ryuk this way. Start the server with `--allow-api-socket`, or set `TESTCONTAINERS_RYUK_DISABLED=true` and remove leftover containers yourself.
 
 As a source, `/var/run/docker.sock` stands for the socket of the Bolt server if that path does not exist on the host. If Docker is installed too, name the Bolt socket's own path instead, so that the container cannot end up with the wrong engine. The socket belongs to the container's root user. A container keeps the socket it started with, so restart the container after restarting the server. A native job with `bolt run -v` needs no grant, because whoever starts it already controls the engine.
+
+The Mac guest passes up to two exact `--api-socket-alias PATH` arguments to its server for the Mac proxy and its resolved path. Each must be an absolute path ending in `/docker.sock` and requires `--allow-api-socket`. This substitutes the guest listener for the alias. No other host socket is forwarded. The guest listener is created with mode `0660` inside a server-owned `0700` directory so a controller can retain the socket group after dropping root. The Mac proxy remains private and Linux servers without aliases retain mode `0600`.
 
 ### Mount options
 

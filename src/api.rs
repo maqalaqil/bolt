@@ -2183,7 +2183,11 @@ pub fn serve(base: &Path, socket: &Path, options: impl Iterator<Item = OsString>
         ..State::default()
     };
     state.standby.disabled = !standby;
-    let (listener, bound) = crate::supervisor::private_listener(socket)?;
+    let (listener, bound) = if state.shares.exposes_proxy() {
+        crate::supervisor::guest_listener(socket)?
+    } else {
+        crate::supervisor::private_listener(socket)?
+    };
     let result = (|| {
         listener.set_nonblocking(true)?;
         crate::limits::spare::enable();

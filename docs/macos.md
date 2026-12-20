@@ -119,6 +119,35 @@ The app and the command use the same engine. If the app started Linux, quitting 
 
 [Docker API limits](compatibility.md) apply. Retained containers, files and logs survive restarts when you use the same engine disk.
 
+### Let a trusted container control Bolt
+
+Some tools, including Floci and Testcontainers, start sibling containers through a Docker socket. By default the Mac engine refuses to mount its API socket. **A container with this mount controls the entire engine, even with `:ro`.** It can read volumes and use your shared Mac folders. Enable this only for trusted projects and clients.
+
+Start a stopped engine with `bolt engine start --allow-api-socket`. If it is running, check your workloads first. Restarting stops all containers, including unrelated ones.
+
+```sh
+bolt=/Applications/Bolt.app/Contents/Resources/bin/bolt
+docker --context bolt ps
+# Only when it is safe to interrupt the listed workloads
+"$bolt" engine restart --allow-api-socket
+"$bolt" engine status --json
+docker --context bolt run --rm --pull never --network none \
+  -v /var/run/docker.sock:/var/run/docker.sock alpine:demo \
+  sh -c 'printf "GET /_ping HTTP/1.1\r\nHost: bolt\r\nConnection: close\r\n\r\n" | nc -w 5 local:/var/run/docker.sock'
+```
+
+Look for `"apiSocketAllowed":true` in the status and an HTTP 200 response. In Compose, mount `/var/run/docker.sock:/var/run/docker.sock` only on the controller. If your tooling derives the path from the Docker endpoint, run it in a shell pointed at Bolt.
+
+```sh
+unset DOCKER_CONTEXT
+export DOCKER_HOST="$(docker context inspect bolt --format '{{.Endpoints.docker.Host}}')"
+docker compose up -d
+```
+
+Bolt accepts the exact Mac proxy path, `/var/run/docker.sock` or `/run/docker.sock` as the source. It mounts its own Linux socket directly. Mounting the Mac folder does not forward the socket. A controller running as a non-root user can retain group 0 or use Compose `group_add: ["0"]`. This does not enable host PID access or a TCP listener.
+
+The grant lasts for this VM boot. Remove the controllers and use `bolt engine restart` without the flag when safe to revoke the grant. Retained containers that request the socket cannot start again without permission.
+
 ### Publish ports
 
 `docker run -p 8080:80` opens port 8080 on the Mac. The engine asks the Mac for each address before the container starts:

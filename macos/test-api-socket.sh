@@ -34,8 +34,18 @@ reject "${run[@]}" -v "$BOLT_ENGINE_DIR/docker.sock:/var/run/docker.sock" alpine
 "$bolt" engine status --json | python3 -c 'import sys,json; assert json.load(sys.stdin)["apiSocketAllowed"]'
 reject "${run[@]}" -v /run/bolt/other/docker.sock:/var/run/docker.sock alpine:demo true
 reject "${run[@]}" --pid=host alpine:demo true
+# Adding a group in the VM must never relax the Mac proxy itself.
+[[ $(stat -f %Lp "$BOLT_ENGINE_DIR/docker.sock") == 700 ]]
+"${run[@]}" --user 1001:1001 -v /var/run/docker.sock:/var/run/docker.sock alpine:demo sh -ec '
+    test -S /var/run/docker.sock
+    test "$(id -u)" = 1001
+    test ! -w /var/run/docker.sock
+    if printf "GET /_ping HTTP/1.1\r\nHost: bolt\r\nConnection: close\r\n\r\n" |
+        nc -w 5 local:/var/run/docker.sock | grep -q "200 OK"; then exit 1; fi'
 for src in /var/run/docker.sock /run/docker.sock "$BOLT_ENGINE_DIR/docker.sock" "/private$BOLT_ENGINE_DIR/docker.sock"; do
-    "${run[@]}" -v "$src:/var/run/docker.sock:ro" alpine:demo sh -ec '
+    "${run[@]}" --user 1001:1001 --group-add 0 -v "$src:/var/run/docker.sock:ro" alpine:demo sh -ec '
+        test "$(id -u)" = 1001
+        test "$(stat -c %a /var/run/docker.sock)" = 660
         test -S /var/run/docker.sock
         printf "GET /_ping HTTP/1.1\r\nHost: bolt\r\nConnection: close\r\n\r\n" |
             nc -w 5 local:/var/run/docker.sock | grep -q "200 OK"'
@@ -45,6 +55,7 @@ services:
   controller:
     image: alpine:demo
     network_mode: none
+    user: "1001:0"
     volumes:
       - "${PROXY}:/var/run/docker.sock"
     command: ["sleep", "120"]
@@ -54,6 +65,7 @@ compose=(docker compose -f "$work/compose.yaml" -p socket-test)
 "${compose[@]}" up -d --pull never
 # The client has no network access and no command-line Docker binary.
 "${compose[@]}" exec -T controller sh -es <<'IN'
+test "$(id -u)" = 1001 && test "$(id -g)" = 0 || exit 1
 request() {
     payload=${2:-}
     printf 'POST /v1.44/containers/%s HTTP/1.1\r\nHost: bolt\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' "$1" "${#payload}" "$payload" |
@@ -65,7 +77,7 @@ IN
 [[ $(docker wait sibling) == 0 ]]
 [[ $(docker logs sibling) == sibling-ok ]]
 docker rm sibling
-"${compose[@]}" stop
+"${compose[@]}" stop -t 1
 "$bolt" engine restart
 "$bolt" engine status --json | python3 -c 'import sys,json; assert not json.load(sys.stdin)["apiSocketAllowed"]'
 reject "${compose[@]}" start

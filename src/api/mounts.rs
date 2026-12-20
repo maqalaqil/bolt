@@ -104,6 +104,10 @@ impl Shares {
         Ok((shares, standby))
     }
 
+    pub(super) fn exposes_proxy(&self) -> bool {
+        !self.aliases.is_empty()
+    }
+
     /// The server's own socket, if the source names it and it is granted. The
     /// usual path of Docker's socket means it too, unless something is there.
     fn engine_at(&self, source: &Path) -> Result<Option<PathBuf>> {

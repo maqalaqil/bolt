@@ -54,7 +54,11 @@ fn proxy_paths(arguments: &str) -> Option<Vec<String>> {
         .split_ascii_whitespace()
         .filter_map(|word| word.strip_prefix("bolt.api_socket="))
     {
-        if aliases.len() == 2 || hex.len() > 206 || hex.len() % 2 != 0 || !hex.is_ascii() {
+        if aliases.len() == 2
+            || hex.len() > 206
+            || hex.len() % 2 != 0
+            || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return None;
         }
         let bytes = (0..hex.len())
@@ -62,7 +66,12 @@ fn proxy_paths(arguments: &str) -> Option<Vec<String>> {
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
             .collect::<Option<Vec<_>>>()?;
         let path = String::from_utf8(bytes).ok()?;
-        if !plain(&path) || !path.ends_with("/docker.sock") || path.contains('\0') {
+        if !plain(&path)
+            || !path.ends_with("/docker.sock")
+            || path.contains('\0')
+            || path.contains("//")
+            || path.contains("/./")
+        {
             return None;
         }
         aliases.push(path);
@@ -258,6 +267,47 @@ pub fn listen() -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_proxy_arguments_never_grant_even_a_partial_alias_list() {
+        let arg = |path: &str| {
+            format!(
+                "bolt.api_socket={}",
+                path.as_bytes()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            )
+        };
+        let good = arg("/tmp/Bolt Linux/docker.sock");
+        let real = arg("/private/tmp/Bolt Linux/docker.sock");
+        assert_eq!(proxy_paths("quiet").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            proxy_paths(&format!("{good} {real}")).unwrap(),
+            [
+                "/tmp/Bolt Linux/docker.sock",
+                "/private/tmp/Bolt Linux/docker.sock"
+            ]
+        );
+        for invalid in [
+            "bolt.api_socket=+f".to_owned(),
+            "bolt.api_socket=0".to_owned(),
+            "bolt.api_socket=ff".to_owned(),
+            arg("relative/docker.sock"),
+            arg("/tmp/../docker.sock"),
+            arg("/tmp/./docker.sock"),
+            arg("/tmp//docker.sock"),
+            arg("/tmp/other.sock"),
+            arg("/tmp/\0/docker.sock"),
+            format!("{real} {good}"),
+            arg(&format!("/{}/docker.sock", "a".repeat(100))),
+        ] {
+            assert!(
+                proxy_paths(&format!("{good} {invalid}")).is_none(),
+                "{invalid}"
+            );
+        }
+    }
 
     #[test]
     fn takes_only_plain_absolute_folders() {

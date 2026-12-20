@@ -109,7 +109,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt serve --socket PATH   Concurrent local lifecycle API
     [--allow-bind DIR | --allow-bind-ro DIR]...  Share selected host directories
     [--allow-api-socket]                   Let containers control this engine
-    [--api-socket-alias PATH]              Map a VM proxy name to the granted socket
+    [--api-socket-alias PATH]              VM proxy name, with group access inside the VM
     [--no-standby]          Disable advance preparation of offline jobs
   bolt --version
 
