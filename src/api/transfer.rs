@@ -524,8 +524,8 @@ pub(crate) fn run(base: &Path) -> Result<i32> {
     stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
     // The daemon already validated the filters and took a snapshot of
-    // the tags and container counts. No client request is parsed twice.
-    if input.is_empty() && state.is_array() {
+    // the image list or inspect result. No client request is parsed twice.
+    if input.is_empty() && (state.is_array() || state.is_object()) {
         let reply = Reply::new(stream);
         return Ok(i32::from(
             reply

@@ -145,7 +145,7 @@ docker -H "unix://$socket" inspect -f '{{.State.Status}} {{.RestartCount}}' work
 
 - The first retry follows after 100 ms. The delay doubles up to one minute and starts over once a run lasted 10 seconds.
 - `docker stop`, or `docker kill` with `KILL` or the container's stop signal, ends the retries until you start the container again. Other signals do not.
-- While it waits for the next attempt, the container is `restarting`. Then `exec` and `rm` without `--force` return 409. `RestartCount` starts at zero again when you start the container yourself.
+- While it waits for the next attempt, the container is `restarting`. Then `exec` and `rm` without `--force` return 409. `RestartCount` counts retries scheduled by the policy after an exit. The first retry shows `1`, even once the container is running again. Manually starting or restarting the container resets the count. Restoring a running container when the server starts preserves the count.
 - `docker logs -f` and attached clients end with each attempt, as in Docker. Unlike in Docker, `docker wait` on a `restarting` container returns the last exit status at once.
 - `--rm` cannot be combined with a policy.
 - Policies apply while a Bolt server runs. Bolt does not start its server after a reboot. Let your service manager do that.
@@ -498,7 +498,7 @@ The daemon permits 32 simultaneous exec commands and retains up to 128 exec reco
 | `POST /images/prune` | Free files that no name needs. The `dangling=false` filter also removes unused images, which `label`, `label!` and `until` can narrow. |
 | `GET /images/{name}/history` | Steps of an image with the disk space of each layer. |
 | `GET /system/df` | Disk space of images and volumes. Repeat `type` to select `image`, `container`, `volume` or `build-cache`. Container sizes are missing. |
-| `GET /images/{name}/json` | Look up a local name or [unique image ID](docker-cli.md#tag-a-local-image). Returns the resolved ID, flattened root filesystem layer digest and saved execution defaults in `Config`. |
+| `GET /images/{name}/json` | Look up a local name or [unique image ID](docker-cli.md#tag-a-local-image). Returns the resolved ID, root filesystem layer digests and saved execution defaults in `Config`. The current source also returns [extracted size in bytes](docker-cli.md#list-and-tag-local-images-through-the-docker-cli) when available. |
 | `POST /containers/prune` | [Remove completed records](#remove-completed-containers) with optional label and age filters. |
 | `GET /containers/json` | Running jobs, newest first. Set `all=1` for all records and `limit=N` for the newest N. |
 | `GET /containers/{id}/json` | Effective entrypoint, command, environment, labels, working directory, image ID, limits, state, timestamps, running PID, exit code and log truncation flag. |

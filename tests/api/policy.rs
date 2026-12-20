@@ -138,6 +138,7 @@ fn only_a_wish_to_stop_overrides_the_policy() {
     runs(1);
     server.call("POST", &format!("{job}/kill?signal=USR1"), 204);
     runs(2);
+    assert_eq!(server.info(&job)["RestartCount"], 1);
     for (action, code) in [("kill?signal=TERM", 0), ("kill", 137), ("stop", 0)] {
         let before = server.lines(&job);
         server.call("POST", &format!("{job}/{action}"), 204);
@@ -152,6 +153,26 @@ fn only_a_wish_to_stop_overrides_the_policy() {
     server.call("POST", &format!("{job}/restart"), 204);
     let info = server.until(&job, "restart", |i| status(i) == "running");
     assert_eq!(info["RestartCount"], 0);
+}
+
+#[test]
+#[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
+fn a_policy_retry_is_counted_while_running_and_after_recovery() {
+    for rule in ["always", "unless-stopped"] {
+        let mut server = Server::with_demo(rule);
+        let job = server.policy(
+            rule,
+            0,
+            &format!("if ! test -e /once; then touch /once; exit 7; fi; {SERVICE}"),
+        );
+        server.until(&job, "retry", |_| server.lines(&job) == 1);
+        let info = server.info(&job);
+        assert_eq!(status(&info), "running");
+        assert_eq!(info["RestartCount"], 1);
+        server.next();
+        let info = server.until(&job, "recovery", |i| status(i) == "running");
+        assert_eq!(info["RestartCount"], 1);
+    }
 }
 
 #[test]

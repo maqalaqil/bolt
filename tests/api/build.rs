@@ -160,6 +160,7 @@ fn uploaded_contexts_become_images() {
     for tag in ["built:1", "built:2"] {
         let image = server.call("GET", &format!("/images/{tag}/json"), 200);
         assert_eq!(image["Id"], id.as_str());
+        assert!(image["Size"].as_u64().unwrap() > 0);
     }
     let script = "cat /v /a; stat -c ' %a %u' /a";
     assert_eq!(

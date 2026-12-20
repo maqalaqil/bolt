@@ -1009,6 +1009,9 @@ impl State {
                 };
                 return Ok(match image.inspect(name) {
                     Ok(mut details) => {
+                        if let Some(size) = image.known_size(base)? {
+                            details["Size"] = json!(size);
+                        }
                         details["RepoTags"] = if names.is_empty() {
                             json!([crate::image::stored_name(base, name)?])
                         } else {
@@ -1836,9 +1839,12 @@ impl Client {
                     };
                     // A legacy store can lack size records. Only that slow
                     // path needs a transfer worker to walk the layers.
-                    if route == "/images/json" && r.method == "GET" {
-                        if let Http(200, rows @ Value::Array(images)) = &reply {
-                            if images.iter().any(|row| row.get("Size").is_none()) {
+                    if r.method == "GET"
+                        && route.starts_with("/images/")
+                        && route.ends_with("/json")
+                    {
+                        if let Http(200, rows) = &reply {
+                            if images::needs_measurement(rows) {
                                 if let Err(e) = state.transfers.start(
                                     base,
                                     &[],

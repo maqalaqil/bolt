@@ -247,6 +247,10 @@ impl Resolved {
         digest.flat_map(one).collect()
     }
 
+    pub(crate) fn known_size(&self, base: &Path) -> Result<Option<u64>> {
+        usage::known(base, &self.reference)
+    }
+
     pub(crate) fn measure_size(&self, base: &Path) -> Result<u64> {
         usage::measure(base, &self.reference)
     }
@@ -256,7 +260,7 @@ impl Resolved {
         let labels = &document["config"]["Labels"];
         Ok(Facts {
             created: usage::created(&document),
-            size: usage::known(base, &self.reference)?,
+            size: self.known_size(base)?,
             labels: match labels.is_object() {
                 true => labels.clone(),
                 false => serde_json::json!({}),

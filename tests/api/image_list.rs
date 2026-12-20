@@ -39,6 +39,15 @@ fn published_tags_group_by_configured_id_and_never_start_pulls() {
     let cached = server.base.join("sizes").join(&digest);
     assert_eq!(fs::read_to_string(&cached).unwrap(), size.to_string());
     assert_eq!(list("")[0]["Size"], size);
+    let inspect = |name: &str| server.call("GET", &format!("/v1.44/images/{name}/json"), 200);
+    assert_eq!(inspect("local:demo")["Size"], size);
+    // Inspect by ID must backfill the same legacy layer even before a list.
+    fs::remove_file(&cached).unwrap();
+    let details = inspect(&digest[..12]);
+    assert_eq!(details["Size"], size);
+    assert_eq!(details["Id"], rows[0]["Id"]);
+    assert_eq!(fs::read_to_string(&cached).unwrap(), size.to_string());
+    assert_eq!(inspect("alias:test")["Size"], size);
     for field in ["Created", "Config"] {
         assert!(rows[0].get(field).is_none());
     }
@@ -150,6 +159,15 @@ fn docker_image_ls_formats_and_filters_local_tags() {
     }
     let digest = seed(&server, "local:demo");
     seed(&server, "unrelated:other");
+    let root = server.base.join("images").join(&digest);
+    fs::write(root.join("payload"), vec![1; 65536]).unwrap();
+    let size = docker(
+        &server,
+        &["image", "inspect", "--format", "{{.Size}}", "local:demo"],
+    );
+    assert!(size.trim().parse::<u64>().unwrap() >= 65536);
+    let rows = server.call("GET", "/images/json", 200);
+    assert_eq!(rows[0]["Size"].to_string(), size.trim());
     let output = docker(
         &server,
         &[

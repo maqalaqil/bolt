@@ -215,12 +215,26 @@ impl State {
     }
 }
 
+/// Image list returns an array, while inspect returns one object.
+pub(super) fn needs_measurement(rows: &Value) -> bool {
+    let missing = |row: &Value| row.get("Size").is_none();
+    match rows {
+        Value::Array(images) => images.iter().any(missing),
+        Value::Object(_) => missing(rows),
+        _ => false,
+    }
+}
+
 /// Only the transfer process walks old trees. A concurrent retag must
 /// never cause a different image's size to appear in this snapshot.
 pub(super) fn measure_missing(base: &Path, mut rows: Value) -> Result<Value> {
     crate::runtime::identity::enter(base)?;
     let _lease = image::layers::lease(base)?;
-    for row in rows.as_array_mut().context("missing image rows")? {
+    let images = match &mut rows {
+        Value::Array(images) => images.as_mut_slice(),
+        row => std::slice::from_mut(row),
+    };
+    for row in images {
         if row.get("Size").is_some() {
             continue;
         }

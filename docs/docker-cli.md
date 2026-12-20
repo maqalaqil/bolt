@@ -106,7 +106,9 @@ docker -H "unix://$socket" image ls --filter 'reference=local:*' --quiet --no-tr
 - `dangling=true` returns an empty array. Only tagged images are available. `all=1` lists the same images because Bolt has no intermediate build stages.
 - Use the [same filter encoding as container lists](api.md#names-and-list-filters). Unknown filters, invalid patterns and requests for shared byte counts return HTTP 400.
 
-`Created` is the date that the image itself states. `Size` is the disk space of its extracted layers, including those shared with other images. Imported root filesystems have no date. For older images without recorded sizes, dev.26 measures missing layers in a separate process on first listing and caches the results. A large store can slow the first listing. If a tag changes or a layer cannot be read, Bolt can omit the size and Docker may display zero. This is extracted disk usage, separate from compressed transfer size.
+`Created` is the date that the image itself states. `Size` is the disk space of its extracted layers, including those shared with other images. Imported root filesystems have no date. This is extracted disk usage, separate from compressed transfer size.
+
+In dev.26, use `docker image ls` for size. That release omits `Size` from image inspection, which Docker displays as zero. On the current source branch, `docker image inspect --format '{{.Size}}' app:dev` returns the same measurement in bytes. If a layer has no recorded size, a separate process measures it on the first list or inspect request and caches the result. That request can take longer for large images. A concurrent tag change or an unreadable layer can still leave the size unknown.
 
 To bound work on the API thread, the list request scans at most 1024 tag files and allows up to 8 MiB of matching reference metadata. Exceeding either limit returns HTTP 500 without a partial list. Use `bolt images` for larger stores or inspect an individual tag.
 

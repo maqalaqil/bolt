@@ -1,11 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Report extracted image size in bytes in [`docker image inspect`](docs/docker-cli.md#list-and-tag-local-images-through-the-docker-cli). Older stores can fill in missing sizes on first inspection.
+
 ## 0.3.0-dev.26 · Prerelease
 
 - [Published ports of the Mac engine](docs/macos.md#publish-ports) open on the Mac: TCP and UDP, IPv4 and IPv6, ranges and `-P`. A port that another Mac program uses fails the start, as with Docker.
 - [Build from a Git checkout](docs/docker-cli.md#build-an-image-through-the-docker-api) without disabling Buildx Git metadata. Bolt ignores the source hints. Cached builds can reuse digests of recent files in contexts only Bolt writes.
 - [Save the default builder](docs/build.md#choose-the-builder) with `bolt builder use auto`, `native` or `buildkit`. An explicit `--builder` overrides it for one build.
-- Show missing image sizes in Docker clients, accept null health check timings from the Python SDK and report Mac import read failures promptly.
+- Show missing image sizes in `docker image ls`, accept null health check timings from the Python SDK and report Mac import read failures promptly.
 - Reach [Kubernetes LoadBalancer services](docs/kubernetes.md#reach-services-from-the-host) on localhost. The new [bolt node serve](docs/kubernetes-node.md) command provides CRI v1 version, status and selected image operations. Pod and container calls remain unsupported.
 - Adjust worker reuse and filesystem cleanup during sustained offline jobs. See the [source measurements and remaining p99 tradeoffs](docs/benchmarking.md#source-build-04fa30f). These measurements predate the release binaries.
 
