@@ -147,12 +147,13 @@ Each score counts comparisons where Bolt had higher throughput or lower latency.
 
 | Build | Fixed pool vs. Kiri Lite | Fixed pool vs. Docker | Led in all six rounds vs. Kiri Lite / Docker |
 | --- | ---: | ---: | ---: |
+| [Release dev.27](results/0.3-dev.27/) | 84/84 | 84/84 | 83/84 · 84/84 |
 | [Source 04fa30f](results/04fa30f/) | 84/84 | 84/84 | 83/84 · 84/84 |
 | [Release dev.25](results/0.3-dev.25/) | 70/84 | 84/84 | 67/84 · 84/84 |
 
-Counting rounds separately, Bolt led 503/504 against Kiri Lite and 504/504 against Docker. Several metrics share observations. Bolt led on the single-client no-op maximum in all six rounds. Kiri Lite led on single-client shell p99 in one round. See [each round and every tie or loss](results/04fa30f/README.md#all-individual-ties-and-losses).
+**Dev.27** · Counting rounds separately, Bolt led **503/504** against Kiri Lite and **504/504** against Docker. Bolt led every metric in **5/6** rounds against Kiri Lite and **6/6** against Docker. Several metrics use the same jobs. [See every tie and loss](results/0.3-dev.27/README.md#all-individual-ties-and-losses).
 
-The 6,400-job test ran twice per build on each of three hosts. Across 38,400 timed jobs per build, p99 was **5.704 ms on dev.25** and **6.004 ms on 04fa30f**. The source build had lower p99 in **1/6 pairs**. [See all six pairs and the local comparison](results/04fa30f/README.md#longer-uninterrupted-jobs). This separate test compares Bolt builds only.
+[6,400-job test](results/0.3-dev.27/README.md#longer-uninterrupted-jobs) · Across 38,400 timed jobs per build, p99 was **4.715 ms on dev.25** and **4.795 ms on dev.27**. Dev.27 had lower p99 in **3/6 pairs**. This separate diagnostic compares Bolt releases only.
 
 [Explore the results](https://boltrun.dev/benchmarks/) · [Reproduce the tests](docs/benchmarking.md) · [Raw data](results/)
 

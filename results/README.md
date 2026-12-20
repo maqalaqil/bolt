@@ -1,5 +1,11 @@
 # Benchmark results
 
+## Release dev.27
+
+The published dev.27 Linux ARM64 binary led **84/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2. Bolt led the same **83/84** metrics against Kiri Lite and **84/84** against Docker in all six rounds.
+
+[Per-round scores, raw samples and verification](./0.3-dev.27/)
+
 ## Source build 04fa30f
 
 [Bolt source build 04fa30f](https://github.com/maqalaqil/bolt/commit/04fa30f7c61eb5d5666e6ccf393233a823bb64ac) led **84/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2 on the fixed Ubuntu ARM64 image. Bolt led every comparison in **5/6 rounds** against Kiri Lite and **6/6** against Docker. It led on the same **83/84 metrics against Kiri Lite** and **84/84 against Docker** in all six rounds.

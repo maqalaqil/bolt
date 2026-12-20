@@ -4,7 +4,38 @@ The native benchmark compares complete container lifecycles on a single Linux ho
 
 For a source build or dev.27, the idle benchmark workflow’s separate `phases` run alternates the selected build with the checksum-verified dev.25 ARM64 release on each host. This diagnostic times individual API requests. It does not affect the Kiri or Docker scores. Release comparisons below retain their original baselines.
 
-To test the published dev.27 binary, select `dev.27` and `full` in the [idle workflow](../.github/workflows/idle-bench.yml). Enter the Linux ARM64 archive SHA-256 `d6e00d6a44cbe1c17e9eb3e9848978c943bc090ef8dd7b9d205be316696eca6d`. Use `phases` separately for the 1,200-job and 6,400-job diagnostics.
+## Release dev.27
+
+The published dev.27 Linux ARM64 binary led **84/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2. Bolt led the same **83/84** metrics against Kiri Lite and **84/84** against Docker in all six rounds.
+
+Counting rounds separately, Bolt led **503/504** against Kiri Lite and **504/504** against Docker. Bolt led every metric in **5/6** rounds against Kiri Lite and **6/6** against Docker. Several metrics use the same jobs.
+
+| Sample | vs. Kiri Lite | vs. Docker |
+| --- | ---: | ---: |
+| Fixed pool | 84/84 | 84/84 |
+| Fixed 1 | 83/84 | 84/84 |
+| Fixed 2 | 84/84 | 84/84 |
+| Fixed 3 | 84/84 | 84/84 |
+| Repeat 1 | 84/84 | 84/84 |
+| Repeat 2 | 84/84 | 84/84 |
+| Repeat 3 | 84/84 | 84/84 |
+
+The first three rounds used a fixed Ubuntu ARM64 image. The next three used fresh VMs without an image pin. We kept all 280,800 timed competitive jobs. The 21 VMs, including three separate diagnostic hosts, recorded 98.74% to 99.78% CPU idle across the 24 accepted 30-second checks. A quiet guest before a run cannot guarantee a quiet physical host throughout it.
+
+Single-client shell p99 under sustained load was 6.035 ms for Bolt versus 5.273 ms for Kiri Lite in fixed round 1. Bolt led that metric in the other five rounds. Pooling the three fixed rounds gives 4.101 ms for Bolt and 11.874 ms for Kiri Lite.
+
+| Round | Bolt shell p99 | Kiri shell p99 | Bolt no-op max | Kiri no-op max |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed 1 | 6.035 | 5.273 | 4.690 | 15.127 |
+| Fixed 2 | 2.901 | 5.520 | 3.711 | 12.134 |
+| Fixed 3 | 5.493 | 15.458 | 48.443 | 52.581 |
+| Repeat 1 | 2.889 | 5.629 | 4.057 | 17.784 |
+| Repeat 2 | 6.656 | 8.693 | 7.599 | 11.785 |
+| Repeat 3 | 2.466 | 8.619 | 6.036 | 17.140 |
+
+The table shows sustained single-client timings in milliseconds against Kiri Lite. For a separate 6,400-job test, we reversed the order of the two releases on each of three hosts. Across 38,400 timed jobs per build, p99 was **4.715 ms on dev.25** and **4.795 ms on dev.27**. Dev.27 had lower p99 in **3/6 pairs**. This separate diagnostic compares Bolt releases only. Jobs over 10 ms fell from 176 to 151.
+
+[All samples and verification](../results/0.3-dev.27/) · [Individual ties and losses](../results/0.3-dev.27/README.md#all-individual-ties-and-losses) · [Reproduce on fresh runners](#repeat-on-fresh-arm64-runners)
 
 ## Source build 04fa30f
 
@@ -279,9 +310,9 @@ The [previous dev.21 series](../results/0.3-dev.21/) ran 140,400 jobs on a busy 
 
 ## Repeat on fresh ARM64 runners
 
-Use the [Idle ARM64 comparison workflow](../.github/workflows/idle-bench.yml) on master. It runs only on manual dispatch. Choose `dev.25` and supply the [published archive digest](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/bolt-0.3.0-dev.25-linux-aarch64.tar.gz.sha256) in `archive_sha256` (the 64 hex digits only). The runner verifies the download before extraction, checks the version and records the binary digest. Choose `dev.21` or `dev.22` for earlier releases or `source` to compile the selected commit. Choose `smoke` to exercise all three paths with small samples. Only `full` runs three trials of each series, with one disposable Ubuntu VM for each of the nine trials. Each VM runs only its assigned series. Trial numbers group independent runners for comparison. During an Ubuntu image rollout, set the optional `image` input to the exact `ImageVersion` from a smoke artifact. A mismatch stops that job before setup. Retry the failed jobs to obtain matching runners. Never replace a completed trial because of its score.
+Use the [Idle ARM64 comparison workflow](../.github/workflows/idle-bench.yml) on master. It runs only on manual dispatch. Choose `dev.27` and supply the [published archive digest](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.27/bolt-0.3.0-dev.27-linux-aarch64.tar.gz.sha256) in `archive_sha256` (the 64 hex digits only). The runner verifies the download before extraction, checks the version and records the binary digest. Choose `dev.21`, `dev.22` or `dev.25` for earlier releases or `source` to compile the selected commit. Choose `smoke` to exercise all three paths with small samples. Only `full` runs three trials of each series, with one disposable Ubuntu VM for each of the nine trials. Each VM runs only its assigned series. Trial numbers group independent runners for comparison. During an Ubuntu image rollout, set the optional `image` input to the exact `ImageVersion` from a smoke artifact. A mismatch stops that job before setup. Retry the failed jobs to obtain matching runners. Never replace a completed trial because of its score.
 
-For a separate diagnostic, select `phases`. It uses three fresh VMs to time create, start, wait and remove separately for single-client no-ops. Each VM runs six blocks per build with a fresh daemon, five warmups and 1,200 timed jobs per block. The `source` option compares against dev.25. Selecting `dev.22` or `dev.25` compares against dev.21. Each pair reverses the previous order. For source builds the workflow then checks for another 30 seconds at 95% CPU idle or higher and saves the check in `long-preflight.json`. Two more pairs run 6,400 uninterrupted jobs per block with a fresh daemon, five warmups and four seconds of rest between blocks. Their raw timings go in `long.json`. The `phases.json` artifact records each observation in nanoseconds. This includes client and scheduling time. It cannot attribute a stall to a specific kernel operation. These instrumented jobs never contribute to the published comparison scores.
+For a separate diagnostic, select `phases`. It uses three fresh VMs to time create, start, wait and remove separately for single-client no-ops. Each VM runs six blocks per build with a fresh daemon, five warmups and 1,200 timed jobs per block. Both `source` and `dev.27` compare against dev.25. Selecting `dev.22` or `dev.25` compares against dev.21. Each pair reverses the previous order. For source builds and dev.27 the workflow then checks for another 30 seconds at 95% CPU idle or higher and saves the check in `long-preflight.json`. Two more pairs run 6,400 uninterrupted jobs per block with a fresh daemon, five warmups and four seconds of rest between blocks. Their raw timings go in `long.json`. The `phases.json` artifact records each observation in nanoseconds. This includes client and scheduling time. It cannot attribute a stall to a specific kernel operation. These instrumented jobs never contribute to the published comparison scores.
 
 The [preflight](../bench/idle/quiet.py) reads aggregate CPU counters after setup. It requires at least 95% idle time in a 30-second window, counting I/O wait and stolen CPU time as non-idle. It saves all windows and stops after six unsuccessful attempts. This measures guest activity before timing. The physical host may be shared and activity can change during a trial. Compare results only within matching environments.
 
