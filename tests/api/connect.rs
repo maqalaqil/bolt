@@ -1,5 +1,5 @@
 //! Containers on several networks, and changes while they run.
-use super::{docker, docker_command, Server};
+use super::{docker, docker_command, read_reply, Server};
 use serde_json::{json, Value};
 use std::{
     env,
@@ -9,6 +9,32 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[test]
+fn docker_java_can_connect_with_a_null_container_config_only() {
+    let mut server = Server::start("java-connect");
+    let endpoint = "/networks/bridge/connect";
+    let connect = |body: Value, status| {
+        read_reply(server.request("POST", endpoint, &body.to_string()), status);
+    };
+    // A well-formed request reaches lookup of the missing container.
+    connect(
+        json!({"containerConfig":null,"Container":"missing","EndpointConfig":null}),
+        404,
+    );
+    for value in [json!(true), json!({}), json!([]), json!("")] {
+        connect(json!({"Container":"missing","containerConfig":value}), 400);
+    }
+    connect(
+        json!({"containerConfig":null,"Container":"missing","unexpected":null}),
+        400,
+    );
+    connect(
+        json!({"containerConfig":null,"Container":"missing","EndpointConfig":{"Unknown":true}}),
+        400,
+    );
+    server.shutdown();
+}
 
 const SERVE: &str = "while true; do hostname | nc -l -p 80; done";
 

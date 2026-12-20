@@ -17,6 +17,11 @@ struct Connect {
     container: String,
     #[serde(default)]
     endpoint_config: Value,
+    // docker-java includes this unused property in network connect calls.
+    // A unit accepts JSON null only. Real endpoint options still go through
+    // the regular EndpointConfig checks.
+    #[serde(default, rename = "containerConfig")]
+    _container_config: (),
 }
 
 #[derive(Deserialize)]

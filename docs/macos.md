@@ -121,6 +121,8 @@ The app and the command use the same engine. If the app started Linux, quitting 
 
 ### Let a trusted container control Bolt
 
+**Requires a source build after dev.27.** The dev.27 Mac download does not have this flag.
+
 Some tools, including Floci and Testcontainers, start sibling containers through a Docker socket. By default the Mac engine refuses to mount its API socket. **A container with this mount controls the entire engine, even with `:ro`.** It can read volumes and use your shared Mac folders. Enable this only for trusted projects and clients.
 
 Start a stopped engine with `bolt engine start --allow-api-socket`. If it is running, check your workloads first. Restarting stops all containers, including unrelated ones.

@@ -340,7 +340,7 @@ Choose up to 64 existing, non-overlapping absolute directories. The shares canno
 
 Tools such as Portainer, Traefik or Testcontainers expect the API socket inside their container. **This gives the container full control of the engine.** It can start other containers, read every volume and use all folders shared by the server, in effect with your own rights to them. `:ro` does not limit this, since it protects only the file and not what is sent through it. Use images that you trust.
 
-The server refuses it unless it was started with `--allow-api-socket`. On macOS, follow the [per-boot engine instructions](macos.md#let-a-trusted-container-control-bolt). Use the following command on a native Linux server.
+The server refuses it unless it was started with `--allow-api-socket`. On macOS, this requires a source build after dev.27. Follow the [per-boot engine instructions](macos.md#let-a-trusted-container-control-bolt). Use the following command on a native Linux server.
 
 ```sh
 bolt serve --socket "$BOLT_HOME/run/api.sock" --allow-api-socket
@@ -608,6 +608,8 @@ Container inspect shows the effective `Config.Entrypoint` and `Config.Cmd` separ
 `GET /version` reports `Version` 25.0.0, the Docker Engine release that brought API 1.44, because clients such as Testcontainers for Java refuse servers older than a Docker release they know. Bolt's own version is in `BoltVersion` and in `Components`. `docker info` still shows Bolt's version as the server version.
 
 ### Unset fields
+
+Source builds after dev.27 accept the extra `"containerConfig": null` sent by docker-java on network connect requests. Non-null values are rejected. Use `EndpointConfig` to configure a network attachment.
 
 Every create field of the Docker API may be `null` or hold Docker’s empty value: `false`, `0`, `""`, `[]` or `{}`. Bolt treats these like a missing field. The same applies to a restart policy of `no`, a `json-file` log configuration without options, `PidsLimit` and `MemorySwappiness` of `-1`, `IpcMode` `private` and `Isolation` `default`. `Cmd` and `Entrypoint` are the exception, because an empty array there [clears a default](#create-options). An empty `MaskedPaths` or `ReadonlyPaths` array asks Docker to drop a protection, so Bolt rejects it.
 
