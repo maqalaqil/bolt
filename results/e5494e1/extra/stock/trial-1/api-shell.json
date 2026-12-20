@@ -1,0 +1,2180 @@
+{
+  "utc": "2026-12-20T16:25:59Z",
+  "host": {
+    "kernel": "6.8.0-1077-azure",
+    "arch": "aarch64",
+    "cpus": 4,
+    "python": "3.10.12",
+    "fb_tunnels_only_for_init_net": 0
+  },
+  "method": "create/start/wait/remove, HTTP over AF_UNIX, no attach, nearest-rank p95",
+  "job": {
+    "Image": "bolt-local:bench",
+    "Cmd": [
+      "/bin/sh",
+      "-ec",
+      "p=/tmp/bolt-bench-data\ntest ! -e \"$p\"\nprintf '%s\\n' \"$1\" > \"$p\"\nIFS= read -r value < \"$p\"\ntest \"$value\" = \"$1\"\nprintf 'ok:%s\\n' \"$value\"",
+      "bench"
+    ],
+    "HostConfig": {
+      "NetworkMode": "none"
+    }
+  },
+  "api": "/v1.44",
+  "runs": 100,
+  "warmups": 5,
+  "workload": "shell",
+  "order": "rotate left by one per round, starting with listed names at round 0",
+  "names": [
+    "bolt",
+    "docker",
+    "kiri"
+  ],
+  "engines": {
+    "bolt": {
+      "status": "ok",
+      "socket": "/tmp/tmp.6mJ7Nljgyb/bolt.sock",
+      "version": "0.3.0-dev.27",
+      "api_version": "1.44",
+      "image_id": "sha256:2ba6e0c6091bbf5f0d106ec673cfd4cd0fa5911f75f632ea149b3a81e4dad65d",
+      "diff_ids": [
+        "sha256:2ba6e0c6091bbf5f0d106ec673cfd4cd0fa5911f75f632ea149b3a81e4dad65d"
+      ],
+      "raw_ms": [
+        2.21838,
+        2.128305,
+        1.853163,
+        2.06019,
+        2.216396,
+        1.902784,
+        2.169623,
+        2.239226,
+        1.792999,
+        2.017345,
+        2.042255,
+        1.767697,
+        2.330109,
+        2.177471,
+        1.748602,
+        1.941326,
+        2.203269,
+        1.841972,
+        1.996362,
+        2.199189,
+        2.043719,
+        2.136114,
+        2.14664,
+        1.835108,
+        1.935998,
+        2.154664,
+        1.916191,
+        2.151064,
+        2.220691,
+        1.740474,
+        2.020784,
+        2.200605,
+        1.971724,
+        2.358787,
+        2.250266,
+        1.840571,
+        2.354715,
+        2.207076,
+        1.747657,
+        2.101404,
+        2.108155,
+        1.964068,
+        2.09362,
+        2.177135,
+        1.71698,
+        1.946061,
+        2.102587,
+        1.665391,
+        2.188406,
+        2.21458,
+        1.77948,
+        2.045263,
+        2.284048,
+        1.679582,
+        1.948629,
+        2.258097,
+        2.984868,
+        2.084853,
+        3.025945,
+        2.653856,
+        2.156328,
+        2.293144,
+        1.741458,
+        2.38545,
+        2.202061,
+        1.90412,
+        2.047991,
+        2.205861,
+        1.808206,
+        2.32567,
+        2.353452,
+        1.810286,
+        2.067405,
+        2.413119,
+        1.787744,
+        1.907447,
+        2.203205,
+        1.923135,
+        1.989523,
+        2.229604,
+        1.724004,
+        1.991291,
+        2.18739,
+        1.716956,
+        2.068046,
+        2.123138,
+        1.854699,
+        2.158904,
+        2.137985,
+        1.745953,
+        1.99725,
+        2.456621,
+        2.035136,
+        2.135218,
+        2.242306,
+        1.803142,
+        2.207076,
+        2.261898,
+        1.840884,
+        2.082588
+      ],
+      "median_ms": 2.0892365,
+      "p95_ms": 2.38545
+    },
+    "docker": {
+      "status": "ok",
+      "socket": "/run/bench-docker.sock",
+      "version": "29.10.2",
+      "api_version": "1.57",
+      "image_id": "sha256:d5bf62f1b9e040846de690f53921b6fa1dd27bb674d5b9cad9c5ad237e23f2df",
+      "diff_ids": [
+        "sha256:2ba6e0c6091bbf5f0d106ec673cfd4cd0fa5911f75f632ea149b3a81e4dad65d"
+      ],
+      "raw_ms": [
+        106.08397,
+        91.107763,
+        97.131719,
+        116.307878,
+        99.989459,
+        103.62339,
+        104.572482,
+        84.852342,
+        103.186041,
+        102.981566,
+        89.601906,
+        107.558406,
+        102.790554,
+        87.176315,
+        118.864156,
+        105.230313,
+        94.28821,
+        112.918748,
+        98.962996,
+        91.105635,
+        106.093402,
+        97.483113,
+        90.660648,
+        103.30513,
+        94.408195,
+        102.50634,
+        94.603806,
+        104.707673,
+        95.51531,
+        109.70363,
+        90.174718,
+        97.509847,
+        112.456945,
+        103.203944,
+        95.239935,
+        100.984292,
+        89.768024,
+        92.08863,
+        113.925444,
+        100.252051,
+        98.015975,
+        108.94543,
+        93.303657,
+        88.560468,
+        111.180337,
+        106.58741,
+        89.608186,
+        111.494509,
+        105.864768,
+        92.540817,
+        110.363268,
+        98.896447,
+        94.520436,
+        105.872544,
+        104.786069,
+        95.267101,
+        113.775077,
+        113.374792,
+        115.726525,
+        123.77209,
+        107.442584,
+        93.089385,
+        106.064239,
+        97.191102,
+        97.981029,
+        106.999196,
+        104.667303,
+        101.828706,
+        98.762107,
+        107.036226,
+        95.394832,
+        109.307843,
+        101.297596,
+        95.106538,
+        108.477871,
+        88.835518,
+        95.094331,
+        105.280081,
+        104.999698,
+        93.066299,
+        102.205643,
+        93.131727,
+        93.061227,
+        112.647512,
+        102.088274,
+        92.567962,
+        104.908431,
+        104.781072,
+        96.887314,
+        104.042999,
+        101.944403,
+        99.263084,
+        111.830531,
+        100.773389,
+        92.95617,
+        107.228581,
+        114.83267,
+        99.086031,
+        108.264436,
+        99.010972
+      ],
+      "median_ms": 102.01633849999999,
+      "p95_ms": 113.925444
+    },
+    "kiri": {
+      "status": "ok",
+      "socket": "/run/kiri/docker.sock",
+      "version": "0.3.3",
+      "api_version": "1.47",
+      "image_id": "sha256:d5bf62f1b9e040846de690f53921b6fa1dd27bb674d5b9cad9c5ad237e23f2df",
+      "diff_ids": [
+        "sha256:2ba6e0c6091bbf5f0d106ec673cfd4cd0fa5911f75f632ea149b3a81e4dad65d"
+      ],
+      "raw_ms": [
+        6.080744,
+        6.26886,
+        6.212168,
+        6.356959,
+        6.085232,
+        11.034728,
+        5.882957,
+        5.979567,
+        5.899324,
+        6.110159,
+        6.074049,
+        5.876821,
+        5.987782,
+        6.018428,
+        5.998493,
+        5.921339,
+        6.031211,
+        6.386589,
+        6.420115,
+        5.918459,
+        16.841698,
+        6.23971,
+        6.326417,
+        6.35867,
+        5.70536,
+        6.094535,
+        6.257477,
+        5.567193,
+        6.50387,
+        6.166299,
+        5.815273,
+        6.070809,
+        14.229175,
+        6.315905,
+        5.950569,
+        6.556906,
+        6.041123,
+        6.153596,
+        6.961793,
+        6.296619,
+        6.322009,
+        11.995652,
+        6.042538,
+        6.030203,
+        6.001933,
+        5.736118,
+        5.930209,
+        6.258613,
+        5.983686,
+        6.435266,
+        6.032156,
+        5.881213,
+        6.248398,
+        6.38439,
+        6.063546,
+        6.988143,
+        18.471731,
+        7.775902,
+        8.073202,
+        9.242089,
+        6.037164,
+        5.955065,
+        6.541419,
+        5.987446,
+        6.371118,
+        15.146525,
+        6.502614,
+        6.101016,
+        6.509941,
+        5.986902,
+        6.239455,
+        6.326449,
+        6.376006,
+        6.234711,
+        6.558067,
+        6.690658,
+        6.181443,
+        5.731071,
+        5.977903,
+        6.274596,
+        6.402885,
+        6.401293,
+        6.129965,
+        6.313058,
+        6.677666,
+        6.155516,
+        5.907835,
+        5.368725,
+        6.106599,
+        6.331489,
+        6.575969,
+        6.604159,
+        13.254244,
+        6.124174,
+        6.172515,
+        6.601392,
+        6.119582,
+        6.273588,
+        6.385606,
+        6.165707
+      ],
+      "median_ms": 6.2234395,
+      "p95_ms": 11.995652
+    }
+  },
+  "iterations": [
+    {
+      "round": 0,
+      "engine": "bolt",
+      "elapsed_ms": 2.21838,
+      "token": "8260cd314716-00000000"
+    },
+    {
+      "round": 0,
+      "engine": "docker",
+      "elapsed_ms": 106.08397,
+      "token": "8260cd314716-00000000"
+    },
+    {
+      "round": 0,
+      "engine": "kiri",
+      "elapsed_ms": 6.080744,
+      "token": "8260cd314716-00000000"
+    },
+    {
+      "round": 1,
+      "engine": "docker",
+      "elapsed_ms": 91.107763,
+      "token": "8260cd314716-00000001"
+    },
+    {
+      "round": 1,
+      "engine": "kiri",
+      "elapsed_ms": 6.26886,
+      "token": "8260cd314716-00000001"
+    },
+    {
+      "round": 1,
+      "engine": "bolt",
+      "elapsed_ms": 2.128305,
+      "token": "8260cd314716-00000001"
+    },
+    {
+      "round": 2,
+      "engine": "kiri",
+      "elapsed_ms": 6.212168,
+      "token": "8260cd314716-00000002"
+    },
+    {
+      "round": 2,
+      "engine": "bolt",
+      "elapsed_ms": 1.853163,
+      "token": "8260cd314716-00000002"
+    },
+    {
+      "round": 2,
+      "engine": "docker",
+      "elapsed_ms": 97.131719,
+      "token": "8260cd314716-00000002"
+    },
+    {
+      "round": 3,
+      "engine": "bolt",
+      "elapsed_ms": 2.06019,
+      "token": "8260cd314716-00000003"
+    },
+    {
+      "round": 3,
+      "engine": "docker",
+      "elapsed_ms": 116.307878,
+      "token": "8260cd314716-00000003"
+    },
+    {
+      "round": 3,
+      "engine": "kiri",
+      "elapsed_ms": 6.356959,
+      "token": "8260cd314716-00000003"
+    },
+    {
+      "round": 4,
+      "engine": "docker",
+      "elapsed_ms": 99.989459,
+      "token": "8260cd314716-00000004"
+    },
+    {
+      "round": 4,
+      "engine": "kiri",
+      "elapsed_ms": 6.085232,
+      "token": "8260cd314716-00000004"
+    },
+    {
+      "round": 4,
+      "engine": "bolt",
+      "elapsed_ms": 2.216396,
+      "token": "8260cd314716-00000004"
+    },
+    {
+      "round": 5,
+      "engine": "kiri",
+      "elapsed_ms": 11.034728,
+      "token": "8260cd314716-00000005"
+    },
+    {
+      "round": 5,
+      "engine": "bolt",
+      "elapsed_ms": 1.902784,
+      "token": "8260cd314716-00000005"
+    },
+    {
+      "round": 5,
+      "engine": "docker",
+      "elapsed_ms": 103.62339,
+      "token": "8260cd314716-00000005"
+    },
+    {
+      "round": 6,
+      "engine": "bolt",
+      "elapsed_ms": 2.169623,
+      "token": "8260cd314716-00000006"
+    },
+    {
+      "round": 6,
+      "engine": "docker",
+      "elapsed_ms": 104.572482,
+      "token": "8260cd314716-00000006"
+    },
+    {
+      "round": 6,
+      "engine": "kiri",
+      "elapsed_ms": 5.882957,
+      "token": "8260cd314716-00000006"
+    },
+    {
+      "round": 7,
+      "engine": "docker",
+      "elapsed_ms": 84.852342,
+      "token": "8260cd314716-00000007"
+    },
+    {
+      "round": 7,
+      "engine": "kiri",
+      "elapsed_ms": 5.979567,
+      "token": "8260cd314716-00000007"
+    },
+    {
+      "round": 7,
+      "engine": "bolt",
+      "elapsed_ms": 2.239226,
+      "token": "8260cd314716-00000007"
+    },
+    {
+      "round": 8,
+      "engine": "kiri",
+      "elapsed_ms": 5.899324,
+      "token": "8260cd314716-00000008"
+    },
+    {
+      "round": 8,
+      "engine": "bolt",
+      "elapsed_ms": 1.792999,
+      "token": "8260cd314716-00000008"
+    },
+    {
+      "round": 8,
+      "engine": "docker",
+      "elapsed_ms": 103.186041,
+      "token": "8260cd314716-00000008"
+    },
+    {
+      "round": 9,
+      "engine": "bolt",
+      "elapsed_ms": 2.017345,
+      "token": "8260cd314716-00000009"
+    },
+    {
+      "round": 9,
+      "engine": "docker",
+      "elapsed_ms": 102.981566,
+      "token": "8260cd314716-00000009"
+    },
+    {
+      "round": 9,
+      "engine": "kiri",
+      "elapsed_ms": 6.110159,
+      "token": "8260cd314716-00000009"
+    },
+    {
+      "round": 10,
+      "engine": "docker",
+      "elapsed_ms": 89.601906,
+      "token": "8260cd314716-00000010"
+    },
+    {
+      "round": 10,
+      "engine": "kiri",
+      "elapsed_ms": 6.074049,
+      "token": "8260cd314716-00000010"
+    },
+    {
+      "round": 10,
+      "engine": "bolt",
+      "elapsed_ms": 2.042255,
+      "token": "8260cd314716-00000010"
+    },
+    {
+      "round": 11,
+      "engine": "kiri",
+      "elapsed_ms": 5.876821,
+      "token": "8260cd314716-00000011"
+    },
+    {
+      "round": 11,
+      "engine": "bolt",
+      "elapsed_ms": 1.767697,
+      "token": "8260cd314716-00000011"
+    },
+    {
+      "round": 11,
+      "engine": "docker",
+      "elapsed_ms": 107.558406,
+      "token": "8260cd314716-00000011"
+    },
+    {
+      "round": 12,
+      "engine": "bolt",
+      "elapsed_ms": 2.330109,
+      "token": "8260cd314716-00000012"
+    },
+    {
+      "round": 12,
+      "engine": "docker",
+      "elapsed_ms": 102.790554,
+      "token": "8260cd314716-00000012"
+    },
+    {
+      "round": 12,
+      "engine": "kiri",
+      "elapsed_ms": 5.987782,
+      "token": "8260cd314716-00000012"
+    },
+    {
+      "round": 13,
+      "engine": "docker",
+      "elapsed_ms": 87.176315,
+      "token": "8260cd314716-00000013"
+    },
+    {
+      "round": 13,
+      "engine": "kiri",
+      "elapsed_ms": 6.018428,
+      "token": "8260cd314716-00000013"
+    },
+    {
+      "round": 13,
+      "engine": "bolt",
+      "elapsed_ms": 2.177471,
+      "token": "8260cd314716-00000013"
+    },
+    {
+      "round": 14,
+      "engine": "kiri",
+      "elapsed_ms": 5.998493,
+      "token": "8260cd314716-00000014"
+    },
+    {
+      "round": 14,
+      "engine": "bolt",
+      "elapsed_ms": 1.748602,
+      "token": "8260cd314716-00000014"
+    },
+    {
+      "round": 14,
+      "engine": "docker",
+      "elapsed_ms": 118.864156,
+      "token": "8260cd314716-00000014"
+    },
+    {
+      "round": 15,
+      "engine": "bolt",
+      "elapsed_ms": 1.941326,
+      "token": "8260cd314716-00000015"
+    },
+    {
+      "round": 15,
+      "engine": "docker",
+      "elapsed_ms": 105.230313,
+      "token": "8260cd314716-00000015"
+    },
+    {
+      "round": 15,
+      "engine": "kiri",
+      "elapsed_ms": 5.921339,
+      "token": "8260cd314716-00000015"
+    },
+    {
+      "round": 16,
+      "engine": "docker",
+      "elapsed_ms": 94.28821,
+      "token": "8260cd314716-00000016"
+    },
+    {
+      "round": 16,
+      "engine": "kiri",
+      "elapsed_ms": 6.031211,
+      "token": "8260cd314716-00000016"
+    },
+    {
+      "round": 16,
+      "engine": "bolt",
+      "elapsed_ms": 2.203269,
+      "token": "8260cd314716-00000016"
+    },
+    {
+      "round": 17,
+      "engine": "kiri",
+      "elapsed_ms": 6.386589,
+      "token": "8260cd314716-00000017"
+    },
+    {
+      "round": 17,
+      "engine": "bolt",
+      "elapsed_ms": 1.841972,
+      "token": "8260cd314716-00000017"
+    },
+    {
+      "round": 17,
+      "engine": "docker",
+      "elapsed_ms": 112.918748,
+      "token": "8260cd314716-00000017"
+    },
+    {
+      "round": 18,
+      "engine": "bolt",
+      "elapsed_ms": 1.996362,
+      "token": "8260cd314716-00000018"
+    },
+    {
+      "round": 18,
+      "engine": "docker",
+      "elapsed_ms": 98.962996,
+      "token": "8260cd314716-00000018"
+    },
+    {
+      "round": 18,
+      "engine": "kiri",
+      "elapsed_ms": 6.420115,
+      "token": "8260cd314716-00000018"
+    },
+    {
+      "round": 19,
+      "engine": "docker",
+      "elapsed_ms": 91.105635,
+      "token": "8260cd314716-00000019"
+    },
+    {
+      "round": 19,
+      "engine": "kiri",
+      "elapsed_ms": 5.918459,
+      "token": "8260cd314716-00000019"
+    },
+    {
+      "round": 19,
+      "engine": "bolt",
+      "elapsed_ms": 2.199189,
+      "token": "8260cd314716-00000019"
+    },
+    {
+      "round": 20,
+      "engine": "kiri",
+      "elapsed_ms": 16.841698,
+      "token": "8260cd314716-00000020"
+    },
+    {
+      "round": 20,
+      "engine": "bolt",
+      "elapsed_ms": 2.043719,
+      "token": "8260cd314716-00000020"
+    },
+    {
+      "round": 20,
+      "engine": "docker",
+      "elapsed_ms": 106.093402,
+      "token": "8260cd314716-00000020"
+    },
+    {
+      "round": 21,
+      "engine": "bolt",
+      "elapsed_ms": 2.136114,
+      "token": "8260cd314716-00000021"
+    },
+    {
+      "round": 21,
+      "engine": "docker",
+      "elapsed_ms": 97.483113,
+      "token": "8260cd314716-00000021"
+    },
+    {
+      "round": 21,
+      "engine": "kiri",
+      "elapsed_ms": 6.23971,
+      "token": "8260cd314716-00000021"
+    },
+    {
+      "round": 22,
+      "engine": "docker",
+      "elapsed_ms": 90.660648,
+      "token": "8260cd314716-00000022"
+    },
+    {
+      "round": 22,
+      "engine": "kiri",
+      "elapsed_ms": 6.326417,
+      "token": "8260cd314716-00000022"
+    },
+    {
+      "round": 22,
+      "engine": "bolt",
+      "elapsed_ms": 2.14664,
+      "token": "8260cd314716-00000022"
+    },
+    {
+      "round": 23,
+      "engine": "kiri",
+      "elapsed_ms": 6.35867,
+      "token": "8260cd314716-00000023"
+    },
+    {
+      "round": 23,
+      "engine": "bolt",
+      "elapsed_ms": 1.835108,
+      "token": "8260cd314716-00000023"
+    },
+    {
+      "round": 23,
+      "engine": "docker",
+      "elapsed_ms": 103.30513,
+      "token": "8260cd314716-00000023"
+    },
+    {
+      "round": 24,
+      "engine": "bolt",
+      "elapsed_ms": 1.935998,
+      "token": "8260cd314716-00000024"
+    },
+    {
+      "round": 24,
+      "engine": "docker",
+      "elapsed_ms": 94.408195,
+      "token": "8260cd314716-00000024"
+    },
+    {
+      "round": 24,
+      "engine": "kiri",
+      "elapsed_ms": 5.70536,
+      "token": "8260cd314716-00000024"
+    },
+    {
+      "round": 25,
+      "engine": "docker",
+      "elapsed_ms": 102.50634,
+      "token": "8260cd314716-00000025"
+    },
+    {
+      "round": 25,
+      "engine": "kiri",
+      "elapsed_ms": 6.094535,
+      "token": "8260cd314716-00000025"
+    },
+    {
+      "round": 25,
+      "engine": "bolt",
+      "elapsed_ms": 2.154664,
+      "token": "8260cd314716-00000025"
+    },
+    {
+      "round": 26,
+      "engine": "kiri",
+      "elapsed_ms": 6.257477,
+      "token": "8260cd314716-00000026"
+    },
+    {
+      "round": 26,
+      "engine": "bolt",
+      "elapsed_ms": 1.916191,
+      "token": "8260cd314716-00000026"
+    },
+    {
+      "round": 26,
+      "engine": "docker",
+      "elapsed_ms": 94.603806,
+      "token": "8260cd314716-00000026"
+    },
+    {
+      "round": 27,
+      "engine": "bolt",
+      "elapsed_ms": 2.151064,
+      "token": "8260cd314716-00000027"
+    },
+    {
+      "round": 27,
+      "engine": "docker",
+      "elapsed_ms": 104.707673,
+      "token": "8260cd314716-00000027"
+    },
+    {
+      "round": 27,
+      "engine": "kiri",
+      "elapsed_ms": 5.567193,
+      "token": "8260cd314716-00000027"
+    },
+    {
+      "round": 28,
+      "engine": "docker",
+      "elapsed_ms": 95.51531,
+      "token": "8260cd314716-00000028"
+    },
+    {
+      "round": 28,
+      "engine": "kiri",
+      "elapsed_ms": 6.50387,
+      "token": "8260cd314716-00000028"
+    },
+    {
+      "round": 28,
+      "engine": "bolt",
+      "elapsed_ms": 2.220691,
+      "token": "8260cd314716-00000028"
+    },
+    {
+      "round": 29,
+      "engine": "kiri",
+      "elapsed_ms": 6.166299,
+      "token": "8260cd314716-00000029"
+    },
+    {
+      "round": 29,
+      "engine": "bolt",
+      "elapsed_ms": 1.740474,
+      "token": "8260cd314716-00000029"
+    },
+    {
+      "round": 29,
+      "engine": "docker",
+      "elapsed_ms": 109.70363,
+      "token": "8260cd314716-00000029"
+    },
+    {
+      "round": 30,
+      "engine": "bolt",
+      "elapsed_ms": 2.020784,
+      "token": "8260cd314716-00000030"
+    },
+    {
+      "round": 30,
+      "engine": "docker",
+      "elapsed_ms": 90.174718,
+      "token": "8260cd314716-00000030"
+    },
+    {
+      "round": 30,
+      "engine": "kiri",
+      "elapsed_ms": 5.815273,
+      "token": "8260cd314716-00000030"
+    },
+    {
+      "round": 31,
+      "engine": "docker",
+      "elapsed_ms": 97.509847,
+      "token": "8260cd314716-00000031"
+    },
+    {
+      "round": 31,
+      "engine": "kiri",
+      "elapsed_ms": 6.070809,
+      "token": "8260cd314716-00000031"
+    },
+    {
+      "round": 31,
+      "engine": "bolt",
+      "elapsed_ms": 2.200605,
+      "token": "8260cd314716-00000031"
+    },
+    {
+      "round": 32,
+      "engine": "kiri",
+      "elapsed_ms": 14.229175,
+      "token": "8260cd314716-00000032"
+    },
+    {
+      "round": 32,
+      "engine": "bolt",
+      "elapsed_ms": 1.971724,
+      "token": "8260cd314716-00000032"
+    },
+    {
+      "round": 32,
+      "engine": "docker",
+      "elapsed_ms": 112.456945,
+      "token": "8260cd314716-00000032"
+    },
+    {
+      "round": 33,
+      "engine": "bolt",
+      "elapsed_ms": 2.358787,
+      "token": "8260cd314716-00000033"
+    },
+    {
+      "round": 33,
+      "engine": "docker",
+      "elapsed_ms": 103.203944,
+      "token": "8260cd314716-00000033"
+    },
+    {
+      "round": 33,
+      "engine": "kiri",
+      "elapsed_ms": 6.315905,
+      "token": "8260cd314716-00000033"
+    },
+    {
+      "round": 34,
+      "engine": "docker",
+      "elapsed_ms": 95.239935,
+      "token": "8260cd314716-00000034"
+    },
+    {
+      "round": 34,
+      "engine": "kiri",
+      "elapsed_ms": 5.950569,
+      "token": "8260cd314716-00000034"
+    },
+    {
+      "round": 34,
+      "engine": "bolt",
+      "elapsed_ms": 2.250266,
+      "token": "8260cd314716-00000034"
+    },
+    {
+      "round": 35,
+      "engine": "kiri",
+      "elapsed_ms": 6.556906,
+      "token": "8260cd314716-00000035"
+    },
+    {
+      "round": 35,
+      "engine": "bolt",
+      "elapsed_ms": 1.840571,
+      "token": "8260cd314716-00000035"
+    },
+    {
+      "round": 35,
+      "engine": "docker",
+      "elapsed_ms": 100.984292,
+      "token": "8260cd314716-00000035"
+    },
+    {
+      "round": 36,
+      "engine": "bolt",
+      "elapsed_ms": 2.354715,
+      "token": "8260cd314716-00000036"
+    },
+    {
+      "round": 36,
+      "engine": "docker",
+      "elapsed_ms": 89.768024,
+      "token": "8260cd314716-00000036"
+    },
+    {
+      "round": 36,
+      "engine": "kiri",
+      "elapsed_ms": 6.041123,
+      "token": "8260cd314716-00000036"
+    },
+    {
+      "round": 37,
+      "engine": "docker",
+      "elapsed_ms": 92.08863,
+      "token": "8260cd314716-00000037"
+    },
+    {
+      "round": 37,
+      "engine": "kiri",
+      "elapsed_ms": 6.153596,
+      "token": "8260cd314716-00000037"
+    },
+    {
+      "round": 37,
+      "engine": "bolt",
+      "elapsed_ms": 2.207076,
+      "token": "8260cd314716-00000037"
+    },
+    {
+      "round": 38,
+      "engine": "kiri",
+      "elapsed_ms": 6.961793,
+      "token": "8260cd314716-00000038"
+    },
+    {
+      "round": 38,
+      "engine": "bolt",
+      "elapsed_ms": 1.747657,
+      "token": "8260cd314716-00000038"
+    },
+    {
+      "round": 38,
+      "engine": "docker",
+      "elapsed_ms": 113.925444,
+      "token": "8260cd314716-00000038"
+    },
+    {
+      "round": 39,
+      "engine": "bolt",
+      "elapsed_ms": 2.101404,
+      "token": "8260cd314716-00000039"
+    },
+    {
+      "round": 39,
+      "engine": "docker",
+      "elapsed_ms": 100.252051,
+      "token": "8260cd314716-00000039"
+    },
+    {
+      "round": 39,
+      "engine": "kiri",
+      "elapsed_ms": 6.296619,
+      "token": "8260cd314716-00000039"
+    },
+    {
+      "round": 40,
+      "engine": "docker",
+      "elapsed_ms": 98.015975,
+      "token": "8260cd314716-00000040"
+    },
+    {
+      "round": 40,
+      "engine": "kiri",
+      "elapsed_ms": 6.322009,
+      "token": "8260cd314716-00000040"
+    },
+    {
+      "round": 40,
+      "engine": "bolt",
+      "elapsed_ms": 2.108155,
+      "token": "8260cd314716-00000040"
+    },
+    {
+      "round": 41,
+      "engine": "kiri",
+      "elapsed_ms": 11.995652,
+      "token": "8260cd314716-00000041"
+    },
+    {
+      "round": 41,
+      "engine": "bolt",
+      "elapsed_ms": 1.964068,
+      "token": "8260cd314716-00000041"
+    },
+    {
+      "round": 41,
+      "engine": "docker",
+      "elapsed_ms": 108.94543,
+      "token": "8260cd314716-00000041"
+    },
+    {
+      "round": 42,
+      "engine": "bolt",
+      "elapsed_ms": 2.09362,
+      "token": "8260cd314716-00000042"
+    },
+    {
+      "round": 42,
+      "engine": "docker",
+      "elapsed_ms": 93.303657,
+      "token": "8260cd314716-00000042"
+    },
+    {
+      "round": 42,
+      "engine": "kiri",
+      "elapsed_ms": 6.042538,
+      "token": "8260cd314716-00000042"
+    },
+    {
+      "round": 43,
+      "engine": "docker",
+      "elapsed_ms": 88.560468,
+      "token": "8260cd314716-00000043"
+    },
+    {
+      "round": 43,
+      "engine": "kiri",
+      "elapsed_ms": 6.030203,
+      "token": "8260cd314716-00000043"
+    },
+    {
+      "round": 43,
+      "engine": "bolt",
+      "elapsed_ms": 2.177135,
+      "token": "8260cd314716-00000043"
+    },
+    {
+      "round": 44,
+      "engine": "kiri",
+      "elapsed_ms": 6.001933,
+      "token": "8260cd314716-00000044"
+    },
+    {
+      "round": 44,
+      "engine": "bolt",
+      "elapsed_ms": 1.71698,
+      "token": "8260cd314716-00000044"
+    },
+    {
+      "round": 44,
+      "engine": "docker",
+      "elapsed_ms": 111.180337,
+      "token": "8260cd314716-00000044"
+    },
+    {
+      "round": 45,
+      "engine": "bolt",
+      "elapsed_ms": 1.946061,
+      "token": "8260cd314716-00000045"
+    },
+    {
+      "round": 45,
+      "engine": "docker",
+      "elapsed_ms": 106.58741,
+      "token": "8260cd314716-00000045"
+    },
+    {
+      "round": 45,
+      "engine": "kiri",
+      "elapsed_ms": 5.736118,
+      "token": "8260cd314716-00000045"
+    },
+    {
+      "round": 46,
+      "engine": "docker",
+      "elapsed_ms": 89.608186,
+      "token": "8260cd314716-00000046"
+    },
+    {
+      "round": 46,
+      "engine": "kiri",
+      "elapsed_ms": 5.930209,
+      "token": "8260cd314716-00000046"
+    },
+    {
+      "round": 46,
+      "engine": "bolt",
+      "elapsed_ms": 2.102587,
+      "token": "8260cd314716-00000046"
+    },
+    {
+      "round": 47,
+      "engine": "kiri",
+      "elapsed_ms": 6.258613,
+      "token": "8260cd314716-00000047"
+    },
+    {
+      "round": 47,
+      "engine": "bolt",
+      "elapsed_ms": 1.665391,
+      "token": "8260cd314716-00000047"
+    },
+    {
+      "round": 47,
+      "engine": "docker",
+      "elapsed_ms": 111.494509,
+      "token": "8260cd314716-00000047"
+    },
+    {
+      "round": 48,
+      "engine": "bolt",
+      "elapsed_ms": 2.188406,
+      "token": "8260cd314716-00000048"
+    },
+    {
+      "round": 48,
+      "engine": "docker",
+      "elapsed_ms": 105.864768,
+      "token": "8260cd314716-00000048"
+    },
+    {
+      "round": 48,
+      "engine": "kiri",
+      "elapsed_ms": 5.983686,
+      "token": "8260cd314716-00000048"
+    },
+    {
+      "round": 49,
+      "engine": "docker",
+      "elapsed_ms": 92.540817,
+      "token": "8260cd314716-00000049"
+    },
+    {
+      "round": 49,
+      "engine": "kiri",
+      "elapsed_ms": 6.435266,
+      "token": "8260cd314716-00000049"
+    },
+    {
+      "round": 49,
+      "engine": "bolt",
+      "elapsed_ms": 2.21458,
+      "token": "8260cd314716-00000049"
+    },
+    {
+      "round": 50,
+      "engine": "kiri",
+      "elapsed_ms": 6.032156,
+      "token": "8260cd314716-00000050"
+    },
+    {
+      "round": 50,
+      "engine": "bolt",
+      "elapsed_ms": 1.77948,
+      "token": "8260cd314716-00000050"
+    },
+    {
+      "round": 50,
+      "engine": "docker",
+      "elapsed_ms": 110.363268,
+      "token": "8260cd314716-00000050"
+    },
+    {
+      "round": 51,
+      "engine": "bolt",
+      "elapsed_ms": 2.045263,
+      "token": "8260cd314716-00000051"
+    },
+    {
+      "round": 51,
+      "engine": "docker",
+      "elapsed_ms": 98.896447,
+      "token": "8260cd314716-00000051"
+    },
+    {
+      "round": 51,
+      "engine": "kiri",
+      "elapsed_ms": 5.881213,
+      "token": "8260cd314716-00000051"
+    },
+    {
+      "round": 52,
+      "engine": "docker",
+      "elapsed_ms": 94.520436,
+      "token": "8260cd314716-00000052"
+    },
+    {
+      "round": 52,
+      "engine": "kiri",
+      "elapsed_ms": 6.248398,
+      "token": "8260cd314716-00000052"
+    },
+    {
+      "round": 52,
+      "engine": "bolt",
+      "elapsed_ms": 2.284048,
+      "token": "8260cd314716-00000052"
+    },
+    {
+      "round": 53,
+      "engine": "kiri",
+      "elapsed_ms": 6.38439,
+      "token": "8260cd314716-00000053"
+    },
+    {
+      "round": 53,
+      "engine": "bolt",
+      "elapsed_ms": 1.679582,
+      "token": "8260cd314716-00000053"
+    },
+    {
+      "round": 53,
+      "engine": "docker",
+      "elapsed_ms": 105.872544,
+      "token": "8260cd314716-00000053"
+    },
+    {
+      "round": 54,
+      "engine": "bolt",
+      "elapsed_ms": 1.948629,
+      "token": "8260cd314716-00000054"
+    },
+    {
+      "round": 54,
+      "engine": "docker",
+      "elapsed_ms": 104.786069,
+      "token": "8260cd314716-00000054"
+    },
+    {
+      "round": 54,
+      "engine": "kiri",
+      "elapsed_ms": 6.063546,
+      "token": "8260cd314716-00000054"
+    },
+    {
+      "round": 55,
+      "engine": "docker",
+      "elapsed_ms": 95.267101,
+      "token": "8260cd314716-00000055"
+    },
+    {
+      "round": 55,
+      "engine": "kiri",
+      "elapsed_ms": 6.988143,
+      "token": "8260cd314716-00000055"
+    },
+    {
+      "round": 55,
+      "engine": "bolt",
+      "elapsed_ms": 2.258097,
+      "token": "8260cd314716-00000055"
+    },
+    {
+      "round": 56,
+      "engine": "kiri",
+      "elapsed_ms": 18.471731,
+      "token": "8260cd314716-00000056"
+    },
+    {
+      "round": 56,
+      "engine": "bolt",
+      "elapsed_ms": 2.984868,
+      "token": "8260cd314716-00000056"
+    },
+    {
+      "round": 56,
+      "engine": "docker",
+      "elapsed_ms": 113.775077,
+      "token": "8260cd314716-00000056"
+    },
+    {
+      "round": 57,
+      "engine": "bolt",
+      "elapsed_ms": 2.084853,
+      "token": "8260cd314716-00000057"
+    },
+    {
+      "round": 57,
+      "engine": "docker",
+      "elapsed_ms": 113.374792,
+      "token": "8260cd314716-00000057"
+    },
+    {
+      "round": 57,
+      "engine": "kiri",
+      "elapsed_ms": 7.775902,
+      "token": "8260cd314716-00000057"
+    },
+    {
+      "round": 58,
+      "engine": "docker",
+      "elapsed_ms": 115.726525,
+      "token": "8260cd314716-00000058"
+    },
+    {
+      "round": 58,
+      "engine": "kiri",
+      "elapsed_ms": 8.073202,
+      "token": "8260cd314716-00000058"
+    },
+    {
+      "round": 58,
+      "engine": "bolt",
+      "elapsed_ms": 3.025945,
+      "token": "8260cd314716-00000058"
+    },
+    {
+      "round": 59,
+      "engine": "kiri",
+      "elapsed_ms": 9.242089,
+      "token": "8260cd314716-00000059"
+    },
+    {
+      "round": 59,
+      "engine": "bolt",
+      "elapsed_ms": 2.653856,
+      "token": "8260cd314716-00000059"
+    },
+    {
+      "round": 59,
+      "engine": "docker",
+      "elapsed_ms": 123.77209,
+      "token": "8260cd314716-00000059"
+    },
+    {
+      "round": 60,
+      "engine": "bolt",
+      "elapsed_ms": 2.156328,
+      "token": "8260cd314716-00000060"
+    },
+    {
+      "round": 60,
+      "engine": "docker",
+      "elapsed_ms": 107.442584,
+      "token": "8260cd314716-00000060"
+    },
+    {
+      "round": 60,
+      "engine": "kiri",
+      "elapsed_ms": 6.037164,
+      "token": "8260cd314716-00000060"
+    },
+    {
+      "round": 61,
+      "engine": "docker",
+      "elapsed_ms": 93.089385,
+      "token": "8260cd314716-00000061"
+    },
+    {
+      "round": 61,
+      "engine": "kiri",
+      "elapsed_ms": 5.955065,
+      "token": "8260cd314716-00000061"
+    },
+    {
+      "round": 61,
+      "engine": "bolt",
+      "elapsed_ms": 2.293144,
+      "token": "8260cd314716-00000061"
+    },
+    {
+      "round": 62,
+      "engine": "kiri",
+      "elapsed_ms": 6.541419,
+      "token": "8260cd314716-00000062"
+    },
+    {
+      "round": 62,
+      "engine": "bolt",
+      "elapsed_ms": 1.741458,
+      "token": "8260cd314716-00000062"
+    },
+    {
+      "round": 62,
+      "engine": "docker",
+      "elapsed_ms": 106.064239,
+      "token": "8260cd314716-00000062"
+    },
+    {
+      "round": 63,
+      "engine": "bolt",
+      "elapsed_ms": 2.38545,
+      "token": "8260cd314716-00000063"
+    },
+    {
+      "round": 63,
+      "engine": "docker",
+      "elapsed_ms": 97.191102,
+      "token": "8260cd314716-00000063"
+    },
+    {
+      "round": 63,
+      "engine": "kiri",
+      "elapsed_ms": 5.987446,
+      "token": "8260cd314716-00000063"
+    },
+    {
+      "round": 64,
+      "engine": "docker",
+      "elapsed_ms": 97.981029,
+      "token": "8260cd314716-00000064"
+    },
+    {
+      "round": 64,
+      "engine": "kiri",
+      "elapsed_ms": 6.371118,
+      "token": "8260cd314716-00000064"
+    },
+    {
+      "round": 64,
+      "engine": "bolt",
+      "elapsed_ms": 2.202061,
+      "token": "8260cd314716-00000064"
+    },
+    {
+      "round": 65,
+      "engine": "kiri",
+      "elapsed_ms": 15.146525,
+      "token": "8260cd314716-00000065"
+    },
+    {
+      "round": 65,
+      "engine": "bolt",
+      "elapsed_ms": 1.90412,
+      "token": "8260cd314716-00000065"
+    },
+    {
+      "round": 65,
+      "engine": "docker",
+      "elapsed_ms": 106.999196,
+      "token": "8260cd314716-00000065"
+    },
+    {
+      "round": 66,
+      "engine": "bolt",
+      "elapsed_ms": 2.047991,
+      "token": "8260cd314716-00000066"
+    },
+    {
+      "round": 66,
+      "engine": "docker",
+      "elapsed_ms": 104.667303,
+      "token": "8260cd314716-00000066"
+    },
+    {
+      "round": 66,
+      "engine": "kiri",
+      "elapsed_ms": 6.502614,
+      "token": "8260cd314716-00000066"
+    },
+    {
+      "round": 67,
+      "engine": "docker",
+      "elapsed_ms": 101.828706,
+      "token": "8260cd314716-00000067"
+    },
+    {
+      "round": 67,
+      "engine": "kiri",
+      "elapsed_ms": 6.101016,
+      "token": "8260cd314716-00000067"
+    },
+    {
+      "round": 67,
+      "engine": "bolt",
+      "elapsed_ms": 2.205861,
+      "token": "8260cd314716-00000067"
+    },
+    {
+      "round": 68,
+      "engine": "kiri",
+      "elapsed_ms": 6.509941,
+      "token": "8260cd314716-00000068"
+    },
+    {
+      "round": 68,
+      "engine": "bolt",
+      "elapsed_ms": 1.808206,
+      "token": "8260cd314716-00000068"
+    },
+    {
+      "round": 68,
+      "engine": "docker",
+      "elapsed_ms": 98.762107,
+      "token": "8260cd314716-00000068"
+    },
+    {
+      "round": 69,
+      "engine": "bolt",
+      "elapsed_ms": 2.32567,
+      "token": "8260cd314716-00000069"
+    },
+    {
+      "round": 69,
+      "engine": "docker",
+      "elapsed_ms": 107.036226,
+      "token": "8260cd314716-00000069"
+    },
+    {
+      "round": 69,
+      "engine": "kiri",
+      "elapsed_ms": 5.986902,
+      "token": "8260cd314716-00000069"
+    },
+    {
+      "round": 70,
+      "engine": "docker",
+      "elapsed_ms": 95.394832,
+      "token": "8260cd314716-00000070"
+    },
+    {
+      "round": 70,
+      "engine": "kiri",
+      "elapsed_ms": 6.239455,
+      "token": "8260cd314716-00000070"
+    },
+    {
+      "round": 70,
+      "engine": "bolt",
+      "elapsed_ms": 2.353452,
+      "token": "8260cd314716-00000070"
+    },
+    {
+      "round": 71,
+      "engine": "kiri",
+      "elapsed_ms": 6.326449,
+      "token": "8260cd314716-00000071"
+    },
+    {
+      "round": 71,
+      "engine": "bolt",
+      "elapsed_ms": 1.810286,
+      "token": "8260cd314716-00000071"
+    },
+    {
+      "round": 71,
+      "engine": "docker",
+      "elapsed_ms": 109.307843,
+      "token": "8260cd314716-00000071"
+    },
+    {
+      "round": 72,
+      "engine": "bolt",
+      "elapsed_ms": 2.067405,
+      "token": "8260cd314716-00000072"
+    },
+    {
+      "round": 72,
+      "engine": "docker",
+      "elapsed_ms": 101.297596,
+      "token": "8260cd314716-00000072"
+    },
+    {
+      "round": 72,
+      "engine": "kiri",
+      "elapsed_ms": 6.376006,
+      "token": "8260cd314716-00000072"
+    },
+    {
+      "round": 73,
+      "engine": "docker",
+      "elapsed_ms": 95.106538,
+      "token": "8260cd314716-00000073"
+    },
+    {
+      "round": 73,
+      "engine": "kiri",
+      "elapsed_ms": 6.234711,
+      "token": "8260cd314716-00000073"
+    },
+    {
+      "round": 73,
+      "engine": "bolt",
+      "elapsed_ms": 2.413119,
+      "token": "8260cd314716-00000073"
+    },
+    {
+      "round": 74,
+      "engine": "kiri",
+      "elapsed_ms": 6.558067,
+      "token": "8260cd314716-00000074"
+    },
+    {
+      "round": 74,
+      "engine": "bolt",
+      "elapsed_ms": 1.787744,
+      "token": "8260cd314716-00000074"
+    },
+    {
+      "round": 74,
+      "engine": "docker",
+      "elapsed_ms": 108.477871,
+      "token": "8260cd314716-00000074"
+    },
+    {
+      "round": 75,
+      "engine": "bolt",
+      "elapsed_ms": 1.907447,
+      "token": "8260cd314716-00000075"
+    },
+    {
+      "round": 75,
+      "engine": "docker",
+      "elapsed_ms": 88.835518,
+      "token": "8260cd314716-00000075"
+    },
+    {
+      "round": 75,
+      "engine": "kiri",
+      "elapsed_ms": 6.690658,
+      "token": "8260cd314716-00000075"
+    },
+    {
+      "round": 76,
+      "engine": "docker",
+      "elapsed_ms": 95.094331,
+      "token": "8260cd314716-00000076"
+    },
+    {
+      "round": 76,
+      "engine": "kiri",
+      "elapsed_ms": 6.181443,
+      "token": "8260cd314716-00000076"
+    },
+    {
+      "round": 76,
+      "engine": "bolt",
+      "elapsed_ms": 2.203205,
+      "token": "8260cd314716-00000076"
+    },
+    {
+      "round": 77,
+      "engine": "kiri",
+      "elapsed_ms": 5.731071,
+      "token": "8260cd314716-00000077"
+    },
+    {
+      "round": 77,
+      "engine": "bolt",
+      "elapsed_ms": 1.923135,
+      "token": "8260cd314716-00000077"
+    },
+    {
+      "round": 77,
+      "engine": "docker",
+      "elapsed_ms": 105.280081,
+      "token": "8260cd314716-00000077"
+    },
+    {
+      "round": 78,
+      "engine": "bolt",
+      "elapsed_ms": 1.989523,
+      "token": "8260cd314716-00000078"
+    },
+    {
+      "round": 78,
+      "engine": "docker",
+      "elapsed_ms": 104.999698,
+      "token": "8260cd314716-00000078"
+    },
+    {
+      "round": 78,
+      "engine": "kiri",
+      "elapsed_ms": 5.977903,
+      "token": "8260cd314716-00000078"
+    },
+    {
+      "round": 79,
+      "engine": "docker",
+      "elapsed_ms": 93.066299,
+      "token": "8260cd314716-00000079"
+    },
+    {
+      "round": 79,
+      "engine": "kiri",
+      "elapsed_ms": 6.274596,
+      "token": "8260cd314716-00000079"
+    },
+    {
+      "round": 79,
+      "engine": "bolt",
+      "elapsed_ms": 2.229604,
+      "token": "8260cd314716-00000079"
+    },
+    {
+      "round": 80,
+      "engine": "kiri",
+      "elapsed_ms": 6.402885,
+      "token": "8260cd314716-00000080"
+    },
+    {
+      "round": 80,
+      "engine": "bolt",
+      "elapsed_ms": 1.724004,
+      "token": "8260cd314716-00000080"
+    },
+    {
+      "round": 80,
+      "engine": "docker",
+      "elapsed_ms": 102.205643,
+      "token": "8260cd314716-00000080"
+    },
+    {
+      "round": 81,
+      "engine": "bolt",
+      "elapsed_ms": 1.991291,
+      "token": "8260cd314716-00000081"
+    },
+    {
+      "round": 81,
+      "engine": "docker",
+      "elapsed_ms": 93.131727,
+      "token": "8260cd314716-00000081"
+    },
+    {
+      "round": 81,
+      "engine": "kiri",
+      "elapsed_ms": 6.401293,
+      "token": "8260cd314716-00000081"
+    },
+    {
+      "round": 82,
+      "engine": "docker",
+      "elapsed_ms": 93.061227,
+      "token": "8260cd314716-00000082"
+    },
+    {
+      "round": 82,
+      "engine": "kiri",
+      "elapsed_ms": 6.129965,
+      "token": "8260cd314716-00000082"
+    },
+    {
+      "round": 82,
+      "engine": "bolt",
+      "elapsed_ms": 2.18739,
+      "token": "8260cd314716-00000082"
+    },
+    {
+      "round": 83,
+      "engine": "kiri",
+      "elapsed_ms": 6.313058,
+      "token": "8260cd314716-00000083"
+    },
+    {
+      "round": 83,
+      "engine": "bolt",
+      "elapsed_ms": 1.716956,
+      "token": "8260cd314716-00000083"
+    },
+    {
+      "round": 83,
+      "engine": "docker",
+      "elapsed_ms": 112.647512,
+      "token": "8260cd314716-00000083"
+    },
+    {
+      "round": 84,
+      "engine": "bolt",
+      "elapsed_ms": 2.068046,
+      "token": "8260cd314716-00000084"
+    },
+    {
+      "round": 84,
+      "engine": "docker",
+      "elapsed_ms": 102.088274,
+      "token": "8260cd314716-00000084"
+    },
+    {
+      "round": 84,
+      "engine": "kiri",
+      "elapsed_ms": 6.677666,
+      "token": "8260cd314716-00000084"
+    },
+    {
+      "round": 85,
+      "engine": "docker",
+      "elapsed_ms": 92.567962,
+      "token": "8260cd314716-00000085"
+    },
+    {
+      "round": 85,
+      "engine": "kiri",
+      "elapsed_ms": 6.155516,
+      "token": "8260cd314716-00000085"
+    },
+    {
+      "round": 85,
+      "engine": "bolt",
+      "elapsed_ms": 2.123138,
+      "token": "8260cd314716-00000085"
+    },
+    {
+      "round": 86,
+      "engine": "kiri",
+      "elapsed_ms": 5.907835,
+      "token": "8260cd314716-00000086"
+    },
+    {
+      "round": 86,
+      "engine": "bolt",
+      "elapsed_ms": 1.854699,
+      "token": "8260cd314716-00000086"
+    },
+    {
+      "round": 86,
+      "engine": "docker",
+      "elapsed_ms": 104.908431,
+      "token": "8260cd314716-00000086"
+    },
+    {
+      "round": 87,
+      "engine": "bolt",
+      "elapsed_ms": 2.158904,
+      "token": "8260cd314716-00000087"
+    },
+    {
+      "round": 87,
+      "engine": "docker",
+      "elapsed_ms": 104.781072,
+      "token": "8260cd314716-00000087"
+    },
+    {
+      "round": 87,
+      "engine": "kiri",
+      "elapsed_ms": 5.368725,
+      "token": "8260cd314716-00000087"
+    },
+    {
+      "round": 88,
+      "engine": "docker",
+      "elapsed_ms": 96.887314,
+      "token": "8260cd314716-00000088"
+    },
+    {
+      "round": 88,
+      "engine": "kiri",
+      "elapsed_ms": 6.106599,
+      "token": "8260cd314716-00000088"
+    },
+    {
+      "round": 88,
+      "engine": "bolt",
+      "elapsed_ms": 2.137985,
+      "token": "8260cd314716-00000088"
+    },
+    {
+      "round": 89,
+      "engine": "kiri",
+      "elapsed_ms": 6.331489,
+      "token": "8260cd314716-00000089"
+    },
+    {
+      "round": 89,
+      "engine": "bolt",
+      "elapsed_ms": 1.745953,
+      "token": "8260cd314716-00000089"
+    },
+    {
+      "round": 89,
+      "engine": "docker",
+      "elapsed_ms": 104.042999,
+      "token": "8260cd314716-00000089"
+    },
+    {
+      "round": 90,
+      "engine": "bolt",
+      "elapsed_ms": 1.99725,
+      "token": "8260cd314716-00000090"
+    },
+    {
+      "round": 90,
+      "engine": "docker",
+      "elapsed_ms": 101.944403,
+      "token": "8260cd314716-00000090"
+    },
+    {
+      "round": 90,
+      "engine": "kiri",
+      "elapsed_ms": 6.575969,
+      "token": "8260cd314716-00000090"
+    },
+    {
+      "round": 91,
+      "engine": "docker",
+      "elapsed_ms": 99.263084,
+      "token": "8260cd314716-00000091"
+    },
+    {
+      "round": 91,
+      "engine": "kiri",
+      "elapsed_ms": 6.604159,
+      "token": "8260cd314716-00000091"
+    },
+    {
+      "round": 91,
+      "engine": "bolt",
+      "elapsed_ms": 2.456621,
+      "token": "8260cd314716-00000091"
+    },
+    {
+      "round": 92,
+      "engine": "kiri",
+      "elapsed_ms": 13.254244,
+      "token": "8260cd314716-00000092"
+    },
+    {
+      "round": 92,
+      "engine": "bolt",
+      "elapsed_ms": 2.035136,
+      "token": "8260cd314716-00000092"
+    },
+    {
+      "round": 92,
+      "engine": "docker",
+      "elapsed_ms": 111.830531,
+      "token": "8260cd314716-00000092"
+    },
+    {
+      "round": 93,
+      "engine": "bolt",
+      "elapsed_ms": 2.135218,
+      "token": "8260cd314716-00000093"
+    },
+    {
+      "round": 93,
+      "engine": "docker",
+      "elapsed_ms": 100.773389,
+      "token": "8260cd314716-00000093"
+    },
+    {
+      "round": 93,
+      "engine": "kiri",
+      "elapsed_ms": 6.124174,
+      "token": "8260cd314716-00000093"
+    },
+    {
+      "round": 94,
+      "engine": "docker",
+      "elapsed_ms": 92.95617,
+      "token": "8260cd314716-00000094"
+    },
+    {
+      "round": 94,
+      "engine": "kiri",
+      "elapsed_ms": 6.172515,
+      "token": "8260cd314716-00000094"
+    },
+    {
+      "round": 94,
+      "engine": "bolt",
+      "elapsed_ms": 2.242306,
+      "token": "8260cd314716-00000094"
+    },
+    {
+      "round": 95,
+      "engine": "kiri",
+      "elapsed_ms": 6.601392,
+      "token": "8260cd314716-00000095"
+    },
+    {
+      "round": 95,
+      "engine": "bolt",
+      "elapsed_ms": 1.803142,
+      "token": "8260cd314716-00000095"
+    },
+    {
+      "round": 95,
+      "engine": "docker",
+      "elapsed_ms": 107.228581,
+      "token": "8260cd314716-00000095"
+    },
+    {
+      "round": 96,
+      "engine": "bolt",
+      "elapsed_ms": 2.207076,
+      "token": "8260cd314716-00000096"
+    },
+    {
+      "round": 96,
+      "engine": "docker",
+      "elapsed_ms": 114.83267,
+      "token": "8260cd314716-00000096"
+    },
+    {
+      "round": 96,
+      "engine": "kiri",
+      "elapsed_ms": 6.119582,
+      "token": "8260cd314716-00000096"
+    },
+    {
+      "round": 97,
+      "engine": "docker",
+      "elapsed_ms": 99.086031,
+      "token": "8260cd314716-00000097"
+    },
+    {
+      "round": 97,
+      "engine": "kiri",
+      "elapsed_ms": 6.273588,
+      "token": "8260cd314716-00000097"
+    },
+    {
+      "round": 97,
+      "engine": "bolt",
+      "elapsed_ms": 2.261898,
+      "token": "8260cd314716-00000097"
+    },
+    {
+      "round": 98,
+      "engine": "kiri",
+      "elapsed_ms": 6.385606,
+      "token": "8260cd314716-00000098"
+    },
+    {
+      "round": 98,
+      "engine": "bolt",
+      "elapsed_ms": 1.840884,
+      "token": "8260cd314716-00000098"
+    },
+    {
+      "round": 98,
+      "engine": "docker",
+      "elapsed_ms": 108.264436,
+      "token": "8260cd314716-00000098"
+    },
+    {
+      "round": 99,
+      "engine": "bolt",
+      "elapsed_ms": 2.082588,
+      "token": "8260cd314716-00000099"
+    },
+    {
+      "round": 99,
+      "engine": "docker",
+      "elapsed_ms": 99.010972,
+      "token": "8260cd314716-00000099"
+    },
+    {
+      "round": 99,
+      "engine": "kiri",
+      "elapsed_ms": 6.165707,
+      "token": "8260cd314716-00000099"
+    }
+  ],
+  "complete": true
+}

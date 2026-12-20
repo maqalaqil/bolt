@@ -1,5 +1,15 @@
 # Benchmark results
 
+## Source build c9d92a9
+
+Bolt source build c9d92a9 on Linux ARM64 led **84/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2. Bolt led the same **84/84** metrics against Kiri Lite and **84/84** against Docker in all six rounds.
+
+[Review the six rounds, two baselines and raw timings](./c9d92a9/)
+
+## Source build e5494e1
+
+The first change combined directory sync requests with mount cleanup. It led 502/504 comparisons against Kiri Lite and 504/504 against Docker. Kiri Lite had lower maximum latency in two cases in repeat round 2, the one-client no-op and two-client shell job. The later build also limits how many CPUs wake up together during mount cleanup. An earlier dispatch started late. It ran three additional rounds on nine more VMs. Bolt led 250/252 comparisons against Kiri Lite and 252/252 against Docker in those rounds. [All measurements](./e5494e1/)
+
 ## Release dev.27
 
 The published dev.27 Linux ARM64 binary led **84/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2. Bolt led the same **83/84** metrics against Kiri Lite and **84/84** against Docker in all six rounds.

@@ -4,6 +4,53 @@ The native benchmark compares complete container lifecycles on a single Linux ho
 
 For a source build, the idle benchmark workflow’s separate `phases` run alternates the selected build with a checksum-verified ARM64 release on each host. The default reference is dev.27. Select dev.25 to reproduce the earlier baseline. This diagnostic times individual API requests. It does not affect the Kiri or Docker scores. Release comparisons below retain their original baselines.
 
+## Source build c9d92a9
+
+These are measurements of the source after dev.27. The [published dev.27 binary](#release-dev27) has separate results.
+
+Bolt source build c9d92a9 on Linux ARM64 led **84/84** pooled comparisons against Kiri Lite 0.3.3 and **84/84** against Docker Engine 29.10.2. Bolt led the same **84/84** metrics against Kiri Lite and **84/84** against Docker in all six rounds.
+
+Counting rounds separately, Bolt led **504/504** against Kiri Lite and **504/504** against Docker. Bolt led every metric in **6/6** rounds against Kiri Lite and **6/6** against Docker. Several metrics use the same jobs.
+
+| Sample | vs. Kiri Lite | vs. Docker |
+| --- | ---: | ---: |
+| Fixed pool | 84/84 | 84/84 |
+| Fixed 1 | 84/84 | 84/84 |
+| Fixed 2 | 84/84 | 84/84 |
+| Fixed 3 | 84/84 | 84/84 |
+| Repeat 1 | 84/84 | 84/84 |
+| Repeat 2 | 84/84 | 84/84 |
+| Repeat 3 | 84/84 | 84/84 |
+
+With one client, Bolt led on sustained shell p99 in **6/6 rounds**. Pooled p99 was **3.606 ms for Bolt** and **7.753 ms for Kiri Lite**. The six rounds ran on 18 fresh Ubuntu ARM64 VMs with 280,800 timed container jobs. Six more VMs compared Bolt builds. All 30 accepted 30-second windows measured at least 99.48% guest CPU idle before testing. Load can change during a run.
+
+### Single-client latency
+
+| Round | Bolt shell p99 | Kiri shell p99 | Bolt no-op max | Kiri no-op max |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed 1 | 3.375 | 6.794 | 4.195 | 14.946 |
+| Fixed 2 | 3.670 | 7.540 | 4.922 | 18.874 |
+| Fixed 3 | 3.757 | 8.731 | 4.568 | 21.108 |
+| Repeat 1 | 4.046 | 13.850 | 5.179 | 419.762 |
+| Repeat 2 | 3.015 | 5.434 | 3.526 | 17.342 |
+| Repeat 3 | 2.951 | 5.320 | 4.024 | 14.013 |
+
+All times are in milliseconds. The maximum is the slowest single job in a 1,200-job block. Among the 13 slowest shell jobs per block, as many as 13 fell in the same position in a 64-job cycle on dev.27. For c9d92a9 the largest count was 3. The builds ran on different machines.
+
+### Longer uninterrupted jobs
+
+Against dev.27, the source build had lower p99 in **6/6 pairs**. Across 38,400 timed jobs per build, p99 was **5.476 ms for dev.27** and **4.627 ms for c9d92a9**. At p99.9 the times were 17.656 ms and 26.267 ms, respectively. Jobs over 10 ms went from 114 to 176.
+
+Against dev.25, the source build had lower p99 in **4/6 pairs**. Across 38,400 timed jobs per build, p99 was **4.788 ms for dev.25** and **4.159 ms for c9d92a9**. At p99.9 the times were 33.030 ms and 27.676 ms, respectively. Jobs over 10 ms went from 173 to 188. Each reference used three different VMs. Compare within each matched test. The two diagnostics are separate from the Docker and Kiri scores.
+
+[Raw results and verification](../results/c9d92a9/) · [All ties and losses](../results/c9d92a9/README.md#all-individual-ties-and-losses) · [Published dev.27 results](../results/0.3-dev.27/)
+
+## Source build e5494e1
+
+The first change combined directory sync requests with mount cleanup. It led 502/504 comparisons against Kiri Lite and 504/504 against Docker. Kiri Lite had lower maximum latency in two cases in repeat round 2, the one-client no-op and two-client shell job. The later build also limits how many CPUs wake up together during mount cleanup.
+
+An earlier dispatch started late. It ran three additional rounds on nine more VMs. Bolt led 250/252 comparisons against Kiri Lite and 252/252 against Docker in those rounds. [First build and additional rounds](../results/e5494e1/#delayed-additional-check)
+
 ## Cleanup after dev.27
 
 The source build combines directory sync hints with mount cleanup. After 128 discarded layers it requests a sync only if no prior sync or mount drain holds the writeback lock. A drain resets the counter when it acquires the lock. The closing threads request Linux batch scheduling so foreground jobs can run first. When the kernel allows at least four CPUs, the helper asks to keep its mount closers on one of them. This limits the number of CPUs that wake together after a journal commit. A refused scheduling hint leaves the original CPU set in place. The API, running containers and file deletion threads keep their original CPU access. These changes apply to discarded layers. Retained layers and the record writer keep their existing persistence rules.

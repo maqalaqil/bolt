@@ -123,7 +123,7 @@ Bolt supports a [subset of Docker and Compose](docs/compatibility.md). Manage ea
 
 For the Docker row, [start the Bolt API and point the client at its private socket](docs/api.md#use-the-docker-cli) first. Otherwise Docker commands act on your current Docker context. Stopping `bolt serve` stops its API containers. Containers on the socket can [reach other machines](docs/networking.md#use-the-default-bridge-with-docker) unless you select `--network none`.
 
-**Mac source builds after dev.27** · For trusted tools that create sibling containers, start a stopped engine with `bolt engine start --allow-api-socket`. Mount Bolt’s Docker context socket at `/var/run/docker.sock`. This grants full engine control even with `:ro`. The grant expires when you stop the engine and is off by default.
+**Mac source builds after dev.27** · For trusted tools that create sibling containers, start a stopped engine with `bolt engine start --allow-api-socket`. Mount Bolt’s Docker context socket at `/var/run/docker.sock`. See the [Mac instructions and tested Floci override](docs/macos.md#let-a-trusted-container-control-bolt). This grants full engine control even with `:ro`. The grant expires when you stop the engine and is off by default.
 
 ## Mesh in Bolt Desktop
 
@@ -149,13 +149,15 @@ Each score counts comparisons where Bolt had higher throughput or lower latency.
 
 | Build | Fixed pool vs. Kiri Lite | Fixed pool vs. Docker | Led in all six rounds vs. Kiri Lite / Docker |
 | --- | ---: | ---: | ---: |
+| [Source c9d92a9](results/c9d92a9/) | 84/84 | 84/84 | 84/84 · 84/84 |
+| [Source e5494e1](results/e5494e1/) | 84/84 | 84/84 | 82/84 · 84/84 |
 | [Release dev.27](results/0.3-dev.27/) | 84/84 | 84/84 | 83/84 · 84/84 |
 | [Source 04fa30f](results/04fa30f/) | 84/84 | 84/84 | 83/84 · 84/84 |
 | [Release dev.25](results/0.3-dev.25/) | 70/84 | 84/84 | 67/84 · 84/84 |
 
-**Dev.27** · Counting rounds separately, Bolt led **503/504** against Kiri Lite and **504/504** against Docker. Bolt led every metric in **5/6** rounds against Kiri Lite and **6/6** against Docker. Several metrics use the same jobs. [See every tie and loss](results/0.3-dev.27/README.md#all-individual-ties-and-losses).
+**Source c9d92a9** led all 84 comparisons against each engine in [each of six rounds](results/c9d92a9/). That’s **504/504 against Kiri Lite** and **504/504 against Docker**. Several metrics share the same jobs. The dev.27 downloads predate these changes.
 
-[6,400-job test](results/0.3-dev.27/README.md#longer-uninterrupted-jobs) · Across 38,400 timed jobs per build, p99 was **4.715 ms on dev.25** and **4.795 ms on dev.27**. Dev.27 had lower p99 in **3/6 pairs**. This separate diagnostic compares Bolt releases only.
+With one client running sustained shell jobs, pooled p99 was **3.606 ms for Bolt** and **7.753 ms for Kiri Lite**. In the separate [6,400-job test](results/c9d92a9/README.md#longer-uninterrupted-jobs), p99 improved in all six pairs against dev.27, from **5.476 to 4.627 ms** pooled. Longer stalls were more frequent. Of 38,400 jobs per build, 176 exceeded 10 ms, up from 114 on dev.27. The p99.9 rose from 17.656 to 26.267 ms.
 
 [Explore the results](https://boltrun.dev/benchmarks/) · [Reproduce the tests](docs/benchmarking.md) · [Raw data](results/)
 
