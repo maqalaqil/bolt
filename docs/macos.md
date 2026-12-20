@@ -121,14 +121,14 @@ The app and the command use the same engine. If the app started Linux, quitting 
 
 ### Let a trusted container control Bolt
 
-**Requires a source build after dev.27.** The dev.27 Mac download does not have this flag.
+**Requires a source build after dev.27.** The dev.27 Mac download does not have this flag. The example uses a [locally built engine](#build-only-the-engine) and the `bolt` Docker context created above.
 
 Some tools, including Floci and Testcontainers, start sibling containers through a Docker socket. By default the Mac engine refuses to mount its API socket. **A container with this mount controls the entire engine, even with `:ro`.** It can read volumes and use your shared Mac folders. Enable this only for trusted projects and clients.
 
 Start a stopped engine with `bolt engine start --allow-api-socket`. If it is running, check your workloads first. Restarting stops all containers, including unrelated ones.
 
 ```sh
-bolt=/Applications/Bolt.app/Contents/Resources/bin/bolt
+bolt="$PWD/target/Engine.app/Contents/Resources/bin/bolt"
 docker --context bolt ps
 # Only when it is safe to interrupt the listed workloads
 "$bolt" engine restart --allow-api-socket
@@ -147,6 +147,19 @@ docker compose up -d
 ```
 
 Bolt accepts the exact Mac proxy path, `/var/run/docker.sock` or `/run/docker.sock` as the source. It mounts its own Linux socket directly. Mounting the Mac folder does not forward the socket. A controller running as a non-root user can retain group 0 or use Compose `group_add: ["0"]`. This does not enable host PID access or a TCP listener.
+
+For **Floci 2.2.0**, set `container=bolt` on the Floci service. Without it Floci assumes it is running directly on the host and looks for sibling services on its own loopback interface. For an existing project that already mounts the socket and sets the service network, use this Compose override in place of `docker compose up -d`. It leaves your project files unchanged.
+
+```sh
+docker compose -f compose.yaml -f - up -d <<'YAML'
+services:
+  floci:
+    environment:
+      container: bolt
+YAML
+```
+
+In a disposable Mac VM, Floci created and removed a Valkey sibling. Its proxy answered PING and passed a SET/GET round trip. Other services can require additional engine features.
 
 The grant lasts for this VM boot. Remove the controllers and use `bolt engine restart` without the flag when safe to revoke the grant. Retained containers that request the socket cannot start again without permission.
 
