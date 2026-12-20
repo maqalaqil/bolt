@@ -541,20 +541,22 @@ fn extraction_failure_returns_an_http_error_without_publishing_a_tag() {
     layers[6][148..156].copy_from_slice(b"badcksum");
     registry.image("broken", "1", &layers);
     let server = Server::new(&store);
-    let url = format!(
-        "/v1.44/images/create?fromImage={}%2Fbroken&tag=1",
-        registry.host
-    );
-    let reply = server.post(&url, "");
-    assert!(reply.starts_with("HTTP/1.1 500 "), "{reply}");
-    let (_, json) = reply.split_once("\r\n\r\n").unwrap();
-    let body: serde_json::Value = serde_json::from_str(json).unwrap();
-    assert!(
-        body["message"]
-            .as_str()
-            .unwrap()
-            .contains("extracting layer 7"),
-        "{reply}"
-    );
+    for prefix in ["", "/v1.24", "/v1.43", "/v1.44"] {
+        let url = format!(
+            "{prefix}/images/create?fromImage={}%2Fbroken&tag=1",
+            registry.host
+        );
+        let reply = server.post(&url, "");
+        assert!(reply.starts_with("HTTP/1.1 500 "), "{reply}");
+        let (_, json) = reply.split_once("\r\n\r\n").unwrap();
+        let body: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("extracting layer 7"),
+            "{reply}"
+        );
+    }
     assert!(!server.2.ok(&["images"]).contains("/broken:1 "));
 }

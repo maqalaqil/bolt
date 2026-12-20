@@ -1309,7 +1309,9 @@ fn early_wait_headers_preserve_pipelined_requests() {
         assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
     }
     assert!(headers.contains("Transfer-Encoding: chunked"));
-    server.call("POST", &format!("{job}/stop?t=1"), 204);
+    // A graceful stop can return 143 before escalation. Use a known signal
+    // so the pipelined wait must report exactly 128 + SIGKILL.
+    server.call("POST", &format!("{job}/kill?signal=KILL"), 204);
     let status: Value = serde_json::from_slice(&read_chunk(&mut reader)).unwrap();
     assert_eq!(status["StatusCode"], 137);
     assert!(read_chunk(&mut reader).is_empty());

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Route image pulls for clients pinned to Docker API v1.24 through v1.43. They now receive the same pull result as v1.44 clients, including the specific error if a layer cannot be extracted.
+
 ## 0.3.0-dev.27 · Prerelease
 
 - Verify [resumed layers](docs/registry.md#interrupted-pulls) before extraction. If the saved part is damaged, Bolt downloads the layer again once. Short reads at the start of a layer no longer hide its compression format.

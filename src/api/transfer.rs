@@ -69,7 +69,7 @@ impl Head {
         let is = |name, value| field(name).is_some_and(|v| v.trim().eq_ignore_ascii_case(value));
         let head = Self {
             method: request.method?.to_owned(),
-            path: path.strip_prefix("/v1.44").unwrap_or(path).to_owned(),
+            path: super::unversioned(path).ok()?.to_owned(),
             query: query.to_owned(),
             auth: auth.map(str::to_owned),
             body: input[start..].to_vec(),
