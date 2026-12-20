@@ -11,6 +11,11 @@ on:
         description: Required for dev.22, dev.25 and dev.27, SHA-256 of the released Linux ARM64 archive
         type: string
         required: false
+      baseline:
+        description: Released reference for source phase diagnostics
+        type: choice
+        options: [dev.27, dev.25]
+        default: dev.27
       image:
         description: Optional exact runner ImageVersion to require before benchmarking
         type: string
@@ -57,6 +62,7 @@ jobs:
       - name: Compare on a fresh runner
         env:
           BUILD: ${{ inputs.build }}
+          BASELINE: ${{ inputs.baseline }}
           ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
           SERIES: ${{ matrix.series }}
           TRIAL: ${{ matrix.trial }}

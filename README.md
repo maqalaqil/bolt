@@ -123,6 +123,8 @@ Bolt supports a [subset of Docker and Compose](docs/compatibility.md). Manage ea
 
 For the Docker row, [start the Bolt API and point the client at its private socket](docs/api.md#use-the-docker-cli) first. Otherwise Docker commands act on your current Docker context. Stopping `bolt serve` stops its API containers. Containers on the socket can [reach other machines](docs/networking.md#use-the-default-bridge-with-docker) unless you select `--network none`.
 
+**Mac source builds after dev.27** · For trusted tools that create sibling containers, start a stopped engine with `bolt engine start --allow-api-socket`. Mount Bolt’s Docker context socket at `/var/run/docker.sock`. This grants full engine control even with `:ro`. The grant expires when you stop the engine and is off by default.
+
 ## Mesh in Bolt Desktop
 
 Open [Mesh](mesh/README.md) to run the included story model offline, send approved jobs to Linux workers or [split inference across up to eight devices](mesh/docs/sharding.md). Pair devices by fingerprint and opt into [GPU sharing](mesh/docs/gpu.md) with Metal, OpenCL or CUDA. No worker starts automatically. The included five-layer model supports up to five devices. Each device needs a matching model and tokenizer on disk.

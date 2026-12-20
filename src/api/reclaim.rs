@@ -72,7 +72,7 @@ impl Reclaimer {
             // A full queue or a failed launch only costs time here.
             eprintln!("bolt: deleting container files in the server: {error:#}");
             self.retire();
-            drop(remove(discarded));
+            remove(&discarded);
             return;
         }
         // Whoever closes the mount last waits for the disk. The helper does
@@ -200,53 +200,57 @@ fn close_group(mut layers: Vec<File>, closers: usize) {
 
 /// Delete the files first. Then there is nothing of them left to write back.
 /// No process can reach them through our own mount any more. Without one, the
-/// files come from an earlier server, whose mount has to go first. Return the
-/// mount that is still to be closed.
-fn remove(discarded: Discarded) -> Option<File> {
+/// files come from an earlier server, whose mount has to go first.
+fn remove(discarded: &Discarded) {
     if discarded.root.is_none() {
         if let Err(error) = occupied::released(&discarded.path) {
             // The next server tries again.
             eprintln!("bolt: keeping {:?}: {error:#}", discarded.path);
-            return None;
+            return;
         }
     }
     if let Err(error) = scratch::remove(&discarded.path) {
         eprintln!("bolt: removing {:?}: {error}", discarded.path);
     }
-    discarded.root
 }
 
-// One hint per half-queue bounds metadata growth even before the first
-// drain. Keep the same cadence throughout a burst. Too many small commits
-// make new mounts contend with writeback, but larger ones stall removals.
-const SYNC_INTERVAL: usize = BACKLOG / 2;
-
-fn sync_due(removed: usize) -> bool {
-    removed.is_multiple_of(SYNC_INTERVAL)
+// An overlay close already requests filesystem writeback. Only ask for a
+// separate journal commit after a full deletion queue's worth of work with
+// no such close. Only the helper process uses this counter.
+#[derive(Default)]
+struct Writeback {
+    pending: usize,
 }
 
-/// Request a commit of the changed parent directory while other workers
-/// continue deleting. The kernel can start a new journal transaction
-/// before metadata from a long burst fills the current one. This is a
-/// scheduling hint only: deletion and persistence never depend on it.
+impl Writeback {
+    fn removed(&mut self) -> bool {
+        self.pending += 1;
+        if self.pending < BACKLOG {
+            return false;
+        }
+        self.draining();
+        true
+    }
+
+    fn draining(&mut self) {
+        self.pending = 0;
+    }
+}
+
+static WRITEBACK: Mutex<Writeback> = Mutex::new(Writeback { pending: 0 });
+
 fn remove_and_flush(discarded: Discarded) -> Option<File> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static REMOVED: AtomicUsize = AtomicUsize::new(1);
-    // Bound the dirty metadata per transaction. Let the other deletion
-    // workers make progress even when the disk takes longer than a batch.
-    static SYNC: Mutex<()> = Mutex::new(());
-    let shelf = if discarded.root.is_some() && sync_due(REMOVED.fetch_add(1, Ordering::Relaxed)) {
-        discarded.path.parent().and_then(|dir| File::open(dir).ok())
-    } else {
-        None
-    };
-    let mount = remove(discarded);
-    if let Some(shelf) = shelf {
-        if let Ok(_guard) = SYNC.try_lock() {
-            let _ = shelf.sync_all();
+    remove(&discarded);
+    let mount = discarded.root?;
+    // Never queue behind another commit or a group of mount closes.
+    if let Ok(mut writeback) = WRITEBACK.try_lock() {
+        if writeback.removed() {
+            if let Some(shelf) = discarded.path.parent().and_then(|dir| File::open(dir).ok()) {
+                let _ = shelf.sync_all();
+            }
         }
     }
-    mount
+    Some(mount)
 }
 
 // Reserve room for incoming SCM_RIGHTS descriptors and the deletion queues.
@@ -289,7 +293,12 @@ fn release(mounts: &mpsc::Receiver<File>) {
             group.push(mount);
         }
         let next = next_ceiling(group.len(), limit, Instant::now() >= complete);
+        let mut draining = WRITEBACK.try_lock().ok();
+        if let Some(state) = &mut draining {
+            state.draining();
+        }
         close_group(group, closing_threads(next));
+        drop(draining);
         ceiling = next;
     }
 }
@@ -340,7 +349,17 @@ pub(crate) fn run() -> Result<i32> {
     let (sender, queue) = mpsc::sync_channel::<Discarded>(backlog);
     let queue = Arc::new(Mutex::new(queue));
     let (closing, gathered) = mpsc::sync_channel(backlog);
-    let releaser = thread::spawn(move || release(&gathered));
+    let releaser = thread::spawn(move || {
+        // Linux threads inherit the scheduling policy of their creator. Keep
+        // bulk writeback and its closing threads from preempting API waiters.
+        // SAFETY: zero is the priority for SCHED_BATCH, and pid zero selects
+        // only this thread. A denied scheduling hint is harmless.
+        unsafe {
+            let params: libc::sched_param = std::mem::zeroed();
+            libc::sched_setscheduler(0, libc::SCHED_BATCH, &params);
+        }
+        release(&gathered)
+    });
     let mut threads = Vec::new();
     let mut mounts = Vec::new();
     while let Ok([directory, root]) = exec::receive_fds::<2>(&receiver) {
@@ -417,11 +436,13 @@ mod tests {
     }
 
     #[test]
-    fn sync_hints_are_even_before_and_after_the_first_drain() {
-        let hints: Vec<_> = (1..=GROUP + STEADY).filter(|&n| sync_due(n)).collect();
-        assert_eq!(hints.len(), 2 * (GROUP + STEADY) / BACKLOG);
-        assert_eq!(&hints[..2], &[BACKLOG / 2, BACKLOG]);
-        assert!(hints.windows(2).all(|w| w[1] - w[0] == BACKLOG / 2));
+    fn directory_commits_coalesce_with_mount_writeback() {
+        let mut state = Writeback::default();
+        assert!((1..BACKLOG).all(|_| !state.removed()));
+        state.draining();
+        assert!((1..BACKLOG).all(|_| !state.removed()));
+        assert!(state.removed());
+        assert!(!state.removed());
     }
 
     #[test]

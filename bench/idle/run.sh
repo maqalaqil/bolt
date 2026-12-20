@@ -17,10 +17,16 @@ NOTES=$(sha256sum /sys/kernel/notes | cut -d' ' -f1)
 export NOTES
 if [[ $SERIES == phases && ( $BUILD == source || $BUILD == dev.27 ) ]]; then
     export PHASE_BASELINE=dev.25
-    fetch cli.tgz 8ffd3473176de56df7ddee31a33fed33c74bd4addcffebc947638c8ff9839646 \
-        https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.25/bolt-0.3.0-dev.25-linux-aarch64.tar.gz
-    tar -xzf "$work/cli.tgz" -C "$work" --strip-components=1 bolt-0.3.0-dev.25-linux-aarch64/bolt
-    [[ $("$work/bolt" --version) == "bolt 0.3.0-dev.25" ]]
+    if [[ $BUILD == source ]]; then PHASE_BASELINE=${BASELINE:-dev.27}; fi
+    case "$PHASE_BASELINE" in
+        dev.27) digest=d6e00d6a44cbe1c17e9eb3e9848978c943bc090ef8dd7b9d205be316696eca6d ;;
+        dev.25) digest=8ffd3473176de56df7ddee31a33fed33c74bd4addcffebc947638c8ff9839646 ;;
+        *) echo "Unsupported phase baseline" >&2; exit 1 ;;
+    esac
+    package="bolt-0.3.0-$PHASE_BASELINE-linux-aarch64"
+    fetch cli.tgz "$digest" "https://github.com/maqalaqil/bolt/releases/download/v0.3.0-$PHASE_BASELINE/$package.tar.gz"
+    tar -xzf "$work/cli.tgz" -C "$work" --strip-components=1 "$package/bolt"
+    [[ $("$work/bolt" --version) == "bolt 0.3.0-$PHASE_BASELINE" ]]
 elif [[ $BUILD == dev.21 || $SERIES == phases ]]; then
     fetch cli.tgz 494a28d39b50ccc4c7357230ef3efe2b9118855a45b5e65a87016fecc1d8d793 \
         https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.21/bolt-0.3.0-dev.21-linux-aarch64.tar.gz
