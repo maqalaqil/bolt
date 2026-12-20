@@ -14,6 +14,8 @@ pub(super) struct Shares {
     folders: Vec<(PathBuf, bool)>,
     /// This server's socket, if containers may have it.
     engine: Option<PathBuf>,
+    /// Exact proxy paths a VM host uses for this same endpoint.
+    aliases: Vec<PathBuf>,
 }
 
 /// Where Docker's clients expect the socket inside and outside a container.
@@ -42,6 +44,18 @@ impl Shares {
                     shares.engine = Some(socket.to_owned());
                     continue;
                 }
+                Some("--api-socket-alias") => {
+                    let path = args.next().context("missing API socket alias")?;
+                    let path = path.to_str().context("expected a UTF-8 API socket alias")?;
+                    ensure!(
+                        path.ends_with("/docker.sock")
+                            && mounts::new(path, "/socket", false)?.source() == path,
+                        "expected a clean absolute path ending in /docker.sock"
+                    );
+                    ensure!(shares.aliases.len() < 2, "at most two API socket aliases");
+                    shares.aliases.push(path.into());
+                    continue;
+                }
                 Some("--allow-bind") => false,
                 Some("--allow-bind-ro") => true,
                 _ => bail!("expected --no-standby, --allow-api-socket, --allow-bind DIR or --allow-bind-ro DIR"),
@@ -64,6 +78,10 @@ impl Shares {
             );
             shares.folders.push((path, read_only));
         }
+        ensure!(
+            shares.aliases.is_empty() || shares.engine.is_some(),
+            "--api-socket-alias requires --allow-api-socket"
+        );
         if !shares.folders.is_empty() {
             fs::create_dir_all(base)?;
             let store = base.canonicalize()?;
@@ -93,6 +111,11 @@ impl Shares {
             return Ok(None);
         };
         let socket = socket.canonicalize().context("finding the API socket")?;
+        // VirtioFS cannot forward a Unix socket. Only the daemon owner may
+        // name the host proxy. Never open it, its parent, or a lookalike.
+        if self.aliases.iter().any(|alias| alias == source) {
+            return Ok(Some(socket));
+        }
         let found = match source.canonicalize() {
             Ok(path) => path == socket,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

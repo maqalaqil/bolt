@@ -41,6 +41,34 @@ fn plain(path: &str) -> bool {
 
 static SHARED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 static GRANTED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+static API_PROXIES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// A boot-only grant from the Mac helper. Never infer it from files on a share.
+pub fn api_proxies() -> &'static [String] {
+    API_PROXIES.get().map_or(&[], Vec::as_slice)
+}
+
+fn proxy_paths(arguments: &str) -> Option<Vec<String>> {
+    let mut aliases = Vec::new();
+    for hex in arguments
+        .split_ascii_whitespace()
+        .filter_map(|word| word.strip_prefix("bolt.api_socket="))
+    {
+        if aliases.len() == 2 || hex.len() > 206 || hex.len() % 2 != 0 || !hex.is_ascii() {
+            return None;
+        }
+        let bytes = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let path = String::from_utf8(bytes).ok()?;
+        if !plain(&path) || !path.ends_with("/docker.sock") || path.contains('\0') {
+            return None;
+        }
+        aliases.push(path);
+    }
+    Some(aliases)
+}
 
 /// Folders that Docker clients may mount. They reach only files that the Mac
 /// user who owns the Docker socket can open anyway.
@@ -49,6 +77,7 @@ pub fn granted() -> &'static [String] {
 }
 
 pub fn mount_all(arguments: &str) -> io::Result<()> {
+    let _ = API_PROXIES.set(proxy_paths(arguments).unwrap_or_default());
     let folders = folders(arguments);
     let mut granted = Vec::new();
     for root in ROOTS {

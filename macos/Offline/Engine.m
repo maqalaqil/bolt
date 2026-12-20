@@ -99,9 +99,13 @@ static void offerLargerDisk(void) {
                "  bolt engine set --disk %d && bolt engine restart\n", (long)size, newDiskGiB, newDiskGiB);
 }
 
-static int start(const char *folder) {
+static int start(const char *folder, BOOL grant) {
     NSDictionary *current = askEngine("status");
-    if (serving(current)) return 0;
+    if (serving(current)) {
+        if (grant && ![current[@"apiSocketAllowed"] boolValue])
+            return fail(@"The running engine does not permit socket mounts. When safe to stop all containers, run bolt engine restart --allow-api-socket.");
+        return 0;
+    }
     char program[PATH_MAX];
     uint32_t size = sizeof program;
     if (_NSGetExecutablePath(program, &size)) return fail(@"Cannot find this program.");
@@ -118,7 +122,7 @@ static int start(const char *folder) {
     posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_adddup2(&files, output[1], 1);
     posix_spawn_file_actions_addopen(&files, 2, "engine.log", O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    char *arguments[] = {program, "managed", (char *)folder, "--detached", NULL};
+    char *arguments[] = {program, "managed", (char *)folder, "--detached", grant ? "--allow-api-socket" : NULL, NULL};
     pid_t pid;
     int error = posix_spawn(&pid, program, &files, &attributes, arguments, environ);
     posix_spawn_file_actions_destroy(&files);
@@ -168,16 +172,18 @@ int engineCommand(int argc, char **argv) {
                                  : "Saved for the next start.");
         return 0;
     }
-    if ((argc != 4 && !(json && isStatus)) || folder[0] != '/')
-        return fail(@"Expected engine start, stop, restart, set or status [--json], then the data folder.");
     BOOL starting = !strcmp(command, "start") || !strcmp(command, "restart");
+    BOOL grant = starting && argc == 5 && !strcmp(argv[3], "--allow-api-socket");
+    if ((argc != 4 && !(json && isStatus) && !grant) || folder[0] != '/')
+        return fail(@"Expected start or restart [--allow-api-socket], stop, set or status [--json], then the data folder.");
     if (!enterFolder(folder, starting)) {
         if (isStatus && access(folder, F_OK)) return show(nil, json);
         return fail(@"Choose a private data folder owned by the current user.");
     }
     if (isStatus) return show(askEngine("status"), json);
-    if (!strcmp(command, "start")) return start(folder);
+    if (grant) fprintf(stderr, "Bolt: a container mounting the API socket has full control of the engine, even with :ro.\n");
+    if (!strcmp(command, "start")) return start(folder, grant);
     if (!strcmp(command, "stop")) return stopEngine();
-    if (!strcmp(command, "restart")) return stopEngine() ?: start(folder);
+    if (!strcmp(command, "restart")) return stopEngine() ?: start(folder, grant);
     return fail(@"Expected start, stop, restart or status.");
 }

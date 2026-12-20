@@ -4,7 +4,9 @@ set -eu
 usage() {
     cat <<'TEXT'
 Usage
-  bolt engine start | stop | restart     Control the Linux engine
+  bolt engine start | restart [--allow-api-socket]
+                                         Permit socket mounts only with the flag
+  bolt engine stop                       Stop the Linux engine
   bolt engine status [--json]            Show its state without starting it
   bolt engine set [--cpus N] [--memory GIB] [--swap GIB] [--disk GIB]
                                          Save sizes for the next start
@@ -15,6 +17,8 @@ Usage
 The Docker API socket is docker.sock in the engine's data folder. Nothing
 changes your Docker configuration until you run "bolt context".
 BOLT_ENGINE_DIR selects another private data folder.
+--allow-api-socket lets trusted containers mount this engine's socket until
+the next stop. Even a read-only socket mount gives full engine control.
 TEXT
 }
 # Follow links, so the command also works from a folder on PATH.

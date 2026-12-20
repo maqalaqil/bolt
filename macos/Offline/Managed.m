@@ -37,7 +37,7 @@ static VZVirtualMachineConfiguration *vmConfiguration;
 static VZVirtioSocketDevice *device;
 static VZVirtioSocketConnection *shutdownConnection;
 static dispatch_source_t termination, parentWatch, listeners[3];
-static BOOL stopping, ready;
+static BOOL stopping, ready, apiSocketAllowed;
 static pid_t owner;
 static int stateLock;
 static CFAbsoluteTime launched, bootTime;
@@ -284,7 +284,7 @@ static off_t diskSize(void) {
 
 static NSDictionary *status(void) {
     return @{@"state": stopping ? @"stopping" : !ready ? @"starting" : rest == awake ? @"running" : @"sleeping",
-             @"wakeMilliseconds": @(lastWake),
+             @"wakeMilliseconds": @(lastWake), @"apiSocketAllowed": @(apiSocketAllowed),
              @"pid": @(getpid()), @"bootMilliseconds": @((long)((bootTime - launched) * 1000)),
              @"rosetta": @(rosettaReady()), @"cpus": @(vmConfiguration ? vmConfiguration.CPUCount : 0),
              @"memoryBytes": @(vmConfiguration ? vmConfiguration.memorySize : 0),
@@ -731,6 +731,25 @@ static VZMACAddress *networkAddress(void) {
     return address;
 }
 
+// A Unix socket cannot be used over VirtioFS. Tell the guest the exact Mac
+// names for its own endpoint. Hex keeps spaces and shell characters out of
+// kernel arguments. Include both /tmp and /private/tmp spellings if needed.
+static NSString *apiSocketArguments(const char *folder) {
+    if (!apiSocketAllowed) return @"";
+    char real[PATH_MAX];
+    if (!getcwd(real, sizeof real)) fatal(@"Cannot locate the engine folder.");
+    NSMutableString *arguments = [NSMutableString string];
+    for (NSString *directory in [NSOrderedSet orderedSetWithArray:@[@(folder), @(real)]]) {
+        NSString *path = [directory stringByAppendingPathComponent:@"docker.sock"];
+        const unsigned char *bytes = (const unsigned char *)path.UTF8String;
+        if (strlen((const char *)bytes) >= sizeof(((struct sockaddr_un *)0)->sun_path))
+            fatal(@"The engine folder path is too long to share its API socket.");
+        [arguments appendString:@" bolt.api_socket="];
+        for (; *bytes; ++bytes) [arguments appendFormat:@"%02x", *bytes];
+    }
+    return arguments;
+}
+
 int managedMain(int argc, char **argv) {
     if (argc >= 2 && !strcmp(argv[1], "engine")) return engineCommand(argc, argv);
     if (argc < 3) fatal(@"Expected a private Linux data folder.");
@@ -747,6 +766,8 @@ int managedMain(int argc, char **argv) {
     whenAwake = [NSMutableArray array];
     if (strcmp(argv[1], "managed")) return request(argc, argv);
     // A detached engine keeps running without the desktop app.
+    apiSocketAllowed = argc == 5 && !strcmp(argv[3], "--detached") && !strcmp(argv[4], "--allow-api-socket");
+    argc -= apiSocketAllowed;
     BOOL detached = !strcmp(argv[argc - 1], "--detached");
     argc -= detached;
     if ((argc != 3 && argc != 5) || !VZVirtualMachine.isSupported) fatal(@"Virtualization is unavailable on this Mac.");
@@ -761,7 +782,7 @@ int managedMain(int argc, char **argv) {
     // Without a console the kernel skips printing thousands of boot messages.
     loader.commandLine = [debug ? @"console=hvc0 panic=1 rdinit=/init fb_tunnels=initns bolt.managed"
                                : @"panic=1 quiet loglevel=0 rdinit=/init fb_tunnels=initns bolt.managed"
-                                stringByAppendingFormat:@" bolt.disk_limit=%lld%@", diskLimit(), shareArguments()];
+                                stringByAppendingFormat:@" bolt.disk_limit=%lld%@%@", diskLimit(), shareArguments(), apiSocketArguments(argv[2])];
     VZVirtualMachineConfiguration *config = vmConfiguration = [VZVirtualMachineConfiguration new];
     config.bootLoader = loader;
     EngineSettings sizes = engineSettings();

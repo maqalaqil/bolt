@@ -20,6 +20,13 @@ fn start_server() -> io::Result<Child> {
     let _ = std::fs::remove_file(SOCKET);
     let mut server = engine();
     server.args(["serve", "--socket", SOCKET]);
+    let proxies = crate::shares::api_proxies();
+    if !proxies.is_empty() {
+        server.arg("--allow-api-socket");
+        for proxy in proxies {
+            server.args(["--api-socket-alias", proxy]);
+        }
+    }
     for folder in crate::shares::granted() {
         server.args(["--allow-bind", folder]);
     }
