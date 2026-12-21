@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add [`bolt jib`](docs/macos.md#build-native-java-images-with-jib) to request native ARM64 Java images for a Maven build or script on Apple Silicon. Ordinary builds are unchanged.
+- Check all 14 [first responses and teardowns](docs/releasing.md#check-the-first-response-in-all-14-environments) independently of the reported totals. Test PostgreSQL recovery with both packaged Linux architectures and verify installed Windows payloads against the approved ZIP.
+
 - Verify desktop dependencies against pinned wheel hashes and include the MCP lockfile in scheduled audits. Added a [Windows acceptance check](docs/windows.md) for the signed installer and installed payloads.
 - Keep Linux and Windows Desktop usable after pulling a Docker image by registry path or digest. Display those names in Mac service lists. The Windows upgrade check now covers a store with PostgreSQL pinned by digest.
 - On Windows, close the WSL guest input before waiting for shutdown, distinguish a missing control pipe from a failed request and recover interrupted runtime setup. The [Windows release guide](docs/windows.md#signing-a-stable-windows-release) covers the new optional signing path.

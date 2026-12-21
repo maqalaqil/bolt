@@ -46,6 +46,9 @@ else
     tar -xzf "$work/previous.tgz" -C "$work" "$file/bolt"
     previous="$work/$file/bolt"
 fi
+# A candidate and the previous release can share a version string. Record both
+# binary digests alongside the architecture to identify exactly what ran.
+printf 'Linux %s PostgreSQL recovery, previous then candidate\n' "$(uname -m)"
 sha256sum "$previous" "$candidate"
 mkdir -m 700 "$DOCKER_CONFIG" "$BOLT_HOME"
 "$previous" unshare true
@@ -76,12 +79,15 @@ ready() {
     exit 1
 }
 check() {
+    echo "Checking $1"
     ready
-    test "$(d inspect -f '{{.Id}}' db)" = "$id"
+    test "$(d image inspect --format '{{.Id}}' "$image")" = "$image_id"
+    test "$(d inspect -f '{{.Id}} {{.Image}} {{.State.Running}}' db)" = "$id $image_id true"
+    test "$(d inspect -f '{{.HostConfig.NetworkMode}} {{.HostConfig.RestartPolicy.Name}}' db)" = 'none unless-stopped'
     # Check the real and effective IDs of the postmaster.
     # shellcheck disable=SC2016
     d exec "$id" awk '/^Uid:/ {ok=($2>0 && $3>0)} END {exit !ok}' /proc/1/status
-    test "$(d inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' db)" = pgdata
+    test "$(d inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}:{{.Name}}{{end}}{{end}}' db)" = volume:pgdata
     test "$(sql 'SELECT value FROM proof ORDER BY seq')" = "$2"
     echo "PASS $1"
 }
@@ -90,6 +96,9 @@ check() {
 image=postgres@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
 start "$previous"
 api_timeout=600 d pull "$image"
+image_id=$(d image inspect --format '{{.Id}}' "$image")
+[[ $image_id =~ ^sha256:[0-9a-f]{64}$ ]]
+printf 'PostgreSQL image %s\n' "$image_id"
 id=$(POSTGRES_PASSWORD="$(cat /proc/sys/kernel/random/uuid)" d run -d --name db \
     --pull never --network none --restart unless-stopped -e POSTGRES_PASSWORD \
     -v pgdata:/var/lib/postgresql/data "$image")
@@ -115,4 +124,11 @@ stop
 export BOLT_HOME="$work/restored"
 start "$previous"
 check "rollback to pre-upgrade backup" before
+# A write on the restored database must never appear in the upgraded store.
+sql "INSERT INTO proof VALUES(3,'restored')"
+check "write to restored copy" $'before\nrestored'
+stop
+export BOLT_HOME="$work/store"
+start "$candidate"
+check "upgraded store intact after rollback" $'before\nafter'
 stop

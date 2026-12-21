@@ -52,6 +52,8 @@ The [settings controls](desktop.md#container-settings) require dev.19 or later. 
 
 ### Docker client checks
 
+**Unreleased on Mac.** [`bolt jib -- COMMAND`](macos.md#build-native-java-images-with-jib) requests Linux ARM64 for Maven Jib builds in that command. It needs a compatible base image and a running Bolt engine. It does not convert existing images.
+
 **Mac dev.30.** The [14 sequential local lab runs](../results/0.3-dev.30/) on one Apple Silicon Mac recorded 222 tracked pods ready, with all 13 checked ports free after each teardown. Eight of the 13 first product requests returned 502. All 13 later succeeded, two on separate runs. This covers local Floci and K3s emulation. For a port that stays busy outside the suite, [identify the listener](macos.md#if-a-port-stays-busy-after-removal).
 
 **Verified on the dev.29 release.** On an Apple Silicon Mac, Floci 2.2.0 started PostgreSQL, Valkey, an ECR registry and a [privileged K3s node](kubernetes.md#docker-api-nodes) with [socket access](macos.md#let-a-trusted-container-control-bolt) enabled for one boot. Terraform provisioned the local services. Helm deployed workloads from the registry, including AMD64 Java images with Rosetta. These checks cover local emulation only. The released Mac app ran all 14 unchanged lab environments sequentially on the first attempt. All 222 tracked pods were ready at the per-lab checks, and teardown released all 13 host ports after each run. The isolated VM had 4 CPUs, 8 GiB of memory and a 16 GiB disk. This result covers dev.29 on one Mac.

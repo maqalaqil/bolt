@@ -17,6 +17,12 @@ Start with the [supported workloads](compatibility.md) and the [security policy]
 | Durability under load | Complete 10,000 create/start/remove cycles in each network mode with immediate port reuse. Record a separate seven-day service run without restarts, missed checks or data loss. |
 | Security | Review dependency results, permissions and isolation independently. Resolve critical findings and data-loss risks before promotion. Automated checks alone cannot establish isolation for untrusted workloads. |
 
+### Check the first response in all 14 environments
+
+Run one environment at a time. Record VM sizes, node limits, image architectures, build options, artifact hashes and source revisions. Make the first request immediately after the launcher succeeds, before any warm-up or independent application probe. Capture a follow-up response separately. Verify the expected JSON, check the four control routes and record pod and node health. Remove the environment and verify the engine is empty and the ports can be rebound before continuing.
+
+Run `python3 -B scripts/check-lab-results.py /path/to/results.json` against the sanitized report. It requires exactly one result for each run from 1 to 14, complete pod counts, successful first and subsequent responses, independent verification, clean teardown flags and matching totals. See [the test fixture](../scripts/test_lab_results.py) for the schema. The checker validates digest syntax and recorded outcomes. Compare the digests with the actual binaries and retain the original teardown evidence separately. Report different build targets as separate runs.
+
 ### Mac stress and endurance tests
 
 Use a clean Apple Silicon test host. Set `app` to the candidate bundle. Both tests create and remove a private VM. They leave the default engine alone.

@@ -38,7 +38,7 @@ On macOS, closing the window leaves containers running. Quitting the app shuts d
 
 ## Release status
 
-The downloads above are prereleases for trusted workloads. The [release checklist](docs/releasing.md#stable-release-checks) describes what we test before promoting a build. Changes under [Unreleased](CHANGELOG.md#unreleased) are outside the dev.30 packages.
+The downloads above are prereleases for trusted workloads. The [release checklist](docs/releasing.md#stable-release-checks) describes what we test before promoting a build. Changes under [Unreleased](CHANGELOG.md#unreleased), including [native Maven Jib builds on Apple Silicon](docs/macos.md#build-native-java-images-with-jib), are outside the dev.30 packages.
 
 ## New in dev.30
 

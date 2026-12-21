@@ -11,6 +11,7 @@ Usage
   bolt engine set [--cpus N] [--memory GIB] [--swap GIB] [--disk GIB]
                                          Save sizes for the next start
   bolt context create | use | rm         Manage the optional "bolt" Docker context
+  bolt jib -- COMMAND [ARGS...]          Run a Maven Jib build or script for linux/arm64
   bolt import --from docker|orbstack|kiri|SOCKET [--image NAME]... [--volumes | --volume NAME]...
                                          Copy images and volumes from another engine on this Mac
 
@@ -19,6 +20,8 @@ changes your Docker configuration until you run "bolt context".
 BOLT_ENGINE_DIR selects another private data folder.
 --allow-api-socket lets trusted containers mount this engine's socket until
 the next stop. Even a read-only socket mount gives full engine control.
+The jib command targets the running Bolt engine and sets jib.from.platforms
+for this command only. Use it with a base image that supports linux/arm64.
 TEXT
 }
 # Follow links, so the command also works from a folder on PATH.
@@ -39,6 +42,32 @@ engine() {
         *) usage >&2; exit 2 ;;
     esac
     exec "$helper" engine "$@" "$folder"
+}
+
+# Jib chooses its base before calling docker load. Request the native variant
+# at build time, never by relabeling a foreign image at import or pull time.
+jib() {
+    [ "$#" -ge 2 ] && [ "$1" = -- ] || { usage >&2; exit 2; }
+    shift
+    case $1 in ''|-*) usage >&2; exit 2 ;; esac
+    case $folder in /*) ;; *) echo 'bolt: BOLT_ENGINE_DIR must be absolute.' >&2; exit 1 ;; esac
+    [ -S "$folder/docker.sock" ] || { echo 'bolt: run bolt engine start first.' >&2; exit 1; }
+    case ${DOCKER_DEFAULT_PLATFORM:-linux/arm64} in
+        linux/arm64|linux/arm64/v8) ;;
+        *) echo 'bolt: DOCKER_DEFAULT_PLATFORM conflicts with linux/arm64.' >&2; exit 2 ;;
+    esac
+    for arg do
+        case "$arg" in
+            -Djib.from.platforms|-Djib.from.platforms=*) echo 'bolt: remove the explicit jib.from.platforms option or run directly.' >&2; exit 2 ;;
+        esac
+    done
+    case "${MAVEN_OPTS-} ${MAVEN_ARGS-} ${JAVA_TOOL_OPTIONS-} ${JDK_JAVA_OPTIONS-} ${_JAVA_OPTIONS-}" in
+        *-Djib.from.platforms*) echo 'bolt: jib.from.platforms already set. Run the command directly.' >&2; exit 2 ;;
+    esac
+    unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+    export DOCKER_HOST="unix://$folder/docker.sock"
+    export MAVEN_OPTS="${MAVEN_OPTS:+$MAVEN_OPTS }-Djib.from.platforms=linux/arm64"
+    exec "$@"
 }
 
 # bolt-import reads the other engine on the Mac; Linux never sees its socket.
@@ -82,6 +111,7 @@ shift
 case $command in
     engine) engine "$@" ;;
     context) context "$@" ;;
+    jib) jib "$@" ;;
     import) import "$@" ;;
     -h | --help | help) usage ;;
     *) printf 'bolt: "%s" is not available on the Mac yet. Use docker --context bolt.\n' "$command" >&2; exit 2 ;;

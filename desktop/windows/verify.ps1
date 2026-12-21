@@ -33,6 +33,25 @@ function Check-Signature([string]$Path) {
     if (-not $result.TimeStamperCertificate) { throw 'missing timestamp certificate' }
 }
 
+function Read-Payload($Archive) {
+    # Map only relative Windows file names beneath Bolt. Reject aliases
+    # instead of letting two ZIP entries claim the same installed file.
+    $files = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $Archive.Entries) {
+        $path = $entry.FullName.Replace('\', '/')
+        if ($path.EndsWith('/')) { continue }
+        if (-not $path.StartsWith('Bolt/', [StringComparison]::Ordinal)) { throw 'unexpected ZIP root' }
+        $name = $path.Substring(5)
+        foreach ($part in $name.Split('/')) {
+            if (-not $part -or $part -match '[<>:"|?*\x00-\x1f]|[. ]$|^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.|$)') {
+                throw 'unsafe ZIP path'
+            }
+        }
+        if ($name -eq 'unins000.exe' -or -not $files.TryAdd($name, $entry)) { throw 'ambiguous ZIP entry' }
+    }
+    return $files
+}
+
 $base = 'Bolt-windows-x86_64'
 $setup = Join-Path $ReleaseDirectory "$base-Setup.exe"
 try {
@@ -45,36 +64,54 @@ if (-not $InstallerOnly) {
     if (-not $InstallDirectory) { $InstallDirectory = Join-Path $env:LOCALAPPDATA 'Programs/Bolt' }
     $zip = Join-Path $ReleaseDirectory "$base.zip"
     $archive = $null
+    $payload = $null
     try {
         Check-File $zip $ZipSha256
         $archive = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $zip).FullName)
+        $payload = Read-Payload $archive
         Write-Output 'PASS ZIP checksum'
     } catch { $failed.Add("ZIP - $($_.Exception.Message)") }
 
     $programs = @('Bolt.exe', 'bolt-engine.exe', 'bolt-mcp.exe', 'bolt-mesh.exe')
     $guest = @('bolt-idmap', 'engine/bolt', 'engine/alpine.tar.gz', 'engine/SHA256SUMS')
+    $required = $programs + $guest + 'unins000.exe'
+    $others = @(
+        if ($null -ne $payload) {
+            foreach ($entry in $payload.GetEnumerator()) {
+                if ($entry.Key -notin $required) { $entry.Key }
+            }
+        }
+    )
+    $checked = 0
     try {
-        foreach ($name in ($programs + $guest + 'unins000.exe')) {
+        foreach ($name in ($required + $others)) {
             try {
-                $path = Join-Path $InstallDirectory $name
+                $path = $InstallDirectory
+                foreach ($component in $name.Split('/')) {
+                    if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                        throw 'unexpected directory link'
+                    }
+                    $path = Join-Path $path $component
+                }
                 Check-File $path
-                if ($name -notin $guest) { Check-Signature $path }
+                if ($name -like '*.exe') { Check-Signature $path }
                 # Inno builds the uninstaller separately. Everything else
                 # must match the exact payload in the approved portable ZIP.
                 if ($name -ne 'unins000.exe') {
-                    if (-not $archive) { throw 'cannot compare without verified ZIP' }
-                    $matchesInZip = @($archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -eq "Bolt/$name" })
-                    if ($matchesInZip.Count -ne 1) { throw 'missing or ambiguous ZIP entry' }
-                    if ($matchesInZip[0].Length -ne (Get-Item -LiteralPath $path).Length) { throw 'ZIP length mismatch' }
-                    $stream = $matchesInZip[0].Open()
+                    if ($null -eq $payload) { throw 'cannot compare without verified ZIP' }
+                    if (-not $payload.ContainsKey($name)) { throw 'missing ZIP entry' }
+                    if ($payload[$name].Length -ne (Get-Item -LiteralPath $path).Length) { throw 'ZIP length mismatch' }
+                    $stream = $payload[$name].Open()
                     try { $expected = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
                     finally { $stream.Dispose() }
                     if (-not $expected) { throw 'unable to hash ZIP entry' }
                     Check-File $path $expected
+                    $checked++
                 }
-                Write-Output "PASS $name"
+                if ($name -in $required) { Write-Output "PASS $name" }
             } catch { $failed.Add("$name - $($_.Exception.Message)") }
         }
+        if (-not $failed.Count) { Write-Output "PASS $checked installed files matched the approved ZIP" }
     } finally { if ($archive) { $archive.Dispose() } }
 }
 

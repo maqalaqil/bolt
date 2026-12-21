@@ -167,7 +167,11 @@ Use a disposable Linux account with 65,536 subordinate UIDs and GIDs, uidmap, th
 bash scripts/check-linux-recovery.sh /path/to/candidate/bolt
 ```
 
-The test uses a private Bolt socket. It checks the same non-root database, container ID, named volume and committed rows after the upgrade, a PostgreSQL process crash and a server restart. It uses `bolt unshare cp -a` on the stopped store so the backup retains the mapped owners. The previous executable opens a separate restored copy. It should see only the pre-upgrade row. The test removes its temporary data on exit.
+Use the executable extracted from the [verified Linux archive](releasing.md#linux-archives) on its matching architecture. Keep the output with the release evidence. The test records both executable digests and the PostgreSQL image ID.
+
+The test uses a private Bolt socket. It checks the same non-root database, image and container IDs, named volume, offline network mode, restart policy and committed rows after the upgrade, a PostgreSQL process crash and a server restart. It uses `bolt unshare cp -a` on the stopped store so the backup retains the mapped owners.
+
+The previous executable opens a separate restored copy. It must see only the pre-upgrade row. The test commits a distinct row there, stops the old engine and reopens the upgraded store with the candidate. Its original and post-upgrade records must still be present, with no row from the restored copy. The test removes its temporary data on exit. This rehearsal covers a database process crash. It does not simulate host power loss.
 
 ## Rehearse a Mac database upgrade and rollback
 

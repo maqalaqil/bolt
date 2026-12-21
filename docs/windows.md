@@ -190,10 +190,13 @@ pwsh -NoProfile -NonInteractive -File desktop/windows/verify.ps1 -ReleaseDirecto
 
 The script checks Windows trust, an embedded Authenticode signature, the
 expected publisher certificate and a timestamp certificate on Setup, the
-four installed Windows executables and `unins000.exe`. It compares the four
-executables, WSL mapping helper, Linux engine, Alpine archive and guest
-checksums with the ZIP. It never starts Bolt, Setup, the uninstaller or WSL.
-A nonzero exit blocks promotion. The unsigned dev.30 preview will fail.
+four installed Windows executables and `unins000.exe`. It compares every
+file in the approved ZIP with its installed copy, including the Qt libraries,
+Python extensions, WSL mapping helper, Linux engine and Alpine archive.
+The uninstaller is generated separately. Other files absent from the ZIP
+are outside this check. The script reads the archive in place and never
+starts Bolt, Setup, the uninstaller or WSL. A nonzero exit blocks promotion.
+The unsigned dev.30 preview will fail.
 See [Microsoft's signature checks](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature),
 [SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
 and [Inno Setup signing](https://jrsoftware.org/ishelp/topic_setup_signtool.htm).
@@ -203,8 +206,10 @@ Record these separate checks on physical x64 hardware before promotion.
 1. On a clean test PC without WSL, decline the setup prompt and confirm
    installation waits. Reopen Bolt, approve the Microsoft WSL installation
    prompt, restart Windows and confirm setup resumes after sign-in.
-2. Run a starter job, keep a named volume with known data, restart the
-   engine, then run Setup again to repair the app. Verify the same data.
+2. Run a starter job and keep a named volume with known data. Restart the
+   engine and verify the volume. Stop the engine and close Bolt before
+   rerunning the same verified Setup to repair the app. Repeat the full
+   file check before reopening Bolt, then verify the same volume again.
 3. On a separate test installation with the previous release, repeat the
    [database upgrade and rollback](#check-a-windows-database-upgrade) with a
    stopped backup. Record the Windows build, WSL version, artifact hashes,

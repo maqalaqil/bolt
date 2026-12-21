@@ -14,6 +14,7 @@ PUBLISHER = "abc1234567" * 4
 BASE = "Bolt-windows-x86_64"
 FILES = ("Bolt.exe", "bolt-engine.exe", "bolt-mcp.exe", "bolt-mesh.exe",
          "bolt-idmap", "engine/bolt", "engine/alpine.tar.gz", "engine/SHA256SUMS")
+LIBRARIES = ("_internal/PySide6/Qt6Core.dll", "_internal/_ssl.pyd")
 
 
 def digest(path):
@@ -32,8 +33,9 @@ class VerifyTests(unittest.TestCase):
         self.setup.write_bytes(b"Setup")
         self.zip = self.folder / f"{BASE}.zip"
         with zipfile.ZipFile(self.zip, "w", zipfile.ZIP_DEFLATED) as archive:
-            for name in FILES:
+            for name in (*FILES, *LIBRARIES):
                 payload = name.encode("ascii")
+                (self.install / name).parent.mkdir(parents=True, exist_ok=True)
                 (self.install / name).write_bytes(payload)
                 archive.writestr(f"Bolt/{name}", payload)
         (self.install / "unins000.exe").write_bytes(b"Uninstall")
@@ -77,6 +79,7 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         for name in (*FILES, "unins000.exe"):
             self.assertIn(f"PASS {name}", result.stdout)
+        self.assertIn(f"PASS {len(FILES + LIBRARIES)} installed files", result.stdout)
         self.assertIn("MANUAL", result.stdout)
         self.assertEqual(before, snapshot())
 
@@ -97,6 +100,23 @@ class VerifyTests(unittest.TestCase):
         for name in ("bolt-mcp.exe", "bolt-mesh.exe", "unins000.exe", "engine/bolt", "bolt-idmap"):
             self.assertIn(name, result.stdout)
         self.assertIn("missing timestamp", result.stdout)
+
+    def test_missing_or_damaged_desktop_dependencies(self):
+        dll, extension = (self.install / name for name in LIBRARIES)
+        dll.unlink()
+        extension.write_bytes(b"x" * extension.stat().st_size)
+        result = self.invoke()
+        self.assertNotEqual(result.returncode, 0)
+        for name in LIBRARIES:
+            self.assertIn(name, result.stdout)
+
+    def test_unsafe_zip_path(self):
+        with zipfile.ZipFile(self.zip, "a") as archive:
+            archive.writestr("Bolt/../outside", b"unexpected")
+        self.hashes = (self.hashes[0], digest(self.zip))
+        result = self.invoke()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsafe ZIP path", result.stdout)
 
     def test_untrusted_checksums(self):
         self.zip.write_bytes(b"invalid ZIP")

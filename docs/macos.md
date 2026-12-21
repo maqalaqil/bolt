@@ -322,6 +322,23 @@ docker --context bolt run --rm --pull never --network none -v "$PWD:/work" -w /w
 - Anyone who can use the Docker socket can read and change all files in these folders that you can. Links and device files from the Mac folder cannot grant more access than your account has.
 - Put databases and dependency folders with many small files into volumes. They are faster there than in a shared folder.
 
+### Build native Java images with Jib
+
+**Unreleased.** On Apple Silicon, Maven Jib can build an x86-64 image even when the Docker engine runs on ARM64. If the JVM needs Rosetta, startup may compete with other services for a limited CPU budget. To choose a Linux ARM64 base before Jib sends the image to Docker, use the Mac CLI from the candidate app.
+
+From a trusted Maven project with a multi-architecture base, a JDK, the Maven wrapper, Jib and the Docker CLI, run the following with the Bolt engine running. The example uses Jib Maven plugin 3.5.2.
+
+```sh
+bolt jib -- ./mvnw jib:dockerBuild -Dimage=example:arm64
+docker --context bolt image inspect example:arm64 --format '{{.Os}}/{{.Architecture}}'
+```
+
+Expect `linux/arm64`. You can also wrap a build script that calls Maven, for example `bolt jib -- ./lab up`. Run trusted scripts only. The command gives the child access to Bolt's local Docker socket. [Mounting the socket inside a container](#let-a-trusted-container-control-bolt) still requires separate permission at engine start.
+
+Bolt sets `DOCKER_HOST` to the selected Bolt engine, clears Docker context and TLS overrides, and appends `-Djib.from.platforms=linux/arm64` to `MAVEN_OPTS` for that process tree. It leaves the parent shell and Docker configuration alone. The child command's exit status passes through. A missing socket, conflicting `DOCKER_DEFAULT_PLATFORM` or explicit Jib platform in the arguments or Java/Maven environment stops the command.
+
+Use this only when you intend to override the project's Jib platform. Check that the base image and any native libraries support ARM64. A script that clears Maven options or reuses an existing image may skip the setting. Request a fresh build or a new tag and inspect it. Existing images keep their architecture. Dockerfiles, Gradle and ordinary launches are unchanged.
+
 ### Run x86-64 images
 
 On a Mac with Rosetta, containers can run x86-64 Linux programs. `bolt engine status --json` shows whether Linux found it under `rosetta`. Bolt never installs Rosetta. To do that yourself, run `softwareupdate --install-rosetta` and restart the engine. Native ARM64 images start faster, so prefer them where they exist.
