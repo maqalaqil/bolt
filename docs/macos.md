@@ -1,6 +1,6 @@
 # Bolt for macOS
 
-Open [Mesh](../mesh/README.md) with Command+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.28 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
+Open [Mesh](../mesh/README.md) with Command+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.29 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
 
 Choose **Environments** in Bolt Desktop to [manage a remote Linux host](remote.md) through the Mac’s system SSH client. This connection runs outside the private VM. Closing the app leaves remote workloads running.
 
@@ -8,7 +8,7 @@ The complete Apple silicon app includes the Linux engine, an Alpine image, a ker
 
 ## Start here
 
-Download the [Apple Silicon app ZIP · dev.28](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.28/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.28/Bolt-macOS-arm64.zip.sha256). The dev.28 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.28/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
+Download the [Apple Silicon app ZIP · dev.29](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.29/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.29/Bolt-macOS-arm64.zip.sha256). The dev.29 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.29/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
 
 In the download folder, run `shasum -a 256 -c Bolt-macOS-arm64.zip.sha256`. If the checksum passes, extract the ZIP with Archive Utility and drag **Bolt** into **Applications**. Keep macOS security checks enabled.
 
@@ -122,7 +122,7 @@ The app and the command use the same engine. If the app started Linux, quitting 
 
 ### Let a trusted container control Bolt
 
-**Available in dev.28.** Use the installed app and the `bolt` Docker context created above.
+**Available since dev.28.** Use the installed app and the `bolt` Docker context created above.
 
 Some tools, including Floci and Testcontainers, start sibling containers through a Docker socket. By default the Mac engine refuses to mount its API socket. **A container with this mount controls the entire engine, even with `:ro`.** It can read volumes and use your shared Mac folders. Enable this only for trusted projects and clients.
 
@@ -150,20 +150,11 @@ docker compose up -d
 
 Bolt accepts the exact Mac proxy path, `/var/run/docker.sock` or `/run/docker.sock` as the source. It mounts its own Linux socket directly. Mounting the Mac folder does not forward the socket. A controller running as a non-root user can retain group 0 or use Compose `group_add: ["0"]`. This does not enable host PID access or a TCP listener.
 
-**On builds from source after dev.28**, Bolt sets `container=bolt` for containers granted the engine socket unless their image or client already sets it. This makes Floci look up sibling containers on the shared network. See [nested Kubernetes nodes](kubernetes.md#docker-api-nodes) for the host requirements.
+**Starting in dev.29**, Bolt sets `container=bolt` for containers granted the engine socket unless their image or client already sets it. This makes Floci look up sibling containers on the shared network. See [nested Kubernetes nodes](kubernetes.md#docker-api-nodes) for the host requirements.
 
-For **Floci 2.2.0 on dev.28**, set `container=bolt` on the Floci service. Without it Floci assumes it is running directly on the host and looks for sibling services on its own loopback interface. For an existing project that already mounts the socket and sets the service network, use this Compose override in place of `docker compose up -d`. It leaves your project files unchanged.
+For **Floci 2.2.0 on dev.29**, use your existing Compose file with the shared network and socket mount. Remove any override that was only needed to set `container=bolt` on dev.28. Check `docker --context bolt ps` for sibling containers, then use the cluster’s kubeconfig and `kubectl get nodes` to confirm the local node is Ready.
 
-```sh
-docker compose -f compose.yaml -f - up -d <<'YAML'
-services:
-  floci:
-    environment:
-      container: bolt
-YAML
-```
-
-In a disposable Mac VM, Floci created and removed a Valkey sibling. Its proxy answered PING and passed a SET/GET round trip. Other services can require additional engine features.
+If pods are evicted, check `kubectl describe node` for `DiskPressure` and check free space on the Mac as well as in the VM. A sparse virtual disk can advertise more capacity than the Mac has free. Expanding it cannot free space on the Mac.
 
 The grant lasts for this VM boot. Remove the controllers and use `bolt engine restart` without the flag when safe to revoke the grant. Retained containers that request the socket cannot start again without permission.
 
@@ -176,7 +167,7 @@ The grant lasts for this VM boot. Remove the controllers and use `bolt engine re
 - The address follows the engine's rules for [published ports](api.md#publish-a-port). Name one, such as `-p 127.0.0.1:8080:80`, to keep a port local to the Mac.
 - macOS lets ordinary users open TCP ports below 1024 only on every address. For a narrower address Bolt listens on every address and drops clients that used another one. UDP has no such filter, so Bolt refuses a UDP port below 1024 on a single address.
 
-On source builds after dev.28, for a local registry publish a fixed TCP port such as `-p 127.0.0.1:5000:5000`. Bolt also listens on that port on the VM’s IPv4 loopback when the Mac address is omitted, `0.0.0.0` or `127.0.0.1` and the port is at least 1024. The port must be free on both sides. The engine can then push to `registry.localhost:5000`. Inside a container, loopback still belongs to that container’s network namespace.
+In dev.29, publish a local registry on a fixed TCP port such as `-p 127.0.0.1:5000:5000`. Bolt also listens on that port on the VM’s IPv4 loopback when the Mac address is omitted, `0.0.0.0` or `127.0.0.1` and the port is at least 1024. The port must be free on both sides. The engine can then push to `registry.localhost:5000`. Inside a container, loopback still belongs to that container’s network namespace.
 
 Containers reach the internet through the Mac, also while a VPN is connected: Linux asks the Mac for names.
 

@@ -21,7 +21,7 @@ Bolt picks the image for this machine's architecture. `bolt pull --platform linu
 
 Retry the same image name, for example `docker pull mongo:7` against Bolt or `bolt pull mongo:7` on Linux. Bolt verifies the complete compressed layer before extracting resumed data. A digest mismatch causes one fresh download of that layer. An invalid archive or a second mismatch fails the pull. Bolt keeps any previous tag intact. A checksum error can also indicate a genuinely damaged archive.
 
-If dev.27 returns `404 unknown endpoint` for an image pull, check whether the client pins an older Docker API version. Let the client negotiate v1.44 or use the unversioned `POST /images/create` endpoint. Upgrade to dev.28 to use pulls pinned to v1.24 through v1.43.
+If dev.27 returns `404 unknown endpoint` for an image pull, check whether the client pins an older Docker API version. Let the client negotiate v1.44 or use the unversioned `POST /images/create` endpoint. Upgrade to dev.28 or later to use pulls pinned to v1.24 through v1.43.
 
 For Docker API pulls, dev.27 and later send the HTTP status after the pull finishes. Success returns a chunked JSON summary with the digest. Clients receive no live byte updates while waiting, so allow time for slow downloads and extraction. A failed pull returns a non-success status and a JSON `message` even if a layer was already downloading. Check this response before creating a container. The native CLI continues to show live progress.
 

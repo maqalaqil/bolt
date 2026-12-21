@@ -340,7 +340,7 @@ Choose up to 64 existing, non-overlapping absolute directories. The shares canno
 
 Tools such as Portainer, Traefik or Testcontainers expect the API socket inside their container. **This gives the container full control of the engine.** It can start other containers, read every volume and use all folders shared by the server, in effect with your own rights to them. `:ro` does not limit this, since it protects only the file and not what is sent through it. Use images that you trust.
 
-In builds after dev.28, a container that receives this socket also gets `container=bolt` unless the image or caller sets `container`. The marker helps clients choose the right network address for siblings. It conveys no permissions. Docker Java clients can send a null local volume driver and null mount options. Non-null options for a different mount type are still rejected.
+Starting in dev.29, a container that receives this socket also gets `container=bolt` unless the image or caller sets `container`. The marker helps clients choose the right network address for siblings. It conveys no permissions. Docker Java clients can send a null local volume driver and null mount options. Non-null options for a different mount type are still rejected.
 
 The server refuses it unless it was started with `--allow-api-socket`. On macOS, this requires Bolt dev.28 or later. Follow the [per-boot engine instructions](macos.md#let-a-trusted-container-control-bolt). Use the following command on a native Linux server.
 
@@ -611,7 +611,7 @@ Container inspect shows the effective `Config.Entrypoint` and `Config.Cmd` separ
 
 ### Unset fields
 
-Bolt dev.28 accepts the extra `"containerConfig": null` sent by docker-java on network connect requests. Non-null values are rejected. Use `EndpointConfig` to configure a network attachment.
+Bolt dev.28 and later accept the extra `"containerConfig": null` sent by docker-java on network connect requests. Non-null values are rejected. Use `EndpointConfig` to configure a network attachment.
 
 Every create field of the Docker API may be `null` or hold Docker’s empty value: `false`, `0`, `""`, `[]` or `{}`. Bolt treats these like a missing field. The same applies to a restart policy of `no`, a `json-file` log configuration without options, `PidsLimit` and `MemorySwappiness` of `-1`, `IpcMode` `private` and `Isolation` `default`. `Cmd` and `Entrypoint` are the exception, because an empty array there [clears a default](#create-options). An empty `MaskedPaths` or `ReadonlyPaths` array asks Docker to drop a protection, so Bolt rejects it.
 
