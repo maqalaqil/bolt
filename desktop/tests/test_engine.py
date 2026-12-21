@@ -111,6 +111,28 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(cmd[8:11], ["-d", "--name", "test.1"])
         self.assertEqual(target.service("logs", "test.1", "b"*32)[-4:], ["logs", "--id", "b"*32, "test.1"])
 
+    def test_docker_references_do_not_block_the_starter_or_service_list(self):
+        client = engine.Engine("bolt")
+        for ref in ["postgres@" + HASH, "team/api:v1", "localhost:5000/team/worker:RC",
+                    "registry.example:5000/ns/api@" + HASH, "[::1]:5050/team/image:main", "x"*255]:
+            with self.subTest(ref=ref):
+                output = f"alpine:demo {HASH}\n{ref} {HASH}\n"
+                self.assertEqual(engine.images(output), {"alpine:demo": HASH, ref: HASH})
+                item, = engine.containers(json.dumps([listing(image=ref)]))
+                self.assertEqual(item.image, ref)
+                argv = client.job(ref, "true", True)
+                self.assertIn(ref, argv)
+                self.assertEqual(argv[argv.index("--pull") + 1], "never")
+                details = {"Id": HASH, "RepoTags": [ref], "Config": {"Entrypoint": [], "Cmd": ["true"]}}
+                self.assertEqual(client.image_command(Queue(output, json.dumps(details)), ref, HASH), ("true",))
+
+    def test_bad_stored_references_rejected_before_launch(self):
+        for ref in ["../outside", "team/../app", "team//app", "team/", "-n/foo", "db@sha256:123",
+                    "db@" + HASH + "@x", "host:65536/a", "host:/a", "bad host/x", "a/b:--",
+                    "org/name;id", "org/app$()", "org/ü", "[:::]/a", "z"*256, "org/foo\n"]:
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
+                engine.Engine("bolt").job(ref, "true", True)
+
     def test_validation(self):
         for value in ("", "a b", "-n", "a\n", "x/y", "ü", "a" * 129):
             with self.assertRaises(ValueError):

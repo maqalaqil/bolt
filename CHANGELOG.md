@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep Linux and Windows Desktop usable after pulling a Docker image by registry path or digest. Display those names in Mac service lists. The Windows upgrade check now covers a store with PostgreSQL pinned by digest.
 - On Windows, close the WSL guest input before waiting for shutdown, distinguish a missing control pipe from a failed request and recover interrupted runtime setup. The [Windows release guide](docs/windows.md#signing-a-stable-windows-release) covers the new optional signing path.
 - Check the first application response separately from recovery with [the loopback readiness probe](docs/operations.md#local-services). The result includes status and timing without response bodies.
 - Release TCP ports when a container is removed during startup, even if another process holds a copy of the listener. On shared bridges, close only the removed service’s listeners.

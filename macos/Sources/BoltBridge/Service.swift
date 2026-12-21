@@ -16,9 +16,51 @@ public struct ContainerInfo: Decodable, Equatable, Sendable {
         id.utf8.count == 32 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
+    // Metadata from 'bolt ps' can include registry paths and immutable digests.
+    // Keep launch, import and script selection restricted to native tags.
+    private static func displayImage(_ value: String) -> Bool {
+        if ManagedGuest.validTag(value) { return true }
+        guard (1...255).contains(value.utf8.count),
+              value.utf8.allSatisfy({ (33...126).contains($0) }) else { return false }
+        let fields = value.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
+        if fields.count == 2 {
+            guard fields[1].range(of: #"^sha256:[0-9a-f]{64}$"#, options: .regularExpression) != nil
+            else { return false }
+        }
+        var path = fields[0].split(separator: "/", omittingEmptySubsequences: false)
+        if path.count > 1, let first = path.first,
+           first == "localhost" || first.contains(".") || first.contains(":") || first.contains(where: \.isUppercase) {
+            let host = path.removeFirst()
+            let port: Substring
+            if host.hasPrefix("[") {
+                var ip = in6_addr()
+                guard let end = host.firstIndex(of: "]"),
+                      inet_pton(AF_INET6, String(host[..<end].dropFirst()), &ip) == 1 else { return false }
+                port = host[host.index(after: end)...]
+            } else {
+                let domain = host.prefix { $0 != ":" }
+                for label in domain.split(separator: ".", omittingEmptySubsequences: false) {
+                    guard label.range(of: #"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$"#,
+                                      options: .regularExpression) != nil else { return false }
+                }
+                port = host.dropFirst(domain.count)
+            }
+            if !port.isEmpty && (!port.hasPrefix(":") || !port.dropFirst().allSatisfy(\.isNumber) ||
+                                 UInt16(port.dropFirst()) == nil) { return false }
+        }
+        if let last = path.last, let colon = last.firstIndex(of: ":") {
+            let tag = last[last.index(after: colon)...]
+            guard tag.range(of: #"^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$"#, options: .regularExpression) != nil else { return false }
+            path[path.count - 1] = last[..<colon]
+        }
+        return path.allSatisfy {
+            $0.range(of: #"^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$"#, options: .regularExpression) != nil
+        }
+    }
+
     var valid: Bool {
         (restartPolicy.map(LaunchSettings.validPolicy) ?? true) && Self.validID(id) && Lima.valid(name, extras: "._-", max: 128) &&
-        Lima.valid(image, extras: "_.:-", max: 128) &&
+        Self.displayImage(image) &&
         ["pending", "starting", "running", "restarting", "stopping", "exited"].contains(status) &&
         ["none", "loopback", "bridge", "slirp"].contains(network) &&
         [nil, "starting", "healthy", "unhealthy"].contains(health) &&

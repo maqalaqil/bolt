@@ -4,6 +4,7 @@ from __future__ import annotations
 from launch_settings import LaunchSettings, policy
 
 import hashlib
+import ipaddress
 import json
 import os
 import platform
@@ -39,6 +40,41 @@ def valid_name(value: str, *, image: bool = False) -> str:
     return value
 
 
+def stored_image(value: str) -> str:
+    """Read local references accepted by src/image/name.rs, including Docker imports."""
+    invalid = "Invalid local image reference."
+    if not isinstance(value, str) or len(value) > 255 or not value.isascii():
+        raise ValueError(invalid)
+    if "/" not in value and "@" not in value and len(value) <= 128:
+        return valid_name(value, image=True)
+    tagged, at, digest = value.partition("@")
+    if at and not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest):
+        raise ValueError(invalid)
+    parts = tagged.split("/")
+    first = parts[0]
+    if len(parts) > 1 and (first == "localhost" or "." in first or ":" in first or first.lower() != first):
+        registry = parts.pop(0)
+        if registry.startswith("["):
+            ipv6 = re.fullmatch(r"\[([0-9A-Fa-f:.]+)\](?::([0-9]+))?", registry)
+            if not ipv6:
+                raise ValueError(invalid)
+            ipaddress.IPv6Address(ipv6[1])
+            port = ipv6[2]
+        else:
+            host, colon, port = registry.partition(":")
+            label = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+            if (colon and not port) or not all(re.fullmatch(label, part) for part in host.split(".")):
+                raise ValueError(invalid)
+        if port and (not port.isdecimal() or int(port) > 65535):
+            raise ValueError(invalid)
+    parts[-1], colon, tag = parts[-1].partition(":")
+    if colon and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag):
+        raise ValueError(invalid)
+    if not all(re.fullmatch(r"[a-z0-9]+(?:(?:[.]|__?|-+)[a-z0-9]+)*", part) for part in parts):
+        raise ValueError(invalid)
+    return value
+
+
 def check_script(script: str) -> None:
     if not script.strip() or "\0" in script or len(script.encode()) > MAX_SCRIPT:
         raise ValueError("Enter a nonempty shell script up to 16 KiB without null characters.")
@@ -50,7 +86,7 @@ def images(text: str) -> dict[str, str]:
         fields = line.split()
         if len(fields) != 2 or not re.fullmatch(r"sha256:[a-fA-F0-9]{64}", fields[1]):
             raise ValueError("Could not read the image list. Check your Bolt installation.")
-        name = valid_name(fields[0], image=True)
+        name = stored_image(fields[0])
         if name in result:
             raise ValueError("Duplicate image tag.")
         result[name] = fields[1]
@@ -128,7 +164,7 @@ def containers(text: str) -> list[Container]:
             raise ValueError
         for entry in rows:
             name, guard = valid_name(entry["name"]), checked_id(entry["id"])
-            image = valid_name(entry["image"], image=True)
+            image = stored_image(entry["image"])
             status, pid, health = entry["status"], entry["pid"], entry["health"]
             network, read_only, ports = entry["network"], entry["read_only"], entry["ports"]
             start, restarts, code = entry["started_at"], entry["restarts"], entry["exit_code"]
@@ -333,7 +369,7 @@ class Engine:
 
     def image_command(self, run: Runner, image: str, digest: str) -> tuple[str, ...]:
         """Preview the engine's argument vector, never a host shell command."""
-        valid_name(image, image=True)
+        stored_image(image)
         # An inspect of a pending tag can materialize a lazy pull. Only ask
         # about a tag still present in the current local image listing.
         if self.load_images(run).get(image) != digest:
@@ -357,8 +393,12 @@ class Engine:
 
     def job(self, image: str, script: str | None, read_only: bool, name: str | None = None,
             settings: LaunchSettings | None = None) -> list[str]:
-        valid_name(image, image=True)
+        stored_image(image)
         mode = ["--rm"] if name is None else ["-d", "--name", valid_name(name)]
+        if "/" in image or "@" in image or len(image) > 128:
+            # The picker only offers local images. A removed reference must
+            # never become a registry request between preview and launch.
+            mode += ["--pull", "never"]
         if settings is not None and name is None:
             raise ValueError("Container settings require a detached job.")
         args = self.arguments("run", *mode, *(settings or LaunchSettings()).arguments(read_only))

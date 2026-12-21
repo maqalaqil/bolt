@@ -121,6 +121,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(any(call[1] == "--list" for call in self.calls))
         self.files["bolt"] = b"new binary"
         self.write_package()
+        self.images["postgres@sha256:" + "c"*64] = "sha256:" + "d"*64
+        self.images["example.org/team/service:dev"] = "sha256:" + "e"*64
         self.images.update({"my-job": "sha256:" + "a"*64, "alpine:demo": "sha256:" + "b"*64})
         next_client, _, images = self.connect()
         self.assertEqual(client.prefix, next_client.prefix)

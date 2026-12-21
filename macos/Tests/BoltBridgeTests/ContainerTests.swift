@@ -47,6 +47,27 @@ final class ContainerTests: XCTestCase {
         XCTAssertNil(try Service.parse("NAME\tPID\tSTATUS\nlegacy\t1\trunning\n").first?.info)
     }
 
+    func testRegistryReferencesInServiceMetadataDoNotAuthorizeLaunch() throws {
+        let digest = "@sha256:" + String(repeating: "a", count: 64)
+        let client = try Lima(instance: "dev")
+        let other = row(id: String(repeating: "a", count: 32), name: "other")
+        for image in ["postgres" + digest, "team/repo:tag", "example.test:5000/team/app:v1" + digest,
+                      "[::1]:5000/team/db:16", "org/team__db:Test"] {
+            let service = row(id: id).replacingOccurrences(of: "alpine:demo", with: image)
+            let entries = try Service.parseJSON("[\(service),\(other)]")
+            XCTAssertEqual(entries.map(\.info?.image), [image, "alpine:demo"])
+            XCTAssertFalse(ManagedGuest.validTag(image))
+            XCTAssertThrowsError(try client.arguments(.run(image: image, script: "true", readOnly: false)))
+            XCTAssertEqual(Lima.imageNames(in: "\(image) sha256:abc\nalpine:demo sha256:def"), ["alpine:demo"])
+        }
+        for image in ["one/../two", "/abs", "team//db", "team/db:--bad", "team/db;id", "team/db$HOME",
+                      "team/repo:tag bad", "host:65536/team/db", "[broken]:88/team/db", "db@sha256:abc",
+                      "db" + digest + "1", "db" + digest + digest, "team/" + String(repeating: "x", count: 251)] {
+            let entry = row(id: id).replacingOccurrences(of: "alpine:demo", with: image)
+            XCTAssertThrowsError(try Service.parseJSON("[\(entry)]"), image)
+        }
+    }
+
     func testInvalidOrAmbiguousIdentityFailsClosed() throws {
         let client = try Lima(instance: "dev")
         for value in ["", "--id", id.uppercased(), id + "0", String(id.dropFirst()), String(repeating: "x", count: 32)] {

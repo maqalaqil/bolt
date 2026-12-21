@@ -37,6 +37,8 @@ The list includes active background containers started with Bolt Desktop or `bol
 
 ## Run a different image
 
+In the unreleased Linux and Windows apps, the local image list accepts registry paths such as `registry.example/team/api:dev` and SHA-256 references such as `postgres@sha256:…` with a full 64-digit digest. Launching these references uses `--pull never`. If the image disappeared, refresh the list. Archive imports still use a short local tag. The dev.30 app can fail to open a store containing these names even when the engine works.
+
 Open **Images** to search local tags and digests. Select **Run…** beside an image. The review dialog reads the selected local image's settings when you open it or change images. You choose when to run.
 
 Bolt checks the local tag, image digest and command again immediately before launch. It stops if the reviewed settings changed. The final check and launch are separate engine requests, so avoid replacing the same tag from another process while launching.

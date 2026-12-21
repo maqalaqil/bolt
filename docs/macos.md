@@ -51,6 +51,8 @@ Log and stop requests include the supervisor ID. If another container takes the 
 
 ### Images and storage
 
+The unreleased Mac app can display native services whose images use a registry path or a SHA-256 digest. The native script picker and archive import still require a short local tag.
+
 **Images** starts with `alpine:demo`. Select **Import archive…** to add a trusted ARM64 Linux root filesystem tar or tar.gz up to 512 MiB. Use a flattened filesystem with `/bin/sh`, such as a container export. Multi-layer Docker save archives need conversion before import. Choose an unused local tag, review the filename and confirm. The app sends only the selected file into the guest. It never mounts your Mac folders. No script runs during import.
 
 **Refresh** reloads the list. **Inspect** shows the image configuration and digest. Settings can contain secrets, so review them before sharing. Choose **…** beside an image to copy its digest or **Open in Scripts** to use it with the editor. Bolt Linux has no registry connection. This app supports adding, inspecting and selecting images. It does not yet remove imported tags or resize the disk.

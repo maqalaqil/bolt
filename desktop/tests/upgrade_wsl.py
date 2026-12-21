@@ -35,6 +35,28 @@ def run(*args, timeout=60, **options):
     return subprocess.run(args, check=True, stdin=subprocess.DEVNULL, timeout=timeout, **options)
 
 
+def check_install(exe, report, expected, stage):
+    completed = subprocess.run([exe, "--check-install", report], stdin=subprocess.DEVNULL, timeout=180)
+    text = report.read_text(encoding="utf-8", errors="replace").strip() if report.is_file() else ""
+    if completed.returncode == 0 and text == f"bolt {expected}\nalpine:demo OK":
+        return
+    # Errors can contain arbitrary guest output. Only print known diagnostics.
+    diagnostics = (
+        ("An image tag may also contain a colon", "desktop rejected an image reference"),
+        ("Could not read the image list", "invalid image listing"),
+        ("Duplicate image tag", "duplicate image tag"),
+        ("Could not verify Bolt's dedicated", "guest identity verification failed"),
+        ("The pinned starter", "starter image checksum mismatch"),
+        ("WSL could not open this path", "package path mapping failed"),
+        ("Permission denied", "permission denied"),
+        ("The engine took too long", "engine timeout"),
+        ("alpine:demo OK", "unexpected version or exit code"),
+    )
+    reason = next((message for marker, message in diagnostics if marker in text),
+                  "unrecognized report" if text else "missing or empty report")
+    raise RuntimeError(f"{stage} --check-install exited {completed.returncode} ({reason})")
+
+
 def docker(*args, timeout=60, quiet=False, **options):
     completed = run("docker", "--host", PIPE, *args, timeout=timeout, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL if quiet else None, **options)
@@ -97,10 +119,8 @@ def exercise(work, runtime):
     def install(setup, expected, stage):
         print(f"Installing {stage}")
         run(setup, *SILENT, "/SP-", f"/DIR={package}", timeout=120)
-        report = work / f"{stage}.txt"
-        run(package / "Bolt.exe", "--check-install", report, timeout=180)
-        require(report.read_text(encoding="utf-8").strip() == f"bolt {expected}\nalpine:demo OK",
-                f"{stage} did not start the expected Linux engine")
+        if stage != "rollback":
+            check_install(package / "Bolt.exe", work / f"{stage}.txt", expected, stage)
         current = json.loads(record.read_text(encoding="ascii"))
         require(current.get("ready") is True and re.fullmatch("Bolt-[a-f0-9]{24}", current["name"]),
                 "Invalid guest registration")
@@ -111,10 +131,11 @@ def exercise(work, runtime):
 
     def start():
         # Versions on master may still use the dev.30 string. Check actual bytes.
-        installed = digest(package / "engine/bolt")
-        require(guest("/usr/bin/sha256sum", ".bolt-desktop/bolt").split()[0].decode() == installed,
-                "WSL retained a different Linux executable")
-        print(f"Linux engine SHA256 {installed}")
+        for name in ("bolt", "alpine.tar.gz"):
+            installed = digest(package / "engine" / name)
+            require(guest("/usr/bin/sha256sum", f".bolt-desktop/{name}").split()[0].decode() == installed,
+                    f"WSL retained a different {name}")
+            print(f"Guest {name} SHA256 {installed}")
         run(tool, "start", timeout=150)
         require(status()["dockerHost"] == PIPE, "Unexpected Docker endpoint")
 
@@ -129,10 +150,12 @@ def exercise(work, runtime):
     # only on the fresh runner. Never register or remove other distributions.
     try:
         identity = install(old, PREVIOUS, "previous")
-        previous = digest(package / "engine/bolt")
+        previous = {name: digest(package / name) for name in ("engine/bolt", "engine/alpine.tar.gz", "bolt-engine.exe")}
         start()
         require(not docker("ps", "-aq"), "Expected an empty WSL engine")
         docker("pull", IMAGE, timeout=420)
+        image_id = docker("image", "inspect", "--format", "{{.Id}}", IMAGE)
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", image_id), "Missing PostgreSQL image identity")
         cid = docker("run", "-d", "--name", "db", "--pull", "never", "--network", "none",
                      "--restart", "unless-stopped", "-e", "POSTGRES_PASSWORD",
                      "-v", "pgdata:/var/lib/postgresql/data", IMAGE,
@@ -144,6 +167,7 @@ def exercise(work, runtime):
         # Copy with the engine's UID mapping, including the database owner.
         copy = ["/home/bolt/.bolt-desktop/bolt", "unshare", "/bin/cp", "-a"]
         guest(*copy, ".local/share/bolt", "before-upgrade", timeout=180)
+        guest("/bin/cp", "-a", ".bolt-desktop", "before-engine")
 
         require(install(candidate, version, "candidate") == identity, "Upgrade replaced the guest")
         with zipfile.ZipFile(candidate.parent / "Bolt-windows-x86_64.zip") as archive:
@@ -167,11 +191,19 @@ def exercise(work, runtime):
         # Restore a separate copy. Preserve both the original backup and
         # upgraded store. Only the previous engine opens the restored copy.
         guest(*copy, "before-upgrade", "restored", timeout=180)
+        guest("/bin/cp", "-a", "before-engine", "restored-engine")
         guest("/bin/mv", ".local/share/bolt", "after-upgrade")
         guest("/bin/mv", "restored", ".local/share/bolt")
+        guest("/bin/mv", ".bolt-desktop", "after-engine")
+        guest("/bin/mv", "restored-engine", ".bolt-desktop")
+        # dev.30's GUI cannot parse digest-qualified names. Exercise its
+        # actual named pipe and restored guest without opening that old GUI.
         require(install(old, PREVIOUS, "rollback") == identity, "Rollback replaced the guest")
-        require(digest(package / "engine/bolt") == previous, "Rollback did not restore the old engine")
+        require(all(digest(package / name) == value for name, value in previous.items()),
+                "Rollback did not restore the old engine")
         start()
+        require(docker("image", "inspect", "--format", "{{.Id}}", IMAGE) == image_id,
+                "Rollback changed the digest-pinned image")
         docker("start", "db")
         check(cid, ["before"], "dev.30 rollback from separate backup")
         stop()
