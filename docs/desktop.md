@@ -6,7 +6,7 @@ Use **Containers** for long-running applications. Select a running container to 
 
 ## Open the app
 
-The desktop installers include the Linux engine, Alpine 3.22.8, Python and Qt. Download the installer and matching checksum from the [Bolt dev.29 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.29). Verify the source and digest before installing a development build. The Linux and Windows builds are unsigned. Portable archives also include the engine and image. Keep all extracted files together.
+The desktop installers include the Linux engine, Alpine 3.22.8, Python and Qt. Download the installer and matching checksum from the [Bolt dev.30 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.30). Verify the source and digest before installing a development build. The Linux and Windows builds are unsigned. Portable archives also include the engine and image. Keep all extracted files together.
 
 ### Linux
 
