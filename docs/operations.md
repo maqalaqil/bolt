@@ -159,6 +159,16 @@ The runtime uses a single-threaded parent. Do not call the raw clone path from a
 
 For AI clients, review [MCP permissions and limits](mcp.md#choose-permissions). Start the companion through a trusted local client under a dedicated account. Keep logs and mutation grants off until needed.
 
+## Rehearse a Linux database upgrade and rollback
+
+Use a disposable Linux account with 65,536 subordinate UIDs and GIDs, uidmap, the Docker CLI, curl and about 3 GiB free in `/tmp`. The [recovery test](../scripts/check-linux-recovery.sh) downloads the checksum-verified dev.30 CLI and a pinned PostgreSQL 16 image. Pass the previous Linux executable as a second argument to test another upgrade path.
+
+```sh
+bash scripts/check-linux-recovery.sh /path/to/candidate/bolt
+```
+
+The test uses a private Bolt socket. It checks the same non-root database, container ID, named volume and committed rows after the upgrade, a PostgreSQL process crash and a server restart. It uses `bolt unshare cp -a` on the stopped store so the backup retains the mapped owners. The previous executable opens a separate restored copy. It should see only the pre-upgrade row. The test removes its temporary data on exit.
+
 ## Rehearse a Mac database upgrade and rollback
 
 Use an Apple Silicon Mac with APFS, Python 3, the Docker CLI, internet access to Docker Hub and two signed app bundles. Run the [PostgreSQL check](../macos/test-database.py) from a Bolt checkout with the previous app first and the candidate second.

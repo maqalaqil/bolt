@@ -4,6 +4,7 @@
 
 - On Windows, close the WSL guest input before waiting for shutdown, distinguish a missing control pipe from a failed request and recover interrupted runtime setup. The [Windows release guide](docs/windows.md#signing-a-stable-windows-release) covers the new optional signing path.
 - Check the first application response separately from recovery with [the loopback readiness probe](docs/operations.md#local-services). The result includes status and timing without response bodies.
+- Release the TCP listener for a dedicated Mac port relay when its service exits, even if another process holds a copy. Keep shared bridge listeners active for other containers.
 - On macOS, signal port release explicitly when a container exits and check for removal even under continuous traffic. If a stop request goes unanswered, `bolt engine restart` now verifies shutdown and retries once before reporting a failure.
 - Keep the bundled Alpine archive readable by offline Mac jobs even when the build cache is private.
 - Accept the offline `--pull never` policy for Mac MCP jobs and services. The guest still rejects requests to download missing images through these commands.

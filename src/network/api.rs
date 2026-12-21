@@ -2,7 +2,7 @@
 //! and its optional relay get one private pair of user and network namespaces.
 use super::{
     bring_up_loopback, guard_parent, isolate,
-    ports::{self, Assigned, Bound, Request},
+    ports::{self, Assigned, Bound, Protocol, Request},
     publish, Kind, Mode, Session,
 };
 use anyhow::{ensure, Context, Result};
@@ -63,10 +63,19 @@ impl Bindings {
     /// reports a failed join or an early exit.
     pub(crate) fn start(mut self, mode: &Mode, pidfd: &OwnedFd) -> Result<Session> {
         let mut session = Session::default();
-        session
-            .1
-            .extend(self.0.iter_mut().filter_map(|p| p.claim.take()));
-        if self.0.is_empty() || mode.serve_ports(&self.0)? {
+        let shared = !self.0.is_empty() && mode.serve_ports(&self.0)?;
+        for port in &mut self.0 {
+            if let Some(mut claim) = port.claim.take() {
+                // A dedicated relay exits before this session releases its
+                // claims. A shared bridge instead withdraws its own listeners
+                // by control message and must stay available for other jobs.
+                if !shared && port.protocol == Protocol::Tcp {
+                    claim.mirror(&port.socket)?;
+                }
+                session.1.push(claim);
+            }
+        }
+        if self.0.is_empty() || shared {
             return Ok(session);
         }
         let target = pidfd.try_clone().context("pinning a container's network")?;

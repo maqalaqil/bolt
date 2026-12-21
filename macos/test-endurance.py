@@ -60,7 +60,8 @@ def monitor(app, seconds, interval):
     signal.signal(signal.SIGTERM, stop)
     try:
         artifacts = {}
-        for file in [resources / "guest.img", resources / "initramfs", app / "Contents/MacOS/BoltGuest"]:
+        for file in [resources / "guest.img", resources / "initramfs", resources / "vmlinuz",
+                     cli, app / "Contents/MacOS/BoltGuest"]:
             digest = hashlib.sha256()
             with file.open("rb") as src:
                 for chunk in iter(lambda: src.read(1024 * 1024), b""):
@@ -75,6 +76,16 @@ def monitor(app, seconds, interval):
                      "--name", "heartbeat", "-v", "heartbeat:/data", "alpine:demo", "sh", "-ec",
                      "n=0; while :; do n=$((n+1)); echo $n >/data/next; "
                      "mv /data/next /data/count; sleep 2; done")
+        def process_identity():
+            item = json.loads(docker("inspect", cid))[0]
+            state = item["State"]
+            require(item["Id"] == cid and state["Running"] and not state["Restarting"]
+                    and not state["Paused"] and item["RestartCount"] == 0,
+                    "Container stopped, restarted, paused or changed identity")
+            require(state["Pid"] > 0 and state["StartedAt"], "Missing process information")
+            return state["Pid"], state["StartedAt"]
+
+        identity = process_identity()
         start = last = time.monotonic()
         wall = time.time()
         previous = 0
@@ -83,9 +94,7 @@ def monitor(app, seconds, interval):
             time.sleep(interval if probes else 3)
             current = status()
             require(current["state"] == "running" and current["pid"] == first["pid"], "VM changed")
-            item = json.loads(docker("inspect", cid))[0]
-            require(item["Id"] == cid and item["State"]["Running"] and item["RestartCount"] == 0,
-                    "Container stopped, restarted or changed identity")
+            require(process_identity() == identity, "Container process changed")
             count = int(docker("exec", cid, "cat", "/data/count"))
             require(count > previous, "Heartbeat stalled or reset")
             now, stamp = time.monotonic(), time.time()

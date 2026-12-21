@@ -6,7 +6,10 @@ use std::{
     env, io,
     io::{Read, Write},
     net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr},
-    os::unix::net::UnixStream,
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::net::UnixStream,
+    },
     path::{Path, PathBuf},
     sync::LazyLock,
     time::Duration,
@@ -25,9 +28,18 @@ pub(super) fn hook() -> Option<&'static Path> {
 /// A port stays open on the other system for as long as this exists, also if
 /// this process is killed.
 #[derive(Debug)]
-pub(crate) struct Claim(UnixStream);
+pub(crate) struct Claim {
+    control: UnixStream,
+    mirror: Option<OwnedFd>,
+    owner: u32,
+}
 
 impl Claim {
+    pub(super) fn mirror(&mut self, socket: &OwnedFd) -> io::Result<()> {
+        self.mirror = Some(socket.try_clone()?);
+        Ok(())
+    }
+
     /// Open a port there and send its clients to 127.0.0.1:`dial` here. The
     /// other system chooses when `port` is 0.
     pub(super) fn open(
@@ -55,16 +67,33 @@ impl Claim {
             return Err(io::Error::other(answer.into_owned()));
         };
         let ip = address.unwrap_or(Ipv4Addr::UNSPECIFIED.into());
-        Ok((SocketAddr::new(ip, port), Self(stream)))
+        Ok((
+            SocketAddr::new(ip, port),
+            Self {
+                control: stream,
+                mirror: None,
+                owner: std::process::id(),
+            },
+        ))
     }
 }
 
 impl Drop for Claim {
     /// Return once the port is free, so that the next container can use it.
     fn drop(&mut self) {
-        let _ = self.0.shutdown(Shutdown::Write);
-        let _ = self.0.set_read_timeout(Some(RELEASE));
-        let _ = self.0.read(&mut [0]);
+        // A forked child may close its copy, never the owning process's claim.
+        if self.owner != std::process::id() {
+            return;
+        }
+        // Forked children can still hold this listener when the relay exits.
+        // Stop accepting on every descriptor before releasing the Mac port.
+        if let Some(socket) = self.mirror.take() {
+            // SAFETY: this is the TCP mirror owned by this claim.
+            unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_RDWR) };
+        }
+        let _ = self.control.shutdown(Shutdown::Write);
+        let _ = self.control.set_read_timeout(Some(RELEASE));
+        let _ = self.control.read(&mut [0]);
     }
 }
 
@@ -118,5 +147,27 @@ mod tests {
             ]
         );
         std::fs::remove_file(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_released_mirror_stops_listening_even_with_inherited_handles() {
+        let (control, peer) = UnixStream::pair().unwrap();
+        drop(peer);
+        let mut claim = Claim {
+            control,
+            mirror: None,
+            owner: std::process::id(),
+        };
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let local = listener.local_addr().unwrap();
+        let inherited = listener.try_clone().unwrap();
+        claim.mirror(&listener.into()).unwrap();
+        assert_eq!(
+            std::net::TcpListener::bind(local).unwrap_err().kind(),
+            io::ErrorKind::AddrInUse
+        );
+        drop(claim);
+        let _reused = std::net::TcpListener::bind(local).unwrap();
+        drop(inherited);
     }
 }

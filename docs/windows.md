@@ -176,3 +176,10 @@ to investigate certificate or timestamp failures.
 ## MCP Code Mode
 
 Once the managed guest is ready, open **Runtime → [MCP Code Mode](mcp.md)** and choose **Connect agent**. The bundled Windows executable verifies the managed guest identity and runs Bolt as the regular `bolt` user. It never picks a different WSL distribution. WSL starts in the guest home directory and does not inherit a lock on your editor’s workspace. No separate Node.js installation is needed.
+
+
+## Check a Windows database upgrade
+
+The [WSL 2 upgrade job](../desktop/tests/upgrade_wsl.py) runs on a fresh GitHub-hosted Windows x64 runner with WSL available. It checks the dev.30 installer digest, installs that version and writes a record to PostgreSQL 16 as a non-root service. It backs up the stopped store, installs the proposed build and compares the installed engine with the downloaded package and guest. It checks the same database after a process crash and engine restart, then restores a separate copy with the previous installer. The restored database should have only the first record.
+
+This job terminates its own WSL distribution between installations. It refuses to run on personal machines. It cannot check first-time WSL elevation or a real PC reboot.

@@ -181,6 +181,9 @@ jobs:
           BOLT_TEST_MCP: "1"
           BOLT_TEST_RELEASE: ${{ matrix.suite == 'release binary' && '1' || '' }}
         run: bash scripts/check-linux.sh
+      - name: Verify non-root PostgreSQL upgrade, crash recovery and rollback
+        if: matrix.suite == 'release binary'
+        run: bash scripts/check-linux-recovery.sh "target/$(uname -m)-unknown-linux-musl/release/bolt"
 
   macos:
     if: github.event_name != 'schedule' && !inputs.linux_only
@@ -345,6 +348,7 @@ jobs:
       - name: Test the Docker endpoint for Windows programs
         if: runner.os == 'Windows'
         working-directory: windows
+        shell: pwsh
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}\target\windows
         run: |
@@ -464,3 +468,26 @@ jobs:
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: ./desktop/tests/live_wsl.ps1
+
+  windows-upgrade:
+    if: github.event_name != 'schedule'
+    needs: desktop
+    name: Windows · WSL 2 database upgrade
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Bolt-windows-x86_64
+          path: target/desktop
+      - name: Verify the previous installer, PostgreSQL upgrade and rollback
+        timeout-minutes: 17
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python -u desktop/tests/upgrade_wsl.py
