@@ -254,8 +254,16 @@ impl Doors {
                     let gone = self.entries.iter().filter(|(_, e)| of(e));
                     let gone: Vec<u64> = gone.map(|(token, _)| *token).collect();
                     for token in gone {
-                        if let Some(Entry::Connecting { client, .. }) = self.remove(token) {
-                            reset(&client);
+                        match self.remove(token) {
+                            Some(Entry::Connecting { client, .. }) => reset(&client),
+                            Some(Entry::Listener { socket, .. }) => {
+                                // A forked helper can still hold the same listener.
+                                // Unregister and stop it before acknowledging close.
+                                let _ = stream::forget(&self.poll, &socket);
+                                // SAFETY: this listener is no longer served.
+                                unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_RDWR) };
+                            }
+                            _ => (),
                         }
                     }
                     self.relay.close(service);

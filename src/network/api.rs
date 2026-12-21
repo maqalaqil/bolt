@@ -47,9 +47,15 @@ pub(crate) fn bind_api_ports(requests: &[Request], mode: &Mode) -> Result<Bindin
         ),
         "cannot publish from this network"
     );
-    Ok(Bindings(
-        ports::bind(requests)?.into_iter().flatten().collect(),
-    ))
+    let mut bindings = Bindings(ports::bind(requests)?.into_iter().flatten().collect());
+    // An immediate removal can cancel startup before a relay is running.
+    // Reserve the shutdown handle before another child can inherit the socket.
+    for port in &mut bindings.0 {
+        if let (Protocol::Tcp, Some(claim)) = (port.protocol, &mut port.claim) {
+            claim.mirror(&port.socket)?;
+        }
+    }
+    Ok(bindings)
 }
 
 impl Bindings {
@@ -69,8 +75,8 @@ impl Bindings {
                 // A dedicated relay exits before this session releases its
                 // claims. A shared bridge instead withdraws its own listeners
                 // by control message and must stay available for other jobs.
-                if !shared && port.protocol == Protocol::Tcp {
-                    claim.mirror(&port.socket)?;
+                if shared {
+                    claim.handoff();
                 }
                 session.1.push(claim);
             }

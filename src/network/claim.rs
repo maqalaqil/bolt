@@ -40,6 +40,11 @@ impl Claim {
         Ok(())
     }
 
+    /// A shared publisher will shut down its listener on withdrawal.
+    pub(super) fn handoff(&mut self) {
+        self.mirror = None;
+    }
+
     /// Open a port there and send its clients to 127.0.0.1:`dial` here. The
     /// other system chooses when `port` is 0.
     pub(super) fn open(

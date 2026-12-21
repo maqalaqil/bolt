@@ -14,7 +14,7 @@ Start with the [supported workloads](compatibility.md) and the [security policy]
 | Windows | Follow the [signed release procedure](windows.md#signing-a-stable-windows-release). Check first-time WSL elevation, reboot, repair and upgrade on physical Windows hardware. A hosted WSL run only covers a prepared machine. |
 | Linux | Check both ARM64 and x86-64 packages, user namespace mappings, container limits, non-root database images and offline launches as a regular user. |
 | Readiness | For the 14 local Floci environments record separate infrastructure, first application response, recovery and teardown results. Treat an unexplained first-request failure as open. A retry cannot erase it. |
-| Durability under load | Complete 10,000 create/start/remove cycles with immediate port reuse. Record a separate seven-day service run without restarts, missed checks or data loss. |
+| Durability under load | Complete 10,000 create/start/remove cycles in each network mode with immediate port reuse. Record a separate seven-day service run without restarts, missed checks or data loss. |
 | Security | Review dependency results, permissions and isolation independently. Resolve critical findings and data-loss risks before promotion. Automated checks alone cannot establish isolation for untrusted workloads. |
 
 ### Mac stress and endurance tests
@@ -24,10 +24,11 @@ Use a clean Apple Silicon test host. Set `app` to the candidate bundle. Both tes
 ```sh
 app="$PWD/target/Bolt.app"
 python3 macos/test-churn.py "$app"
+python3 macos/test-churn.py "$app" --network bridge
 python3 macos/test-endurance.py "$app" > endurance.jsonl
 ```
 
-The first test uses the bundled Alpine image and four concurrent workers. Each worker reuses a loopback port and checks it immediately after removal. The second requires the Docker CLI and one CPU, 1 GiB of guest RAM and a sparse 4 GiB disk. Every minute it checks the VM, container and process identities and samples a heartbeat on a named volume. Brief stalls between observations can go undetected. No Docker socket grant is needed. Keep the host awake. A long observation gap fails the test. Save the JSON log and the final exit code. Use `--seconds 30 --interval 5` for a rehearsal only. A rehearsal never produces a seven-day pass.
+Run the port test separately for dedicated loopback relays and shared bridge listeners. Each run uses the bundled Alpine image and four concurrent workers. Each worker reuses a loopback port and checks it immediately after removal. The endurance test requires the Docker CLI and one CPU, 1 GiB of guest RAM and a sparse 4 GiB disk. Every minute it checks the VM, container and process identities and samples a heartbeat on a named volume. Brief stalls between observations can go undetected. No Docker socket grant is needed. Keep the host awake. A long observation gap fails the test. Save the JSON log and the final exit code. Use `--seconds 30 --interval 5` for a rehearsal only. A rehearsal never produces a seven-day pass.
 
 ## Linux archives
 

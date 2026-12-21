@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check container and port cleanup on an isolated Bolt Linux VM on macOS.
 
-Usage: python3 macos/test-churn.py /absolute/path/to/Bolt.app [--cycles 10000]
+Usage: python3 macos/test-churn.py /absolute/path/to/Bolt.app [--network bridge]
 Requires Python 3 and the bundled alpine:demo image. No Docker CLI, registry
 access, socket grants or changes to a running engine are needed.
 """
@@ -49,14 +49,14 @@ def bound(port):
         return listener.getsockname()[1]
 
 
-def cycle(client, port):
+def cycle(client, port, network):
     # Reuse the same name and port to catch stale claims at either end.
     created = client.call("POST", f"/containers/create?name=churn-{port}", {
         "Image": "alpine:demo",
         "Cmd": ["sleep", "120"],
         "ExposedPorts": {"8080/tcp": {}},
         "HostConfig": {
-            "NetworkMode": "bolt-loopback",
+            "NetworkMode": network,
             "PortBindings": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]},
         },
     })
@@ -82,12 +82,12 @@ def fd_count(pid):
     return sum(line.startswith("f") and line[1:].isdigit() for line in output.splitlines())
 
 
-def exercise(path, ports, cycles, pid):
+def exercise(path, ports, cycles, pid, network):
     def worker(port, count):
         client = Client(path)
         try:
             for _ in range(count):
-                cycle(client, port)
+                cycle(client, port, network)
         finally:
             client.close()
 
@@ -117,6 +117,8 @@ def main():
     parser.add_argument("app", type=Path)
     parser.add_argument("--cycles", type=int, default=10000)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--network", choices=("bolt-loopback", "bridge"), default="bolt-loopback",
+                        help="Check dedicated relays (default) or shared bridge listeners")
     args = parser.parse_args()
     if args.cycles < 1 or not 1 <= args.workers <= 32:
         parser.error("Use positive cycles and 1 to 32 workers")
@@ -152,9 +154,9 @@ def main():
         if before["dockerHost"] != "unix://" + str(path) or before["state"] != "running":
             raise RuntimeError(f"Expected a private engine at {path}")
         pid = before["pid"]
-        print(f"VM {pid}, loopback ports {sorted(ports)}, "
+        print(f"VM {pid}, network {args.network}, loopback ports {sorted(ports)}, "
               f"{fd_count(pid)} helper descriptors", flush=True)
-        exercise(path, ports, args.cycles, pid)
+        exercise(path, ports, args.cycles, pid, args.network)
         if status()["pid"] != before["pid"]:
             raise RuntimeError("The test VM restarted")
     finally:
