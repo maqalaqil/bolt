@@ -255,6 +255,23 @@ fn add(
     } else {
         bail!("expected a docker save or OCI image archive, use bolt import for a root filesystem");
     };
+    // A single Docker archive (e.g. Jib's dockerBuild) can be loaded
+    // and pushed without executing it. Keep its declared Linux CPU. OCI
+    // indices and multi-image archives still select the host platform.
+    let platform = if let [Found {
+        config,
+        manifest: None,
+        ..
+    }] = images.as_slice()
+    {
+        let json: Value = serde_json::from_slice(config).context("invalid image configuration")?;
+        let arch = json["architecture"]
+            .as_str()
+            .context("missing image architecture")?;
+        Platform::parse(&format!("linux/{arch}"))?
+    } else {
+        platform
+    };
     ensure!(
         as_name.is_none() || images.len() == 1,
         "expected a single image, the archive has {}",

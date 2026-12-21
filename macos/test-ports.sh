@@ -85,6 +85,28 @@ for _ in range(10):
 ask(("127.0.0.1", 27900))
 remove("one", "range")
 
+# The registry client runs in the guest. Simulate a local /v2/ endpoint:
+# decline TLS and accept only the expected HTTP Host, including its port.
+registry = r"""
+first=$(dd bs=1 count=1 2>/dev/null)
+[ "$first" = G ] || exit 0
+while read -r line; do
+    case "$line" in
+        "Host: registry.dev.localhost:27913"*) host=yes ;;
+        "$(printf '\r')") break ;;
+    esac
+done
+[ "$host" = yes ] || exit 1
+printf 'HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
+"""
+serve("registry", "-p", "127.0.0.1:27913:80",
+      command=["alpine:demo", "nc", "-lk", "-p", "80", "-e", "sh", "-c", registry])
+short_id = docker("ps", "-q", "--filter", "name=registry")
+assert len(short_id) == 12
+docker("login", "-u", "fixture", "-p", "fixture", "registry.dev.localhost:27913")
+remove(short_id)
+assert refused(("127.0.0.1", 27913))
+
 # Without an address, both families answer. macOS chooses a free port.
 serve("any", "-p", "80")
 port = int(docker("port", "any", "80").splitlines()[0].rsplit(":", 1)[1])

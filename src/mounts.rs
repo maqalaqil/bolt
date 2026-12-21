@@ -122,6 +122,10 @@ impl Mount {
         self.bind.engine = true;
     }
 
+    pub(crate) fn engine_socket(&self) -> bool {
+        self.bind.engine
+    }
+
     pub(crate) fn pinned(&self) -> bool {
         self.bind.pinned
     }

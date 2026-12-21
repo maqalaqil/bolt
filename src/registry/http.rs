@@ -364,7 +364,14 @@ fn bracketed(host: &str) -> String {
 fn dial(origin: &Origin) -> Result<TcpStream> {
     let name = origin.authority();
     let mut failure = None;
-    for address in (origin.host.as_str(), origin.port)
+    // Keep the original registry authority for Host and TLS, but never
+    // resolve a localhost alias externally or send credentials off machine.
+    let host = if super::settings::localhost_alias(&origin.host) {
+        "127.0.0.1"
+    } else {
+        origin.host.as_str()
+    };
+    for address in (host, origin.port)
         .to_socket_addrs()
         .with_context(|| format!("looking up {name}"))?
     {
@@ -694,6 +701,18 @@ mod tests {
             Origin::parse(false, &format!("127.0.0.1:{port}")).unwrap(),
             worker,
         )
+    }
+
+    #[test]
+    fn registry_alias_dials_loopback_and_preserves_the_host() -> Result<()> {
+        let (listener, server) = serve(vec!["HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"]);
+        let name = format!("registry.dev.localhost:{}", listener.port);
+        let origin = Origin::parse(false, &name)?;
+        let client = Client::new(Settings::default());
+        assert_eq!(client.get(&origin.url("/v2/"), &[])?.status, 200);
+        let seen = server.join().unwrap();
+        assert!(seen[0].lines().any(|line| line == format!("Host: {name}")));
+        Ok(())
     }
 
     #[test]

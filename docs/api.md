@@ -340,6 +340,8 @@ Choose up to 64 existing, non-overlapping absolute directories. The shares canno
 
 Tools such as Portainer, Traefik or Testcontainers expect the API socket inside their container. **This gives the container full control of the engine.** It can start other containers, read every volume and use all folders shared by the server, in effect with your own rights to them. `:ro` does not limit this, since it protects only the file and not what is sent through it. Use images that you trust.
 
+In builds after dev.28, a container that receives this socket also gets `container=bolt` unless the image or caller sets `container`. The marker helps clients choose the right network address for siblings. It conveys no permissions. Docker Java clients can send a null local volume driver and null mount options. Non-null options for a different mount type are still rejected.
+
 The server refuses it unless it was started with `--allow-api-socket`. On macOS, this requires Bolt dev.28 or later. Follow the [per-boot engine instructions](macos.md#let-a-trusted-container-control-bolt). Use the following command on a native Linux server.
 
 ```sh
@@ -511,7 +513,7 @@ The daemon permits 32 simultaneous exec commands and retains up to 128 exec reco
 | `POST /containers/{id}/attach?stream=1&stdout=1&stderr=1` | Subscribe before start or while running. Select at least one of `stdin`, `stdout` and `stderr`. Use `stdin=1` only if created with `OpenStdin`. |
 | `POST /containers/{id}/resize?h=42&w=113` | Resize the main terminal and update `HostConfig.ConsoleSize` in inspect. Returns 200 on success, 400 without a TTY or 409 if the terminal job is inactive. |
 
-All container operations accept the full ID or the exact current name, including generated names. Inspect, logs, attach, resize and exec creation also accept a unique ID prefix of at least 12 characters. Disk size reporting is unsupported. Request [log timestamps](docker-cli.md#container-log-timestamps) with `timestamps=1` or Docker `logs --timestamps`. Use [events](#watch-lifecycle-events) for lifecycle timestamps.
+All container operations accept the full ID or the exact current name, including generated names. Container lifecycle requests (including start, stop and removal), inspect, logs, attach, resize and exec creation also accept a unique ID prefix of at least 12 characters. Ambiguous prefixes return 404 without changing any container. Disk size reporting is unsupported. Request [log timestamps](docker-cli.md#container-log-timestamps) with `timestamps=1` or Docker `logs --timestamps`. Use [events](#watch-lifecycle-events) for lifecycle timestamps.
 
 When the host provides `/dev/tty`, terminal programs inside API jobs can open it directly. A process without a controlling terminal cannot use it to reach the daemon’s terminal.
 

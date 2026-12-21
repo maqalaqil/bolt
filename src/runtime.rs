@@ -10,6 +10,7 @@ mod files;
 mod hosts;
 pub(crate) mod identity;
 mod init;
+mod k3s;
 mod labels;
 pub(crate) mod layer;
 pub(crate) mod occupied;
@@ -364,6 +365,9 @@ fn setup_root(
             // container may divide it further, as systemd and Kubernetes do.
             let flags = SAFE | libc::MS_NOEXEC | kernel_flags;
             mount(c"cgroup2", c"sys/fs/cgroup", c"cgroup2", flags, None)?;
+            if job.k3s_node() {
+                k3s::delegate(Path::new("sys/fs/cgroup"))?;
+            }
         }
     }
     mount(

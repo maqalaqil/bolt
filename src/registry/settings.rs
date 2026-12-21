@@ -343,8 +343,16 @@ impl Settings {
     }
 }
 
+// The HTTP transport pins these names to loopback, including with a proxy
+// configured. Never classify a DNS-resolved registry by its suffix alone.
+pub(super) fn localhost_alias(host: &str) -> bool {
+    host.ends_with(".localhost") && host.split('.').all(|part| !part.is_empty())
+}
+
 pub(crate) fn is_local(host: &str) -> bool {
-    host == "localhost" || host.parse::<IpAddr>().is_ok_and(|a| a.is_loopback())
+    localhost_alias(host)
+        || host == "localhost"
+        || host.parse::<IpAddr>().is_ok_and(|a| a.is_loopback())
 }
 
 #[cfg(test)]
@@ -363,6 +371,7 @@ mod tests {
         for host in [
             "localhost:5000",
             "127.0.0.9",
+            "registry.localhost:4566",
             "[::1]:5000",
             "registry.lan:5000",
             "plain.lan",
@@ -377,7 +386,9 @@ mod tests {
             "registry.lan:5001",
             "a.plain.lan",
             "11.0.0.1",
-            "registry.localhost",
+            "registry.localhost.example",
+            "notlocalhost",
+            ".localhost",
             "registry-1.docker.io",
         ] {
             assert!(!settings.insecure(&origin(host)), "{host}");
@@ -410,6 +421,8 @@ mod tests {
             ("host.lan:5000", true),
             ("host.lan", false),
             ("localhost:5000", true),
+            ("registry.localhost:4566", true),
+            ("registry.localhost.example", false),
         ] {
             assert_eq!(settings.proxy(&origin(host))?.is_none(), direct, "{host}");
         }

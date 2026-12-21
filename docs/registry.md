@@ -55,7 +55,7 @@ Docker 29 repeats manifest and layer requests a few times without a pause and ig
 | --- | --- |
 | System certificates | Trusted from the usual bundle of the distribution, including roots added by your organization. `SSL_CERT_FILE` and `SSL_CERT_DIR` choose others. Systems without a bundle use Mozilla's roots built into Bolt. |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | HTTP and HTTPS proxies, with optional `user:password@`. Registries on this machine are always reached directly. |
-| Registries on `localhost` or a loopback address | HTTPS with any certificate, then plain HTTP, as in Docker |
+| Registries on `localhost`, `*.localhost` (pinned to IPv4 loopback) or a loopback address | HTTPS with any certificate, then plain HTTP, as in Docker |
 
 `~/.config/bolt/daemon.json` accepts these keys of Docker's file with the same name. Bolt reads it on every pull. An unknown key is an error.
 
@@ -187,6 +187,8 @@ bolt run app
 ```
 
 `bolt load -i app.tar`, or `bolt load < app.tar`, loads every image of an archive under the names it contains.
+
+A single-image Docker archive can carry a different Linux CPU architecture. For example, `docker load` on an ARM Mac can import an AMD64 Jib image and push it without rewriting its configuration. Running the image requires a compatible emulator such as Rosetta. Multi-image archives and OCI indexes still use the host platform.
 
 Use `bolt import TAG FILE` instead when FILE is already a flattened rootfs tar, such as a container export. Images built from scratch need no directories of their own. `docker-archive:` accepts the output of `docker save` and OCI layout archives with one image, compressed or not. Bolt checks the platform and every layer digest before the name changes. A failed validation leaves the existing image in place. Plan disk space for the archive and the extracted tree.
 

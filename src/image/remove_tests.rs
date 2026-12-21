@@ -82,6 +82,36 @@ fn archive_with(names: &[&str], layers: &[&[u8]], diffs: &[String]) -> Vec<u8> {
     tar(&members)
 }
 
+#[test]
+fn single_docker_archive_preserves_foreign_linux_cpu_only() {
+    let store = Store::new("foreign");
+    let layer = system();
+    let arch = if image::ARCH == "amd64" {
+        "arm64"
+    } else {
+        "amd64"
+    };
+    let manifest = br#"[{"Config":"cfg","RepoTags":["foreign:test"],"Layers":["layer"]}]"#;
+    for os in ["linux", "windows"] {
+        let config = json!({
+            "os":os, "architecture":arch, "config":{},
+            "rootfs":{"type":"layers","diff_ids":[format!("sha256:{}",digest::of(&layer))]}
+        })
+        .to_string();
+        let bytes = tar(&[
+            ("cfg", config.as_bytes()),
+            ("manifest.json", manifest),
+            ("layer", &layer),
+        ]);
+        let result = load::load(&store.0, &bytes[..], None);
+        if os == "linux" {
+            assert_eq!(result.unwrap()[0].id, digest::of(config.as_bytes()));
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+
 fn system() -> Vec<u8> {
     tar(&[("etc/", b""), ("etc/a", b"1")])
 }

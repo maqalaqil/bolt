@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Keep the original Linux architecture when loading a single Docker image from a build tool such as Jib.
+- Accept unique 12-character Docker container IDs for lifecycle commands, including cleanup with `docker rm -f`.
+- Keep existing bridges online when K3s loads bridge filtering on Mac. Support guest access to fixed local TCP ports and local registry aliases under `*.localhost`.
+- Accept docker-java’s null driver and mount defaults and identify socket-mounted controllers through `container=bolt`. Existing values take precedence.
+- Prepare delegated cgroups and user namespace defaults for [privileged K3s nodes](docs/kubernetes.md#docker-api-nodes) started through the Docker API.
+
 ## 0.3.0-dev.28 · Prerelease
 
 - [Mount the engine socket on macOS](docs/macos.md#let-a-trusted-container-control-bolt) for trusted tools that manage sibling containers. The grant defaults to off and expires when the VM stops. Even a read-only socket gives full engine control.

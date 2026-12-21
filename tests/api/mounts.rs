@@ -731,9 +731,25 @@ fn the_api_socket_reaches_a_container_only_with_a_grant() {
             server.shutdown();
             continue;
         }
+        let custom = server.create_body(&json!({
+            "Image":"demo", "Cmd":["true"], "Env":["container=custom"],
+            "HostConfig":{"NetworkMode":"none","Binds":[bind]}
+        }));
+        let ordinary = server.create(&["true"], json!({"NetworkMode":"none"}));
+        for (path, expected) in [(&custom, vec!["container=custom"]), (&ordinary, vec![])] {
+            let info = server.call("GET", &format!("{path}/json"), 200);
+            let markers: Vec<_> = info["Config"]["Env"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|v| v.starts_with("container="))
+                .collect();
+            assert_eq!(markers, expected);
+        }
         let request = "printf 'GET /v1.44/containers/json HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n'";
         let script =
-            format!("test -S /var/run/docker.sock; {request} | nc -w 5 local:/var/run/docker.sock");
+            format!("test \"$container\" = bolt; test -S /var/run/docker.sock; {request} | nc -w 5 local:/var/run/docker.sock");
         let job = server.create(
             &["sh", "-ec", &script],
             json!({"NetworkMode":"none","Binds":[bind]}),

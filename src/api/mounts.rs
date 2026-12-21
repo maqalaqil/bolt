@@ -224,6 +224,11 @@ fn structured(value: &Value) -> Result<Mount> {
     for (key, value) in object {
         match key.as_str() {
             "Type" | "Source" | "Target" => {}
+            // docker-java includes nulls for unset fields, even the options
+            // of other mount kinds. Reject real values of the wrong kind.
+            "ReadOnly" | "Consistency" | "BindOptions" | "VolumeOptions" | "TmpfsOptions"
+            | "ImageOptions"
+                if value.is_null() => {}
             "ReadOnly" => read_only = value.as_bool().context("ReadOnly must be boolean")?,
             "Consistency" => {
                 mounts::without_effect(value.as_str().context("Consistency must be a string")?)?;
@@ -484,6 +489,20 @@ mod tests {
         ] {
             assert!(mounts::parse(spec).is_err(), "{spec}");
         }
+    }
+
+    #[test]
+    fn java_named_volume_ignores_only_known_null_defaults() -> Result<()> {
+        let mut spec = json!({"Type":"volume", "Source":"nodes", "Target":"/data",
+            "BindOptions":null, "VolumeOptions":null, "TmpfsOptions":null, "ImageOptions":null,
+            "Consistency":null, "ReadOnly":null});
+        assert_eq!(structured(&spec)?, mounts::new("nodes", "/data", false)?);
+        spec["Unknown"] = Value::Null;
+        assert!(structured(&spec).is_err());
+        spec.as_object_mut().unwrap().remove("Unknown");
+        spec["BindOptions"] = json!({"Propagation":"shared"});
+        assert!(structured(&spec).is_err());
+        Ok(())
     }
 
     #[test]

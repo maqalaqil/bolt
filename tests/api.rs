@@ -1247,7 +1247,7 @@ fn monitor_created_running_and_exited_jobs() {
     assert_eq!(inspect["HostConfig"]["ReadonlyRootfs"], true);
     assert_eq!(inspect["State"]["Status"], "created");
     assert_eq!(server.call("GET", "/containers/json", 200), json!([]));
-    server.call("POST", &format!("{first}/start"), 204);
+    server.call("POST", &format!("/containers/{short}/start"), 204);
     let rows = server.call("GET", "/containers/json", 200);
     assert_eq!(rows[0]["Id"], id);
     assert_eq!(rows[0]["State"], "running");
@@ -1292,7 +1292,7 @@ fn monitor_created_running_and_exited_jobs() {
     server.call("GET", &format!("{second}/json?size=1"), 400);
     server.call("DELETE", &second, 204);
     server.call("GET", &format!("{second}/logs?stdout=1"), 404);
-    server.call("DELETE", &format!("{first}?force=1"), 204);
+    server.call("DELETE", &format!("/containers/{short}?force=1"), 204);
     server.shutdown();
 }
 

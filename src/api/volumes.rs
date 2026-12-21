@@ -21,7 +21,7 @@ const MAX_RESPONSE: usize = 1024 * 1024;
 #[serde(default, rename_all = "PascalCase", deny_unknown_fields)]
 struct Create {
     name: String,
-    driver: String,
+    driver: Option<String>,
     driver_opts: Option<UniqueMap<String>>,
     labels: Option<UniqueMap<String>>,
 }
@@ -34,7 +34,7 @@ impl Create {
         );
         let request: Self = serde_json::from_slice(body)?;
         ensure!(
-            matches!(request.driver.as_str(), "" | "local"),
+            matches!(request.driver.as_deref(), None | Some("" | "local")),
             "only the local volume driver is supported"
         );
         let options = request.driver_opts.map(|opts| opts.0).unwrap_or_default();

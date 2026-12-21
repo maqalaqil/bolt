@@ -34,6 +34,8 @@ The dev.28 Apple Silicon app is signed with Developer ID and notarized by Apple.
 
 Closing the window leaves background services running while their Linux host stays up. Quitting the managed Mac app shuts down its VM and containers.
 
+**Building from source after dev.28?** Socket-mounted controllers can start [K3s nodes](docs/kubernetes.md#docker-api-nodes) on a Mac without the Floci environment override. The socket still requires explicit permission for each boot.
+
 ## New in dev.28
 
 - **[Start sibling containers on Mac](docs/macos.md#let-a-trusted-container-control-bolt).** Enable the engine socket for one boot. The guide includes a tested Floci 2.2.0 Compose override.

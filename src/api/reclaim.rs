@@ -513,7 +513,12 @@ mod tests {
         drop(writer);
         drop(tx);
         release(&rx);
-        reader.set_nonblocking(true).unwrap();
+        // Another test can fork while we hold the writer. Its CLOEXEC copy
+        // delays EOF until exec even after our last close. Bound the wait
+        // so a leaked descriptor still fails this test.
+        reader
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         assert_eq!(reader.read(&mut [0]).unwrap(), 0);
     }
 }

@@ -109,6 +109,14 @@ impl State {
         if options.stdio.terminal.is_some() && !job.env.iter().any(|(k, _)| k == "TERM") {
             job.env.push(("TERM".into(), "xterm".into()));
         }
+        job.configure_node();
+        // Socket controllers need to distinguish a sibling's address from
+        // their own loopback. Keep explicit image and client settings.
+        if job.mounts.iter().any(|mount| mount.engine_socket())
+            && !job.env.iter().any(|(key, _)| key == "container")
+        {
+            job.env.push(("container".into(), "bolt".into()));
+        }
         let failure = options.mounts.as_mut().and_then(|info| {
             info.prepare(base, &job.mounts, |name| self.events.volume(name, "create"))
                 .err()

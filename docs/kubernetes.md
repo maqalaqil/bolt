@@ -89,3 +89,11 @@ The ports listen on `127.0.0.1` and, if the host has IPv6, on `::1`, so other ma
 ## If the node does not start
 
 `start` prints the reason or the last output of the node. While the node runs, read its output with `bolt logs --tail 50 bolt-k8s`.
+
+## Docker API nodes
+
+**After dev.28, from source.** When a Docker API client starts a privileged `/bin/k3s server` or `/bin/k3s agent` as container root on a private network, Bolt moves the node into a child cgroup before enabling controllers for pods. The host must delegate cgroup v2 controllers. The managed Mac VM does this automatically.
+
+Bolt supplies the [Kubernetes user namespace setting](https://kubernetes.io/docs/tasks/administer-cluster/kubelet-in-userns/) `--kubelet-arg=feature-gates=KubeletInUserNamespace=true`. This lets the kubelet run without access to the host kernel log. Explicit feature gates, config arguments, `K3S_CONFIG_FILE`, `K3S_KUBELET_ARG`, rootless mode and agent-disabled launches suppress that default. If you provide your own configuration, enable the gate there. The node still runs in Bolt’s user namespace.
+
+Controllers such as Floci also need [socket access](api.md#let-a-container-control-the-engine). Use it only with trusted workloads. Wait for the Kubernetes node to become Ready and check pod readiness separately from the controller’s cluster status. Remove test workloads and their volumes before stopping a disposable VM.

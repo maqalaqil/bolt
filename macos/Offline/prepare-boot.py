@@ -15,7 +15,10 @@ import zlib
 # Each list loads in order in its own thread. See macos/guest/src/boot.rs.
 STAGES = {
     "disks": ["virtio_blk", "crc32c_generic", "ext4"],
-    "services": ["vmw_vsock_virtio_transport", "virtio-rng", "overlay"],
+    # Load bridge filtering before Bolt creates private networks. Otherwise
+    # a nested Kubernetes node can trigger a late module load that turns
+    # filtering on in bridges that already installed their own packet rules.
+    "services": ["vmw_vsock_virtio_transport", "virtio-rng", "overlay", "br_netfilter"],
 }
 
 # The kernel loads these on demand from the system image through modprobe.

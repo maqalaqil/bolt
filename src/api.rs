@@ -1032,10 +1032,7 @@ impl State {
             return Ok(error(404, "unknown endpoint"));
         };
         let (requested, action) = tail.split_once('/').unwrap_or((tail, ""));
-        let id = self.expand_id(
-            requested,
-            method == "GET" || matches!(action, "attach" | "resize"),
-        );
+        let id = self.expand_id(requested, true);
         let id = id.as_ref();
         match (method, action) {
             ("POST", "start") => {
@@ -1808,7 +1805,7 @@ impl Client {
                                 .strip_prefix("/containers/")
                                 .and_then(|p| p.strip_suffix("/start"))
                             {
-                                let id = state.expand_id(name, false);
+                                let id = state.expand_id(name, true);
                                 if let Some(c) = state.jobs.get(id.as_ref()) {
                                     if let Some(ticket) =
                                         state.standby.delay(c, &id, Instant::now())
@@ -2299,9 +2296,19 @@ mod tests {
         ));
         assert_eq!(state.expand_id(prefix, true), id);
         assert!(matches!(
-            state.dispatch(&base, "DELETE", &format!("/containers/{prefix}"), &[])?,
+            state.dispatch(
+                &base,
+                "DELETE",
+                &format!("/containers/{}", &prefix[..11]),
+                &[]
+            )?,
             Http(404, _)
         ));
+        assert!(matches!(
+            state.dispatch(&base, "DELETE", &format!("/containers/{prefix}"), &[])?,
+            Http(204, _)
+        ));
+        assert!(state.jobs.is_empty());
         assert!(matches!(state.expand_id(&id, false), Cow::Borrowed(_)));
         Ok(())
     }

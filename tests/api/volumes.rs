@@ -181,6 +181,20 @@ fn volume_api_shares_cli_store_and_removes_data_with_its_volume() {
 }
 
 #[test]
+fn java_null_driver_uses_the_local_volume_driver() {
+    let mut server = Server::start("volume-java");
+    let info = create(
+        &server,
+        json!({"Name":"node-data","Driver":null,"DriverOpts":null,
+        "Labels":{"service":"node"}}),
+        201,
+    );
+    assert_eq!(info["Driver"], "local");
+    assert_eq!(info["Labels"]["service"], "node");
+    server.shutdown();
+}
+
+#[test]
 fn volume_validation_fails_closed_before_mutation() {
     let mut server = Server::start("vol-validate");
     for options in [

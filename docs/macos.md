@@ -150,7 +150,9 @@ docker compose up -d
 
 Bolt accepts the exact Mac proxy path, `/var/run/docker.sock` or `/run/docker.sock` as the source. It mounts its own Linux socket directly. Mounting the Mac folder does not forward the socket. A controller running as a non-root user can retain group 0 or use Compose `group_add: ["0"]`. This does not enable host PID access or a TCP listener.
 
-For **Floci 2.2.0**, set `container=bolt` on the Floci service. Without it Floci assumes it is running directly on the host and looks for sibling services on its own loopback interface. For an existing project that already mounts the socket and sets the service network, use this Compose override in place of `docker compose up -d`. It leaves your project files unchanged.
+**On builds from source after dev.28**, Bolt sets `container=bolt` for containers granted the engine socket unless their image or client already sets it. This makes Floci look up sibling containers on the shared network. See [nested Kubernetes nodes](kubernetes.md#docker-api-nodes) for the host requirements.
+
+For **Floci 2.2.0 on dev.28**, set `container=bolt` on the Floci service. Without it Floci assumes it is running directly on the host and looks for sibling services on its own loopback interface. For an existing project that already mounts the socket and sets the service network, use this Compose override in place of `docker compose up -d`. It leaves your project files unchanged.
 
 ```sh
 docker compose -f compose.yaml -f - up -d <<'YAML'
@@ -173,6 +175,8 @@ The grant lasts for this VM boot. Remove the controllers and use `bolt engine re
 - TCP and UDP work, on IPv4 and IPv6, also ranges such as `-p 8000-8010:8000-8010`. A port closes when its container ends or the engine stops.
 - The address follows the engine's rules for [published ports](api.md#publish-a-port). Name one, such as `-p 127.0.0.1:8080:80`, to keep a port local to the Mac.
 - macOS lets ordinary users open TCP ports below 1024 only on every address. For a narrower address Bolt listens on every address and drops clients that used another one. UDP has no such filter, so Bolt refuses a UDP port below 1024 on a single address.
+
+On source builds after dev.28, for a local registry publish a fixed TCP port such as `-p 127.0.0.1:5000:5000`. Bolt also listens on that port on the VM’s IPv4 loopback when the Mac address is omitted, `0.0.0.0` or `127.0.0.1` and the port is at least 1024. The port must be free on both sides. The engine can then push to `registry.localhost:5000`. Inside a container, loopback still belongs to that container’s network namespace.
 
 Containers reach the internet through the Mac, also while a VPN is connected: Linux asks the Mac for names.
 

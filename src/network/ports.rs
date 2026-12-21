@@ -103,7 +103,18 @@ type Opened = (SocketAddr, OwnedFd, Option<Claim>);
 /// Listen on one port. Without an address, both families get the same one.
 fn attempt(request: &Request, port: u16) -> io::Result<Vec<Opened>> {
     if let Some(hook) = claim::hook() {
-        let here = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        // The registry client runs in the VM. Give fixed IPv4 TCP
+        // publications reachable on localhost the same loopback endpoint
+        // there, without binding another interface or opening another port.
+        let local = request
+            .address
+            .is_none_or(|ip| ip == Ipv4Addr::LOCALHOST || ip == Ipv4Addr::UNSPECIFIED);
+        let inside = if local && request.protocol == Protocol::Tcp && port >= 1024 {
+            port
+        } else {
+            0
+        };
+        let here = SocketAddr::from((Ipv4Addr::LOCALHOST, inside));
         let (here, socket) = listen(here, request.protocol)?;
         let (there, claim) =
             Claim::open(hook, request.protocol, request.address, port, here.port())?;
