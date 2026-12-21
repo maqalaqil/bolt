@@ -166,12 +166,49 @@ It verifies the expected publisher, signature and timestamp on the four
 executables and Setup before publishing the folder with fresh checksums.
 Missing signing inputs or a failed verification stop the build.
 
-Install the signed package on a clean Windows test machine. Confirm the
-expected publisher with `Get-AuthenticodeSignature` on Setup, the installed
-executables and `unins000.exe`, then repeat the engine and data recovery
-checks. Follow the [Inno Setup signing guide](https://jrsoftware.org/ishelp/topic_setup_signtool.htm)
-and [Microsoft SignTool reference](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
-to investigate certificate or timestamp failures.
+### Verify a signed release on a Windows PC
+
+Use [the read-only verifier](../desktop/windows/verify.ps1) from a trusted
+checkout with PowerShell 7.2 or newer. Put Setup and the matching portable ZIP
+in the same folder. Set `$release` to that folder. Obtain `$thumbprint` (40 hex
+digits) from the expected publisher and `$setupHash` and `$zipHash` (64 hex
+digits each) from trusted release records. Computing those values from the
+downloads would let a substituted package choose its own identity.
+
+Before running Setup, check the installer alone.
+
+```powershell
+pwsh -NoProfile -NonInteractive -File desktop/windows/verify.ps1 -ReleaseDirectory $release -SigningThumbprint $thumbprint -InstallerSha256 $setupHash -InstallerOnly
+```
+
+After installation, run the full check. Add `-InstallDirectory $folder` for
+an installation outside `%LOCALAPPDATA%\Programs\Bolt`.
+
+```powershell
+pwsh -NoProfile -NonInteractive -File desktop/windows/verify.ps1 -ReleaseDirectory $release -SigningThumbprint $thumbprint -InstallerSha256 $setupHash -ZipSha256 $zipHash
+```
+
+The script checks Windows trust, an embedded Authenticode signature, the
+expected publisher certificate and a timestamp certificate on Setup, the
+four installed Windows executables and `unins000.exe`. It compares the four
+executables, WSL mapping helper, Linux engine, Alpine archive and guest
+checksums with the ZIP. It never starts Bolt, Setup, the uninstaller or WSL.
+A nonzero exit blocks promotion. The unsigned dev.30 preview will fail.
+See [Microsoft's signature checks](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature),
+[SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
+and [Inno Setup signing](https://jrsoftware.org/ishelp/topic_setup_signtool.htm).
+
+Record these separate checks on physical x64 hardware before promotion.
+
+1. On a clean test PC without WSL, decline the setup prompt and confirm
+   installation waits. Reopen Bolt, approve the Microsoft WSL installation
+   prompt, restart Windows and confirm setup resumes after sign-in.
+2. Run a starter job, keep a named volume with known data, restart the
+   engine, then run Setup again to repair the app. Verify the same data.
+3. On a separate test installation with the previous release, repeat the
+   [database upgrade and rollback](#check-a-windows-database-upgrade) with a
+   stopped backup. Record the Windows build, WSL version, artifact hashes,
+   signature results and any failed steps. Keep credentials out of the report.
 
 ## MCP Code Mode
 

@@ -110,7 +110,7 @@ Foreground jobs have a 60-second Linux timeout and two seconds of grace. A WSL j
 
 For a full package, install Node.js 22 or newer with npm and curl on the build machine. The [bundled server](mcp.md) runs without those tools on the user’s computer.
 
-Use 64-bit Python 3.12 in a virtual environment on the target operating system. From the repository root, run the following in the activated environment.
+Use 64-bit Python 3.12 in a fresh virtual environment on the target operating system. Pip requires a [pinned wheel](../SECURITY.md#release-dependencies) for each dependency. If a hash differs, stop and check the download and platform. From the repository root, run the following in the activated environment.
 
 ```sh
 python -m pip install -r desktop/requirements-build.txt
