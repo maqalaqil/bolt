@@ -96,4 +96,6 @@ The ports listen on `127.0.0.1` and, if the host has IPv6, on `::1`, so other ma
 
 Bolt supplies the [Kubernetes user namespace setting](https://kubernetes.io/docs/tasks/administer-cluster/kubelet-in-userns/) `--kubelet-arg=feature-gates=KubeletInUserNamespace=true`. This lets the kubelet run without access to the host kernel log. Explicit feature gates, config arguments, `K3S_CONFIG_FILE`, `K3S_KUBELET_ARG`, rootless mode and agent-disabled launches suppress that default. If you provide your own configuration, enable the gate there. The node still runs in Bolt’s user namespace.
 
+[Mac dev.30 lab results](../results/0.3-dev.30/) show why a cluster check alone is insufficient. All 14 local nodes reported Ready, yet eight of 13 first product requests returned HTTP 502. Check the application route and response body through its normal ingress before sending traffic. Keep the first result when retrying.
+
 Controllers such as Floci also need [socket access](api.md#let-a-container-control-the-engine). Use it only with trusted workloads. Wait for the Kubernetes node to become Ready and check pod readiness separately from the controller’s cluster status. Remove test workloads and their volumes before stopping a disposable VM.

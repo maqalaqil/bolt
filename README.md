@@ -28,61 +28,39 @@ The [dev.30 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-de
 
 The dev.30 Apple Silicon app is signed with Developer ID and notarized by Apple. [Verify the Mac ZIP](docs/macos.md) before installing. Extract the app ZIP and drag Bolt into Applications. The Windows and Linux builds are unsigned.
 
-**Try it offline.** Open **Containers → Run container**, keep `alpine:demo` and **Keep running**, then click **Run**. Select the row to watch the clock print a line every five seconds. Click **Stop** when you’re done.
+**Try it offline.** In **Containers**, choose **Run container…** and keep `alpine:demo` and **Keep running**. Select **Run**, open the logs and watch the clock print every five seconds. Choose **Stop** when you’re done.
 
-![Bolt Desktop showing a running container and its live logs](assets/bolt-containers.png)
+On a Mac, choose **Docker and Compose** to see projects created through the Bolt socket. In this dev.30 screenshot, the web server and worker are running. The one-off check exited successfully.
 
-Closing the window leaves background services running while their Linux host stays up. Quitting the managed Mac app shuts down its VM and containers.
+![Bolt Desktop dev.30 on macOS showing the studio Compose project with two running services and a completed check](assets/bolt-containers.png)
+
+On macOS, closing the window leaves containers running. Quitting the app shuts down a VM it started. An engine started with `bolt engine start` keeps running until you stop it.
 
 ## New in dev.30
 
 - **[Run Alpine as a non-root user after an upgrade](docs/macos.md#restore-non-root-access-to-the-bundled-image).** On startup, Bolt Linux restores missing ownership records when the original image matches the bundled archive. Custom tags and pending pulls stay intact.
 - **[Diagnose a failed launch](docs/registry.md#file-ownership).** If another image lacks ownership records, the Docker API tells you to import or pull it again.
 
-## Earlier improvements
+## What works today
 
-- **[Run local Kubernetes labs](docs/kubernetes.md#docker-api-nodes).** Floci can provision a K3s node, PostgreSQL, Valkey and a registry on Apple Silicon. Trusted controllers still need [socket access for one boot](docs/macos.md#let-a-trusted-container-control-bolt).
-- **[Build and push across architectures](docs/registry.md).** Load an AMD64 Jib image on an ARM Mac and push it to a local registry. Running AMD64 code on that Mac requires Rosetta.
-- **[Clean up by short ID](docs/api.md).** Use the unique 12-character ID from `docker ps` to stop or remove a container. Ambiguous prefixes leave containers untouched.
+| Task | Where to start |
+| --- | --- |
+| Run a service or a CI job | [Linux CLI](#linux-quick-start) · [Background services](#run-a-background-service) · [Worker pools](docs/pool.md) |
+| Move a Docker project | [Compatibility matrix](docs/compatibility.md) · [Compose](docs/compose.md) · [Import images and volumes on Mac](docs/registry.md#copy-from-an-engine-on-a-mac) |
+| Build and ship images | [Dockerfiles](docs/build.md) · [Pull and push](docs/registry.md) · [Scan with Grype](docs/registry.md#scan-an-image-for-vulnerabilities) |
+| Run local Kubernetes | [K3s on Linux](docs/kubernetes.md) · [Floci on Mac](docs/macos.md#let-a-trusted-container-control-bolt) · [Local CRI limits](docs/kubernetes-node.md) |
+| Manage machines | [Desktop settings](docs/desktop.md#desktop-settings) · [SSH environments](docs/remote.md) · [Host checks](docs/operations.md#check-the-host-with-bolt-doctor) |
+| Connect AI tools | [MCP Code Mode](#mcp-code-mode) · [Mesh inference](#mesh-in-bolt-desktop) · [Local chat API](mesh/docs/api.md) |
 
-- **[Start sibling containers on Mac](docs/macos.md#let-a-trusted-container-control-bolt).** Enable the engine socket for one boot. Floci 2.2.0 now detects the shared network automatically.
-- **[Reduce cleanup delays](docs/benchmarking.md#source-build-c9d92a9).** Bolt combines filesystem sync requests and limits how many CPUs wake up after a batch of mount closures. The long-run test shows both the improvement at p99 and the cost at p99.9.
-- **[Pull images with older clients](docs/registry.md#interrupted-pulls).** Docker API versions v1.24 through v1.43 now return the same pull result as v1.44.
+**Mac integration checks.** On one Apple Silicon Mac, dev.30 started and removed 14 local Floci and K3s environments in sequence. All 222 tracked pods were ready at the checks. Eight of 13 first product requests returned HTTP 502. All 13 eventually succeeded, two on repeat runs. [Read the results and limits](results/0.3-dev.30/).
 
-- **[Recover a damaged download](docs/registry.md#interrupted-pulls).** Retry the same pull. Bolt checks a resumed layer before unpacking and downloads it again if the saved bytes fail verification.
-- **[Catch pull failures in Docker clients](docs/api.md#use-the-docker-cli).** A failed pull now returns an HTTP error even if the registry had already sent layers. Successful pulls report the result after extraction.
-- **[Check image size](docs/docker-cli.md#list-and-tag-local-images-through-the-docker-cli).** `docker image inspect --format '{{.Size}}' IMAGE` reports the extracted size in bytes, using the same measurement as `docker image ls`.
-
-
-- **[Keep containers across restarts](docs/api.md#containers-after-a-server-restart).** Bolt restores retained containers, files, logs and networks. Set [restart policies](docs/api.md#restart-policies) with Docker or Compose.
-- **[Copy files](docs/docker-cli.md#copy-files-and-compare-a-container)** with `docker cp`, even when the container is stopped. Save, load, remove and [push images](docs/registry.md#push-an-image) with Docker or Bolt.
-- **[Manage Docker and Compose on Mac](docs/macos.md#docker-containers-in-the-app).** View projects, read logs and control services. [Import local images and volumes](docs/registry.md#copy-from-an-engine-on-a-mac) from Docker Desktop, OrbStack or Kiri.
-- **[Run a local Kubernetes cluster](docs/kubernetes.md)** on a supported Linux host. Load images from the Bolt store with `bolt k8s load`.
-- **[Build through Docker clients](docs/docker-cli.md#build-an-image-through-the-docker-api)** and [connect containers to multiple networks](docs/networking.md#join-several-networks). See the [compatibility matrix](docs/compatibility.md) for tested clients and remaining limits.
+**Before migrating**, check the [supported Docker operations](docs/compatibility.md) and back up important volumes. Removing or pruning a volume deletes its data.
 
 **Publishing a port through the Docker API without a host address exposes it on all host addresses.** Start the API with `bolt serve --publish-ip 127.0.0.1` for loopback-only defaults. Native Bolt CLI and Compose defaults remain local.
 
 If you use dev.21 or dev.22, upgrade before pulling or loading images. This release includes the [permissions fix from dev.23](https://github.com/maqalaqil/bolt/security/advisories/GHSA-24rv-jprh-pp9g). See the [changelog](CHANGELOG.md) for all changes.
 
-## What’s included
-
 If you’re upgrading from dev.18 or earlier, stop containers, Compose projects and `bolt serve` before installing. Start them again to apply the [security fixes](https://github.com/maqalaqil/bolt/security/advisories/GHSA-mvxc-5g7q-vxxv).
-
-- **[Bolt Mesh](mesh/README.md)** runs a story model offline, shares GPU compute with approved devices and splits compatible models across up to eight machines.
-- **[Compose](docs/compose.md)** merges multiple files, selects services and their dependencies, and saves project variables. [Profiles](docs/compose.md#profiles) now work with `up`.
-- **[Native image pulls](docs/registry.md)** download layers in parallel, resume transfers and use registry credentials without crane.
-- **[Docker clients](docs/compatibility.md)** can connect through a [Mac socket](docs/macos.md#use-docker-tools-on-the-mac) or a [Windows named pipe](docs/windows.md#use-docker-tools-on-windows). Use [`bolt attach`](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli) for running containers.
-- **[Storage](docs/mounts.md)** adds single-file mounts, nested mounts and temporary filesystems. **Removing or pruning a volume now deletes its data.** Back up important volumes before upgrading.
-- **[OCI bundles](docs/oci.md)** run through `bolt oci`. [Resource limits](docs/limits.md) use the systemd user manager where available.
-- **[Remote environments](docs/remote.md)** let you inspect and manage Linux containers over SSH from Mac, Linux or Windows. Review production changes and AI jobs with a second team member.
-- **[Desktop settings](docs/desktop.md#desktop-settings)** let you choose the opening screen, log preferences and defaults for new containers. [Change a running service’s restart policy](docs/services.md#change-a-running-services-restart-policy) without interrupting it.
-- **[`bolt doctor`](docs/operations.md#check-the-host-with-bolt-doctor)** checks the Linux host before your first run. `bolt diag report` writes a local diagnostic file that omits logs, command lines and environment values.
-- **[Container isolation](docs/security-options.md)** now includes a default seccomp filter and a private terminal for foreground runs launched from a terminal.
-- **[`bolt bench`](docs/benchmarking.md#measure-your-own-machine)** measures container starts on your own machine, alone or next to another engine.
-- **[Docker-style commands](docs/docker-cli.md#use-bolt-instead-of-the-docker-cli)** such as `bolt inspect`, `start`, `rm` and `events` manage the containers of the Bolt API without the Docker CLI.
-- **[`bolt scan`](docs/registry.md#scan-an-image-for-vulnerabilities)** finds known vulnerabilities in a local image with Grype.
-
-[View the changelog](CHANGELOG.md) · [Follow open pull requests](https://github.com/maqalaqil/bolt/pulls)
 
 ## Linux quick start
 
@@ -135,7 +113,7 @@ Bolt supports a [subset of Docker and Compose](docs/compatibility.md). Manage ea
 
 For the Docker row, [start the Bolt API and point the client at its private socket](docs/api.md#use-the-docker-cli) first. Otherwise Docker commands act on your current Docker context. Stopping `bolt serve` stops its API containers. Containers on the socket can [reach other machines](docs/networking.md#use-the-default-bridge-with-docker) unless you select `--network none`.
 
-**Mac dev.30** · For trusted tools that create sibling containers, start a stopped engine with `bolt engine start --allow-api-socket`. Mount Bolt’s Docker context socket at `/var/run/docker.sock`. See the [Mac instructions and tested Floci override](docs/macos.md#let-a-trusted-container-control-bolt). This grants full engine control even with `:ro`. The grant expires when you stop the engine and is off by default.
+**Mac dev.30** · For trusted tools that create sibling containers, start a stopped engine with `bolt engine start --allow-api-socket`. Mount Bolt’s Docker context socket at `/var/run/docker.sock`. See the [Mac socket and Floci setup](docs/macos.md#let-a-trusted-container-control-bolt). This grants full engine control even with `:ro`. The grant expires when you stop the engine and is off by default.
 
 ## Mesh in Bolt Desktop
 
@@ -155,7 +133,11 @@ async () => (await bolt.containers.list())
 
 [Connect an agent](docs/mcp.md) · [Choose permissions](docs/mcp.md#choose-permissions)
 
+**Mac dev.30 limitation.** Read-only tools work. The released guest rejects offline MCP job and service launches even with `--allow-run`. [Check the affected calls](docs/mcp.md#choose-permissions).
+
 ## Repeat the benchmarks
+
+The newest comparison below used source revision `c9d92a9`. The dev.30 release has separate [Mac integration results](results/0.3-dev.30/).
 
 Each score counts comparisons where Bolt had higher throughput or lower latency. We measured cached Alpine containers with networking disabled on Ubuntu ARM64. The fixed pool combines three rounds. Three additional rounds check how often the lead holds.
 
@@ -175,6 +157,9 @@ With one client running sustained shell jobs, pooled p99 was **3.606 ms for Bolt
 
 ## Engineering notes
 
+- [Why a ready Kubernetes node can still return 502](https://boltrun.dev/engineering/k3s-readiness/) separates infrastructure checks from the first application request.
+- [Who still owns port 4566?](https://boltrun.dev/engineering/mac-port-release/) follows a published port across the Mac VM boundary.
+- [Running Alpine as UID 1001 after a Mac upgrade](https://boltrun.dev/engineering/alpine-ownership/) explains the dev.30 repair and how to test it offline.
 - [Why a warm container start went cold](https://boltrun.dev/engineering/container-startup-latency/) follows a missing worker refill from the API trace to a fix in Rust.
 - [What survives a container restart?](https://boltrun.dev/engineering/container-restarts/) compares a fresh job, a named volume and a Docker API restart with a two-line counter.
 - [Read-only container checks with MCP Code Mode](https://boltrun.dev/engineering/mcp-code-mode/) returns a short health report without reading logs.

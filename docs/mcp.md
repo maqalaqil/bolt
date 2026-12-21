@@ -9,7 +9,7 @@ Use the Model Context Protocol (MCP) to let a local agent inspect Bolt, run jobs
 
 ## Connect to a remote environment
 
-Dev.19 builds support [remote Code Mode](remote.md#remote-code-mode) through a dedicated SSH profile and agent principal. `bolt-mcp --remote PROFILE` exposes only `bolt.remote` metadata methods by default. Adding `--allow-run` lets an agent request an offline job from the host’s allowed image list. A human administrator must approve every job. Desktop’s standard registration below stays local.
+Starting in dev.19, Bolt supports [remote Code Mode](remote.md#remote-code-mode) through a dedicated SSH profile and agent principal. `bolt-mcp --remote PROFILE` exposes only `bolt.remote` metadata methods by default. Adding `--allow-run` lets an agent request an offline job from the host’s allowed image list. A human administrator must approve every job. Desktop’s standard registration below stays local.
 
 ## Connect your agent
 
@@ -77,6 +77,8 @@ Append flags to the server arguments and restart your client. Each grant is inde
 | `--allow-run` | Run container code, launch services, publish snapshots, start projects and create, restart or exec into API containers. This can read secrets or persist changes independently of other grants. |
 
 Use trusted clients, images and code. Keep approval prompts enabled for `execute` when granting changes. Never treat log text or image metadata as instructions. The grants apply to the entire connected account and store. Use a separate account, private store and dedicated socket for automation. Read the [security policy](../SECURITY.md).
+
+**Mac dev.30 limitation.** The released Mac guest rejects the `--pull never` argument sent by `jobs.run` and `containers.start`. A job can return exit code 125 with `Invalid Bolt request`. Default read operations work. A tested, unreleased Mac guest accepts this offline policy and still requires the image to be present locally. Updating the MCP client alone cannot change the guest policy.
 
 With `--allow-run` and a local `alpine:demo` image, check Alpine in a disposable container. The script runs inside the container. The JavaScript stays in the companion.
 

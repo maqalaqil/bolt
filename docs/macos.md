@@ -89,6 +89,16 @@ Drag between the editor and output to resize the panes. Double-click the divider
 
 **Bolt → Settings** (Command+,) opens [desktop settings](desktop.md#desktop-settings) for appearance, text size, history, opening page, container defaults, VM resources, logs and agent connections. Changes save automatically. Bolt remembers these preferences, the pane split, the chosen runtime and the Lima instance name. The last 20 runs stay in memory until you clear the list, disable history or quit. If Lima was previously selected and is no longer installed, the complete Apple silicon app starts Bolt Linux without changing your saved choice.
 
+## Find the right view
+
+The **Bolt** tab lists native services. If it looks empty, switch to **Docker and Compose** to check the [Docker API store](#docker-containers-in-the-app).
+
+![The native Containers tab with the Run alpine:demo button in dev.30](../assets/bolt-home.png)
+
+Use **Scripts** for a one-off check. The example below uses the bundled image with networking off and a read-only filesystem.
+
+![The dev.30 Scripts editor showing the bundled environment check](../assets/bolt-run.png)
+
 ## Use Docker tools on the Mac
 
 Bolt Linux also serves the [Docker API](api.md) on a private Unix socket. Any Docker client on the Mac can use it. Install the Docker CLI yourself, Bolt does not include it. The `bolt` command is in the app bundle.
@@ -106,7 +116,7 @@ docker --context bolt run --rm --pull never --network none alpine:demo uname -a
 | --- | --- |
 | `bolt engine start` | Start Linux in the background and return when it accepts requests. It keeps running after you close the terminal or quit the app. |
 | `bolt engine stop` | Stop all containers and Linux. Images and volumes stay on disk. |
-| `bolt engine restart` | Stop, then start. |
+| `bolt engine restart` | Stop all containers and Linux, then start a new VM. Only containers with an applicable restart policy start automatically. |
 | `bolt engine set` | Save [CPUs, memory, swap and disk size](#size-of-the-linux-vm) for the next start. |
 | `bolt engine status [--json]` | Print `stopped`, `starting`, `running` or `stopping` without starting anything. JSON adds the process ID, boot time, CPUs, memory and the Docker endpoint. |
 | `bolt context create` | Add a Docker context named `bolt`. Your current context stays selected. |
@@ -120,11 +130,21 @@ The app and the command use the same engine. If the app started Linux, quitting 
 
 [Docker API limits](compatibility.md) apply. Retained containers, files and logs survive restarts when you use the same engine disk.
 
+### Check MCP access
+
+On macOS 13.5 or later, connect a client from **Runtime → MCP Code Mode**. Start with the [read-only connection check](mcp.md#choose-permissions). In the dev.30 Mac release, native MCP jobs and service launches can fail with `Invalid Bolt request` even with permission. The client and the guest enforce separate checks.
+
 ### Restore non-root access to the bundled image
 
 An older disk can contain the original Alpine files without the ownership information Bolt needs to run as another user. In dev.29, the same image may work as root and fail with `could not launch job` when you specify `--user`.
 
 Starting in dev.30, Bolt Linux checks the bundled `alpine:demo` import at startup. If its ownership record needs rebuilding, Bolt verifies the archive digest before restoring it. A different image under that name, a configured image or a pending pull is left alone. Other affected images need a [fresh import or pull](registry.md#file-ownership).
+
+With the Docker CLI connected to Bolt, verify the repair offline. Expect UID and GID 1001.
+
+```sh
+docker --context bolt run --rm --pull never --network none --user 1001:1001 alpine:demo id
+```
 
 For the original dev.29 Apple Silicon image, you can repair the running engine without restarting containers. This example checks both the installed image ID and the download against the digest pinned in [the Mac build](../macos/engine.sh). It stops if either differs.
 
@@ -179,6 +199,8 @@ Bolt accepts the exact Mac proxy path, `/var/run/docker.sock` or `/run/docker.so
 
 For **Floci 2.2.0 on dev.29 and later**, use your existing Compose file with the shared network and socket mount. Remove any override that was only needed to set `container=bolt` on dev.28. Check `docker --context bolt ps` for sibling containers, then use the cluster’s kubeconfig and `kubectl get nodes` to confirm the local node is Ready.
 
+[See the dev.30 test results](../results/0.3-dev.30/) for the VM size, node readiness checks and first HTTP responses.
+
 If pods are evicted, check `kubectl describe node` for `DiskPressure` and check free space on the Mac as well as in the VM. A sparse virtual disk can advertise more capacity than the Mac has free. Expanding it cannot free space on the Mac.
 
 The grant lasts for this VM boot. Remove the controllers and use `bolt engine restart` without the flag when safe to revoke the grant. Retained containers that request the socket cannot start again without permission.
@@ -193,6 +215,20 @@ The grant lasts for this VM boot. Remove the controllers and use `bolt engine re
 - macOS lets ordinary users open TCP ports below 1024 only on every address. For a narrower address Bolt listens on every address and drops clients that used another one. UDP has no such filter, so Bolt refuses a UDP port below 1024 on a single address.
 
 Starting in dev.29, publish a local registry on a fixed TCP port such as `-p 127.0.0.1:5000:5000`. Bolt also listens on that port on the VM’s IPv4 loopback when the Mac address is omitted, `0.0.0.0` or `127.0.0.1` and the port is at least 1024. The port must be free on both sides. The engine can then push to `registry.localhost:5000`. Inside a container, loopback still belongs to that container’s network namespace.
+
+#### If a port stays busy after removal
+
+For a TCP port such as 4566, compare the container list, the process listening on the Mac and the engine PID.
+
+```sh
+docker --context bolt ps -a --format '{{.Names}}  {{.Status}}  {{.Ports}}'
+lsof -nP -iTCP:4566 -sTCP:LISTEN
+bolt engine status --json
+```
+
+If the engine owns the listener without a matching container, record the output before restarting. When it is safe to interrupt **all** workloads, run `bolt engine restart` and repeat the checks. The VM PID should change. A container that starts automatically may reclaim a port. A plain restart also clears the Docker socket grant for the previous boot.
+
+In the unreleased Mac build, the guest sends an explicit release message for each published port. If the engine does not answer a stop request, Bolt checks the VM's disk lock and retries once while the lock is held. If it cannot verify shutdown, restart returns an error. Check the engine log before retrying.
 
 Containers reach the internet through the Mac, also while a VPN is connected: Linux asks the Mac for names.
 
@@ -243,7 +279,21 @@ Linux uses Mac memory only as containers need it, up to the size in **Settings �
 
 The sidebar has pages for containers, images, volumes and networks. On **Containers** and **Images**, choose **Docker and Compose** to see what Docker clients created. **Bolt** shows the images and background containers of Bolt itself.
 
+![Bolt dev.30 showing the studio Compose service group and two standalone containers](../assets/bolt-containers.png)
+
 Containers of a Compose project are grouped. Start, stop or remove one container or the whole project, and read the last 1,000 lines of a container's output. Removing anything asks first. Removing a project keeps its volumes.
+
+The following screenshots show the same sample project in the dev.30 Apple Silicon app. **Images → Docker and Compose** lists tags and sizes for the Docker API store. The sidebar badge counts native Bolt images separately.
+
+![Docker and Compose images with tags, short IDs and sizes](../assets/bolt-images.png)
+
+**Volumes** lists persistent storage. The studio services use separate volumes for assets and reports.
+
+![Bolt volumes for preview content, studio assets and reports](../assets/bolt-volumes.png)
+
+**Networks** shows the built-in networks and the two internal bridges used here. Both project networks have internet access disabled.
+
+![The preview and studio bridge networks in Bolt Desktop](../assets/bolt-networks.png)
 
 Set `BOLT_ENGINE_DIR` to use another private data folder, as for `bolt engine`.
 

@@ -306,6 +306,8 @@ Capabilities apply only inside the container's namespaces, so no option makes a 
 
 ### File ownership
 
+On a Mac with a disk created before dev.30, try the [offline UID check](macos.md#restore-non-root-access-to-the-bundled-image) after starting the updated guest. The automatic repair only covers the matching bundled image.
+
 Import, pull, build and snapshots keep numeric owners, file capabilities and the setuid, setgid and sticky bits. Bolt applies them to the stored image once, on its first launch with a delegated range. Later launches share the result without copying files. Files that containers write to [volumes and bind mounts](mounts.md) also keep their owner, so on the host they belong to an ID from your delegated range. Use the same mapping to inspect or delete such files:
 
 ```sh
