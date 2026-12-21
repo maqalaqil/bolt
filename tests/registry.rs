@@ -178,6 +178,53 @@ fn concurrent_first_imports_publish_one_image_and_allow_explicit_replacement() {
 }
 
 #[test]
+fn starter_repairs_only_the_matching_import_without_replacing_the_tag() {
+    use std::os::unix::fs::MetadataExt;
+    let store = Store::new("seed");
+    let original = store.archive("original");
+    let other = store.archive("other");
+    let seed = |path: &std::path::Path| {
+        ok(store
+            .cli()
+            .args(["__seed", "test"])
+            .arg(path)
+            .output()
+            .unwrap());
+    };
+    seed(&original);
+    let tag = store.0.join("tags/test");
+    let digest = fs::read_to_string(&tag).unwrap();
+    let inode = fs::metadata(&tag).unwrap().ino();
+    let owners = store.0.join("owners").join(&digest);
+    let marker = owners.with_extension("applied");
+    let records = fs::read(&owners).unwrap();
+    let pending = store.0.join("pending/test");
+    fs::remove_file(&owners).unwrap();
+    symlink("stale", &marker).unwrap();
+    store.check_skipped();
+    seed(&other);
+    assert!(!owners.exists());
+    fs::write(&pending, "example.invalid/pending").unwrap();
+    seed(&original);
+    assert!(!owners.exists());
+    assert_eq!(
+        fs::read_to_string(&pending).unwrap(),
+        "example.invalid/pending"
+    );
+    fs::remove_file(pending).unwrap();
+    seed(&original);
+    assert_eq!(fs::read(&owners).unwrap(), records);
+    assert!(!marker.is_symlink());
+    seed(&store.0.join("unneeded.tar"));
+    assert_eq!(fs::metadata(&tag).unwrap().ino(), inode);
+    assert_eq!(fs::read_to_string(&tag).unwrap(), digest);
+    assert_eq!(
+        fs::read_to_string(store.0.join("images").join(&digest).join("marker")).unwrap(),
+        "original"
+    );
+}
+
+#[test]
 fn first_import_never_follows_or_replaces_a_dangling_reference() {
     let store = Store::new("links");
     for directory in ["tags", "pending"] {
@@ -185,6 +232,11 @@ fn first_import_never_follows_or_replaces_a_dangling_reference() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         symlink("missing", &path).unwrap();
         store.check_skipped();
+        ok(store
+            .cli()
+            .args(["__seed", "test", "missing.tar"])
+            .output()
+            .unwrap());
         assert_eq!(fs::read_link(&path).unwrap(), PathBuf::from("missing"));
         fs::remove_file(path).unwrap();
     }

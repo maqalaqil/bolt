@@ -23,7 +23,7 @@ use crate::config::Defaults;
 use anyhow::{ensure, Context, Result};
 use flate2::read::MultiGzDecoder;
 pub use hold::Root;
-pub(crate) use owners::{archived_capability, claim as claim_owners};
+pub(crate) use owners::{archived_capability, claim as claim_owners, MissingOwnership};
 use sha2::{Digest, Sha256};
 use std::ffi::CStr;
 use std::fs::{self, DirBuilder, File};
@@ -539,6 +539,48 @@ pub(crate) fn import_in(
     scratch: &Path,
     config: Option<&Defaults>,
 ) -> Result<String> {
+    import_archive(base, tag, archive, scratch, Import::Publish(config))
+}
+
+enum Import<'a> {
+    Publish(Option<&'a Defaults>),
+    Repair(&'a str),
+}
+
+/// Called before the Mac guest starts serving requests. Never retag a user's
+/// image or take over a deferred pull. Old imports can lack the ownership
+/// index required by mapped users even though the root filesystem is intact.
+pub(crate) fn seed(base: &Path, tag: &str, archive: &Path) -> Result<()> {
+    let _lock = crate::registry::lock(base, tag)?;
+    if present(base, "pending", tag)? {
+        return Ok(());
+    }
+    if !present(base, "tags", tag)? {
+        return import_in(base, tag, archive, base, None).map(drop);
+    }
+    let Ok(reference) = Reference::read(base, tag) else {
+        return Ok(());
+    };
+    if reference.config.is_some() {
+        return Ok(());
+    }
+    let key = &reference.rootfs;
+    let index = base.join("owners").join(key);
+    match index.symlink_metadata() {
+        Ok(meta) if !meta.is_file() || owners::current(&index) => return Ok(()),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    import_archive(base, tag, archive, base, Import::Repair(key)).map(drop)
+}
+
+fn import_archive(
+    base: &Path,
+    tag: &str,
+    archive: &Path,
+    scratch: &Path,
+    mode: Import<'_>,
+) -> Result<String> {
     name::validate_new(tag)?;
     let mut input = BufReader::new(
         File::open(archive).with_context(|| format!("opening {}", archive.display()))?,
@@ -550,6 +592,13 @@ pub(crate) fn import_in(
     let mut hash = Sha256::new();
     io::copy(&mut input, &mut hash)?;
     let digest = format!("{:x}", hash.finalize());
+    // Verify the exact archive before staging anything. A different version
+    // of Alpine, even under the same tag, has its own ownership information.
+    if let Import::Repair(expected) = &mode {
+        if *expected != digest {
+            return Ok(expected.to_string());
+        }
+    }
 
     let images = base.join("images");
     let tags = base.join("tags");
@@ -602,6 +651,9 @@ pub(crate) fn import_in(
         destination.symlink_metadata()?.is_dir(),
         "invalid image directory"
     );
+    let Import::Publish(config) = mode else {
+        return Ok(digest);
+    };
     let reference = Reference {
         version: 1,
         id: None,

@@ -120,6 +120,31 @@ The app and the command use the same engine. If the app started Linux, quitting 
 
 [Docker API limits](compatibility.md) apply. Retained containers, files and logs survive restarts when you use the same engine disk.
 
+### Restore non-root access to the bundled image
+
+An older disk can contain the original Alpine files without the ownership information Bolt needs to run as another user. In dev.29, the same image may work as root and fail with `could not launch job` when you specify `--user`.
+
+On builds after dev.29, Bolt Linux checks the bundled `alpine:demo` import at startup. If its ownership record needs rebuilding, Bolt verifies the archive digest before restoring it. A different image under that name, a configured image or a pending pull is left alone. Other affected images need a [fresh import or pull](registry.md#file-ownership).
+
+For the original dev.29 Apple Silicon image, you can repair the running engine without restarting containers. This example checks both the installed image ID and the download against the digest pinned in [the Mac build](../macos/engine.sh). It stops if either differs.
+
+```sh
+(
+  set -eu
+  digest=36091efacd083c1cf5a8c837272530bff4fc72db1fbfdef559f52de0d890bca4
+  work=$(mktemp -d)
+  trap 'rm -f "$work/alpine.tgz" && rmdir "$work"' EXIT
+  curl -q -fsSL --proto '=https' -o "$work/alpine.tgz" \
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/alpine-minirootfs-3.22.8-aarch64.tar.gz
+  (cd "$work" && echo "$digest  alpine.tgz" | shasum -a 256 -c -)
+  test "$(docker --context bolt image inspect -f '{{.Id}}' alpine:demo)" = "sha256:$digest"
+  docker --context bolt import "$work/alpine.tgz" alpine:demo
+  docker --context bolt run --rm --pull never --network none --user 1001:0 alpine:demo id
+)
+```
+
+The final command should print `uid=1001` and `gid=0`. It does not require access to the Docker socket from inside the container.
+
 ### Let a trusted container control Bolt
 
 **Available since dev.28.** Use the installed app and the `bolt` Docker context created above.

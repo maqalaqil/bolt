@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Restore missing ownership records for the matching bundled `alpine:demo` image when Bolt Linux starts on a Mac. Keep custom tags and deferred pulls intact.
+- Tell Docker clients when an older image needs to be imported or pulled again to run as a non-root user.
+
 ## 0.3.0-dev.29 · Prerelease
 
 - Keep the original Linux architecture when loading a single Docker image from a build tool such as Jib.

@@ -9,7 +9,7 @@ use std::{
     collections::BTreeMap,
     ffi::{CStr, CString},
     fs::{self, File},
-    io::{BufRead, BufReader, BufWriter, Read, Write},
+    io::{self, BufRead, BufReader, BufWriter, Read, Write},
     os::{
         fd::AsRawFd,
         unix::{
@@ -226,12 +226,25 @@ pub(crate) fn claim(store: &Path, digest: &str, root_only: bool) -> Result<Optio
     Ok(Some(root))
 }
 
+/// Safe to return to Docker clients without exposing the host store path.
+#[derive(Debug)]
+pub(crate) struct MissingOwnership;
+
+impl std::fmt::Display for MissingOwnership {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("non-root jobs need image ownership metadata, reimport or pull the image again")
+    }
+}
+
 fn apply(index: &Path, root: &Path) -> Result<()> {
     let index = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(index)
-        .context("non-root jobs need image ownership metadata, reimport or pull the image again")?;
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => anyhow::Error::new(e).context(MissingOwnership),
+            _ => anyhow::Error::new(e).context("opening image ownership metadata"),
+        })?;
     ensure!(index.metadata()?.is_file(), "invalid ownership index");
     let mut file = BufReader::new(index);
     let magic = read::<8>(&mut file)?;

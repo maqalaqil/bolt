@@ -247,6 +247,9 @@ impl State {
                 c.job.network.deactivate();
                 c.logs.reset_attempt(c.options.stdio);
                 eprintln!("bolt: starting container {id}: {e:#}");
+                if let Some(missing) = e.downcast_ref::<crate::image::MissingOwnership>() {
+                    return Ok(error(500, &missing.to_string()));
+                }
                 if e.is::<crate::limits::Refused>() {
                     return Ok(error(500, &format!("{e:#}")));
                 }

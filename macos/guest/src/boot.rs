@@ -189,18 +189,21 @@ pub fn engine() -> Command {
     command
 }
 
-/// A new disk gets the bundled image once, under the engine's own tag lock.
+/// The unprivileged engine also checks old disks for a missing owner index.
 fn import_starter() -> io::Result<()> {
-    if fs::symlink_metadata(format!("/store/tags/{STARTER}")).is_ok() {
-        return Ok(());
-    }
+    let existing = fs::symlink_metadata(format!("/store/tags/{STARTER}")).is_ok();
     let status = engine()
-        .args(["import", "--if-absent", STARTER, "/alpine.tgz"])
+        .args(["__seed", STARTER, "/alpine.tgz"])
         .uid(account::user())
         .gid(account::group())
         .stdout(Stdio::null())
         .status()?;
     if !status.success() {
+        if existing {
+            // Maintenance must not prevent unrelated workloads from starting.
+            eprintln!("Bolt Linux: could not refresh the bundled image's ownership metadata");
+            return Ok(());
+        }
         return Err(io::Error::other("the bundled image could not be imported"));
     }
     sys::sync_filesystem("/store")

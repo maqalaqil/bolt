@@ -21,6 +21,38 @@ fn invalid_users_fail_before_image_lookup() {
 }
 
 #[test]
+#[ignore = "requires a native rootfs and delegated subordinate IDs"]
+fn missing_ownership_reports_recovery_and_seed_restores_mapped_launch() {
+    if env::var("BOLT_TEST_USERMAP").as_deref() != Ok("1") {
+        return;
+    }
+    let mut server = Server::with_demo("legacy-user");
+    let digest = std::fs::read_to_string(server.base.join("tags/demo")).unwrap();
+    std::fs::remove_file(server.base.join("owners").join(digest)).unwrap();
+    let path = server.create_body(&serde_json::json!({
+        "Image": "demo", "User": "1001:0", "HostConfig": {"NetworkMode":"none"},
+        "Cmd": ["sh", "-ec", "test $(id -u) = 1001 && test $(id -g) = 0"]
+    }));
+    let start = format!("{path}/start");
+    let error = server.call("POST", &start, 500);
+    assert_eq!(
+        error["message"],
+        "non-root jobs need image ownership metadata, reimport or pull the image again"
+    );
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_bolt"))
+        .env("BOLT_HOME", &server.base)
+        .args(["__seed", "demo"])
+        .arg(env::var_os("BOLT_TEST_ROOTFS").unwrap())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    server.call("POST", &start, 204);
+    let exit = server.call("POST", &format!("{path}/wait"), 200);
+    assert_eq!(exit["StatusCode"], 0);
+    server.shutdown();
+}
+
+#[test]
 #[ignore = "requires Docker CLI, native rootfs and delegated subordinate IDs"]
 fn docker_mapped_user_survives_exec_and_restart() {
     if env::var("BOLT_TEST_USERMAP").as_deref() != Ok("1") {

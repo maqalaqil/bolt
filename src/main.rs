@@ -472,6 +472,15 @@ fn execute() -> Result<i32> {
             return runtime::identity::hold(path);
         }
         Some("unshare") => return runtime::identity::unshare(&store()?, args),
+        Some("__seed") => {
+            let tag = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .context("missing tag")?;
+            let archive = args.next().context("missing starter archive")?;
+            ensure!(args.next().is_none(), "unexpected seed argument");
+            image::seed(&store()?, &tag, Path::new(&archive))?;
+        }
         Some("__build") if args.next().is_none() => return api::build::run(&store()?),
         Some("__grpc") if args.next().is_none() => return api::grpc::run(&store()?),
         Some("__transfer") => {
