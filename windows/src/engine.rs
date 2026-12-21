@@ -42,7 +42,7 @@ pub fn command(args: Vec<String>) -> Result<()> {
         ["stop"] => stop(),
         ["restart"] => stop().and_then(|()| start()),
         ["status"] => {
-            match ask("status") {
+            match ask("status")? {
                 Some(_) => println!("running\nDOCKER_HOST={ADDRESS}"),
                 None => println!("stopped"),
             }
@@ -50,7 +50,7 @@ pub fn command(args: Vec<String>) -> Result<()> {
         }
         ["status", "--json"] => {
             let stopped = || serde_json::json!({"state": "stopped"}).to_string();
-            println!("{}", ask("status").unwrap_or_else(stopped));
+            println!("{}", ask("status")?.unwrap_or_else(stopped));
             Ok(())
         }
         // Docker's own command writes its configuration, and only on request.
@@ -81,14 +81,22 @@ fn docker(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Ask the running engine. No answer means that none is running. This never
-/// starts WSL.
-fn ask(question: &str) -> Option<String> {
-    let pipe = Pipe::connect(CONTROL).ok()?;
-    pipe.write_all(question.as_bytes()).ok()?;
+/// Only a missing pipe confirms that the engine is absent. A busy pipe
+/// or dropped reply must not make restart reuse a running process.
+fn ask(question: &str) -> io::Result<Option<String>> {
+    let pipe = match Pipe::connect(CONTROL) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    pipe.write_all(question.as_bytes())?;
     let mut answer = vec![0; 4096];
-    let size = pipe.read(&mut answer).ok().filter(|size| *size > 0)?;
-    String::from_utf8(answer[..size].to_vec()).ok()
+    let size = pipe.read(&mut answer)?;
+    if size == 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(Some(
+        String::from_utf8(answer[..size].to_vec()).map_err(|_| io::ErrorKind::InvalidData)?,
+    ))
 }
 
 fn folder() -> Result<PathBuf> {
@@ -118,7 +126,7 @@ fn keep_own_streams() {
 }
 
 fn start() -> Result<()> {
-    if ask("status").is_some() {
+    if ask("status")?.is_some() {
         return Ok(());
     }
     let folder = folder()?;
@@ -136,7 +144,7 @@ fn start() -> Result<()> {
         .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()?;
     let until = Instant::now() + START_LIMIT;
-    while ask("status").is_none() {
+    while !matches!(ask("status"), Ok(Some(_))) {
         if server.try_wait()?.is_some() || Instant::now() > until {
             let _ = server.kill();
             let reason = fs::read_to_string(&path).unwrap_or_default();
@@ -148,17 +156,20 @@ fn start() -> Result<()> {
 }
 
 fn stop() -> Result<()> {
-    if ask("stop").is_none() {
-        return Ok(());
-    }
     let until = Instant::now() + Duration::from_secs(30);
-    while ask("status").is_some() {
-        if Instant::now() > until {
-            return Err("the engine did not stop".into());
+    let mut command = "stop";
+    loop {
+        match ask(command) {
+            Ok(None) => return Ok(()),
+            Ok(Some(_)) => command = "status",
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(e.into()),
+            Err(_) => {}
+        }
+        if Instant::now() >= until {
+            return Err("could not confirm engine shutdown".into());
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    Ok(())
 }
 
 fn launch(guest: &Guest) -> Result<Child> {
@@ -231,20 +242,24 @@ fn serve() -> Result<()> {
             let _ = ended.send("");
         }
     });
+    let clients_link = link.clone();
     std::thread::spawn(move || {
         let number = AtomicU32::new(1);
         loop {
             let Ok(client) = clients.accept() else {
                 continue;
             };
-            let (link, number) = (link.clone(), number.fetch_add(1, Ordering::Relaxed));
+            let (link, number) = (clients_link.clone(), number.fetch_add(1, Ordering::Relaxed));
             std::thread::spawn(move || link.open(number, Arc::new(client)));
         }
     });
     let reason = end.recv()?;
-    // Closing its input ends the relay, its server and all containers.
-    let _ = linux.kill();
-    let _ = linux.wait();
+    // EOF lets the guest relay stop and reap its API server before the pipe
+    // can be claimed by a new engine. Killing wsl.exe races that cleanup.
+    while !link.close_guest_input() && linux.try_wait()?.is_none() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    linux.wait()?;
     if reason.is_empty() {
         return Ok(());
     }

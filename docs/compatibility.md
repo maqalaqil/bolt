@@ -165,4 +165,4 @@ The fixture uses `docker run` to assign Compose metadata to jobs in two projects
 
 [MCP Code Mode](mcp.md) lets agents combine operations across these interfaces. The bundled server keeps native, Compose and API records separate. It does not require Docker Engine.
 
-On macOS, the dev.30 release supports default reads but rejects MCP job and service launches. See the [Mac guest limitation](mcp.md) before enabling `--allow-run`.
+On macOS, the dev.30 release supports default reads but rejects MCP job and service launches. See the [Mac guest limitation](mcp.md#choose-permissions) before enabling `--allow-run`. The [packaged Mac test](../macos/test-mcp.sh) exercises job exit codes and a temporary service in a separate store. The [release checks](releasing.md#stable-release-checks) distinguish platform results from source changes.

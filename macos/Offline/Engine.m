@@ -1,11 +1,13 @@
 #import "Engine.h"
 #import "Relay.h"
 #import "Settings.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <string.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -75,6 +77,23 @@ static NSString *dockerEndpoint(void) {
     return getcwd(folder, sizeof folder) ? [NSString stringWithFormat:@"unix://%s/docker.sock", folder] : @"";
 }
 
+// The control socket is gone during shutdown and may also be temporarily
+// unreachable. Only report "stopped" (or launch a replacement) if the VM
+// no longer holds the store. The new VM still takes its own exclusive lock.
+static BOOL storeAvailable(void) {
+    int fd = open("vm.lock", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT;
+    struct stat s;
+    BOOL available = !fstat(fd, &s) && S_ISREG(s.st_mode) && s.st_uid == geteuid()
+        && s.st_nlink == 1 && !flock(fd, LOCK_SH | LOCK_NB);
+    close(fd);
+    return available;
+}
+
+static int unavailable(void) {
+    return fail(@"The engine did not answer and the Linux store is busy or unavailable. Check engine.log and retry.");
+}
+
 static int show(NSDictionary *status, BOOL json) {
     NSMutableDictionary *result = [NSMutableDictionary dictionaryWithDictionary:status ?: @{@"state": @"stopped"}];
     result[@"dockerHost"] = dockerEndpoint();
@@ -106,6 +125,7 @@ static int start(const char *folder, BOOL grant) {
             return fail(@"The running engine does not permit socket mounts. When safe to stop all containers, run bolt engine restart --allow-api-socket.");
         return 0;
     }
+    if (!current && !storeAvailable()) return unavailable();
     char program[PATH_MAX];
     uint32_t size = sizeof program;
     if (_NSGetExecutablePath(program, &size)) return fail(@"Cannot find this program.");
@@ -145,16 +165,27 @@ static int start(const char *folder, BOOL grant) {
 }
 
 static int stopEngine(void) {
-    if (!askEngine("stop")) return 0;
-    // The folder lock is released when the engine has exited and its disk is
-    // closed, so a following start cannot find a busy store.
+    // A missing reply can mean a lost command, not just an idle store. In
+    // particular, start() would happily reuse a VM that never received stop.
+    BOOL acknowledged = askEngine("stop") != nil;
     int lock = open("vm.lock", O_RDWR | O_NOFOLLOW | O_CLOEXEC);
-    if (lock < 0) return 0;
+    if (lock < 0) {
+        if (errno == ENOENT && !acknowledged && !askEngine("status")) return 0;
+        return fail(@"Cannot verify that the Linux engine released its store.");
+    }
+    // The VM holds this lock until exit, including while its sockets are
+    // disappearing. Retry a lost stop once, never kill a PID from a reply.
     for (int i = 0; i < stopSeconds * 200; ++i) {
         if (!flock(lock, LOCK_EX | LOCK_NB)) { close(lock); return 0; }
+        if (errno != EWOULDBLOCK && errno != EINTR) {
+            close(lock);
+            return fail(@"Cannot check the Linux engine lock.");
+        }
+        if (i == 20 && !acknowledged) acknowledged = askEngine("stop") != nil;
         usleep(5000);
     }
     close(lock);
+    if (!acknowledged) return fail(@"The engine still owns the store and did not confirm shutdown. Check bolt engine status --json.");
     return fail(@"The engine is still stopping. Check again in a moment.");
 }
 
@@ -180,7 +211,11 @@ int engineCommand(int argc, char **argv) {
         if (isStatus && access(folder, F_OK)) return show(nil, json);
         return fail(@"Choose a private data folder owned by the current user.");
     }
-    if (isStatus) return show(askEngine("status"), json);
+    if (isStatus) {
+        NSDictionary *status = askEngine("status");
+        if (!status && !storeAvailable()) return unavailable();
+        return show(status, json);
+    }
     if (grant) fprintf(stderr, "Bolt: a container mounting the API socket has full control of the engine, even with :ro.\n");
     if (!strcmp(command, "start")) return start(folder, grant);
     if (!strcmp(command, "stop")) return stopEngine();

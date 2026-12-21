@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- On Windows, close the WSL guest input before waiting for shutdown, distinguish a missing control pipe from a failed request and recover interrupted runtime setup. The [Windows release guide](docs/windows.md#signing-a-stable-windows-release) covers the new optional signing path.
+- Check the first application response separately from recovery with [the loopback readiness probe](docs/operations.md#local-services). The result includes status and timing without response bodies.
+- On macOS, signal port release explicitly when a container exits and check for removal even under continuous traffic. If a stop request goes unanswered, `bolt engine restart` now verifies shutdown and retries once before reporting a failure.
+- Keep the bundled Alpine archive readable by offline Mac jobs even when the build cache is private.
+- Accept the offline `--pull never` policy for Mac MCP jobs and services. The guest still rejects requests to download missing images through these commands.
+
 ## 0.3.0-dev.30 · Prerelease
 
 - Restore missing ownership records for the matching bundled `alpine:demo` image when Bolt Linux starts on a Mac. Keep custom tags and deferred pulls intact.

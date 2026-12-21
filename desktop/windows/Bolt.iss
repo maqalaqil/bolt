@@ -23,6 +23,10 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
+#ifdef BoltSigned
+SignTool=BoltAuth
+SignedUninstaller=yes
+#endif
 
 [Files]
 Source: "{#Package}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

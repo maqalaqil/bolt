@@ -38,7 +38,9 @@ jobs:
           (cd "$RUNNER_TEMP" && echo '4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  audit.tgz' | sha256sum -c -)
           tar -xzf "$RUNNER_TEMP/audit.tgz" -C "$RUNNER_TEMP" "$tool/cargo-audit"
           PATH="$RUNNER_TEMP/$tool:$PATH" cargo audit --deny warnings
-          PATH="$RUNNER_TEMP/$tool:$PATH" cargo audit --deny warnings --file windows/Cargo.lock
+          for lock in windows/Cargo.lock macos/guest/Cargo.lock macos/import/Cargo.lock; do
+            PATH="$RUNNER_TEMP/$tool:$PATH" cargo audit --deny warnings --file "$lock"
+          done
 
   checks:
     if: github.event_name != 'schedule'
@@ -51,6 +53,8 @@ jobs:
           persist-credentials: false
       - name: Check local documentation links and headings
         run: python3 scripts/check-docs.py
+      - name: Check first-request and recovery reporting against local HTTP fixtures
+        run: python3 -B scripts/test_readiness.py
       - name: Check Rust code and run unit tests
         run: |
           rustup component add rustfmt clippy
@@ -170,6 +174,7 @@ jobs:
         run: |
           node -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
           npm ci --prefix mcp --ignore-scripts --no-fund
+          npm audit --prefix mcp --audit-level=high
       - name: Run Linux integration tests and exercise the static CLI
         env:
           BOLT_TEST_USERMAP: "1"

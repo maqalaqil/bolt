@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-# This hosted VM is discarded as a whole. Never unregister a distribution.
+# This hosted VM is discarded as a whole. Keep Bolt's own distribution.
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_ARCH -ne 'X64') {
@@ -36,6 +36,9 @@ $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/DIR=
 Write-Host 'Installing Bolt in a clean user profile'
 $code = Invoke-Bounded $installer $arguments 60
 if ($code -ne 0) { throw "Bolt Setup failed with exit code $code." }
+if (-not (Test-Path -LiteralPath (Join-Path $folder 'bolt-idmap') -PathType Leaf)) {
+    throw 'Bolt Setup did not install the WSL user mapping helper.'
+}
 $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
 $previousDefault = (Get-ItemProperty -LiteralPath $registry -ErrorAction SilentlyContinue).DefaultDistribution
 
@@ -49,13 +52,42 @@ if ($previousDefault -and (Get-ItemProperty -LiteralPath $registry).DefaultDistr
     throw 'The existing default distribution changed.'
 }
 $runtime = Join-Path $env:LOCALAPPDATA 'Bolt\Runtime'
-Write-Host 'Checking data preservation on uninstall'
-# The uninstaller copies itself to a temporary folder and returns early, so
-# wait for its last file instead of a process tree.
-$code = Invoke-Bounded "$folder\unins000.exe" @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') 60
-for ($i = 0; $i -lt 60 -and (Test-Path -LiteralPath "$folder\unins000.exe"); $i++) { Start-Sleep -Milliseconds 500 }
-if ($code -ne 0 -or (Test-Path -LiteralPath "$folder\Bolt.exe") -or
-    -not (Test-Path -LiteralPath "$runtime\runtime.json") -or -not (Test-Path -LiteralPath "$runtime\distro\ext4.vhdx")) {
-    throw 'The uninstaller failed or removed managed runtime data.'
+$record = Join-Path $runtime 'runtime.json'
+$old = Get-Content -Raw -LiteralPath $record | ConvertFrom-Json
+if ($old.ready -ne $false) { throw 'Expected an interrupted setup fixture.' }
+
+function Assert-Guest {
+    $now = Get-Content -Raw -LiteralPath $record | ConvertFrom-Json
+    if ($now.name -cne $old.name -or $now.token -cne $old.token -or $now.ready -ne $true -or
+        -not (Test-Path -LiteralPath "$runtime\distro\ext4.vhdx")) {
+        throw 'The installed application lost the original guest or did not finish setup.'
+    }
+    if ($previousDefault -and (Get-ItemProperty -LiteralPath $registry).DefaultDistribution -ne $previousDefault) {
+        throw 'The existing default distribution changed.'
+    }
 }
-Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '**Windows WSL 2 acceptance passed.** The per-user installer, packaged first launch, offline starter, Qt reconnect, four scripts, service controls and data-preserving uninstall all ran.'
+function Uninstall-Bolt {
+    # Inno's uninstaller copies itself to a temporary folder and returns early.
+    $exitCode = Invoke-Bounded "$folder\unins000.exe" @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') 60
+    for ($i = 0; $i -lt 60 -and (Test-Path -LiteralPath "$folder\unins000.exe"); $i++) { Start-Sleep -Milliseconds 500 }
+    if ($exitCode -ne 0 -or (Test-Path -LiteralPath "$folder\Bolt.exe") -or
+        (Test-Path -LiteralPath "$folder\unins000.exe")) { throw 'Bolt uninstall failed.' }
+    Assert-Guest
+}
+Write-Host 'Testing in-place repair and recovery of interrupted first launch'
+$code = Invoke-Bounded $installer $arguments 60
+if ($code -ne 0) { throw "In-place repair failed with exit code $code." }
+$report = Join-Path $env:RUNNER_TEMP ('repair-' + [guid]::NewGuid().ToString('N'))
+$code = Invoke-Bounded "$folder\Bolt.exe" @('--check-install', ('"{0}"' -f $report)) 90
+if ($code -ne 0 -or (Get-Content -Raw -LiteralPath $report) -notmatch 'alpine:demo OK') {
+    throw 'The installed app could not recover its guest.'
+}
+Assert-Guest
+Uninstall-Bolt
+Write-Host 'Reinstalling with the existing guest and reading the original volume'
+$code = Invoke-Bounded $installer $arguments 60
+if ($code -ne 0) { throw "Reinstall failed with exit code $code." }
+$code = Invoke-Bounded $python @('-u', "`"$PSScriptRoot/live_wsl.py`"", "`"$folder`"", '--verify-reinstall') 150
+if ($code -ne 0) { throw "Reinstall check failed with exit code $code." }
+Uninstall-Bolt
+Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '**Windows WSL 2 acceptance passed.** First launch, Qt, MCP services, Docker restart, in-place repair, interrupted import recovery, uninstall, reinstall and named volume data all passed.'

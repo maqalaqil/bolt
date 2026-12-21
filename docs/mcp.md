@@ -65,6 +65,12 @@ async () => {
 
 An empty array means no native services matched. To confirm the engine connection, run `async () => bolt.system.version()`. Output is JSON in text content and in `structuredContent.result`. Use function expressions without a trailing semicolon. No host shell, file API, imports, timers, environment variables or direct network client are provided to the JavaScript program.
 
+## Test a packaged server
+
+Run `python3 mcp/smoke.py /path/to/bolt-mcp` from the source tree for the stdio handshake, tool discovery and sandbox check. On Apple Silicon, use `bash macos/test-mcp.sh /absolute/path/to/Bolt.app` to exercise jobs and service start, list and stop in a temporary VM. This needs a full app containing the updated guest. It leaves the installed engine and client configurations alone.
+
+The Linux and Windows installed-package tests use `mcp/smoke.py --lifecycle` against a test account with the local `alpine:demo` image. Only use this option in an isolated environment. It grants the test process run and write access for its lifetime.
+
 ## Choose permissions
 
 Append flags to the server arguments and restart your client. Each grant is independent. The host checks each operation and its arguments even if the program skips discovery. Search shows disabled operations so an agent can explain missing permissions.

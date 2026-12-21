@@ -91,6 +91,12 @@ The same limits as for the [Docker API on Linux](compatibility.md) apply. Window
   before updating its own executable and starter archive, verifies each
   replacement and preserves existing image tags. The app uninstaller leaves
   the guest and data registered. Reinstalling the app reconnects to them.
+- Before updating an active installation, save work and stop your services.
+  Run `& "$env:LOCALAPPDATA\Programs\Bolt\bolt-engine.exe" stop` if you started
+  the Docker endpoint. In the unreleased build the named pipe server closes
+  the relay input and waits for the Linux server to finish. If shutdown
+  cannot be confirmed, check `engine.log` and the endpoint status before
+  installing. Do not terminate unrelated WSL guests.
 - The dedicated guest is local to your Windows account. It shares the WSL
   kernel with other WSL 2 guests. Treat scripts and images as code from a
   trusted source. This setup does not establish a boundary for hostile jobs.
@@ -105,7 +111,9 @@ covers those Windows requirements.
 
 For a checksum error, reinstall the complete verified package. For an
 interrupted import, reopen Bolt. It checks the existing registration before
-retrying. If the identity record is missing, the disk is unregistered, or
+retrying. The unreleased build retries temporary Windows sharing locks on
+the registration file and marks a new guest ready only after engine and
+starter setup complete. If the identity record is missing, the disk is unregistered, or
 the identity check fails, preserve the entire runtime folder. Use
 `wsl --list --verbose` to inspect registrations and restore the matching
 backup. Unregistering a distribution destroys its data.
@@ -125,14 +133,45 @@ The installer and checksum appear beside the ZIP under `target/desktop`.
 The [hosted acceptance check](../desktop/tests/live_wsl.ps1) silently installs
 that installer in a path containing spaces, invokes the installed app on an
 empty Bolt profile, and requires a real job in WSL 2. It then reconnects
-through Qt, runs the four examples, exercises container logs and guarded stop,
-and checks that uninstall preserves the guest. It runs only on a disposable
+through Qt, runs the four examples and exercises container logs, guarded stop
+and MCP jobs and services. It checks a named volume across an engine restart,
+simulates an interrupted setup with an outdated guest executable, reruns the
+same installer and confirms that the original volume survives uninstall and
+reinstall. The test runs only on a disposable
 GitHub-hosted Windows x64 machine, in its own CI job after the packages are
 uploaded. Hosted machines have occasionally frozen while WSL 2 was running.
 When that job ends without a log, repeat only that job with
 `gh run rerun RUN --failed`. A check that ran and failed prints its reason.
-The Windows administrator prompt and post-restart sign-in flow require
-separate testing on a clean Windows host.
+Test the administrator prompt, post-restart sign-in, a real previous-version
+upgrade and rollback separately on a clean Windows host.
+
+### Signing a stable Windows release
+
+The published dev.30 packages and ordinary CI builds are unsigned. For a
+stable public build, run the signing step on a trusted Windows x64 host with
+Inno Setup and the Windows SDK's `signtool.exe` on PATH. Use the thumbprint
+of a trusted code signing certificate in the current user's Personal store
+and the provider's HTTPS RFC 3161 timestamp URL. The key stays with the
+Windows certificate provider. Do not put a private key or password on the
+command line.
+
+```powershell
+pwsh -File desktop/windows/build.ps1 -StableRelease -SigningThumbprint $thumbprint -TimestampUrl $timestampUrl
+```
+
+Use only the outputs under `target/desktop/signed-VERSION` for that release.
+This path signs the desktop, engine, Mesh and MCP executables before
+creating the ZIP, and asks Inno Setup to sign Setup and its uninstaller.
+It verifies the expected publisher, signature and timestamp on the four
+executables and Setup before publishing the folder with fresh checksums.
+Missing signing inputs or a failed verification stop the build.
+
+Install the signed package on a clean Windows test machine. Confirm the
+expected publisher with `Get-AuthenticodeSignature` on Setup, the installed
+executables and `unins000.exe`, then repeat the engine and data recovery
+checks. Follow the [Inno Setup signing guide](https://jrsoftware.org/ishelp/topic_setup_signtool.htm)
+and [Microsoft SignTool reference](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
+to investigate certificate or timestamp failures.
 
 ## MCP Code Mode
 

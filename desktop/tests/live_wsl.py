@@ -112,7 +112,7 @@ def other_distribution(folder: Path):
     print("A second WSL distribution reached the engine.", flush=True)
 
 
-def docker_endpoint(tool: Path):
+def docker_endpoint(tool: Path, *, recovered=False):
     """Use the engine through its named pipe with the real Docker CLI."""
     def engine(*args):
         return subprocess.run([tool, *args], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -145,6 +145,14 @@ def docker_endpoint(tool: Path):
         if current.stdout.strip() != b"default":
             raise RuntimeError("Creating the context selected it.")
         run = ["run", "--rm", "--pull", "never", "--network", "none"]
+        mounted = [*run, "-v", "upgrade-check:/state", "alpine:demo"]
+        if recovered:
+            expect(b"retained", *mounted, "cat", "/state/marker")
+            expect(b"upgrade-check", "volume", "rm", "upgrade-check")
+            engine("context", "rm")
+            engine("stop")
+            print("Recovered the original volume through the reinstalled endpoint.", flush=True)
+            return
         expect(b"x86_64", *run, "alpine:demo", "uname", "-m")
         print(log.read_text(), flush=True)
         expect(b"1234", *run, "--user", "1234", "alpine:demo", "id", "-u")
@@ -174,6 +182,12 @@ def docker_endpoint(tool: Path):
         state = json.loads(engine("status", "--json"))
         if state["state"] != "running" or state["connections"] > 2:
             raise RuntimeError(f"Connections were left behind: {state}")
+        expect(b"upgrade-check", "volume", "create", "upgrade-check")
+        expect(b"", *mounted, "sh", "-ec", "echo retained > /state/marker")
+        engine("restart")
+        if state["pid"] == json.loads(engine("status", "--json"))["pid"]:
+            raise RuntimeError("Restart did not replace the named pipe server.")
+        expect(b"retained", *mounted, "cat", "/state/marker")
         engine("context", "rm")
         engine("stop")
         if json.loads(engine("status", "--json")) != {"state": "stopped"}:
@@ -193,20 +207,24 @@ def main():
                 raise RuntimeError(f"Installer changed the package contents at {item}.")
     runtime = Path(os.environ["LOCALAPPDATA"]) / "Bolt/Runtime"
     record = runtime / "runtime.json"
-    if record.exists() or (runtime / "distro").exists():
+    recovered = sys.argv[2:] == ["--verify-reinstall"]
+    if not recovered and (record.exists() or (runtime / "distro").exists()):
         raise SystemExit("The live test requires a clean, disposable runner.")
     with tempfile.TemporaryDirectory(prefix="Bolt check ") as work:
         report = Path(work) / "result.txt"
-        print("Checking the installed executable and first WSL launch", flush=True)
+        print("Checking the installed executable and WSL guest", flush=True)
         first = subprocess.run([package / "Bolt.exe", "--check-install", report],
                                stdin=subprocess.DEVNULL, timeout=150)
         status = report.read_text(encoding="utf-8").strip() if report.is_file() else ""
-        print(f"First launch exited with {first.returncode}. {status}", flush=True)
+        print(f"Installed app exited with {first.returncode}. {status}", flush=True)
         with (DESKTOP.parent / "Cargo.toml").open("rb") as cargo:
             version = tomllib.load(cargo)["package"]["version"]
         if first.returncode or status != f"bolt {version}\nalpine:demo OK":
             raise RuntimeError("The actual installed application could not initialize WSL 2 and run a job.")
-    subprocess.run([sys.executable, DESKTOP.parent / "mcp/smoke.py", package / "bolt-mcp.exe", "--run"],
+    if recovered:
+        docker_endpoint(package / "bolt-engine.exe", recovered=True)
+        return
+    subprocess.run([sys.executable, DESKTOP.parent / "mcp/smoke.py", package / "bolt-mcp.exe", "--lifecycle"],
                    check=True, timeout=90)
     before = json.loads(record.read_text(encoding="ascii"))
     if before["ready"] is not True:
@@ -219,6 +237,14 @@ def main():
     docker_endpoint(package / "bolt-engine.exe")
     if json.loads(record.read_text(encoding="ascii")) != before:
         raise RuntimeError("Reconnecting replaced the managed guest.")
+    # Only on the freshly provisioned disposable guest. Leave a stale engine
+    # and a completed import whose client never marked it ready. The next
+    # installed app must repair both without losing the data or re-importing.
+    subprocess.run(["wsl.exe", "--distribution", before["name"], "--user", "bolt", "--cd", "/home/bolt",
+                    "--exec", "/bin/sh", "-ec",
+                    "cd .bolt-desktop && cp /bin/busybox stale && mv -f stale bolt"],
+                   check=True, timeout=30)
+    record.write_text(json.dumps(dict(before, ready=False)), encoding="ascii")
     print("Verified first use, offline starter, reconnect and all four Windows examples.", flush=True)
 
 

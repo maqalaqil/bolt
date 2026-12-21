@@ -8,9 +8,13 @@ export BOLT_ENGINE_DIR="$work/Bolt Linux" DOCKER_CONFIG="$work/config"
 unset DOCKER_CONTEXT
 export DOCKER_HOST="unix://$BOLT_ENGINE_DIR/docker.sock"
 mkdir -m 700 "$DOCKER_CONFIG"
-if [[ -x "$HOME/.docker/cli-plugins/docker-compose" ]]; then
+plugin="$HOME/.docker/cli-plugins/docker-compose"
+if [[ ! -x $plugin ]]; then
+    plugin=$(command -v docker-compose || :)
+fi
+if [[ -x $plugin ]]; then
     mkdir "$DOCKER_CONFIG/cli-plugins"
-    ln -s "$HOME/.docker/cli-plugins/docker-compose" "$DOCKER_CONFIG/cli-plugins/docker-compose"
+    ln -s "$plugin" "$DOCKER_CONFIG/cli-plugins/docker-compose"
 fi
 cleanup() {
     "$bolt" engine stop || :

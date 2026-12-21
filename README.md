@@ -36,6 +36,10 @@ On a Mac, choose **Docker and Compose** to see projects created through the Bolt
 
 On macOS, closing the window leaves containers running. Quitting the app shuts down a VM it started. An engine started with `bolt engine start` keeps running until you stop it.
 
+## Release status
+
+The downloads above are prereleases for trusted workloads. The [release checklist](docs/releasing.md#stable-release-checks) describes what we test before promoting a build. Changes under [Unreleased](CHANGELOG.md#unreleased) are outside the dev.30 packages.
+
 ## New in dev.30
 
 - **[Run Alpine as a non-root user after an upgrade](docs/macos.md#restore-non-root-access-to-the-bundled-image).** On startup, Bolt Linux restores missing ownership records when the original image matches the bundled archive. Custom tags and pending pulls stay intact.

@@ -114,6 +114,17 @@ impl Link {
         self.streams().len()
     }
 
+    /// End WSL's input even while active clients hold references to the link.
+    /// Retry between frames rather than blocking shutdown on a writer.
+    #[cfg(any(windows, test))]
+    pub fn close_guest_input(&self) -> bool {
+        if let Ok(mut output) = self.output.try_lock() {
+            *output = Box::new(io::sink());
+            return true;
+        }
+        false
+    }
+
     fn send(&self, stream: u32, kind: u8, payload: &[u8]) -> io::Result<()> {
         let size = u32::try_from(payload.len()).map_err(|_| invalid("oversized relay frame"))?;
         let mut frame = Vec::with_capacity(8 + payload.len());
@@ -320,6 +331,19 @@ mod tests {
         fn abort(&self) {
             let _ = self.0.shutdown(Shutdown::Both);
         }
+    }
+
+    #[test]
+    fn closing_guest_input_releases_the_writer_with_clients_attached() {
+        let (near, mut far) = UnixStream::pair().unwrap();
+        far.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let link = Link::new(near, 1);
+        let client = link.clone();
+        let writing = client.output.lock().unwrap();
+        assert!(!link.close_guest_input());
+        drop(writing);
+        assert!(link.close_guest_input());
+        assert_eq!(far.read(&mut [0]).unwrap(), 0);
     }
 
     /// A linked pair. The far end answers each client with `serve`.

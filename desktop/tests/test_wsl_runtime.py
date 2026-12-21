@@ -140,6 +140,47 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(json.loads(self.record.read_text())["ready"])
         self.assertEqual(sum(args[1] == "--import" for args in self.calls), 1)
 
+    def test_incomplete_starter_does_not_publish_a_ready_guest(self):
+        def interrupted(args, seconds=15):
+            if "--if-absent" in args:
+                return engine.Result(1, "starter import interrupted")
+            return self.command(args, seconds)
+
+        with self.assertRaisesRegex(RuntimeError, "starter import interrupted"):
+            runtime.connect(Mock(run=interrupted), self.app)
+        state = json.loads(self.record.read_text())
+        self.assertFalse(state["ready"])
+        self.connect()
+        self.assertEqual(json.loads(self.record.read_text()), dict(state, ready=True))
+        self.assertEqual(sum(call[1] == "--import" for call in self.calls), 1)
+
+    def test_runtime_record_retries_only_transient_sharing_locks(self):
+        self.record.parent.mkdir(parents=True)
+        previous = runtime._state(self.record)
+        locked = PermissionError("sharing violation")
+        locked.winerror = 32
+        replace = os.replace
+        calls = []
+
+        def release(pending, path):
+            self.assertEqual(json.loads(self.record.read_text()), previous)
+            calls.append(path)
+            if len(calls) < 3:
+                raise locked
+            return replace(pending, path)
+
+        with patch.object(runtime.os, "replace", release), patch.object(runtime.time, "sleep"):
+            runtime._record(self.record, dict(previous, ready=True))
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(runtime._state(self.record), dict(previous, ready=True))
+        for error, attempts in [(locked, 6), (PermissionError("Access denied"), 1)]:
+            with patch.object(runtime.os, "replace", side_effect=error) as move, patch.object(runtime.time, "sleep"):
+                with self.assertRaises(PermissionError):
+                    runtime._record(self.record, previous)
+            self.assertEqual(move.call_count, attempts)
+            self.assertEqual(runtime._state(self.record), dict(previous, ready=True))
+            self.assertEqual(list(self.record.parent.iterdir()), [self.record])
+
     def test_competing_import_keeps_its_existing_tag(self):
         def race(args, seconds=15):
             if "--if-absent" in args:

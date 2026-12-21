@@ -42,7 +42,7 @@ fn send(to: &mut File, mut data: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn copy(from: &mut File, to: &mut File) {
+fn copy(from: &mut File, to: &mut File, trailer: &[u8]) {
     // Most connections carry small requests. Grow only for bulk transfers.
     let mut buffer = vec![0u8; 16 * 1024];
     loop {
@@ -65,16 +65,28 @@ fn copy(from: &mut File, to: &mut File) {
             }
         }
     }
+    let _ = send(to, trailer);
     close(to, Shutdown::Write);
 }
 
 pub fn join(a: File, b: File) -> io::Result<()> {
+    relay(a, b, b"")
+}
+
+/// A claim is a single request. Make its end readable on the Mac even
+/// before virtio delivers the half-close. The reverse stream stays open
+/// until the Mac has closed its listeners and acknowledged by closing.
+pub fn join_claim(engine: File, mac: File) -> io::Result<()> {
+    relay(engine, mac, b"release\n")
+}
+
+fn relay(a: File, b: File, trailer: &'static [u8]) -> io::Result<()> {
     let (mut a_in, mut b_out) = (duplicate(&a)?, duplicate(&b)?);
     let (mut b_in, mut a_out) = (b, a);
     let forward = std::thread::Builder::new()
         .stack_size(64 * 1024)
-        .spawn(move || copy(&mut a_in, &mut b_out))?;
-    copy(&mut b_in, &mut a_out);
+        .spawn(move || copy(&mut a_in, &mut b_out, trailer))?;
+    copy(&mut b_in, &mut a_out, b"");
     let _ = forward.join();
     Ok(())
 }
@@ -88,6 +100,38 @@ pub fn file(socket: impl std::os::fd::IntoRawFd) -> File {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn claim_signals_release_and_waits_for_the_host() {
+        let (mut engine, left) = UnixStream::pair().unwrap();
+        let (right, mut mac) = UnixStream::pair().unwrap();
+        for socket in [&engine, &mac] {
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .unwrap();
+        }
+        let relay = std::thread::spawn(move || join_claim(file(left), file(right)).unwrap());
+        const REQUEST: &[u8] = b"tcp 127.0.0.1 4566 4566\n";
+        engine.write_all(REQUEST).unwrap();
+        let mut received = [0; REQUEST.len()];
+        mac.read_exact(&mut received).unwrap();
+        assert_eq!(&received, REQUEST);
+        mac.write_all(b"ok 4566\n").unwrap();
+        engine.read_exact(&mut received[..8]).unwrap();
+        assert_eq!(&received[..8], b"ok 4566\n");
+        engine.shutdown(Shutdown::Write).unwrap();
+        mac.read_exact(&mut received[..8]).unwrap();
+        assert_eq!(&received[..8], b"release\n");
+        engine.set_nonblocking(true).unwrap();
+        assert_eq!(
+            engine.read(&mut received).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        engine.set_nonblocking(false).unwrap();
+        drop(mac);
+        assert_eq!(engine.read(&mut received).unwrap(), 0);
+        relay.join().unwrap();
+    }
 
     #[test]
     fn a_closed_input_still_delivers_the_output() {

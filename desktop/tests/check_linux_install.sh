@@ -55,7 +55,7 @@ under_xvfb() {
         timeout 90s xvfb-run -a "$@"
 }
 under_xvfb /usr/bin/python3 desktop/tests/live_linux_install.py
-under_xvfb /usr/bin/python3 mcp/smoke.py /usr/bin/bolt-mcp --run
+under_xvfb /usr/bin/python3 mcp/smoke.py /usr/bin/bolt-mcp --lifecycle
 # A package upgrade must not reset the user's store or duplicate AppArmor rules.
 identity=$(sha256sum "$work/home/mesh-test/trust-v1/device.json")
 images=$(HOME="$work/home" env -u BOLT_HOME "$base/engine/bolt" images)

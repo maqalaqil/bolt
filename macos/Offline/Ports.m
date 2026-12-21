@@ -9,7 +9,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-enum { maxDatagram = 65535, maxConversations = 1024, flowBuffer = 256 * 1024, choices = 16 };
+enum { maxDatagram = 65535, maxConversations = 1024, flowBuffer = 256 * 1024, choices = 16, batch = 64 };
 static const CFTimeInterval unanswered = 30, answered = 180;
 
 typedef union {
@@ -117,7 +117,10 @@ static BOOL openAll(int type, const Address *hosts, int count, uint16_t port, in
 }
 
 static void acceptAll(int fd, const Address *wanted, BOOL filter, void (^take)(int client)) {
-    for (int client; (client = accept(fd, NULL, NULL)) >= 0;) {
+    // Recheck the claim even when clients keep arriving during removal.
+    for (int i = 0; i < batch; ++i) {
+        int client = accept(fd, NULL, NULL);
+        if (client < 0) break;
         Address used;
         socklen_t size = sizeof used;
         int on = 1;
@@ -184,7 +187,7 @@ static BOOL flush(Conversation *c) {
 
 // Pass complete datagrams from the guest to the client.
 static BOOL deliver(Conversation *c, uint8_t *buffer) {
-    for (;;) {
+    for (int i = 0; i < batch; ++i) {
         ssize_t n = read(c->fd, buffer, maxDatagram);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && errno == EAGAIN) return YES;
@@ -203,11 +206,12 @@ static BOOL deliver(Conversation *c, uint8_t *buffer) {
         }
         [c->arrived replaceBytesInRange:NSMakeRange(0, done) withBytes:NULL length:0];
     }
+    return YES;
 }
 
 static void receive(int door, NSMutableDictionary<NSData *, Conversation *> *all, uint8_t *buffer,
                     void (^take)(int client)) {
-    for (;;) {
+    for (int i = 0; i < batch; ++i) {
         Address client;
         socklen_t size = sizeof client;
         ssize_t n = recvfrom(door, buffer, maxDatagram, 0, &client.any, &size);
@@ -289,11 +293,13 @@ void servePortClaim(int claim, void (^connect)(int client, NSData *greeting)) {
     else {
         struct pollfd items[3] = {{claim, POLLIN, 0}, {fds[0], POLLIN, 0}, {fds[1], POLLIN, 0}};
         while (poll(items, 1 + (nfds_t)count, -1) >= 0 || errno == EINTR) {
-            // The guest sends nothing more. Any event here ends the claim.
+            // A release message, EOF or a failed connection ends the claim.
             if (items[0].revents) break;
             for (int i = 0; i < count; ++i) if (items[1 + i].revents) acceptAll(fds[i], &hosts[i], filter, take);
         }
     }
     // The guest waits for the end of the claim, so the port is free by then.
     for (int i = 0; i < count; ++i) close(fds[i]);
+    // Consume the release marker before closing, without waiting for EOF.
+    (void)recv(claim, line, sizeof line, MSG_DONTWAIT);
 }

@@ -64,12 +64,15 @@ pub fn permitted(args: &[&str]) -> bool {
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
                 && restart(policy)
         }
-        ["run", "-d", "--name", name, "--network", "none" | "loopback", rest @ ..] => {
+        ["run", "-d", "--name", name, "--network", "none" | "loopback", rest @ ..]
+        | ["run", "-d", "--name", name, "--pull", "never", "--network", "none", rest @ ..] => {
             valid(name, false) && detached(rest)
         }
         ["run", rest @ ..] => {
             let tail = match rest {
-                ["--rm", tail @ ..] => tail,
+                // Code Mode requires a local image. Forward the original arguments
+                // to the engine so it enforces --pull never even on a cache miss.
+                ["--rm", "--pull", "never", tail @ ..] | ["--rm", tail @ ..] => tail,
                 _ => return false,
             };
             match tail {
@@ -87,6 +90,39 @@ pub fn permitted(args: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mcp_jobs_and_services_only_accept_the_offline_pull_policy() {
+        for prefix in [&["run", "--rm"][..], &["run", "-d", "--name", "svc"]] {
+            let check = |options: &[&str]| {
+                permitted(
+                    &[
+                        prefix,
+                        options,
+                        &[
+                            "--read-only",
+                            "--entrypoint",
+                            "/bin/sh",
+                            "alpine:demo",
+                            "-ec",
+                            "echo ok",
+                        ],
+                    ]
+                    .concat(),
+                )
+            };
+            assert!(check(&["--pull", "never", "--network", "none"]));
+            for bad in [
+                &["--pull", "always", "--network", "none"][..],
+                &["--pull", "missing", "--network", "none"],
+                &["--pull", "never", "--network", "host"],
+                &["--pull", "never", "--privileged", "--network", "none"],
+                &["--pull", "never", "--pull", "never", "--network", "none"],
+            ] {
+                assert!(!check(bad));
+            }
+        }
+    }
+
     #[test]
     fn default_command_requires_a_named_isolated_container() {
         let mut args = vec![

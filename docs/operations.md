@@ -97,6 +97,15 @@ For a web service, record the first response through its public route as well as
 
 On macOS, [check the listener PID](macos.md#if-a-port-stays-busy-after-removal) if a port stays busy after teardown. Save the container list and engine status before interrupting other workloads.
 
+To check an HTTP route through a local ingress, run the following from the source checkout with Python 3. Replace the example host, path and expected fields with values from a read-only route in your service.
+
+```sh
+python3 scripts/check-readiness.py --port 8080 --host preview.test --path /items/1 \
+  --expect '{"id":1}' --attempts 3 --interval 2
+```
+
+The probe connects directly to IPv4 loopback. The optional host overrides the HTTP Host header. A pass requires HTTP 200 and matching top-level JSON fields in a response of at most 256 KiB. The report records each attempt's status, outcome and elapsed time without the body. A failed first request returns a nonzero exit code even after recovery. Add `--allow-recovery` for a deployment that explicitly permits a warm-up period. Both modes preserve `first_ready` separately from `ready`.
+
 ## Upgrade and rollback
 
 Restart the daemon and recreate existing services with the new executable before using interactive exec, health checks, restart policies, port lookup or graceful shutdown. A client upgrade alone cannot add the feature to running supervisors.
@@ -149,3 +158,17 @@ The runtime uses a single-threaded parent. Do not call the raw clone path from a
 ## MCP Code Mode
 
 For AI clients, review [MCP permissions and limits](mcp.md#choose-permissions). Start the companion through a trusted local client under a dedicated account. Keep logs and mutation grants off until needed.
+
+## Rehearse a Mac database upgrade and rollback
+
+Use an Apple Silicon Mac with APFS, Python 3, the Docker CLI, internet access to Docker Hub and two signed app bundles. Run the [PostgreSQL check](../macos/test-database.py) from a Bolt checkout with the previous app first and the candidate second.
+
+```sh
+python3 macos/test-database.py "$HOME/Applications/Bolt.app" "$PWD/target/Bolt.app"
+```
+
+The test creates a private 4 GiB disk with two CPUs and 2 GiB of memory. It pulls a pinned PostgreSQL 16 image, then runs it offline with a named volume, no published ports and no socket grant. It never switches your Docker context or opens your regular engine store.
+
+The old app commits a record, stops its VM and clones the stopped store. The candidate opens the original test store, checks the record and commits another. Both records must survive a forced PostgreSQL process exit followed by a manual start, then an engine restart. Finally the previous app opens a separate copy of the backup. Only the first record should be present. The test checks the container ID and volume at each stage and removes its files after verified shutdown.
+
+For a real rollback, stop writes and save a database backup and any post-upgrade changes separately. Shut down the VM before copying its entire store. Keep the original backup untouched and restore a copy with the matching previous app. Confirm the expected records before reopening service. An APFS clone on the same disk cannot protect against disk failure. The process crash test does not simulate host power loss.

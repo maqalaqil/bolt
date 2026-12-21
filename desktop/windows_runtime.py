@@ -13,6 +13,7 @@ import secrets
 import sys
 import tarfile
 import tempfile
+import time
 
 import engine
 
@@ -122,11 +123,22 @@ def _locked(folder: Path):
 
 
 def _record(path: Path, state: dict):
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="ascii") as output:
-        json.dump(state, output)
-        output.flush()
-        os.fsync(output.fileno())
-    os.replace(output.name, path)
+    with tempfile.TemporaryDirectory(dir=path.parent) as work:
+        pending = Path(work) / "runtime.json"
+        with pending.open("x", encoding="ascii") as output:
+            json.dump(state, output)
+            output.flush()
+            os.fsync(output.fileno())
+        # Windows can briefly hold a sharing lock on a newly scanned file.
+        # Publish atomically, preserving the previous identity on failure.
+        for attempt in range(6):
+            try:
+                os.replace(pending, path)
+                return
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in (32, 33) or attempt == 5:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
 
 
 def _state(path: Path) -> dict:
@@ -226,8 +238,6 @@ def connect(run: engine.Runner, app_dir: Path):
         probe = _checked(run.run([*prefix, "/bin/sh", "-ec", PROBE], 90)).splitlines()
         if len(probe) != 2 or "wsl2" not in probe[0].lower() or probe[1] != state["token"]:
             raise RuntimeError("Could not verify Bolt's dedicated WSL 2 guest. No guest files were changed.")
-        if not state["ready"]:
-            _record(path, dict(state, ready=True))
         _verify_payload(run, prefix, app_dir, files)
         client = engine.Engine(BIN, prefix, f"Bolt · WSL 2 · {name}", "x86_64")
         version = run.run(client.arguments("--version")).checked().strip()
@@ -239,6 +249,10 @@ def connect(run: engine.Runner, app_dir: Path):
             # pending lazy pull remains hidden until its owner materializes it.
             run.run(client.arguments("import", "--if-absent", "alpine:demo", STARTER, timeout=180), 185).checked()
             images = client.load_images(run)
+        if not state["ready"]:
+            # A partial setup must be retried before other Windows clients
+            # can treat the registration as a usable engine.
+            _record(path, dict(state, ready=True))
         return client, version, images
 
 

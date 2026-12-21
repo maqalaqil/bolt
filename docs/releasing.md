@@ -2,6 +2,33 @@
 
 Use a clean checkout of the intended `master` commit. Keep the version in Cargo.toml, Cargo.lock, the changelog and BoltEngineVersion in sync. Increment the Mac bundle build number. Require successful CI for the chosen commit and inspect the integration logs for both Linux architectures. Use release candidates until the supported workload has been qualified.
 
+## Stable release checks
+
+Start with the [supported workloads](compatibility.md) and the [security policy](../SECURITY.md). Keep the candidate label until there is evidence for the exact artifacts being offered. These are the acceptance criteria for a first stable release for trusted local development and CI.
+
+| Check | Evidence to retain |
+| --- | --- |
+| Source and packages | Commit, platform, architecture, SHA-256 digests and successful Check Bolt and Bolt Mesh runs. Verify installation from the packaged files. |
+| Upgrade and recovery | Start with the previous release. Confirm a known committed database record after a crash, engine restart and upgrade, then restore a separate stopped backup with the previous version. Never roll back over the only current disk. See the [Mac PostgreSQL rehearsal](operations.md#rehearse-a-mac-database-upgrade-and-rollback). |
+| macOS | Verify the downloaded Developer ID signature, notarization ticket and Gatekeeper assessment on a clean Mac. Boot the actual guest and run the [Mac tests](macos.md), including MCP and concurrent port reuse. |
+| Windows | Follow the [signed release procedure](windows.md#signing-a-stable-windows-release). Check first-time WSL elevation, reboot, repair and upgrade on physical Windows hardware. A hosted WSL run only covers a prepared machine. |
+| Linux | Check both ARM64 and x86-64 packages, user namespace mappings, container limits, non-root database images and offline launches as a regular user. |
+| Readiness | For the 14 local Floci environments record separate infrastructure, first application response, recovery and teardown results. Treat an unexplained first-request failure as open. A retry cannot erase it. |
+| Durability under load | Complete 10,000 create/start/remove cycles with immediate port reuse. Record a separate seven-day service run without restarts, missed checks or data loss. |
+| Security | Review dependency results, permissions and isolation independently. Resolve critical findings and data-loss risks before promotion. Automated checks alone cannot establish isolation for untrusted workloads. |
+
+### Mac stress and endurance tests
+
+Use a clean Apple Silicon test host. Set `app` to the candidate bundle. Both tests create and remove a private VM. They leave the default engine alone.
+
+```sh
+app="$PWD/target/Bolt.app"
+python3 macos/test-churn.py "$app"
+python3 macos/test-endurance.py "$app" > endurance.jsonl
+```
+
+The first test uses the bundled Alpine image and four concurrent workers. Each worker reuses a loopback port and checks it immediately after removal. The second requires the Docker CLI and one CPU, 1 GiB of guest RAM and a sparse 4 GiB disk. It checks the same offline container, VM identity and heartbeat on a named volume every minute. No Docker socket grant is needed. Keep the host awake. A long observation gap fails the test. Save the JSON log and the final exit code. Use `--seconds 30 --interval 5` for a rehearsal only. A rehearsal never produces a seven-day pass.
+
 ## Linux archives
 
 Use Rust 1.97.1 with its rust-docs component, the two musl targets, Python 3, strings, shasum and tar. The bundled musl notices match the 1.2.5 runtime. Cargo uses the locked dependency graph. The packaging script builds static binaries, assembles licenses and a demo, writes a checksum file and refuses to replace existing archives.

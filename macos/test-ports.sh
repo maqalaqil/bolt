@@ -9,14 +9,15 @@ export DOCKER_HOST="unix://$BOLT_ENGINE_DIR/docker.sock"
 unset DOCKER_CONTEXT
 bolt="$app/Contents/Resources/bin/bolt"
 cleanup() {
-    "$bolt" engine stop || :
+    "$bolt" engine stop || return 1
     rm -rf -- "$work"
 }
 trap cleanup EXIT
 mkdir -m 700 "$DOCKER_CONFIG"
 "$bolt" engine start
-python3 - <<'PY'
-import concurrent.futures, hashlib, os, socket, subprocess, time
+python3 - "$bolt" <<'PY'
+import concurrent.futures, hashlib, json, os, socket, subprocess, sys, threading, time
+from pathlib import Path
 
 ECHO = ["alpine:demo", "nc", "-lk", "-p", "80", "-e", "cat"]
 
@@ -135,6 +136,110 @@ for port in (27904, 27905):
                 time.sleep(0.1)
         else:
             raise SystemExit(f"no UDP reply on {port}")
-remove("udp")
+# Keep a UDP client sending while both listeners are withdrawn.
+active = threading.Event()
+done = threading.Event()
+def send_packets():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        while not done.is_set():
+            for _ in range(128):
+                sender.sendto(b"active", ("127.0.0.1", 27904))
+            active.set()
+            done.wait(0.002)
+
+with concurrent.futures.ThreadPoolExecutor(1) as pool:
+    traffic = pool.submit(send_packets)
+    try:
+        assert active.wait(5)
+        remove("udp")
+        for port in (27904, 27905):
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
+                listener.bind(("127.0.0.1", port))
+    finally:
+        done.set()
+        traffic.result()
+
+def rebind(port):
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", port))
+        listener.listen()
+
+# A controller like Floci publishes two ranges and a service port. Removing
+# it with an open client must allow immediate reuse of the entire set.
+options = ["--restart", "unless-stopped", "--network", "lab",
+           "-p", "127.0.0.1:27920-27924:7001-7005",
+           "-p", "127.0.0.1:27925-27929:6390-6394", "-p", "127.0.0.1:27930:80"]
+docker("network", "create", "lab")
+# A late conflict must unwind all the earlier port claims, even if the
+# controller never starts.
+with socket.socket() as occupied:
+    occupied.bind(("127.0.0.1", 27929))
+    occupied.listen()
+    denied = docker("run", "-d", "--name", "partial", "--pull", "never",
+                    *options, *ECHO, ok=False)
+    assert denied.returncode == 125 and "27929" in denied.stderr, denied.stderr
+    docker("rm", "-f", "partial", ok=False)
+    for port in range(27920, 27929):
+        rebind(port)
+docker("create", "--name", "controller", "--pull", "never", *options, *ECHO)
+remove("controller")
+for port in range(27920, 27931):
+    rebind(port)
+serve("controller", *options)
+ask(("127.0.0.1", 27930))
+with socket.create_connection(("127.0.0.1", 27930), timeout=5):
+    remove("controller")
+    for port in range(27920, 27931):
+        rebind(port)
+serve("controller", *options)
+docker("stop", "-t", "1", "controller")
+remove("controller")
+docker("network", "rm", "lab")
+for port in range(27920, 27931):
+    rebind(port)
+
+# Drop one stop request in this test's private store. Restore the real
+# control socket before the client sees EOF, so status still finds the VM.
+engine = [sys.argv[1], "engine"]
+def vm_pid():
+    status = json.loads(subprocess.check_output([*engine, "status", "--json"], timeout=10))
+    assert status["dockerHost"].startswith("unix://")
+    assert os.path.samefile(status["dockerHost"][7:], os.environ["DOCKER_HOST"][7:])
+    return status["pid"]
+
+serve("held", "-p", "127.0.0.1:27930:80")
+ask(("127.0.0.1", 27930))
+before = vm_pid()
+control = Path(os.environ["BOLT_ENGINE_DIR"]) / "engine.sock"
+saved = control.with_name("saved.sock")
+control.rename(saved)
+try:
+    # Never describe an unreachable VM as stopped or start over its log.
+    for command in (["status", "--json"], ["start"]):
+        result = subprocess.run([*engine, *command], capture_output=True, timeout=10)
+        assert result.returncode != 0 and b"did not answer" in result.stderr, result
+    # If the control socket stays unavailable, the held VM lock must
+    # prevent a successful stop, without killing the user's workloads.
+    stopped = subprocess.run([*engine, "stop"], capture_output=True, timeout=30)
+    assert stopped.returncode != 0 and b"did not confirm shutdown" in stopped.stderr
+    ask(("127.0.0.1", 27930))
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as interceptor:
+        interceptor.bind(str(control))
+        interceptor.listen()
+        interceptor.settimeout(10)
+        restart = subprocess.Popen([*engine, "restart"])
+        with interceptor.accept()[0] as request:
+            request.settimeout(5)
+            with request.makefile("rb") as stream:
+                assert stream.read(16) == b"stop"
+            saved.replace(control)
+finally:
+    if saved.exists():
+        saved.replace(control)
+assert restart.wait(timeout=60) == 0
+assert vm_pid() != before, "restart reused the old VM after losing stop"
+rebind(27930)
+remove("held")
 PY
-echo 'Published ports passed TCP, UDP, IPv6, range, conflict, load and reuse checks.'
+echo 'Published ports passed TCP, UDP, IPv6, range, conflict, load, reuse and restart checks.'

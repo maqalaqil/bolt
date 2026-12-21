@@ -20,7 +20,7 @@ fn claims(listener: UnixListener) {
         let Ok(claim) = claim else { continue };
         std::thread::spawn(move || {
             if let Ok(mac) = sys::connect(PORT) {
-                let _ = pump::join(pump::file(OwnedFd::from(claim)), mac);
+                let _ = pump::join_claim(pump::file(OwnedFd::from(claim)), mac);
             }
         });
     }

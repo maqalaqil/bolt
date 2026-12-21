@@ -16,6 +16,7 @@ mod docker;
 mod idmap;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod names;
+#[cfg(any(target_os = "linux", test))]
 mod policy;
 #[cfg(target_os = "linux")]
 mod ports;

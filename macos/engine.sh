@@ -57,7 +57,8 @@ if [[ -z ${BOLT_BIN:-} ]]; then
 fi
 file "$BOLT_BIN" | grep -q 'ELF 64-bit.*ARM aarch64' || { echo 'Expected ARM64 Linux Bolt.' >&2; exit 1; }
 tar -xzf "$work/alpine.tgz" -C "$work/root"
-cp "$work/alpine.tgz" "$work/root/"
+# The unprivileged offline runner also imports this verified public fixture.
+install -m 644 "$work/alpine.tgz" "$work/root/alpine.tgz"
 install -m 755 "$BOLT_BIN" "$work/root/bin/bolt"
 install -m 755 "$here/Offline/init" "$here/Offline/run-job" "$work/root/"
 mkdir "$work/root/store"
