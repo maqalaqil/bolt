@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -47,6 +48,19 @@ def runtime(target, work):
     return executable, license_text
 
 
+def remove_runtime(node):
+    # Windows can keep the executable mapped briefly after --build-sea
+    # returns. Retry only sharing/lock violations, never an ACL failure.
+    for attempt in range(21):
+        try:
+            node.unlink(missing_ok=True)
+            return
+        except PermissionError as error:
+            if getattr(error, "winerror", None) not in (32, 33) or attempt == 20:
+                raise
+            time.sleep(0.25)
+
+
 def package(dest, target):
     host = {"win32": "win"}.get(sys.platform, sys.platform) + "-" + (
         "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64")
@@ -74,6 +88,8 @@ def package(dest, target):
             "useSnapshot": False, "useCodeCache": False,
         }))
         subprocess.run([node, "--build-sea", config], check=True, cwd=work)
+        if os.name == "nt":
+            remove_runtime(node)
         dest.chmod(0o755)
         (dest.parent / "MCP-NOTICES.txt").write_bytes(
             b"Node.js " + VERSION.encode() + b"\n" + notices + b"\n\n" + (work / "dependencies.txt").read_bytes())

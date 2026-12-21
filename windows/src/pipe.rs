@@ -3,7 +3,6 @@
 //! boundaries. Only the Windows user who started the engine can open it.
 use crate::mux::Endpoint;
 use std::{
-    ffi::c_void,
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
@@ -284,7 +283,7 @@ impl Listener {
 fn instance(name: &[u16], access: &Descriptor, first: u32) -> io::Result<OwnedHandle> {
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: access.0 as *mut c_void,
+        lpSecurityDescriptor: access.0,
         bInheritHandle: 0,
     };
     // SAFETY: the name ends with zero and the attributes live during the call.
