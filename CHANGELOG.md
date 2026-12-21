@@ -5,6 +5,8 @@
 - Restore missing ownership records for the matching bundled `alpine:demo` image when Bolt Linux starts on a Mac. Keep custom tags and deferred pulls intact.
 - Tell Docker clients when an older image needs to be imported or pulled again to run as a non-root user.
 
+[Mac integration report](results/0.3-dev.30/) · All 14 local environments reached readiness and released the checked ports on teardown. Eight of 13 first product requests returned HTTP 502. All 13 later succeeded, two in separate runs. See the [Mac MCP launch limitation](docs/mcp.md#choose-permissions) before enabling jobs.
+
 ## 0.3.0-dev.29 · Prerelease
 
 - Keep the original Linux architecture when loading a single Docker image from a build tool such as Jib.

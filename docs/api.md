@@ -560,7 +560,7 @@ On some kernels, every fresh network namespace contains several dormant tunnel d
 
 ### Standby workers for sustained offline jobs
 
-In dev.26, `bolt serve` can prepare single-use workers when offline launches repeatedly spend time setting up namespaces. Bolt checks [available resources](operations.md#budget-for-standby-workers) before preparing workers. The policy depends on the interfaces detected in a fresh offline network namespace.
+Since dev.26, `bolt serve` can prepare single-use workers when offline launches repeatedly spend time setting up namespaces. Bolt checks [available resources](operations.md#budget-for-standby-workers) before preparing workers. The policy depends on the interfaces detected in a fresh offline network namespace.
 
 | Interfaces | When preparation can start | Maximum unused workers |
 | --- | --- | ---: |

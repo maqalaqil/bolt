@@ -59,7 +59,7 @@ Builds run on [Bolt's own build engine](build.md) and share their cache with `bo
 
 The Docker CLI builds through Buildx, which talks to a BuildKit endpoint. Bolt answers the part of that protocol that builds a Dockerfile, with build arguments, labels, `--target`, `--no-cache`, `--pull`, `--secret`, `--ssh`, `--add-host`, `--build-context` with a directory or an image, `--network none`, one `--platform`, `.dockerignore`, the client's registry logins and its progress display. The result goes to Bolt's local images, as with Docker's own builder.
 
-In dev.26, plain `docker build -t app:dev .` also works inside a Git checkout. Bolt ignores Buildx’s automatic Git source, revision and local-directory hints. It never opens the paths in these hints or adds provenance attestations. On the published dev.25 build, use `BUILDX_GIT_INFO=0 docker build -t app:dev .` if Bolt rejects a `vcs:` option.
+Since dev.26, plain `docker build -t app:dev .` also works inside a Git checkout. Bolt ignores Buildx’s automatic Git source, revision and local-directory hints. It never opens the paths in these hints or adds provenance attestations. On the published dev.25 build, use `BUILDX_GIT_INFO=0 docker build -t app:dev .` if Bolt rejects a `vcs:` option.
 
 Bolt keeps the files of a project for a week after its last build, in `BOLT_HOME/build/contexts`, so that the next build only transfers what has changed. A file counts as unchanged if its path, mode, size and modification time are the same. Files with a modification time in whole seconds, which is typical for unpacked archives, are always sent again.
 
@@ -108,7 +108,7 @@ docker -H "unix://$socket" image ls --filter 'reference=local:*' --quiet --no-tr
 
 `Created` is the date that the image itself states. `Size` is the disk space of its extracted layers, including those shared with other images. Imported root filesystems have no date. This is extracted disk usage, separate from compressed transfer size.
 
-In dev.27, `docker image inspect --format '{{.Size}}' app:dev` returns the same measurement in bytes. If a layer has no recorded size, a separate process measures it on the first list or inspect request and caches the result. That request can take longer for large images. A concurrent tag change or an unreadable layer can still leave the size unknown.
+Since dev.27, `docker image inspect --format '{{.Size}}' app:dev` returns the same measurement in bytes. If a layer has no recorded size, a separate process measures it on the first list or inspect request and caches the result. That request can take longer for large images. A concurrent tag change or an unreadable layer can still leave the size unknown.
 
 To bound work on the API thread, the list request scans at most 1024 tag files and allows up to 8 MiB of matching reference metadata. Exceeding either limit returns HTTP 500 without a partial list. Use `bolt images` for larger stores or inspect an individual tag.
 

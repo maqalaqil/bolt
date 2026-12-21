@@ -93,6 +93,10 @@ For deployment checks use `bolt compose up --wait --wait-timeout 60` with an app
 
 For an exec readiness check, start a long-running trusted service and run `bolt exec NAME /bin/true` if that program exists in the image. For the counter example use `bolt compose exec -T worker python3 --version`. A failed command can leave the original service healthy. If setup fails, check kernel support for pidfd-based `setns`, the service status and its remaining task budget. The [service guide](services.md#run-a-command-inside-a-service) lists the requirements.
 
+For a web service, record the first response through its public route as well as the health check. Verify the response body. In the [dev.30 local lab checks](../results/0.3-dev.30/), eight of 13 initial product requests returned 502 even though the tracked pods were ready.
+
+On macOS, [check the listener PID](macos.md#if-a-port-stays-busy-after-removal) if a port stays busy after teardown. Save the container list and engine status before interrupting other workloads.
+
 ## Upgrade and rollback
 
 Restart the daemon and recreate existing services with the new executable before using interactive exec, health checks, restart policies, port lookup or graceful shutdown. A client upgrade alone cannot add the feature to running supervisors.

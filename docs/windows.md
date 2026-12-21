@@ -2,9 +2,9 @@
 
 Open [Mesh](../mesh/README.md) with Ctrl+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.30 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
 
-Use **Environments** in dev.22 to [manage a remote Linux host](remote.md). This requires Windows OpenSSH Client. Store keys and verified host entries in `%USERPROFILE%\.ssh`. The connection runs outside WSL.
+Use **Environments** to [manage a remote Linux host](remote.md). This requires Windows OpenSSH Client. Store keys and verified host entries in `%USERPROFILE%\.ssh`. The connection runs outside WSL.
 
-In dev.22, open [Settings](desktop.md#desktop-settings) with Ctrl+, to set desktop defaults. Select a container for [configuration and live restart policy changes](desktop.md#container-settings).
+Open [Settings](desktop.md#desktop-settings) with **Ctrl+,** to set desktop defaults. Select a container for [configuration and live restart policy changes](desktop.md#container-settings).
 
 Use the x64 installer on an up-to-date Windows 11 PC or Windows 10 22H2 x64
 with current servicing updates. Hardware virtualization and WSL 2 support are
