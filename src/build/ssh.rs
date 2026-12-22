@@ -90,25 +90,50 @@ pub fn lend(listener: UnixListener, agent: &Path) -> Result<Worker> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn only_listing_and_signing_reach_the_agent() -> Result<()> {
+        // Worker::start forks a single-threaded launcher. Keep other test
+        // threads out of that process and start the fake agent after fork.
+        const CHILD: &str = "BOLT_SSH_RELAY_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "build::ssh::tests::only_listing_and_signing_reach_the_agent",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            ensure!(
+                output.status.success() && stdout.contains("1 passed"),
+                "isolated SSH relay test failed: {stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+
         let base = std::env::temp_dir().join(format!("bolt-ssh-{}", std::process::id()));
         std::fs::create_dir(&base)?;
         let agent = UnixListener::bind(base.join("agent"))?;
-        std::thread::spawn(move || {
-            for stream in agent.incoming() {
-                let mut stream = stream.unwrap();
-                std::thread::spawn(move || {
-                    while let Ok(Some(request)) = message(&mut stream) {
-                        // Answer with the request's own type.
-                        stream.write_all(&[0, 0, 0, 1, request[4]]).unwrap();
-                    }
-                });
-            }
-        });
         let lent = lend(UnixListener::bind(base.join("lent"))?, &base.join("agent"))?;
+        let timeout = Some(Duration::from_secs(10));
+        let responder = std::thread::spawn(move || -> io::Result<Vec<u8>> {
+            drop(agent.accept()?); // lend's initial connection check
+            let (mut upstream, _) = agent.accept()?;
+            upstream.set_read_timeout(timeout)?;
+            let mut forwarded = Vec::new();
+            while let Some(request) = message(&mut upstream)? {
+                forwarded.push(request[4]);
+                upstream.write_all(&[0, 0, 0, 1, request[4]])?;
+            }
+            Ok(forwarded)
+        });
         let mut client = UnixStream::connect(base.join("lent"))?;
+        client.set_read_timeout(timeout)?;
+        client.set_write_timeout(timeout)?;
         let mut ask = |kind: u8| -> Result<u8> {
             client.write_all(&[0, 0, 0, 2, kind, 0])?;
             Ok(message(&mut client)?.unwrap()[4])
@@ -119,8 +144,9 @@ mod tests {
         for kind in [17, 19, 22, 27] {
             assert_eq!(ask(kind)?, 5);
         }
-        client.write_all(&[255; 8])?;
-        assert!(message(&mut client).map_or(true, |reply| reply.is_none()));
+        client.write_all(&[255; 4])?;
+        assert!(message(&mut client)?.is_none());
+        assert_eq!(responder.join().unwrap()?, [LIST_KEYS, SIGN]);
         drop(lent);
         Ok(std::fs::remove_dir_all(base)?)
     }
