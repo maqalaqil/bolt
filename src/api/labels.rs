@@ -1,4 +1,4 @@
-//! Label validation and filters for containers and volumes.
+//! Label validation and filters for containers, images and volumes.
 //! Labels never become process environment variables or runtime options.
 use super::filters::{values, UniqueMap};
 use anyhow::{ensure, Result};
@@ -112,10 +112,12 @@ impl Filter {
     }
 
     pub(crate) fn matches(&self, labels: &Map) -> bool {
+        self.matches_with(|key| labels.get(key).map(String::as_str))
+    }
+
+    pub(super) fn matches_with<'a>(&self, get: impl Fn(&str) -> Option<&'a str>) -> bool {
         self.0.iter().all(|(key, expected)| {
-            labels
-                .get(key)
-                .is_some_and(|actual| expected.as_ref().is_none_or(|v| v == actual))
+            get(key).is_some_and(|actual| expected.as_deref().is_none_or(|v| v == actual))
         })
     }
 }

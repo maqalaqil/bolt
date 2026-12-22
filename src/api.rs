@@ -1834,8 +1834,8 @@ impl Client {
                             .dispatch_http(base, r.method, target, r.body, r.upgrade)
                             .unwrap_or_else(|e| error(400, &e.to_string()))
                     };
-                    // A legacy store can lack size records. Only that slow
-                    // path needs a transfer worker to walk the layers.
+                    // Measure legacy layers and compare shared sizes
+                    // outside the API loop.
                     if r.method == "GET"
                         && route.starts_with("/images/")
                         && route.ends_with("/json")

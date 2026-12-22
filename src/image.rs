@@ -261,9 +261,11 @@ impl Resolved {
         Ok(Facts {
             created: usage::created(&document),
             size: self.known_size(base)?,
-            labels: match labels.is_object() {
-                true => labels.clone(),
-                false => serde_json::json!({}),
+            labels: match (labels.is_object(), self.metadata()) {
+                (true, _) => labels.clone(),
+                // Local references may carry defaults without an OCI config blob.
+                (false, Some(metadata)) => serde_json::json!(metadata.labels()),
+                (false, None) => serde_json::json!({}),
             },
         })
     }

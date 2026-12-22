@@ -80,38 +80,41 @@ pub(super) fn measure(base: &Path, reference: &Reference) -> Result<u64> {
     let mut keys = keys(base, reference)?;
     keys.sort_unstable();
     keys.dedup();
-    let mut total = 0;
-    for key in keys {
-        let size = match recorded(base, &key) {
-            Some(size) => size,
-            None => {
-                let root = base.join("images").join(&key);
-                root.symlink_metadata()?;
-                let bytes = space(&root)?;
-                if let Ok(stage) = super::store::stage(base) {
-                    let _ = record(base, &stage.0, &key, bytes);
-                }
-                bytes
-            }
-        };
-        total += size;
-    }
-    Ok(total)
+    keys.iter().map(|key| measure_layer(base, key)).sum()
 }
 
-/// Measures every layer once.
+/// The caller holds a layer lease, so an unrecorded size can be cached.
+fn measure_layer(base: &Path, key: &str) -> Result<u64> {
+    if let Some(size) = recorded(base, key) {
+        return Ok(size);
+    }
+    let root = base.join("images").join(key);
+    root.symlink_metadata()?;
+    let bytes = space(&root)?;
+    if let Ok(stage) = super::store::stage(base) {
+        let _ = record(base, &stage.0, key, bytes);
+    }
+    Ok(bytes)
+}
+
+/// Read-only measurements for history and system disk usage.
+fn read_layer(base: &Path, key: &str) -> Result<u64> {
+    match recorded(base, key) {
+        Some(size) => Ok(size),
+        None => space(&base.join("images").join(key)),
+    }
+}
+
+/// Measures every layer once per request.
 #[derive(Default)]
 struct Sizes(HashMap<String, u64>);
 
 impl Sizes {
-    fn of(&mut self, base: &Path, key: &str) -> Result<u64> {
+    fn of(&mut self, key: &str, measure: impl FnOnce() -> Result<u64>) -> Result<u64> {
         if let Some(size) = self.0.get(key) {
             return Ok(*size);
         }
-        let size = match recorded(base, key) {
-            Some(size) => size,
-            None => space(&base.join("images").join(key))?,
-        };
+        let size = measure()?;
         self.0.insert(key.to_owned(), size);
         Ok(size)
     }
@@ -184,7 +187,7 @@ pub(crate) fn history(base: &Path, image: &str) -> Result<Vec<Value>> {
     let mut rows = Vec::new();
     for step in steps {
         let size = match (step["empty_layer"] != true).then(|| left.next()).flatten() {
-            Some(key) => sizes.of(base, key)?,
+            Some(key) => sizes.of(key, || read_layer(base, key))?,
             None => 0,
         };
         rows.push(json!({
@@ -219,26 +222,16 @@ pub(crate) fn images(
         let image = images.entry(reference.id());
         image.or_insert((Vec::new(), reference)).0.push(name);
     }
-    let mut users: HashMap<String, usize> = HashMap::new();
-    let mut parts = Vec::new();
-    for (id, (tags, reference)) in &images {
-        let mut keys = keys(base, reference)?;
-        keys.sort_unstable();
-        keys.dedup();
-        for key in &keys {
-            *users.entry(key.clone()).or_default() += 1;
-        }
-        parts.push((id, tags, reference.document(base)?, keys));
-    }
-    let mut sizes = Sizes::default();
+    let sizes = layer_sizes(
+        base,
+        images.iter().map(|(id, (_, image))| (id.as_str(), *image)),
+        |_| true,
+        read_layer,
+    )?;
     let mut rows = Vec::new();
-    for (id, tags, document, keys) in parts {
-        let (mut size, mut shared) = (0, 0);
-        for key in &keys {
-            let one = sizes.of(base, key)?;
-            size += one;
-            shared += if users[key] > 1 { one } else { 0 };
-        }
+    for (id, (tags, reference)) in &images {
+        let document = reference.document(base)?;
+        let (size, shared) = sizes.images[id.as_str()];
         rows.push(json!({
             "Id": format!("sha256:{id}"), "ParentId": "", "RepoTags": tags, "RepoDigests": [],
             "Created": created(&document).unwrap_or(0), "Size": size, "SharedSize": shared,
@@ -246,7 +239,67 @@ pub(crate) fn images(
             "Containers": containers.get(id).copied().unwrap_or(0)
         }));
     }
-    Ok((sizes.0.values().sum(), rows))
+    Ok((sizes.total, rows))
+}
+
+/// Count an extracted layer once per distinct image ID, regardless of tags.
+struct LayerSizes<'a> {
+    total: u64,
+    images: HashMap<&'a str, (u64, u64)>,
+}
+
+fn layer_sizes<'a>(
+    base: &Path,
+    images: impl Iterator<Item = (&'a str, &'a Reference)>,
+    selected: impl Fn(&str) -> bool,
+    measure: impl Fn(&Path, &str) -> Result<u64>,
+) -> Result<LayerSizes<'a>> {
+    let mut users: HashMap<String, usize> = HashMap::new();
+    let mut parts = Vec::new();
+    for (id, reference) in images {
+        let mut keys = keys(base, reference)?;
+        keys.sort_unstable();
+        keys.dedup();
+        for key in &keys {
+            *users.entry(key.clone()).or_default() += 1;
+        }
+        if selected(id) {
+            parts.push((id, keys));
+        }
+    }
+    let mut sizes = Sizes::default();
+    let mut images = HashMap::new();
+    for (id, keys) in parts {
+        let (mut size, mut shared) = (0, 0);
+        for key in &keys {
+            let one = sizes.of(key, || measure(base, key))?;
+            size += one;
+            if users[key] > 1 {
+                shared += one;
+            }
+        }
+        images.insert(id, (size, shared));
+    }
+    Ok(LayerSizes {
+        total: sizes.0.values().sum(),
+        images,
+    })
+}
+
+/// The caller holds a layer lease. All image IDs count toward sharing,
+/// but only layers in the requested images need to be measured.
+pub(crate) fn image_sizes<'a>(
+    base: &Path,
+    images: impl Iterator<Item = (&'a str, &'a super::Resolved)>,
+    selected: &HashSet<&str>,
+) -> Result<HashMap<&'a str, (u64, u64)>> {
+    Ok(layer_sizes(
+        base,
+        images.map(|(id, image)| (id, &image.reference)),
+        |id| selected.contains(id),
+        measure_layer,
+    )?
+    .images)
 }
 
 /// `bolt history IMAGE`

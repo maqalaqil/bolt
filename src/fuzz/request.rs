@@ -87,8 +87,9 @@ const PATHS: [&str; 32] = [
     "info",
     "version",
 ];
-const QUERIES: [&str; 14] = [
+const QUERIES: [&str; 15] = [
     "name=web",
+    "shared-size=1",
     "all=1",
     "filters=%7B%22label%22%3A%5B%22a%3Db%22%5D%7D",
     "t=5",

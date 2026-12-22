@@ -38,6 +38,11 @@ fn published_tags_group_by_configured_id_and_never_start_pulls() {
     assert!(size >= 65536);
     let cached = server.base.join("sizes").join(&digest);
     assert_eq!(fs::read_to_string(&cached).unwrap(), size.to_string());
+    fs::remove_file(&cached).unwrap();
+    // Two tags of the same image do not make its layers shared. A request
+    // for shared sizes must also backfill legacy measurements.
+    assert_eq!(list("?shared-size=1")[0]["SharedSize"], 0);
+    assert_eq!(fs::read_to_string(&cached).unwrap(), size.to_string());
     assert_eq!(list("")[0]["Size"], size);
     let inspect = |name: &str| server.call("GET", &format!("/v1.44/images/{name}/json"), 200);
     assert_eq!(inspect("local:demo")["Size"], size);
@@ -84,6 +89,11 @@ fn published_tags_group_by_configured_id_and_never_start_pulls() {
     assert_eq!(changed["Containers"], 0);
     assert_eq!(changed["RepoTags"], json!(["local:demo"]));
     assert!(!changed.to_string().contains("private-value"));
+    // A different image using the same root still counts when filtered out.
+    let shared = list(r#"?shared-size=true&filters={"reference":["alias:*"]}"#);
+    assert_eq!(shared.as_array().unwrap().len(), 1);
+    assert_eq!(shared[0]["SharedSize"], size);
+    assert_eq!(shared[0]["Size"], size);
     let alias = list(r#"?filters={"reference":["alias:*"]}"#);
     assert_eq!(alias[0]["Containers"], 1);
     server.call("DELETE", &job, 204);
@@ -100,10 +110,13 @@ fn reject_unknown_filters_and_oversized_or_invalid_stores() {
     for query in [
         "all=1&all=0",
         "all=yes",
-        "shared-size=1",
+        "shared-size=invalid",
         "unknown=1",
         "filters=[]",
-        r#"filters={"label":["unsupported"]}"#,
+        r#"filters={"unknown":["unsupported"]}"#,
+        r#"filters={"label":["=missing"]}"#,
+        r#"filters={"label":{"tier":false}}"#,
+        r#"filters={"label":["tier"],"label":["team"]}"#,
         r#"filters={"reference":["a[bc]"]}"#,
         r#"filters={"reference":[""]}"#,
         r#"filters={"reference":{"demo":false}}"#,
@@ -191,6 +204,56 @@ fn docker_image_ls_formats_and_filters_local_tags() {
         ],
     );
     assert_eq!(ids.trim(), format!("sha256:{digest}"));
+    label_image(&server, &digest);
+    let output = docker(
+        &server,
+        &[
+            "image",
+            "ls",
+            "--filter",
+            "label=tier=web",
+            "--filter",
+            "label=empty",
+            "--format",
+            "{{.Repository}}:{{.Tag}}",
+        ],
+    );
+    assert_eq!(output.trim(), "tagged:v1");
+    server.shutdown();
+}
+
+fn label_image(server: &Server, digest: &str) {
+    let config = json!({
+        "Entrypoint":[], "Cmd":["true"], "Env":["tier=other"], "WorkingDir":"", "User":"",
+        "Metadata":{"Labels":{"tier":"web","empty":"","expression":"x=y"}}
+    });
+    let record = json!({"version":1,"rootfs":digest,"config":config});
+    fs::write(server.base.join("tags/tagged:v1"), record.to_string()).unwrap();
+}
+
+#[test]
+fn labels_filter_images_by_configuration_and_combine_with_tag_patterns() {
+    let mut server = Server::start("image-list-label");
+    let digest = seed(&server, "plain:v1");
+    label_image(&server, &digest);
+    let list = |filters: &str| server.call("GET", &format!("/images/json?filters={filters}"), 200);
+    for filters in [
+        r#"{"label":["tier","empty=","expression=x=y"]}"#,
+        r#"{"label":{"tier=web":true},"reference":["tagged:*"]}"#,
+    ] {
+        let rows = list(filters);
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["RepoTags"], json!(["tagged:v1"]));
+        assert_eq!(rows[0]["Labels"]["tier"], "web");
+    }
+    for filters in [
+        r#"{"label":["tier=other"]}"#,
+        r#"{"label":["tier="]}"#,
+        r#"{"label":["tier","missing"]}"#,
+        r#"{"label":["tier"],"reference":["plain:*"]}"#,
+    ] {
+        assert_eq!(list(filters), json!([]));
+    }
     server.shutdown();
 }
 

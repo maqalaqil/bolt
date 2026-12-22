@@ -3,7 +3,7 @@
 use super::{
     boolean, error,
     filters::{decode_query_value, values},
-    query_args, Http, Reply, State,
+    labels, query_args, Http, Reply, State,
 };
 use crate::{image, registry};
 use anyhow::{ensure, Context, Result};
@@ -23,17 +23,15 @@ struct Filters {
     reference: Vec<String>,
     #[serde(deserialize_with = "values")]
     dangling: Vec<String>,
+    label: labels::Filter,
 }
 
 impl Filters {
-    fn parse(query: &str) -> Result<Self> {
+    fn parse(query: &str) -> Result<(Self, bool)> {
         let mut args = query_args(query)?;
         // Bolt stores no intermediate build stages.
         boolean(args.remove("all"))?;
-        ensure!(
-            !boolean(args.remove("shared-size"))?,
-            "shared image sizes are unavailable"
-        );
+        let shared = boolean(args.remove("shared-size"))?;
         ensure!(
             !boolean(args.remove("only_ids"))?,
             "image lists always contain complete records"
@@ -59,7 +57,7 @@ impl Filters {
                 "expected an image name pattern with optional '*' and '?'"
             );
         }
-        Ok(filters)
+        Ok((filters, shared))
     }
 
     // Compare with the stored name, its repository and, as Docker does for
@@ -164,7 +162,7 @@ pub(super) fn count(base: &Path) -> Result<usize> {
 
 impl State {
     pub(super) fn image_list(&self, base: &Path, query: &str) -> Result<Reply> {
-        let filters = Filters::parse(query)?;
+        let (filters, shared) = Filters::parse(query)?;
         match filters.dangling.as_slice() {
             [] => (),
             [value] => {
@@ -196,11 +194,20 @@ impl State {
                     return Ok(error(500, &format!("the store no longer has all of {id}")));
                 }
             };
-            // SharedSize uses Docker's unknown sentinel.
+            if !filters
+                .label
+                .matches_with(|key| facts.labels.get(key).and_then(Value::as_str))
+            {
+                continue;
+            }
             let mut row = json!({
                 "Id": id, "RepoDigests": record.digests(&tags), "RepoTags": tags, "ParentId": "",
-                "Containers": containers, "SharedSize": -1, "Labels": facts.labels
+                "Containers": containers, "Labels": facts.labels
             });
+            // A missing SharedSize tells the worker to compare all images.
+            if !shared {
+                row["SharedSize"] = json!(-1);
+            }
             // An imported root may have no creation date. A transfer
             // worker fills missing legacy sizes outside the API loop.
             if let Some(created) = facts.created {
@@ -219,7 +226,9 @@ impl State {
 pub(super) fn needs_measurement(rows: &Value) -> bool {
     let missing = |row: &Value| row.get("Size").is_none();
     match rows {
-        Value::Array(images) => images.iter().any(missing),
+        Value::Array(images) => images
+            .iter()
+            .any(|row| missing(row) || row.get("SharedSize").is_none()),
         Value::Object(_) => missing(rows),
         _ => false,
     }
@@ -230,6 +239,29 @@ pub(super) fn needs_measurement(rows: &Value) -> bool {
 pub(super) fn measure_missing(base: &Path, mut rows: Value) -> Result<Value> {
     crate::runtime::identity::enter(base)?;
     let _lease = image::layers::lease(base)?;
+    if let Value::Array(list) = &mut rows {
+        if list.iter().any(|row| row.get("SharedSize").is_none()) {
+            // Include images hidden by the filters. The worker takes a new
+            // bounded snapshot and joins by immutable ID, never by tag.
+            let all = local_images(base, &Filters::default())?;
+            let selected = list.iter().filter_map(|row| row["Id"].as_str()).collect();
+            let sizes = image::usage::image_sizes(
+                base,
+                all.iter().map(|(id, (record, _))| (id.as_str(), record)),
+                &selected,
+            )?;
+            for row in list {
+                let id = row["Id"].as_str().context("missing image ID")?;
+                if let Some((total, shared)) = sizes.get(id) {
+                    row["Size"] = json!(total);
+                    row["SharedSize"] = json!(shared);
+                } else {
+                    row["SharedSize"] = json!(-1);
+                }
+            }
+            return Ok(rows);
+        }
+    }
     let images = match &mut rows {
         Value::Array(images) => images.as_mut_slice(),
         row => std::slice::from_mut(row),
