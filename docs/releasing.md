@@ -84,6 +84,14 @@ Verify the exact commit, author, committer and authenticated publishing account.
 
 ## MCP Code Mode
 
+On Windows, use the [SDK build prerequisites](windows.md#build-and-verify).
+When cross-building only the `win-x64` helper from macOS or Linux, put
+[`osslsigncode`](https://github.com/mtrojnar/osslsigncode) on PATH to prepare
+the temporary Node.js template. Both build paths produce an unsigned helper.
+Use a native Windows runner for the smoke test and the
+[separate signing and verification procedure](windows.md#signing-a-stable-windows-release)
+before promoting a stable package.
+
 Building a complete package requires Python 3, curl and Node.js 22 or newer with npm on the build machine. `mcp/package.py` verifies the pinned runtime, installs locked dependencies and embeds the server and sandbox. Include the generated notices. Run `BOLT_TEST_MCP=1 bash scripts/check-linux.sh` and test each packaged server with `python3 mcp/smoke.py /path/to/bolt-mcp`. Add `--run` on a provisioned test host with `alpine:demo` to exercise a real container. Check [client registration](mcp.md) using a disposable account.
 
 ## Mesh in Desktop

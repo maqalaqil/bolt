@@ -122,6 +122,15 @@ backup. Unregistering a distribution destroys its data.
 
 Install Go 1.27.5 on the build machine to package Mesh. Users do not need to install Go.
 
+For new Windows MCP builds, install the Windows SDK's x64
+[SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool).
+The packager checks PATH and the standard versioned Windows Kits 10 directories.
+It verifies the pinned Node.js archive, prepares a separate unsigned copy
+with `signtool remove /s`, then embeds the server in that copy. It rejects a
+nonempty PE certificate directory on either the template or the generated
+helper. This avoids carrying stale Node.js certificate metadata into a new
+application. The build step needs no signing key. End users need no SDK.
+
 After building the Windows ZIP with [the desktop packager](../desktop/package.py),
 use PowerShell 7.2 or newer with Inno Setup 6.3 or newer installed.
 
