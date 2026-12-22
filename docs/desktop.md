@@ -84,11 +84,22 @@ By default the list refreshes every three seconds while **Containers** is visibl
 
 In the dev.32 Linux and Windows desktop, **All states** filters native services by exact status or health. For example, **Healthy** excludes unhealthy services. **No health data** includes older supervisors that report no check result. Combine this filter with a search for a supervisor ID prefix, address or port. **Clear filters** resets both controls when nothing matches.
 
-The new **Ports** column shows the host port first. For example, `31234:80 +1` means port 31234 on the Linux host or WSL guest maps to container port 80, with one more mapping. UDP mappings include `/udp`. Search checks every mapping and displays the first match. Hover over a cell or open **Inspect** to see all addresses. This list covers the same native services as before. Use the Docker client for containers managed by the Docker API.
+The new **Ports** column shows the host port first. For example, `31234:80 +1` means port 31234 on the Linux host or WSL guest maps to container port 80, with one more mapping. UDP mappings include `/udp`. Search checks every mapping and displays the first match. Hover over a cell or open **Inspect** to see all addresses. This list covers the same native services as before. Use the [separate snapshot](#inspect-docker-api-containers) for containers managed by the Docker API.
 
 Select a row to follow its logs. Turn **Follow** off to pause the log snapshot. **Refresh** updates both the list and selected logs. Search filters individual log lines. **Copy** copies the displayed text. A snapshot can omit earlier lines after the supervisor's buffer fills.
 
 Bolt checks the supervisor ID with every log and stop request. If another container replaces one with the same name, a stale request fails safely. Older clients and supervisors may only support a basic list. Upgrade the CLI and recreate those containers to enable full controls.
+
+## Inspect Docker API containers
+
+In Linux and Windows source builds after dev.32, open **Containers → Docker API…**. Check the runtime and socket shown, then choose **Load containers**. This reads the selected Bolt server once, including stopped and paused containers. Use **Refresh** for a new snapshot. The window never starts a server or changes the Docker context.
+
+- On Linux or in a custom WSL distribution, start [the local API](api.md#run-a-job) in the same store as Desktop. The socket is `$BOLT_HOME/run/bolt.sock`. The default store is `$HOME/.local/share/bolt`.
+- In the managed Windows guest, [start the engine](windows.md#use-docker-tools-on-windows) with `bolt-engine start` in PowerShell. The window reads `/mnt/wsl/bolt/docker.sock` inside that guest. If the relay only has a private fallback socket, use the Docker CLI on the Windows pipe. The window never probes another endpoint.
+
+Filter by state or search for a name, image, ID, Compose project or service, address or port. Select a row to see status, full ID and bindings. **Exposed only** means the server reports no current host mapping. Compose project and service names come from labels and can be absent or supplied by the image. **Copy ID** copies the full API ID. Use a Docker client connected to the same server for logs and changes. Native **Stop** and **Settings** remain separate.
+
+The window issues only read requests. The socket itself grants full engine control, so keep it private. The app discards incomplete snapshots. For a result above 256 KiB, use [`bolt container ls -a --json`](docker-cli.md#use-bolt-instead-of-the-docker-cli) in that Linux runtime. Add `--wsl` when reading the managed Windows engine’s shared socket. If an older custom CLI lacks the command, update it or select the bundled engine.
 
 ## Scripts and history
 

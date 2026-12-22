@@ -432,10 +432,10 @@ impl Server {
         let built = async {
             let frontend = Frontend::parse(input)?;
             let mut options = frontend.options()?;
-            let targets = frontend.targets();
+            let query = frontend.query();
             ensure!(
-                !targets || options.remote.is_none(),
-                "listing targets needs a local Dockerfile context"
+                query.is_none() || options.remote.is_none(),
+                "Buildx metadata needs a local Dockerfile context"
             );
             let exported = match control.output()? {
                 Output::Image(tags) => {
@@ -457,9 +457,9 @@ impl Server {
                     let text = session.file("dockerfile", file, MAX_TEXT).await?;
                     let text =
                         text.with_context(|| format!("cannot locate the Dockerfile {file:?}"))?;
-                    if targets {
+                    if let Some(query) = query {
                         // A metadata-only solve has no reference or exported image.
-                        let result = target_metadata(&text)?;
+                        let result = query.metadata(&text, &options)?;
                         return Ok((None, Some(result)));
                     }
                     let own = format!("{file}.dockerignore");
@@ -910,13 +910,24 @@ enum Output {
     Files { archive: bool },
 }
 
-/// BuildKit gateway Result.metadata, without a filesystem reference.
-fn target_metadata(text: &str) -> Result<Message> {
-    let (json, table) = classic::targets(text)?;
-    Ok(Message::default()
-        .entry(10, "version", b"1.0.0")
-        .entry(10, "result.json", json.as_bytes())
-        .entry(10, "result.txt", table.as_bytes()))
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum Query {
+    Targets,
+    Outline,
+}
+
+impl Query {
+    /// BuildKit gateway Result.metadata, without a filesystem reference.
+    fn metadata(self, text: &str, options: &Options) -> Result<Message> {
+        let (json, table) = match self {
+            Self::Targets => classic::targets(text)?,
+            Self::Outline => classic::outline(text, options)?,
+        };
+        Ok(Message::default()
+            .entry(10, "version", b"1.0.0")
+            .entry(10, "result.json", json.as_bytes())
+            .entry(10, "result.txt", table.as_bytes()))
+    }
 }
 
 /// The inner request: the options of `docker build`.
@@ -960,10 +971,12 @@ impl Frontend {
         Ok(Self(options))
     }
 
-    fn targets(&self) -> bool {
-        self.0
-            .get("requestid")
-            .is_some_and(|id| id == "frontend.targets")
+    fn query(&self) -> Option<Query> {
+        match self.0.get("requestid")?.as_str() {
+            "frontend.targets" => Some(Query::Targets),
+            "frontend.outline" => Some(Query::Outline),
+            _ => None,
+        }
     }
 
     /// The Dockerfile comes from the client, and the context does not.
@@ -988,10 +1001,10 @@ impl Frontend {
                 // of aliases from --no-cache-filter in this same attribute.
                 "no-cache" if value.is_empty() => options.no_cache = true,
                 "no-cache" => {
-                    for stage in value.split(',') {
-                        ensure!(!stage.is_empty(), "empty stage in --no-cache-filter");
-                        options.no_cache_filter.insert(stage.to_ascii_lowercase());
-                    }
+                    options
+                        .no_cache_filter
+                        .add(value)
+                        .context("--no-cache-filter")?;
                 }
                 "image-resolve-mode" => match value.as_str() {
                     "local" | "default" | "" => {}
@@ -1005,13 +1018,14 @@ impl Frontend {
                     _ => bail!("Bolt's build engine does not support --network {value}"),
                 },
                 "add-hosts" => options.hosts = build::hosts(value)?,
-                "requestid" if self.targets() => {}
+                "requestid" if self.query().is_some() => {}
                 // What this build asks of the frontend.
                 "frontend.caps" => {
                     for wanted in value.split(',') {
                         let capability = wanted.strip_suffix("+forward").unwrap_or(wanted);
                         ensure!(
-                            capability == CONTEXTS || (capability == SUBREQUESTS && self.targets()),
+                            capability == CONTEXTS
+                                || (capability == SUBREQUESTS && self.query().is_some()),
                             "Bolt's build engine does not support {wanted}"
                         );
                     }
@@ -1259,6 +1273,7 @@ mod tests {
             ("vcs:unknown", "x"),
             ("context:other", "oci-layout://x"),
             ("no-cache", "test,,release"),
+            ("no-cache", "--pull"),
             ("force-network-mode", "host"),
             ("add-hosts", "a=host-gateway"),
             ("requestid", "frontend.lint"),
@@ -1283,14 +1298,32 @@ mod tests {
             Frontend::parse(&request(&message)).unwrap()
         };
         let listing = frontend("frontend.targets");
-        assert!(listing.targets());
+        assert_eq!(listing.query(), Some(Query::Targets));
         assert!(listing.options().is_ok());
-        for name in ["frontend.lint", "frontend.outline", "unrecognized"] {
+        let outline = frontend("frontend.outline");
+        assert_eq!(outline.query(), Some(Query::Outline));
+        let options = outline.options().unwrap();
+        let response = Query::Outline
+            .metadata("FROM scratch AS test\nARG FORMAT=json\n", &options)
+            .unwrap();
+        let mut reply = BTreeMap::new();
+        fields(&request(&response), |number, value| {
+            assert_eq!(number, 10);
+            entry(value.bytes()?, &mut reply)
+        })
+        .unwrap();
+        assert_eq!(reply["version"], "1.0.0");
+        assert!(reply["result.txt"].contains("BUILD ARG"));
+        let result: serde_json::Value = serde_json::from_str(&reply["result.json"]).unwrap();
+        assert_eq!(result["name"], "test");
+        assert_eq!(result["args"][0]["value"], "json");
+        for name in ["frontend.lint", "frontend.outline.extra", "unrecognized"] {
             assert!(frontend(name).options().is_err());
         }
         let file = "# compile Build the tools\nFROM --platform=$BUILDPLATFORM demo AS compile\n\
                     RUN <<EOF\nFROM ignored AS fake\nEOF\n\
                     # package discarded\n\nFROM scratch AS package\n";
+        let target_metadata = |text: &str| Query::Targets.metadata(text, &options);
         let message = target_metadata(file).unwrap();
         let mut metadata = BTreeMap::new();
         fields(&request(&message), |number, value| {

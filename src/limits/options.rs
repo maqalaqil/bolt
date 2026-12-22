@@ -156,10 +156,10 @@ pub(crate) fn parse_host(host: &Map<String, Value>, limits: &mut Limits) -> Resu
     if let Some(pids) = number("PidsLimit")? {
         limits.pids = Some(pids);
     }
-    let (period, quota) = (number("CpuPeriod")?, number("CpuQuota")?);
+    let period = number("CpuPeriod")?;
     if let Some(nano) = number("NanoCpus")? {
         ensure!(
-            period.is_none() && quota.is_none(),
+            period.is_none() && !host.contains_key("CpuQuota"),
             "choose NanoCpus or CpuQuota and CpuPeriod"
         );
         // One quota microsecond of a 100 ms period is 10000 billionths.
@@ -169,8 +169,13 @@ pub(crate) fn parse_host(host: &Map<String, Value>, limits: &mut Limits) -> Resu
     if let Some(period) = period {
         limits.cpu_period = Some(period);
     }
-    if let Some(quota) = quota {
+    if host.get("CpuQuota").is_some_and(|value| *value == -1) {
+        limits.cpu_quota = None;
+    } else if let Some(quota) = number("CpuQuota")? {
         limits.cpu_quota = Some(quota);
+        // Keep an explicit quota in microseconds through inspect. Converting
+        // arbitrary quotas back to NanoCpus can overflow and lose the limit.
+        limits.cpu_period.get_or_insert(DEFAULT_PERIOD);
     }
     if let Some(shares) = number("CpuShares")? {
         limits.cpu_shares = Some(shares);

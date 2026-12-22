@@ -53,6 +53,7 @@ The three runs print `hello from Bolt`, the Alpine release and `/app`, respectiv
 | `--cache-from`, `--cache-to` | Read or write the cache in [a directory](#move-the-cache-between-machines). |
 | `--pull` | Check the registry for updated base images. A digest pin still selects that exact image. |
 | `--no-cache` | Run every step again. |
+| `--no-cache-filter STAGE[,STAGE...]` | [Rebuild selected stages](#rebuild-selected-stages-with-bolt) from source after dev.32. |
 | `-o DEST`, `--output DEST` | [Store the files](#get-files-instead-of-an-image) of the last stage in a directory or a tar archive. No image is created. |
 | `-q`, `--quiet` | Print only the image ID. A failed build still shows its output. |
 | `--iidfile FILE` | Write the image ID to a file. |
@@ -77,7 +78,40 @@ docker buildx build --call=targets .
 
 Buildx lists stages in Dockerfile order and marks the last as the default. To describe a stage named `package`, put a comment such as `# package Assemble the application` directly above its `FROM … AS package`. Use the stage name with `--target` on a subsequent build.
 
-Bolt reads the local Dockerfile through the client session. It does not request secrets, pull base images, execute steps or create an image. The result omits the Dockerfile source and line locations. Remote contexts, custom frontends, `--call=outline` and `--check` are unsupported here. Listing targets cannot establish whether a build will succeed.
+Bolt reads the local Dockerfile through the client session. It does not request secrets, pull base images, execute steps or create an image. The result omits the Dockerfile source and line locations. Remote contexts, custom frontends and `--check` are unsupported here. Listing targets cannot establish whether a build will succeed.
+
+### Inspect build inputs with Buildx
+
+With Bolt built from source after dev.32, use `--call=outline` to check the arguments and mounts needed by a target before building it.
+
+```sh
+docker buildx build --call=outline --target package .
+docker buildx build --call=outline,format=json --target package .
+```
+
+Omit `--target` to inspect the last stage. The outline includes the selected stage and its dependencies, including stages used through `COPY --from` and `RUN --mount=from`. It lists declared build arguments and their values, referenced global arguments, secret and SSH mount IDs and whether each mount is required. Put a comment such as `# FORMAT Archive format` immediately above `ARG FORMAT=tgz` to document it. A bare `ARG` never takes its displayed default from a same-named `ENV`. Treat the output as sensitive if you supplied `--build-arg` values. Use [secret mounts](#secrets-and-ssh-keys) for credentials.
+
+Bolt reads one local Dockerfile without requesting secrets, contacting an SSH agent, pulling images or executing instructions. It cannot see settings or `ONBUILD` triggers from external images. Remote or additional contexts, custom frontends, source bytes and line locations are unsupported. An outline does not check whether the image will build.
+
+### Rebuild selected stages with Bolt
+
+With Bolt built from source after dev.32, you can rerun a stage that uses a changed secret while keeping cached dependencies. For a Dockerfile with `FROM … AS deps` and `FROM deps AS package`, run
+
+```sh
+bolt build --no-cache-filter package -t app:dev .
+```
+
+For `bolt compose build`, put the stage names under `build` in `compose.yaml`.
+
+```yaml
+services:
+  app:
+    build:
+      context: .
+      no_cache_filter: [package]
+```
+
+Repeat the flag or pass a comma-separated list to refresh several stages. Bolt ignores case and duplicate names, skips unknown aliases and rejects empty or malformed names. Use either the stage filter or the whole-build switch (`--no-cache` or `build.no_cache: true`). Bolt forwards the same stage names when it uses BuildKit.
 
 ### Rebuild selected stages with Buildx
 
@@ -87,7 +121,7 @@ In dev.32, [Docker clients connected to Bolt](docker-cli.md#buildx) can use [`--
 docker buildx build --no-cache-filter package -t app:dev .
 ```
 
-To refresh both stages, use `--no-cache-filter deps,package`. Bolt matches aliases case-insensitively. A name that matches no stage has no effect. The filter does not select a target or run unreachable stages. Other stages follow normal cache rules and may rebuild when their inputs change. Cache mounts keep their contents. Use `--no-cache` alone to rerun all required stages. The native `bolt build` command and the classic Docker endpoint still support only the whole-build switch.
+To refresh both stages, use `--no-cache-filter deps,package`. Bolt matches aliases case-insensitively. A name that matches no stage has no effect. The filter does not select a target or run unreachable stages. Other stages follow normal cache rules and may rebuild when their inputs change. Cache mounts keep their contents. Use `--no-cache` alone to rerun all required stages. The classic Docker endpoint supports only the whole-build switch.
 
 ### Files from an address
 

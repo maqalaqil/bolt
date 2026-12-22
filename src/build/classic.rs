@@ -25,7 +25,7 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs::{self, DirBuilder, File},
     io::{self, Read},
     os::{
@@ -49,7 +49,7 @@ pub(crate) struct Options {
     pub labels: Vec<(String, String)>,
     pub target: Option<String>,
     pub no_cache: bool,
-    pub no_cache_filter: HashSet<String>,
+    pub no_cache_filter: super::StageFilter,
     pub pull: bool,
     /// Commands get no network.
     pub offline: bool,
@@ -74,11 +74,39 @@ pub(crate) struct Options {
     pub output: Option<File>,
 }
 
+mod outline;
+pub(crate) use outline::outline;
+
+/// Only a contiguous block immediately above a FROM or ARG can document it.
+fn descriptions<'a>(text: &'a str, file: &Dockerfile) -> HashMap<(usize, &'a str), &'a str> {
+    let mut lines = text.lines().enumerate().peekable();
+    let mut docs = HashMap::new();
+    let mut comments = HashMap::new();
+    for step in &file.instructions {
+        comments.clear();
+        while let Some((_, line)) = lines.next_if(|(index, _)| *index + 1 < step.line) {
+            if let Some(comment) = line.trim().strip_prefix('#') {
+                if let Some((name, doc)) = comment.trim().split_once(' ') {
+                    if !doc.trim().is_empty() && !doc.contains(char::is_control) {
+                        comments.entry(name).or_insert(doc.trim());
+                    }
+                }
+            } else {
+                comments.clear();
+            }
+        }
+        if matches!(step.kind, Kind::From { .. } | Kind::Arg(_)) {
+            docs.extend(comments.drain().map(|(name, doc)| ((step.line, name), doc)));
+        }
+    }
+    docs
+}
+
 /// Buildx asks for all stages in source order, even unreachable ones.
 /// Parse the file, but never resolve a base, expand arguments or plan a RUN.
 pub(crate) fn targets(text: &str) -> Result<(String, String)> {
     let file = engine::parse(text)?;
-    let mut lines = text.lines().enumerate().peekable();
+    let comments = descriptions(text, &file);
     let mut stages = file
         .instructions
         .iter()
@@ -93,21 +121,10 @@ pub(crate) fn targets(text: &str) -> Result<(String, String)> {
         step.allow(&["platform"])?;
         let platform = step.flag("platform")?.unwrap_or_default();
         let default = stages.peek().is_none();
-        let mut description = "";
-        // Only the contiguous comment block above this FROM can document it.
-        while let Some((_, line)) = lines.next_if(|(index, _)| *index + 1 < step.line) {
-            match line.trim().strip_prefix('#') {
-                None => description = "",
-                Some(comment) if !name.is_empty() && description.is_empty() => {
-                    if let Some((alias, doc)) = comment.trim().split_once(' ') {
-                        if alias == name && !doc.contains(char::is_control) {
-                            description = doc.trim();
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        let description = comments
+            .get(&(step.line, name))
+            .copied()
+            .unwrap_or_default();
         targets.push(serde_json::json!({
             "name": name, "default": default, "description": description,
             "base": base, "platform": platform,
@@ -394,10 +411,8 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 }
 
 impl Options {
-    /// The Dockerfile parser lowercases stage aliases. Unnamed stages and
-    /// extra directory contexts have no alias, even if progress gives one.
     pub fn skip_cache(&self, stage: Option<&str>) -> bool {
-        self.no_cache || stage.is_some_and(|name| self.no_cache_filter.contains(name))
+        self.no_cache || self.no_cache_filter.matches(stage)
     }
 
     /// Get a context from an address that the client sent. It is complete

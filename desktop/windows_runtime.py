@@ -239,7 +239,7 @@ def connect(run: engine.Runner, app_dir: Path):
         if len(probe) != 2 or "wsl2" not in probe[0].lower() or probe[1] != state["token"]:
             raise RuntimeError("Could not verify Bolt's dedicated WSL 2 guest. No guest files were changed.")
         _verify_payload(run, prefix, app_dir, files)
-        client = engine.Engine(BIN, prefix, f"Bolt · WSL 2 · {name}", "x86_64")
+        client = engine.Engine(BIN, prefix, f"Bolt · WSL 2 · {name}", "x86_64", managed_wsl=True)
         version = run.run(client.arguments("--version")).checked().strip()
         if not re.fullmatch(r"bolt [0-9][0-9A-Za-z._+-]*", version):
             raise RuntimeError("The bundled engine did not report a Bolt version.")

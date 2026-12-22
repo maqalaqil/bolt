@@ -1,4 +1,6 @@
 use super::*;
+#[path = "../common/affinity.rs"]
+mod affinity;
 
 /// Read chunks of a stats stream as JSON lines.
 fn stats_lines(server: &Server, job: &str) -> impl Iterator<Item = Value> {
@@ -215,6 +217,15 @@ fn update_changes_a_running_container_and_survives_restart() {
     update(json!({"BlkioWeight":100}), 400);
     update(json!({"Nonsense":1}), 400);
     assert_eq!(host()["NanoCpus"], 500_000_000);
+    update(json!({"CpuQuota":25000}), 200);
+    assert_eq!(kernel("cpu.max"), "25000 100000");
+    assert_eq!(host()["CpuQuota"], 25000);
+    assert_eq!(host()["NanoCpus"], 0);
+    update(json!({"CpuPeriod":50000}), 200);
+    assert_eq!(kernel("cpu.max"), "25000 50000");
+    update(json!({"CpuQuota":-1}), 200);
+    assert_eq!(kernel("cpu.max"), "max 50000");
+    assert_eq!(host()["CpuQuota"], 0);
     server.call("POST", &format!("{job}/restart?t=0"), 204);
     let pid = server.call("GET", &format!("{job}/json"), 200)["State"]["Pid"].clone();
     let max = fs::read_to_string(format!("/proc/{pid}/root/sys/fs/cgroup/memory.max"));
@@ -280,17 +291,18 @@ pub(super) fn session() -> bool {
 #[ignore = "requires BOLT_TEST_ROOTFS and Linux user namespaces"]
 fn limits_apply_and_appear_in_inspect() {
     let mut server = Server::with_demo("limits");
+    let cpu = affinity::allowed_cpu();
     let host = json!({
         "NetworkMode":"none", "Memory":64 << 20, "MemorySwap":64 << 20,
         "MemoryReservation":32 << 20, "NanoCpus":375_000_000, "CpuShares":512,
-        "CpusetCpus":"0", "PidsLimit":8, "ShmSize":2 << 20,
+        "CpusetCpus":cpu, "PidsLimit":8, "ShmSize":2 << 20,
         "Ulimits":[{"Name":"nofile","Soft":64,"Hard":128}]
     });
     let job = server.create(
         &[
             "/bin/sh",
             "-ec",
-            "cd /sys/fs/cgroup; cat memory.max memory.swap.max pids.max cpu.max; ulimit -n; \
+            "cd /sys/fs/cgroup; cat memory.max memory.swap.max pids.max cpu.max cpuset.cpus.effective; ulimit -n; \
              df -k /dev/shm | awk 'NR==2 {print $2}'",
         ],
         host.clone(),
@@ -311,7 +323,7 @@ fn limits_apply_and_appear_in_inspect() {
         assert_eq!(exit["StatusCode"], 0, "{}", String::from_utf8_lossy(&err));
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "67108864\n0\n8\n37500 100000\n64\n2048\n"
+            format!("67108864\n0\n8\n37500 100000\n{cpu}\n64\n2048\n")
         );
 
         // Files in /dev/shm count as memory, so the kernel ends this job. The

@@ -21,6 +21,7 @@ mod plan;
 mod prepared;
 pub(crate) mod remote;
 mod ssh;
+mod stages;
 mod state;
 mod transfer;
 mod tree;
@@ -31,6 +32,7 @@ pub(crate) use hosts::{list as hosts, parse as host};
 pub(crate) use plan::platform;
 pub(crate) const MAX_DOCKERFILE: u64 = dockerfile::MAX_FILE;
 pub(crate) use prepared::Prepared;
+pub(crate) use stages::StageFilter;
 pub(crate) use worker::{wait_any, Worker};
 
 use crate::{builder, image, registry};
@@ -85,7 +87,7 @@ impl Build {
                 args: options.args.clone(),
                 target: options.target.as_deref(),
                 platform: options.platform.clone(),
-                skip_cache: &|_| options.no_cache,
+                skip_cache: &|stage| options.no_cache || options.no_cache_filter.matches(stage),
                 pull: options.pull,
                 offline: options.offline,
                 tags: options.tags.iter().map(String::as_str).collect(),
@@ -177,6 +179,8 @@ impl Build {
         }
         if options.no_cache {
             build.arg("--no-cache");
+        } else if let Some(stages) = options.no_cache_filter.names() {
+            build.arg("--opt").arg(format!("no-cache={stages}"));
         }
         // A constant exporter keeps local tags and paths out of BuildKit's CSV
         // options. Build progress is inherited on stderr. Only stdout is tar.

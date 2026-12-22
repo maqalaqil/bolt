@@ -36,7 +36,7 @@ cleanup() {
         tail -n 40 "$work/bolt.log" >&2
     fi
     rm -rf -- "$work"
-    if ((status == 0)); then
+    if ((status == 0)) && [[ ${BOLT_TEST_COMPOSE_LIMITS:-} != only ]]; then
         echo "Verified Docker Compose ls, up, ps, logs, exec, run, port, bridge DNS, restart and down against the private Bolt socket."
     fi
     exit "$status"
@@ -83,6 +83,62 @@ client --version
 client compose version || fail "install a system-wide Compose plugin or set BOLT_COMPOSE_PLUGIN"
 [[ $(client version --format '{{.Server.Platform.Name}}') == Bolt ]] ||
     fail "the private endpoint did not identify itself as Bolt"
+
+# Opt in on hosts with delegated cpu, cpuset and memory controllers. The
+# release jobs run just this project with the executable from the archive.
+if [[ ${BOLT_TEST_COMPOSE_LIMITS:-} == 1 || ${BOLT_TEST_COMPOSE_LIMITS:-} == only ]]; then
+    cpu=$(awk '/^Cpus_allowed_list:/ {split($2, ids, /[-,]/); print ids[1]}' /proc/self/status)
+    [[ $cpu =~ ^[0-9]+$ ]] || fail "cannot identify an available CPU"
+    cat > limits.yaml <<YAML
+services:
+  worker:
+    image: local:demo
+    network_mode: none
+    command: [sleep, "120"]
+    cpu_period: 50000
+    cpu_quota: 25000
+    cpu_shares: 2
+    cpuset: "$cpu"
+    mem_limit: 64m
+    memswap_limit: 96m
+YAML
+    limits() {
+        client compose -f "$work/limits.yaml" -p bolt-limits "$@"
+    }
+    limits up -d --pull never --no-build
+    worker=$(limits ps --quiet worker)
+    [[ -n $worker ]] || fail "Compose did not start the limited service"
+    check_limits() {
+        local quota=$1 kernel=$2 expected actual
+        client inspect --type container "$worker" > worker.json
+        python3 - "$cpu" "$quota" <<'PY'
+import json
+import sys
+
+with open("worker.json") as source:
+    [container] = json.load(source)
+host = container["HostConfig"]
+expected = dict(CpuPeriod=50000, CpuQuota=int(sys.argv[2]), NanoCpus=0,
+                CpuShares=2, CpusetCpus=sys.argv[1], Memory=64 << 20, MemorySwap=96 << 20)
+for key, value in expected.items():
+    if host.get(key) != value:
+        raise SystemExit(f"inspect {key} expected {value}, got {host.get(key)!r}")
+PY
+        actual=$(limits exec -T worker sh -ec \
+            'cd /sys/fs/cgroup; cat cpu.max cpu.weight cpuset.cpus cpuset.cpus.effective memory.max memory.swap.max' </dev/null)
+        expected=$(printf '%s 50000\n1\n%s\n%s\n67108864\n33554432' "$kernel" "$cpu" "$cpu")
+        [[ $actual == "$expected" ]] ||
+            fail "unexpected cgroup values after setting quota $quota: $actual"
+    }
+    check_limits 25000 25000
+    client update --cpu-quota=-1 "$worker" >/dev/null
+    check_limits 0 max
+    limits down -t 0
+    remaining=$(client ps -aq --filter label=com.docker.compose.project=bolt-limits)
+    [[ -z $remaining ]] || fail "Compose left the limited service behind"
+    echo "Verified Compose CPU, placement and swap controls and quota removal on $(uname -m)."
+    if [[ $BOLT_TEST_COMPOSE_LIMITS == only ]]; then exit 0; fi
+fi
 
 # Supply our own local project to avoid walking up to a user's Compose file.
 # Docker run supplies the metadata. Compose only reads project and job state.

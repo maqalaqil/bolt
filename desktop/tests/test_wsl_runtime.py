@@ -115,6 +115,7 @@ class RuntimeTests(unittest.TestCase):
     def test_first_start_and_upgrade_preserve_users_images_and_guest(self):
         client, version, images = self.connect()
         self.assertIn(self.name, client.prefix)
+        self.assertTrue(client.managed_wsl)
         self.assertEqual(version, "bolt 0.3.0-test")
         self.assertEqual(images, {"alpine:demo": "sha256:" + self.starter})
         self.assertTrue(json.loads(self.record.read_text())["ready"])

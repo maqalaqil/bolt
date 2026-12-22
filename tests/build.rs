@@ -146,6 +146,40 @@ fn base_image_resolution_and_build_cache_are_independent() {
 }
 
 #[test]
+fn buildkit_receives_one_stage_filter_without_disabling_all_caching() {
+    let p = Project::new("stage-filter");
+    p.helper("buildctl", r#"printf '%s\n' "$@" > arguments; exit 23"#);
+    let out = p
+        .build(&[
+            "--builder=buildkit",
+            "-t",
+            "demo",
+            "--no-cache-filter",
+            "Package,test",
+            "--no-cache-filter=lint,test",
+            "app source",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(125), "{out:?}");
+    let actual = fs::read_to_string(p.0.join("arguments")).unwrap();
+    let args: Vec<_> = actual.lines().collect();
+    assert!(!args.contains(&"--no-cache"), "{args:?}");
+    assert_eq!(
+        args.iter()
+            .filter(|arg| arg.starts_with("no-cache="))
+            .count(),
+        1
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--opt", "no-cache=lint,package,test"]),
+        "{args:?}"
+    );
+    p.check_cleanup();
+}
+
+#[test]
 fn failed_build_or_validation_keeps_old_image_and_cleans_scratch() {
     let p = Project::new("failed");
     p.layer();

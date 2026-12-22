@@ -2,7 +2,7 @@
 //! cgroup until the first of these requests needs one.
 use super::{docker, error, purge::Report, Container, Http, Pending, Reply, State};
 use crate::limits::{Adoption, Freezer, Limits, Setup};
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::{
     rc::Rc,
@@ -49,7 +49,7 @@ fn refused(error: &dyn std::fmt::Display) -> (u16, Value) {
 }
 
 /// Docker's client sends every field. Zero, null and "" leave it unchanged,
-/// and -1 removes the limit on tasks.
+/// and -1 removes an existing task limit or CPU quota.
 fn changed(limits: &Limits, body: &[u8]) -> Result<Limits> {
     let mut body: Value = serde_json::from_slice(body)?;
     let fields = body.as_object_mut().context("expected JSON object")?;
@@ -63,13 +63,6 @@ fn changed(limits: &Limits, body: &[u8]) -> Result<Limits> {
             || !crate::limits::HOST_FIELDS.contains(&k.as_str())
     }) {
         anyhow::bail!("cannot update container option {field:?}");
-    }
-    // A new memory limit without a new total keeps the total, as in Docker.
-    if fields.contains_key("CpuQuota") || fields.contains_key("CpuPeriod") {
-        ensure!(
-            !fields.contains_key("NanoCpus"),
-            "choose NanoCpus or CpuQuota and CpuPeriod"
-        );
     }
     crate::limits::parse_host(fields, &mut limits)?;
     limits.validate()?;
@@ -339,6 +332,23 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updating_the_cpu_quota_keeps_the_period_and_allows_removal() -> Result<()> {
+        let original = changed(
+            &Limits::default(),
+            br#"{"CpuQuota":25000,"CpuPeriod":50000}"#,
+        )?;
+        let smaller = changed(&original, br#"{"CpuQuota":12500,"CpuPeriod":0}"#)?;
+        assert_eq!(smaller.cpus(), Some(0.25));
+        assert_eq!(changed(&smaller, br#"{"CpuQuota":0}"#)?, smaller);
+        let cleared = changed(&smaller, br#"{"CpuQuota":-1}"#)?;
+        assert_eq!(cleared.cpu_quota, None);
+        assert_eq!(cleared.cpu_period, Some(50000));
+        assert_eq!(cleared.settings()?[0].value, "max 50000");
+        assert!(changed(&original, br#"{"CpuQuota":-1,"NanoCpus":1000000000}"#).is_err());
+        Ok(())
+    }
 
     #[test]
     fn updates_keep_what_the_client_leaves_out() -> Result<()> {

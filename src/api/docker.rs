@@ -330,6 +330,59 @@ mod tests {
     }
 
     #[test]
+    fn compose_resource_controls_reach_cgroups_and_inspect() -> Result<()> {
+        let mut body = client("compose");
+        let controls = json!({
+            "Memory":64 << 20, "MemorySwap":96 << 20,
+            "CpuQuota":25000, "CpuPeriod":50000, "CpuShares":2, "CpusetCpus":"0-1"
+        });
+        for (field, value) in controls.as_object().unwrap() {
+            body["HostConfig"][field] = value.clone();
+        }
+        let (_, job, _) = parse(&body)?;
+        let settings = job.limits.settings()?;
+        for (file, expected) in [
+            ("cpu.max", "25000 50000"),
+            ("cpu.weight", "1"),
+            ("cpuset.cpus", "0-1"),
+            ("memory.max", "67108864"),
+            ("memory.swap.max", "33554432"),
+        ] {
+            let entry = settings.iter().find(|s| s.file == file).unwrap();
+            assert_eq!(entry.value, expected, "{file}");
+        }
+        let mut shown = Map::new();
+        job.limits.describe(&mut shown);
+        for (field, value) in controls.as_object().unwrap() {
+            assert_eq!(shown.get(field), Some(value), "{field}");
+        }
+        assert_eq!(shown["NanoCpus"], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn compose_quota_without_a_period_stays_in_microseconds() -> Result<()> {
+        let mut body = client("compose");
+        for quota in [25000_u64, 2_000_000_000_000_000] {
+            body["HostConfig"]["CpuQuota"] = json!(quota);
+            let (_, job, _) = parse(&body)?;
+            let mut shown = Map::new();
+            job.limits.describe(&mut shown);
+            assert_eq!(shown["CpuQuota"], quota);
+            assert_eq!(shown["CpuPeriod"], 100000);
+            assert_eq!(shown["NanoCpus"], 0);
+        }
+        body["HostConfig"]["CpuQuota"] = json!(-1);
+        assert!(parse(&body)?.1.limits.settings()?.is_empty());
+        body["HostConfig"]["NanoCpus"] = json!(500_000_000);
+        assert!(parse(&body).is_err());
+        body["HostConfig"]["NanoCpus"] = json!(0);
+        body["HostConfig"]["CpuQuota"] = json!(-2);
+        assert!(parse(&body).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn every_known_field_may_be_null() {
         let cli = client("cli");
         for (host, fields) in [(false, &cli), (true, &cli["HostConfig"])] {

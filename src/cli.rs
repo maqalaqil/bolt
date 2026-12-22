@@ -1,10 +1,10 @@
-//! Docker-style commands for containers and networks on the Bolt server. Each
-//! one is a single Engine API request, so the server stays the only owner of
-//! container state and both interfaces always agree.
+//! Docker-style commands for containers and networks on the Bolt server. The
+//! server stays the only owner of container state.
 pub(crate) mod args;
 mod attach;
 mod events;
 mod format;
+mod list;
 mod networks;
 mod session;
 mod usage;
@@ -63,9 +63,10 @@ fn run(server: &mut Server, command: &str, args: Vec<String>) -> Result<i32> {
         "network" => networks::execute(server, args),
         "container" => {
             let usage =
-                "usage: bolt container attach|inspect|kill|prune|rename|restart|rm|start|wait ...";
+                "usage: bolt container attach|inspect|kill|ls|prune|rename|restart|rm|start|wait ...";
             let (command, rest) = split(args, usage)?;
             match command.as_str() {
+                "ls" => list::execute(&server.socket, rest),
                 "prune" => prune(server, rest),
                 "attach" | "inspect" | "kill" | "rename" | "restart" | "rm" | "start" | "wait" => {
                     run(server, &command, rest)

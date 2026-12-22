@@ -117,6 +117,23 @@ impl Plan {
         wanted: &Platform,
         named: &[(String, Named)],
     ) -> Result<Self> {
+        let escape = file.escape;
+        Self::with_expansion(file, args, target, wanted, named, |_, _, text, env| {
+            expand::word(text, env, escape)
+        })
+    }
+
+    /// Let an outline record which global ARGs each FROM or default uses.
+    /// The callback receives the line and, for a global ARG default, its
+    /// index within that line. Stage ARGs belong to State.
+    pub(super) fn with_expansion(
+        file: Dockerfile,
+        args: &Env,
+        target: Option<&str>,
+        wanted: &Platform,
+        named: &[(String, Named)],
+        mut expand: impl FnMut(usize, Option<usize>, &str, &Env) -> Result<String>,
+    ) -> Result<Self> {
         // Every directory becomes a stage behind those of the file.
         let steps = file.instructions.iter();
         let mut count = steps
@@ -149,10 +166,10 @@ impl Plan {
                     (Some(_), _) if replaced => {}
                     (Some(stage), _) => stage.steps.push(step),
                     (None, Kind::Arg(list)) => {
-                        for (name, default) in list {
+                        for (column, (name, default)) in list.iter().enumerate() {
                             let value = match (args.get(name), default) {
                                 (Some(value), _) => value.to_owned(),
-                                (None, Some(text)) => expand::word(text, &globals, file.escape)?,
+                                (None, Some(text)) => expand(line, Some(column), text, &globals)?,
                                 (None, None) => continue,
                             };
                             globals.set(name, &value);
@@ -164,14 +181,14 @@ impl Plan {
             };
             step.allow(&["platform"])?;
             let own = match step.flag("platform")? {
-                Some(text) => expand::word(text, &globals, file.escape)?,
+                Some(text) => expand(line, None, text, &globals)?,
                 None => String::new(),
             };
             let own = match own.as_str() {
                 "" => None,
                 text => Some(platform(text).with_context(|| format!("Dockerfile line {line}"))?),
             };
-            let image = expand::word(image, &globals, file.escape)
+            let image = expand(line, None, image, &globals)
                 .with_context(|| format!("Dockerfile line {line}"))?;
             ensure!(
                 !image.is_empty(),

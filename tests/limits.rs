@@ -1,6 +1,9 @@
 //! End-to-end checks with a trusted Alpine rootfs. Limits work without setup
 //! in a systemd user session. Set BOLT_TEST_CGROUP_PARENT to also check an
 //! already delegated cgroup v2 subtree.
+#[path = "common/affinity.rs"]
+mod affinity;
+
 use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
@@ -272,6 +275,56 @@ fn apply_limits_in_a_given_subtree() {
 }
 
 #[test]
+#[ignore = "set BOLT_TEST_ROOTFS and use a systemd session with CPU, cpuset and memory delegation"]
+fn compose_applies_cpu_and_swap_controls_in_both_modes() {
+    let store = Store::new("compose-limits");
+    if !session(&store) {
+        eprintln!("skipped: no systemd user session");
+        return;
+    }
+    let cpu = affinity::allowed_cpu();
+    fs::write(
+        store.0.join("compose.yaml"),
+        format!(
+            r#"
+services:
+  check:
+    image: limit
+    cpu_period: 50000
+    cpu_quota: 25000
+    cpu_shares: 2
+    cpuset: "{cpu}"
+    mem_limit: 64m
+    memswap_limit: 96m
+    command:
+      - cat
+      - /sys/fs/cgroup/cpu.max
+      - /sys/fs/cgroup/cpu.weight
+      - /sys/fs/cgroup/cpuset.cpus
+      - /sys/fs/cgroup/cpuset.cpus.effective
+      - /sys/fs/cgroup/memory.swap.max
+"#
+        ),
+    )
+    .unwrap();
+    for args in [&["up"][..], &["up", "--exit-code-from", "check"]] {
+        let result = store
+            .bolt()
+            .current_dir(&store.0)
+            .arg("compose")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            result.stdout,
+            format!("25000 50000\n1\n{cpu}\n{cpu}\n33554432\n").as_bytes(),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
 #[ignore = "set BOLT_TEST_ROOTFS"]
 fn limits_need_no_setup_in_a_user_session() {
     let store = Store::new("session");
@@ -281,6 +334,7 @@ fn limits_need_no_setup_in_a_user_session() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("enable-linger"));
         return;
     }
+    let cpu = affinity::allowed_cpu();
     let (child, line) = hold(
         store.bolt(),
         &[
@@ -290,7 +344,7 @@ fn limits_need_no_setup_in_a_user_session() {
             "--memory-reservation=32m",
             "--cpus=0.375",
             "--cpu-shares=1024",
-            "--cpuset-cpus=0",
+            &format!("--cpuset-cpus={cpu}"),
             "--pids-limit=8",
         ],
         // The job sees its own limits and cannot change them.
@@ -307,7 +361,8 @@ fn limits_need_no_setup_in_a_user_session() {
         ("memory.low", "33554432"),
         ("cpu.max", "37500 100000"),
         ("cpu.weight", "100"),
-        ("cpuset.cpus", "0"),
+        ("cpuset.cpus", cpu.as_str()),
+        ("cpuset.cpus.effective", cpu.as_str()),
         ("pids.max", "8"),
     ] {
         assert_eq!(

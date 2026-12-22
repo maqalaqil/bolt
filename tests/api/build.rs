@@ -353,6 +353,73 @@ fn buildx_lists_targets_without_executing_stages() {
         "{list}"
     );
     assert_eq!(builder.contexts(), 0);
+
+    // The default target is deliberately different. Collect inherited inputs
+    // without requesting credentials, uploading the context or running a step.
+    fs::write(project.join("Dockerfile"),
+        "FROM scratch AS tools\n# FORMAT Archive format\nARG FORMAT=tgz\nRUN false\n\
+         # app Ship binaries\nFROM tools AS app\nRUN --mount=type=secret,id=missing,required=true false\n\
+         RUN --mount=type=ssh,id=builder,required=true false\n\
+         FROM scratch AS extra\nARG UNRELATED=no\n",
+    ).unwrap();
+    let output = docker_command(
+        server,
+        &[
+            "buildx",
+            "build",
+            "--call=outline",
+            "--target",
+            "app",
+            "--build-arg",
+            "FORMAT=zip",
+        ],
+    )
+    .unwrap()
+    .arg(&project)
+    .output()
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let outline = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "Ship binaries",
+        "FORMAT",
+        "zip",
+        "Archive format",
+        "missing",
+        "true",
+    ] {
+        assert!(outline.contains(expected), "{expected}: {outline}");
+    }
+    assert!(!outline.contains("UNRELATED"), "{outline}");
+
+    // The CLI renders the table itself. Also check the JSON that automation
+    // consumes, without relying on the terminal's column spacing.
+    let output = docker_command(
+        server,
+        &[
+            "buildx",
+            "build",
+            "--call=outline,format=json",
+            "--target",
+            "app",
+        ],
+    )
+    .unwrap()
+    .arg(&project)
+    .output()
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["name"], "app");
+    assert_eq!(result["args"].as_array().unwrap().len(), 1);
+    assert_eq!(result["args"][0]["name"], "FORMAT");
+    assert_eq!(result["args"][0]["value"], "tgz");
+    assert_eq!(result["secrets"][0]["name"], "missing");
+    assert_eq!(result["secrets"][0]["required"], true);
+    assert_eq!(result["ssh"][0]["name"], "builder");
+    assert_eq!(result["ssh"][0]["required"], true);
+    assert!(result.get("sources").is_none());
+    assert_eq!(builder.contexts(), 0);
 }
 
 #[test]

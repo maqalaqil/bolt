@@ -194,6 +194,16 @@ impl State {
         }
     }
 
+    /// Inspect an ARG after applying its declaration. Never list implicit
+    /// proxy settings or unrelated environment variables in an outline.
+    pub(super) fn argument(&self, name: &str) -> Option<&str> {
+        self.args
+            .iter()
+            .any(|arg| arg == name)
+            .then(|| self.values.get(name))
+            .flatten()
+    }
+
     fn word(&self, text: &str) -> Result<String> {
         expand::word(text, &self.values, self.escape)
     }

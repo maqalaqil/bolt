@@ -1,0 +1,113 @@
+import json
+import os
+from pathlib import Path
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import app
+import engine
+import api_containers as api
+from test_engine import Queue
+
+
+def sample(**changes):
+    record = dict(name="demo-db", image="postgres:16", id="a" * 64, project="demo", service="database",
+                  state="running", status="Up 12 seconds (health: starting)",
+                  ports=[dict(address="::1", published=54320, target=5432, protocol="tcp"),
+                         dict(address=None, published=None, target=53, protocol="udp")])
+    return dict(record, **changes)
+
+
+class SnapshotTests(unittest.TestCase):
+    def test_only_the_configured_runtime_and_fixed_read_only_command(self):
+        for runtime in (engine.Engine("/opt/bolt"),
+                        engine.Engine("/opt/bolt", ("wsl.exe", "--distribution", "Custom", "--exec")),
+                        engine.Engine("/opt/bolt", ("wsl.exe", "--distribution", "Bolt", "--exec"), managed_wsl=True)):
+            queue = Queue(json.dumps([sample()]))
+            entry, = api.snapshot(runtime, queue)
+            flags = ["--wsl"] if runtime.managed_wsl else []
+            self.assertEqual(queue.argv, [runtime.arguments("container", "ls", "--all", "--json", *flags, timeout=12)])
+            self.assertTrue(entry.matches("database", "running"))
+            self.assertFalse(entry.matches("demo", "paused"))
+            self.assertTrue(entry.matches("54320", None))
+            self.assertIn("[::1]:54320 → 5432/tcp", entry.ports)
+            self.assertIn("53/udp (exposed only)", entry.ports)
+            with self.assertRaises(ValueError):
+                engine.checked_id(entry.id)
+
+    def test_original_image_spelling_keeps_the_whole_snapshot_readable(self):
+        # An OCI tag and the default Docker Hub prefix both disappear
+        # when Bolt resolves this request to a 255-byte store entry.
+        digest = "@sha256:" + "1" * 64
+        original = "docker.io/library/" + "a" * 183 + ":latest" + digest
+        other = sample(name="other", id="b" * 64, image=original)
+        first, second = api.records(json.dumps([sample(), other]))
+        self.assertEqual(first.name, "demo-db")
+        self.assertEqual(second.image, original)
+        with self.assertRaises(ValueError):
+            engine.stored_image(original)
+        with self.assertRaises(ValueError):
+            api.records(json.dumps([sample(image=original.replace(":latest", "a:latest"))]))
+
+    def test_bad_or_partial_results_never_become_rows(self):
+        invalid = [sample(id="a" * 32), sample(name="--option"), sample(project="<b>bad"),
+                   sample(ports=[{}]), sample(state="unknown"), sample(status="bad\noutput"),
+                   sample(ports=[dict(address="::1", published=True, target=80, protocol="udp")])]
+        for rows in [[sample(), sample()], {}, *[[sample(), item] for item in invalid]]:
+            with self.assertRaises(ValueError):
+                api.records(json.dumps(rows))
+        for managed in (True, False):
+            with self.assertRaisesRegex(ValueError, "256 KiB") as caught:
+                api.snapshot(engine.Engine("/bolt", managed_wsl=managed), Queue("[]\n… Output capped at 256 KiB."))
+            self.assertEqual("--wsl" in str(caught.exception), managed)
+
+
+class SnapshotDialogTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.gui = app.application()
+
+    def wait(self, window):
+        limit = time.monotonic() + 5
+        while window.worker and time.monotonic() < limit:
+            self.gui.processEvents()
+            time.sleep(.005)
+        self.assertIsNone(window.worker)
+
+    def test_explicit_load_filter_and_safe_failure(self):
+        other = sample(name="other", id="b" * 64, state="exited", status="Exited (1) 3 seconds ago")
+        reply = engine.Result(0, json.dumps([sample(), other]))
+        with patch.object(engine.Runner, "run", side_effect=[reply, engine.Result(125, "raw diagnostic")]) as run:
+            window = api.ApiContainers(None, engine.Engine("/bolt"))
+            self.addCleanup(window.reject)
+            window.show()
+            self.gui.processEvents()
+            run.assert_not_called()
+            window.load.click()
+            self.wait(window)
+            self.assertEqual(window.table.rowCount(), 2)
+            window.state.setCurrentText("Exited")
+            self.assertEqual(window.table.rowCount(), 1)
+            window.table.setCurrentCell(0, 0)
+            self.assertIn("Exited (1)", window.details.toPlainText())
+            self.assertTrue(window.copy.isEnabled())
+            window.search.setText("no match")
+            self.assertFalse(window.copy.isEnabled())
+            self.assertFalse(window.details.toPlainText())
+            window.search.clear()
+            window.table.setCurrentCell(0, 0)
+            self.assertEqual(window.selected.id, other["id"])
+            window.load.click()
+            self.wait(window)
+            self.assertEqual(run.call_count, 2)
+            self.assertIn("bolt serve", window.notice.text())
+            self.assertNotIn("raw diagnostic", window.notice.text())
+            self.assertIsNone(window.selected)
+            self.assertFalse(window.copy.isEnabled())
+            self.assertFalse(window.details.toPlainText())
+            self.assertEqual(window.table.rowCount(), 0)

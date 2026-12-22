@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "usage: bolt build {-t TAG [-t TAG] | -o DIR|-|type=tar,dest=FILE} [-f FILE|-] [--build-arg NAME[=VALUE]] [--target STAGE] [--platform linux/ARCH] [--label NAME=VALUE] [--secret id=ID[,src=FILE|,env=NAME]] [--ssh default|ID[=SOCKET]] [--network default|none] [--cache-from type=local,src=DIR] [--cache-to type=local,dest=DIR[,mode=max]] [--pull] [--no-cache] [-q] [--iidfile FILE] [--builder auto|native|buildkit] DIRECTORY|ADDRESS|-";
+const USAGE: &str = "usage: bolt build {-t TAG [-t TAG] | -o DIR|-|type=tar,dest=FILE} [-f FILE|-] [--build-arg NAME[=VALUE]] [--target STAGE] [--platform linux/ARCH] [--label NAME=VALUE] [--secret id=ID[,src=FILE|,env=NAME]] [--ssh default|ID[=SOCKET]] [--network default|none] [--cache-from type=local,src=DIR] [--cache-to type=local,dest=DIR[,mode=max]] [--pull] [--no-cache | --no-cache-filter STAGE[,STAGE...]] [-q] [--iidfile FILE] [--builder auto|native|buildkit] DIRECTORY|ADDRESS|-";
 
 pub struct Options {
     pub tags: Vec<String>,
@@ -50,6 +50,7 @@ pub struct Options {
     pub offline: bool,
     pub pull: bool,
     pub no_cache: bool,
+    pub no_cache_filter: super::StageFilter,
     pub quiet: bool,
     pub id_file: Option<PathBuf>,
     /// None if the command did not choose, then the saved choice counts.
@@ -220,6 +221,7 @@ impl Options {
             offline: false,
             pull: false,
             no_cache: false,
+            no_cache_filter: super::StageFilter::default(),
             quiet: false,
             id_file: None,
             builder: None,
@@ -261,6 +263,7 @@ impl Options {
                 _ => given.option(flag, value)?,
             }
         }
+        given.no_cache_filter.check(given.no_cache)?;
         match given.output {
             None => ensure!(!tags.is_empty(), "{USAGE}"),
             Some(_) => ensure!(
@@ -318,6 +321,10 @@ impl Options {
 
     fn option(&mut self, flag: &str, value: &str) -> Result<()> {
         match flag {
+            "--no-cache-filter" => self
+                .no_cache_filter
+                .add(value)
+                .context("--no-cache-filter")?,
             "--build-arg" => {
                 let (name, value) = match value.split_once('=') {
                     Some((name, value)) => (name, Some(value.to_owned())),
@@ -462,6 +469,7 @@ fn takes_value(flag: &str) -> bool {
             | "--build-context"
             | "--cache-from"
             | "--cache-to"
+            | "--no-cache-filter"
             | "--builder"
             | "--target"
             | "--platform"
@@ -529,6 +537,32 @@ mod tests {
         assert_eq!(options.output, None);
         let options = parse(&["-o=out"]).unwrap();
         assert_eq!(options.output, Some(Output::Directory("out".into())));
+    }
+
+    #[test]
+    fn stage_cache_filters_combine_and_respect_the_last_whole_build_switch() {
+        let options = parse(&[
+            "--no-cache-filter=Test,package",
+            "--no-cache",
+            "--no-cache-filter",
+            "verify,test",
+            "--no-cache=false",
+        ])
+        .unwrap();
+        assert_eq!(
+            options.no_cache_filter.names().as_deref(),
+            Some("package,test,verify")
+        );
+        assert!(!options.no_cache);
+        for flags in [
+            &["--no-cache-filter="][..],
+            &["--no-cache-filter=deps,,package"],
+            &["--no-cache-filter", "--pull"],
+            &["--no-cache-filter=deps", "--no-cache"],
+            &["--no-cache", "--no-cache-filter=deps"],
+        ] {
+            assert!(parse(flags).is_err(), "{flags:?}");
+        }
     }
 
     #[test]

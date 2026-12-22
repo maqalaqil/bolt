@@ -157,7 +157,12 @@ pub(super) struct Service {
     privileged: bool,
     mem_limit: Option<String>,
     mem_reservation: Option<String>,
+    memswap_limit: Option<String>,
     cpus: Option<f64>,
+    cpu_period: Option<i64>,
+    cpu_quota: Option<i64>,
+    cpu_shares: Option<i64>,
+    cpuset: Option<String>,
     pids_limit: Option<i64>,
     shm_size: Option<String>,
     #[serde(default)]
@@ -382,10 +387,24 @@ impl Service {
         let limits = &self.deploy.resources.limits;
         let reserved = &self.deploy.resources.reservations;
         notes.check("deploy.resources.reservations", &reserved.rest, &["cpus"])?;
-        let mut out = crate::limits::Limits::default();
-        // Docker reads 0 as no limit, like for the other two.
+        // Zero leaves these controls unset. A quota of -1 removes the cap.
+        let positive = |n: Option<i64>| n.filter(|v| *v != 0).map(u64::try_from).transpose();
+        let period = positive(self.cpu_period).context("invalid cpu_period")?;
+        let quota = self.cpu_quota.filter(|n| *n != 0);
+        let mut out = crate::limits::Limits {
+            cpu_shares: positive(self.cpu_shares).context("invalid cpu_shares")?,
+            cpuset_cpus: self.cpuset.clone().filter(|s| !s.is_empty()),
+            ..Default::default()
+        };
         if let Some(cpus) = self.cpus.or(limits.cpus).filter(|cpus| *cpus != 0.0) {
+            ensure!(
+                period.is_none() && quota.is_none(),
+                "choose cpus or cpu_quota and cpu_period"
+            );
             out.set_cpus(cpus)?;
+        } else {
+            out.cpu_period = period;
+            out.cpu_quota = positive(quota.filter(|n| *n != -1)).context("invalid cpu_quota")?;
         }
         if let Some(pids) = self
             .pids_limit
@@ -396,6 +415,11 @@ impl Service {
         }
         if let Some(memory) = self.mem_limit.as_ref().or(limits.memory.as_ref()) {
             out.memory = Some(units::bytes(memory)?).filter(|bytes| *bytes > 0);
+        }
+        if let Some(total) = &self.memswap_limit {
+            // The schema normalizes sizes to decimal bytes and preserves -1.
+            let bytes = total.parse::<i64>().context("invalid memswap_limit")?;
+            out.memory_swap = (bytes != 0).then_some(bytes);
         }
         if let Some(size) = self.mem_reservation.as_ref().or(reserved.memory.as_ref()) {
             out.reservation = Some(units::bytes(size)?).filter(|bytes| *bytes > 0);

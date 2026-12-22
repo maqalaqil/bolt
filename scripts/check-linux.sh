@@ -54,6 +54,9 @@ if command -v docker >/dev/null; then
         "https://github.com/docker/compose/releases/download/v5.1.1/docker-compose-linux-$(uname -m)"
     (cd "$work" && printf '%s  docker-compose\n' "$compose_sha" | sha256sum -c -)
     chmod 755 "$work/docker-compose"
+elif [[ ${BOLT_TEST_COMPOSE_LIMITS:-} == 1 ]]; then
+    echo "The Compose resource checks require the Docker CLI." >&2
+    exit 1
 fi
 export BOLT_TEST_DOCKER_ARCHIVE="$work/alpine.tar"
 python3 bench/mkimage.py "$work/alpine.tgz" "$BOLT_TEST_DOCKER_ARCHIVE" "$arch"
@@ -71,6 +74,8 @@ fi
 cargo test "${build[@]}" --no-fail-fast -- --include-ignored --skip "$outbound"
 # Give the HTTP fixture a non-loopback address in a disposable outer network.
 # No access to the host's interfaces or the public internet is needed here.
+# The inner shell expands its positional parameters after entering the network.
+# shellcheck disable=SC2016
 unshare -Urn sh -ec '
     ip link set lo up
     ip addr add 192.0.2.1/32 dev lo
@@ -93,6 +98,14 @@ cli_version=$("$bolt" --version)
 [[ $cli_version == "bolt $version" ]]
 if [[ ${BOLT_TEST_RELEASE:-} == 1 ]]; then
     echo "Tested the release binary of Bolt $version on $target."
+    if [[ ${BOLT_TEST_COMPOSE_LIMITS:-} == 1 ]]; then
+        # Exercise the exact download, independently of the Rust test build.
+        : "${BOLT_TEST_PACKAGE_BIN:?set the path to the extracted Bolt executable}"
+        sha256sum "$BOLT_TEST_PACKAGE_BIN"
+        BOLT_TEST_COMPOSE_LIMITS=only BOLT_BIN="$BOLT_TEST_PACKAGE_BIN" \
+            BOLT_FIXTURE="$work/alpine.tgz" BOLT_COMPOSE_PLUGIN="$work/docker-compose" \
+            bash scripts/check-compose-discovery.sh
+    fi
     exit 0
 fi
 "$bolt" --help

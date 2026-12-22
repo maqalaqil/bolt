@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 import engine
+from api_containers import ApiContainers
 from style import Selector, box, button, container_art, editor, icon, label, line, row
 from tasks import Task
 
@@ -76,6 +77,9 @@ class ContainerPage(QWidget):
         self.actions, actions = box(horizontal=True, spacing=8)
         self.reload = button("Refresh", self.refresh, "refresh")
         self.start = button("  Run container…", self.launch.emit, "plus", "primary", "#ffffff")
+        self.api = button("Docker API…", self.open_api, "server")
+        self.api.setToolTip("Inspect containers on the local Bolt API server")
+        actions.addWidget(self.api)
         actions.addWidget(self.reload)
         actions.addWidget(self.start)
         self.filters, bar = box(horizontal=True, spacing=14)
@@ -203,6 +207,7 @@ class ContainerPage(QWidget):
         self.starting = starting
         self.start.setEnabled(bool(current and images))
         self.reload.setEnabled(current is not None)
+        self.api.setEnabled(current is not None)
         if self.engine != current:
             self.reset()
             self.engine = current
@@ -345,9 +350,9 @@ class ContainerPage(QWidget):
             elif self.rows:
                 title, hint, action = "No matching containers", "Try another search or state.", "Clear filters"
             elif not self.has_images:
-                title, hint, action = "No containers running", "Add a local image to run your first container.", "Open Images"
+                title, hint, action = "No native services running", "Add a local image to run your first container.", "Open Images"
             else:
-                title, hint, action = ("No containers running", self.notice or
+                title, hint, action = ("No native services running", self.notice or
                                        "Run a local image to follow its logs, inspect it and stop it here.", "Run container…")
             can_run = bool(self.engine and not self.rows and self.has_images and self.loaded and not self.list_error)
             self.mark.setVisible(not self.rows and not self.list_error)
@@ -444,6 +449,12 @@ class ContainerPage(QWidget):
             if entry.id and not self.inspecting:
                 self.refresh()
         self.render_output()
+
+    def open_api(self):
+        if self.active and self.engine:
+            dialog = ApiContainers(self, self.engine)
+            dialog.exec()
+            dialog.deleteLater()
 
     def open_settings(self):
         if self.selected and self.selected.id:

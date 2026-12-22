@@ -233,7 +233,7 @@ A service with `profiles: [debug]` is inactive until you enable the profile with
 ### Service settings
 
 - Each service needs an `image`, a `build`, or both. A service with only `build` gets the image name `PROJECT-SERVICE`. See [image defaults and overrides](#image-defaults-and-overrides) for `command` and `entrypoint`.
-- `build` takes a directory, [an address or a Git repository](build.md#build-without-a-local-directory), or a mapping. The mapping supports `context`, `dockerfile`, `dockerfile_inline`, `args`, `target`, `labels`, `tags`, `additional_contexts`, `secrets`, `ssh`, `extra_hosts`, `network` (`default` or `none`), one entry in `platforms`, `no_cache`, `pull`, and `cache_from` and `cache_to` with [`type=local`](build.md#move-the-cache-between-machines). With `additional_contexts: {base: "service:NAME"}`, the image of that service is built first. Services can share one image name if their builds are identical.
+- `build` takes a directory, [an address or a Git repository](build.md#build-without-a-local-directory), or a mapping. The mapping supports `context`, `dockerfile`, `dockerfile_inline`, `args`, `target`, `labels`, `tags`, `additional_contexts`, `secrets`, `ssh`, `extra_hosts`, `network` (`default` or `none`), one entry in `platforms`, `no_cache`, `pull`, and `cache_from` and `cache_to` with [`type=local`](build.md#move-the-cache-between-machines). From source after dev.32, [`no_cache_filter`](build.md#rebuild-selected-stages-with-bolt) accepts a stage name or a list of names. With `additional_contexts: {base: "service:NAME"}`, the image of that service is built first. Services can share one image name if their builds are identical.
 - `environment` accepts a map or a list of `NAME=VALUE`. A name without a value takes it from your [variables](#variables). If it is unset there, the container does not get it, not even from an `env_file`.
 - `env_file` accepts a path or an ordered list of [environment files](#environment-files).
 - `init: true` runs a small [init process](services.md#run-an-init-process) above the command.
@@ -244,6 +244,32 @@ A service with `profiles: [debug]` is inactive until you enable the profile with
 - A top-level volume takes `labels` and `driver_opts` with a [host folder or NFS export](mounts.md#show-a-host-folder-as-a-volume). Both apply when the volume is created. A relative `device` starts at the project directory.
 - `tmpfs` takes one entry or a list such as `["/run", "/tmp:size=64m"]` and keeps these folders in memory.
 - Declare named volumes at the top level. Use `volumes: {data: {name: shared-data}}` to deliberately share a stable volume across projects or CLI jobs.
+
+### CPU time, placement and swap
+
+In builds after dev.32, native Compose applies these service controls in both batch and supervised mode. This example gives the worker up to half a CPU and 32 MiB of swap.
+
+```yaml
+services:
+  worker:
+    image: alpine:demo
+    command: [cat, /sys/fs/cgroup/cpu.max, /sys/fs/cgroup/memory.swap.max]
+    cpu_period: 50000
+    cpu_quota: 25000
+    cpu_shares: 512
+    mem_limit: 64m
+    memswap_limit: 96m
+```
+
+Run `bolt compose up` with the [offline example image](#try-an-offline-batch) on a [cgroup v2 host](limits.md#set-up-a-host). Expect `25000 50000` and `33554432`. Bolt refuses to run the worker if Linux cannot apply a requested limit.
+
+- `cpu_quota` sets the CPU time available across all service processes in each `cpu_period`. Both use microseconds. The default period is 100,000. Use either these fields or `cpus`, including its deployment form. A quota of `-1` leaves CPU time uncapped.
+- `cpu_shares` sets relative weight when services compete for CPU time. Values range from 2 to 262,144. Optional `cpuset: "0-2,4"` restricts placement to the listed CPUs and needs the delegated `cpuset` controller.
+- `memswap_limit` sets the total memory and swap budget. A positive total requires `mem_limit` or `deploy.resources.limits.memory`. Set the total equal to the memory limit to disable swap for this service, or use `-1` to leave swap uncapped.
+
+Zero leaves a numeric control at its default. With a memory limit and no explicit swap budget, Bolt allows up to the same amount of swap as memory, subject to host availability.
+
+When you use `docker compose` against Bolt’s [Docker API](api.md), Docker Compose sends these settings as `CpuPeriod`, `CpuQuota`, `CpuShares`, `CpusetCpus` and `MemorySwap` in `HostConfig`. The API takes integer bytes for memory and swap. Use `docker inspect` on the same socket to check the resulting limits. On dev.32 the API rejects `cpu_quota: -1` and reports a standalone positive quota in `NanoCpus`. Builds after dev.32 accept `-1` and report positive quotas in microseconds.
 
 ### Memory reservations
 

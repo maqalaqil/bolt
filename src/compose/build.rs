@@ -47,6 +47,8 @@ pub(super) struct Build {
     #[serde(default)]
     no_cache: bool,
     #[serde(default)]
+    no_cache_filter: Vec<String>,
+    #[serde(default)]
     pull: bool,
     #[serde(default)]
     privileged: bool,
@@ -276,6 +278,16 @@ impl Build {
                 "Bolt writes a build cache to a directory, not to {cache}"
             );
             pair(&mut arguments, "--cache-to", cache);
+        }
+        let mut filter = crate::build::StageFilter::default();
+        for names in &self.no_cache_filter {
+            filter.add(names).context("build.no_cache_filter")?;
+        }
+        filter
+            .check(self.no_cache)
+            .context("build.no_cache_filter")?;
+        if let Some(names) = filter.names() {
+            pair(&mut arguments, "--no-cache-filter", names);
         }
         for (flag, on) in [("--no-cache", self.no_cache), ("--pull", self.pull)] {
             if on {

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Set CPU quotas, periods, shares, CPU placement and swap limits in [native Compose](docs/compose.md#cpu-time-placement-and-swap). Docker clients can remove a CPU quota with `docker update --cpu-quota=-1`.
+- Inspect a local Dockerfile’s [build arguments and mount requirements](docs/build.md#inspect-build-inputs-with-buildx) with `docker buildx build --call=outline .` without executing any steps.
+- Rebuild selected stages with [`bolt build --no-cache-filter`](docs/build.md#rebuild-selected-stages-with-bolt) or `build.no_cache_filter` in Bolt Compose.
+- List Docker API containers with `bolt container ls -a` on Linux. The [Linux and Windows Desktop view](docs/desktop.md#inspect-docker-api-containers) can filter the list by state, port or Compose project and copy container IDs.
+
 ## 0.3.0-dev.32 · Prerelease
 
 - Filter `docker image ls` by image labels and request shared layer sizes with [the image list API](docs/docker-cli.md#list-and-tag-local-images-through-the-docker-cli).

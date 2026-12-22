@@ -508,6 +508,40 @@ services:
 }
 
 #[test]
+fn service_cpu_and_swap_controls_are_validated_before_launch() {
+    let store = Store::new();
+    let job = |options| format!("services:\n  job: {{image: demo, {options}}}");
+    for options in [
+        "cpu_quota: 25000, cpu_period: 50000, cpu_shares: 512, cpuset: '0-2,4'",
+        "cpu_quota: -1, cpu_period: 100000",
+        "cpus: 0.5, cpu_shares: 0, cpu_quota: 0, cpu_period: 0, cpuset: ''",
+        "mem_limit: 64m, memswap_limit: 64m",
+        "memswap_limit: 96m, deploy: {resources: {limits: {memory: 64m}}}",
+        "mem_limit: 64m, memswap_limit: -1",
+        "memswap_limit: 0",
+    ] {
+        let normalized = store.accept(&job(options));
+        store.accept(&normalized);
+    }
+    for options in [
+        "cpus: 0.5, cpu_quota: 50000",
+        "deploy: {resources: {limits: {cpus: 1}}}, cpu_period: 50000",
+        "cpu_period: -1",
+        "cpu_period: 1000001",
+        "cpu_quota: -2",
+        "cpu_quota: 999",
+        "cpu_shares: 1",
+        "cpu_shares: 262145",
+        "cpuset: '3-1'",
+        "memswap_limit: 64m",
+        "mem_limit: 64m, memswap_limit: 63m",
+        "mem_limit: 64m, memswap_limit: '9223372036854775808'",
+    ] {
+        store.refuse(&job(options));
+    }
+}
+
+#[test]
 fn service_memory_reservations_are_checked_against_limits() {
     let store = Store::new();
     let job = |option| format!("services:\n  job: {{image: demo, mem_limit: 64m, {option}}}");
@@ -573,6 +607,8 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
         "build: {context: ., network: host}",
         "build: {context: ., privileged: true}",
         "build: {context: ., shm_size: 1m}",
+        "build: {context: ., no_cache: true, no_cache_filter: [deps]}",
+        "build: {context: ., no_cache_filter: ['deps,,package']}",
         "build: {context: ., platforms: [linux/amd64, linux/arm64]}",
         "build: {context: ., cache_to: ['type=registry,ref=x']}",
         "build: {context: ., additional_contexts: {a: 'service:job'}}",
@@ -600,6 +636,8 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
         "stop_grace_period: 250ms",
         "stop_grace_period: 10m",
         "build: https://example.com/context.git#v1:app",
+        "build: {context: ., no_cache_filter: package}",
+        "build: {context: ., no_cache_filter: [test, package]}",
         "build: {context: ., ssh: [default], labels: {a: b}, tags: [x:1], provenance: false}",
         "build: {dockerfile_inline: FROM demo, extra_hosts: ['db:10.0.0.1'], network: none}",
         "build: {context: ., platforms: [linux/arm64], cache_from: [x, 'type=local,src=c']}",

@@ -128,6 +128,17 @@ fn manages_the_whole_life_of_a_container() {
     let full: Value = serde_json::from_str(&server.ok(&["inspect", "web", "idle"])).unwrap();
     assert_eq!(full[0]["State"]["ExitCode"], 7);
     assert_eq!(full.as_array().unwrap().len(), 2);
+    let active = server.ok(&["container", "ls"]);
+    assert!(active.contains("\tidle\t"));
+    assert!(!active.contains("\tweb\t"));
+    let rows: Value =
+        serde_json::from_str(&server.ok(&["container", "ls", "-a", "--json"])).unwrap();
+    let all = rows.as_array().unwrap();
+    assert_eq!(all.len(), 2);
+    let web = all.iter().find(|row| row["name"] == "web").unwrap();
+    assert_eq!(web["state"], "exited");
+    assert_eq!(web["id"], full[0]["Id"]);
+    assert!(!rows.to_string().contains("exit 7"));
 
     server.ok(&["rename", "web", "site"]);
     assert_eq!(status("site").trim(), "exited");
@@ -213,6 +224,7 @@ fn explains_a_stopped_server_and_bad_usage() {
         &["network"],
         &["network", "connect", "a", "b"],
         &["container", "ls"],
+        &["container", "ls", "--socket", "/elsewhere"],
         &["system", "prune"],
     ] {
         let out = server.bolt(args);

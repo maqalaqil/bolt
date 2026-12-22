@@ -297,20 +297,10 @@ pub fn parse_instruction(line: &str, number: usize, escape: char) -> Result<Inst
                     image: image.clone(),
                     name: None,
                 },
-                [image, keyword, name] if keyword.eq_ignore_ascii_case("as") => {
-                    let name = name.to_ascii_lowercase();
-                    ensure!(
-                        name.starts_with(|c: char| c.is_ascii_lowercase())
-                            && name.bytes().all(|b| b.is_ascii_lowercase()
-                                || b.is_ascii_digit()
-                                || b"-_.".contains(&b)),
-                        "invalid stage name {name:?}"
-                    );
-                    Kind::From {
-                        image: image.clone(),
-                        name: Some(name),
-                    }
-                }
+                [image, keyword, name] if keyword.eq_ignore_ascii_case("as") => Kind::From {
+                    image: image.clone(),
+                    name: Some(super::stages::alias(name)?),
+                },
                 _ => bail!("expected FROM IMAGE [AS NAME]"),
             }
         }

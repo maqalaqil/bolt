@@ -40,10 +40,13 @@ def valid_name(value: str, *, image: bool = False) -> str:
     return value
 
 
-def stored_image(value: str) -> str:
+def stored_image(value: str, *, api_original: bool = False) -> str:
     """Read local references accepted by src/image/name.rs, including Docker imports."""
     invalid = "Invalid local image reference."
-    if not isinstance(value, str) or len(value) > 255 or not value.isascii():
+    # The API preserves the spelling used at create. Store and launch
+    # commands still require a local name that fits a single filename.
+    limit = 510 if api_original else 255
+    if not isinstance(value, str) or len(value) > limit or not value.isascii():
         raise ValueError(invalid)
     if "/" not in value and "@" not in value and len(value) <= 128:
         return valid_name(value, image=True)
@@ -72,6 +75,16 @@ def stored_image(value: str) -> str:
         raise ValueError(invalid)
     if not all(re.fullmatch(r"[a-z0-9]+(?:(?:[.]|__?|-+)[a-z0-9]+)*", part) for part in parts):
         raise ValueError(invalid)
+    if len(value) > 255:
+        # Mirror image::name::canonical for the length check only. A
+        # digest replaces the tag, and Docker Hub prefixes are optional.
+        compact = tagged.rsplit(":", 1)[0] if at and colon else tagged
+        if compact.startswith(("docker.io/", "index.docker.io/")):
+            compact = compact.split("/", 1)[1]
+        if compact.startswith("library/") and compact.count("/") == 1:
+            compact = compact.removeprefix("library/")
+        if len(compact + at + digest) > 255:
+            raise ValueError(invalid)
     return value
 
 
@@ -362,6 +375,7 @@ class Engine:
     prefix: tuple[str, ...] = ()
     label: str = "Local Linux"
     arch: str = "x86_64"
+    managed_wsl: bool = False
 
     def arguments(self, *args: str, timeout: int = 60) -> list[str]:
         # A guest-side deadline still applies if a Windows client disconnects.

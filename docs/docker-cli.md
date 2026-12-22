@@ -14,6 +14,7 @@ These `bolt` commands send the same requests as their Docker counterparts to the
 | `bolt kill [-s SIGNAL] NAME...` | Sends SIGKILL unless you name another signal. |
 | `bolt wait NAME...` | Prints each exit code once the container has stopped. |
 | `bolt rename NAME NEW_NAME`, `bolt rm [-f] [-v] NAME...` | `-f` also stops a running container. |
+| `bolt container ls [-a] [--json] [--wsl]` | In source builds after dev.32, list active API containers. Use `-a` or `--all` to include stopped and created records. `--json` adds full IDs, port mappings and Compose project and service labels. `--wsl` selects the [Windows engine’s shared WSL socket](windows.md#use-the-engine-from-other-wsl-distributions) only for this command. |
 | `bolt container prune -f [--filter KEY=VALUE]...` | Accepts the [prune filters](api.md#remove-completed-containers). Without `-f` it does nothing and exits with status 125. |
 | `bolt network create`, `ls`, `inspect`, `rm` | Subject to the [network limits](networking.md#share-an-internal-bridge-with-docker) of the API. |
 | `bolt events [--since TIME] [--until TIME] [--filter KEY=VALUE]...` | Follows until you interrupt it. Times are Unix seconds. |
@@ -59,7 +60,7 @@ Builds run on [Bolt's own build engine](build.md) and share their cache with `bo
 
 The Docker CLI builds through Buildx, which talks to a BuildKit endpoint. Bolt answers the part of that protocol that builds a Dockerfile, with build arguments, labels, `--target`, `--no-cache`, `--pull`, `--secret`, `--ssh`, `--add-host`, `--build-context` with a directory or an image, `--network none`, one `--platform`, `.dockerignore`, the client's registry logins and its progress display. The result goes to Bolt's local images, as with Docker's own builder.
 
-In dev.32, use [`--call=targets`](build.md#list-dockerfile-targets-with-buildx) to list stages in a local Dockerfile. Use [`--no-cache-filter`](build.md#rebuild-selected-stages-with-buildx) to rerun named stages while keeping other cached layers available.
+In dev.32, use [`--call=targets`](build.md#list-dockerfile-targets-with-buildx) to list stages in a local Dockerfile. From source after dev.32, [`--call=outline`](build.md#inspect-build-inputs-with-buildx) lists a target’s build arguments and secret and SSH mounts without running the build. Use [`--no-cache-filter`](build.md#rebuild-selected-stages-with-buildx) to rerun named stages while keeping other cached layers available.
 
 Since dev.26, plain `docker build -t app:dev .` also works inside a Git checkout. Bolt ignores Buildx’s automatic Git source, revision and local-directory hints. It never opens the paths in these hints or adds provenance attestations. On the published dev.25 build, use `BUILDX_GIT_INFO=0 docker build -t app:dev .` if Bolt rejects a `vcs:` option.
 

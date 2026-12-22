@@ -181,18 +181,12 @@ jobs:
         run: |
           node -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
           npm ci --prefix mcp --ignore-scripts --no-fund --no-audit
-      - name: Run Linux integration tests and exercise the static CLI
-        env:
-          BOLT_TEST_USERMAP: "1"
-          BOLT_TEST_MCP: "1"
-          BOLT_TEST_RELEASE: ${{ matrix.suite == 'release binary' && '1' || '' }}
-        run: bash scripts/check-linux.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: matrix.suite == 'release binary'
         with:
           name: Bolt-linux-cli
           path: ${{ runner.temp }}/packages
-      - name: Verify packaged non-root PostgreSQL upgrade, crash recovery and rollback
+      - name: Verify and extract the native Linux archive
         if: matrix.suite == 'release binary'
         run: |
           packages="$RUNNER_TEMP/packages"
@@ -200,7 +194,17 @@ jobs:
           archive=("$packages"/bolt-*-linux-"$(uname -m)".tar.gz)
           test "${#archive[@]}" = 1
           tar -xzf "${archive[0]}" -C "$packages"
-          bash scripts/check-linux-recovery.sh "${archive[0]%.tar.gz}/bolt"
+          echo "BOLT_TEST_PACKAGE_BIN=${archive[0]%.tar.gz}/bolt" >> "$GITHUB_ENV"
+      - name: Run Linux integration tests and check Compose resource controls
+        env:
+          BOLT_TEST_USERMAP: "1"
+          BOLT_TEST_MCP: "1"
+          BOLT_TEST_COMPOSE_LIMITS: "1"
+          BOLT_TEST_RELEASE: ${{ matrix.suite == 'release binary' && '1' || '' }}
+        run: bash scripts/check-linux.sh
+      - name: Verify packaged non-root PostgreSQL upgrade, crash recovery and rollback
+        if: matrix.suite == 'release binary'
+        run: bash scripts/check-linux-recovery.sh "$BOLT_TEST_PACKAGE_BIN"
 
   macos:
     if: github.event_name != 'schedule' && !inputs.linux_only

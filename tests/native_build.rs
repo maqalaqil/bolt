@@ -1127,6 +1127,50 @@ fn private_repositories_open_with_a_lent_agent() {
 
 #[test]
 #[ignore = "needs BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn stage_cache_filters_rerun_only_requested_stages_from_cli_and_compose() {
+    let Some(p) = Project::new("stage-filter") else {
+        return;
+    };
+    // Secret values are outside the cache key. The recorded lengths show
+    // exactly which steps executed, independently of the progress display.
+    p.write(
+        "Dockerfile",
+        "FROM base AS deps\n\
+         RUN --mount=type=secret,id=key echo $(wc -c < /run/secrets/key) > /first\n\
+         FROM deps AS package\n\
+         RUN --mount=type=secret,id=key echo $(wc -c < /run/secrets/key) > /second\n",
+    );
+    p.write(
+        "compose.yaml",
+        r#"
+services:
+  app:
+    image: app
+    build:
+      context: .
+      no_cache_filter: [package]
+      secrets: [key]
+secrets:
+  key: {file: ./key}
+"#,
+    );
+    p.write(".dockerignore", "key\n");
+    let input = "--secret=id=key,src=ctx/key";
+    p.write("key", "abc");
+    ok(p.build(&[input]));
+    assert_eq!(p.sh("cat /first /second"), "3\n3\n");
+    p.write("key", "abcd");
+    ok(p.build(&[input, "--no-cache-filter=PACKAGE"]));
+    assert_eq!(p.sh("cat /first /second"), "3\n4\n");
+    p.write("key", "abcde");
+    ok(p.bolt(&["compose", "-f", "ctx/compose.yaml", "build", "app"]));
+    assert_eq!(p.sh("cat /first /second"), "3\n5\n");
+    ok(p.build(&[input, "--no-cache-filter", "deps,package"]));
+    assert_eq!(p.sh("cat /first /second"), "5\n5\n");
+}
+
+#[test]
+#[ignore = "needs BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
 fn compose_files_use_every_setting_of_the_builder() {
     let Some(p) = Project::new("compose") else {
         return;

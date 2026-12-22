@@ -36,10 +36,22 @@ struct Expander<'a> {
     env: &'a Env,
     escape: char,
     depth: usize,
+    references: Option<&'a mut Vec<String>>,
 }
 
 /// Expand one argument into exactly one word.
 pub fn word(text: &str, env: &Env, escape: char) -> Result<String> {
+    tracking(text, env, escape, None)
+}
+
+/// Outline requests need the variable names as well as the value. Use the
+/// real quote, escape and parameter-expansion rules rather than scanning '$'.
+pub(super) fn tracking(
+    text: &str,
+    env: &Env,
+    escape: char,
+    references: Option<&mut Vec<String>>,
+) -> Result<String> {
     // Most arguments contain nothing to expand.
     if !text.contains(['$', '\'', '"', escape]) {
         return Ok(text.to_owned());
@@ -49,6 +61,7 @@ pub fn word(text: &str, env: &Env, escape: char) -> Result<String> {
         env,
         escape,
         depth: 0,
+        references,
     };
     expander
         .until(None, false)
@@ -62,6 +75,7 @@ pub fn document(text: &str, env: &Env, escape: char) -> Result<String> {
         env,
         escape,
         depth: 0,
+        references: None,
     };
     let mut out = String::new();
     while let Some(c) = expander.chars.next() {
@@ -155,6 +169,9 @@ impl Expander<'_> {
                     self.chars.next();
                 }
             }
+        }
+        if let Some(references) = &mut self.references {
+            references.push(name.clone());
         }
         name
     }
