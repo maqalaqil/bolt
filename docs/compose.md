@@ -353,6 +353,23 @@ Paths are relative to the project directory and can lead outside it. They must n
 
 Services are offline by default. For separate addresses and service-name DNS, use the [bridge example](../examples/bridge.yaml) and [networking guide](networking.md). Set `internal: true` for a private project or `internal: false` to grant all bridge members [outbound IPv4](networking.md#enable-outbound-access). Bolt accepts one bridge per project. Use `network_mode: none` to isolate individual services.
 
+In builds after dev.32, set `dns_search` and `dns_opt` on a bridged service to customize its `/etc/resolv.conf`. Run this example with `bolt compose up` after importing the [offline example image](#try-an-offline-batch).
+
+```yaml
+networks:
+  default: {internal: true}
+services:
+  check:
+    image: alpine:demo
+    dns_search: [app.test, team.test]
+    dns_opt: ["timeout:1", "ndots:2"]
+    command: [cat, /etc/resolv.conf]
+```
+
+The file lists the project nameserver, `search app.test team.test` and `options timeout:1 ndots:2`. Use a single search domain or a list. Set `dns_search: "."` to clear inherited search domains. With search domains present, Bolt adds `ndots:0` unless you specify `ndots` yourself. Resolver libraries decide which options they honor.
+
+These settings keep the project's existing network access. Native Compose rejects custom upstream `dns` servers, resolver settings on offline or loopback services and mounts hiding the configured file. Each list accepts up to 32 entries and 1,024 bytes including separators. Each entry must be a nonempty printable ASCII word without spaces or `#`.
+
 Use `extra_hosts` for static names in one service’s private `/etc/hosts`. This works even in offline jobs and grants no network access. For example, `extra_hosts: ["db.test=192.0.2.8", "replica.test=[2001:db8::9]"]` adds two entries. You can also write a map and give a name several addresses.
 
 ```yaml

@@ -14,11 +14,14 @@ These `bolt` commands send the same requests as their Docker counterparts to the
 | `bolt kill [-s SIGNAL] NAME...` | Sends SIGKILL unless you name another signal. |
 | `bolt wait NAME...` | Prints each exit code once the container has stopped. |
 | `bolt rename NAME NEW_NAME`, `bolt rm [-f] [-v] NAME...` | `-f` also stops a running container. |
-| `bolt container ls [-a] [--json] [--wsl]` | In source builds after dev.32, list active API containers. Use `-a` or `--all` to include stopped and created records. `--json` adds full IDs, port mappings and Compose project and service labels. `--wsl` selects the [Windows engine’s shared WSL socket](windows.md#use-the-engine-from-other-wsl-distributions) only for this command. |
+| `bolt container ls [-a] [--json] [--wsl]` | In source builds after dev.32, list active API containers. Use `-a` or `--all` to include stopped and created records. `--json` adds full IDs, port mappings and Compose project and service labels. `--wsl` selects the [Windows engine’s shared WSL socket](windows.md#use-the-engine-from-other-wsl-distributions) for this request. |
+| `bolt container logs [--json] [--wsl] ID` | In source builds after dev.32, request one snapshot using the full 64-character ID from `bolt container ls -a --json`. Use the same `--wsl` choice on both commands. This reads API containers only. |
 | `bolt container prune -f [--filter KEY=VALUE]...` | Accepts the [prune filters](api.md#remove-completed-containers). Without `-f` it does nothing and exits with status 125. |
 | `bolt network create`, `ls`, `inspect`, `rm` | Subject to the [network limits](networking.md#share-an-internal-bridge-with-docker) of the API. |
 | `bolt events [--since TIME] [--until TIME] [--filter KEY=VALUE]...` | Follows until you interrupt it. Times are Unix seconds. |
 | `bolt info [-f FORMAT]` | Also available as `bolt system info`. |
+
+`bolt container logs` combines standard output and error in arrival order, including raw terminal output. It requests the latest 100 lines and keeps up to 32 KiB of text. It replaces invalid UTF-8 and terminal control characters, preserving tabs and newlines. A warning on standard error or `truncated: true` in the JSON response indicates missing history or clipped text. JSON also contains `id` and `text`. A reply above 512 KiB, malformed framing or a missing container fails without printing partial logs. For continuous output use [Docker logs](api.md#inspect-jobs-and-retrieve-output).
 
 The container commands also work after `bolt container`. With several names, each is handled in turn. A failure is printed to standard error, the others continue and the exit status is 1. Wrong usage or a server that is not running gives status 125.
 

@@ -143,6 +143,10 @@ pub(super) struct Service {
     working_dir: Option<String>,
     hostname: Option<String>,
     #[serde(default)]
+    dns_search: Vec<String>,
+    #[serde(default)]
+    dns_opt: Vec<String>,
+    #[serde(default)]
     extra_hosts: Vec<String>,
     user: Option<String>,
     #[serde(default)]
@@ -442,21 +446,40 @@ impl Service {
         Ok(out)
     }
 
-    fn add_hosts(&self, job: &mut runtime::Job) -> Result<()> {
-        if self.extra_hosts.is_empty() {
+    fn configure_names(&self, job: &mut runtime::Job) -> Result<()> {
+        if self.dns_search.is_empty() && self.dns_opt.is_empty() && self.extra_hosts.is_empty() {
             return Ok(());
         }
-        ensure!(
-            self.peer().is_none(),
-            "extra_hosts cannot be set when sharing another service's network"
-        );
-        ensure!(
-            !job.mounts
+        let hidden = |path: &str| {
+            job.mounts
                 .iter()
-                .any(|mount| Path::new("/etc/hosts").starts_with(mount.target())),
-            "a mount hides /etc/hosts needed for extra_hosts"
-        );
+                .any(|mount| Path::new(path).starts_with(mount.target()))
+        };
         let mut dns = job.network.dns().clone();
+        if !self.dns_search.is_empty() || !self.dns_opt.is_empty() {
+            ensure!(
+                job.network.bridged(),
+                "dns_search and dns_opt require a project bridge"
+            );
+            ensure!(
+                !hidden("/etc/resolv.conf"),
+                "a mount hides /etc/resolv.conf needed for dns_search or dns_opt"
+            );
+            network::Dns::check_words("dns_search", &self.dns_search)?;
+            network::Dns::check_words("dns_opt", &self.dns_opt)?;
+            dns.search.clone_from(&self.dns_search);
+            dns.options.clone_from(&self.dns_opt);
+        }
+        if !self.extra_hosts.is_empty() {
+            ensure!(
+                self.peer().is_none(),
+                "extra_hosts cannot be set when sharing another service's network"
+            );
+            ensure!(
+                !hidden("/etc/hosts"),
+                "a mount hides /etc/hosts needed for extra_hosts"
+            );
+        }
         for entry in &self.extra_hosts {
             ensure!(
                 !entry.ends_with("=host-gateway"),
@@ -576,7 +599,7 @@ impl Service {
         args.extend(arguments("command", command)?);
         let mut job = job_from(args)?.1;
         job.network.service_names(name, aliases)?;
-        self.add_hosts(&mut job)?;
+        self.configure_names(&mut job)?;
         job.entrypoint = self
             .entrypoint
             .as_deref()

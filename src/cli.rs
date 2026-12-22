@@ -5,6 +5,7 @@ mod attach;
 mod events;
 mod format;
 mod list;
+mod logs;
 mod networks;
 mod session;
 mod usage;
@@ -63,9 +64,10 @@ fn run(server: &mut Server, command: &str, args: Vec<String>) -> Result<i32> {
         "network" => networks::execute(server, args),
         "container" => {
             let usage =
-                "usage: bolt container attach|inspect|kill|ls|prune|rename|restart|rm|start|wait ...";
+                "usage: bolt container attach|inspect|kill|logs|ls|prune|rename|restart|rm|start|wait ...";
             let (command, rest) = split(args, usage)?;
             match command.as_str() {
+                "logs" => logs::execute(&server.socket, rest),
                 "ls" => list::execute(&server.socket, rest),
                 "prune" => prune(server, rest),
                 "attach" | "inspect" | "kill" | "rename" | "restart" | "rm" | "start" | "wait" => {

@@ -101,6 +101,29 @@ def snapshot(runtime, runner):
     return records(result.text)
 
 
+def log_snapshot(runtime, runner, identity):
+    if not isinstance(identity, str) or not re.fullmatch("[a-f0-9]{64}", identity):
+        raise ValueError("Refresh and choose a Docker API container.")
+    mode = ["--wsl"] if runtime.managed_wsl else []
+    args = runtime.arguments("container", "logs", "--json", *mode, identity, timeout=12)
+    result = runner.run(args, 15)
+    if result.timed_out or result.cancelled:
+        result.checked()
+    if result.code:
+        if result.text.strip() == "bolt: log reply exceeds 512 KiB":
+            raise RuntimeError("The log reply exceeds 512 KiB. Use a Docker client for larger logs.")
+        raise RuntimeError("Could not read logs. Check the server and CLI version, then refresh the list.")
+    try:
+        data = json.loads(result.text)
+        text, truncated = data["text"], data["truncated"]
+        if (data["id"] != identity or type(truncated) is not bool or not isinstance(text, str)
+                or len(text.encode()) > 32 * 1024 or len(text.splitlines()) > 100):
+            raise ValueError
+        return text, truncated
+    except (KeyError, TypeError, ValueError, RecursionError):
+        raise ValueError("Incomplete or invalid log snapshot. Refresh the list and try again.") from None
+
+
 class ApiContainers(QDialog):
     def __init__(self, parent, runtime):
         super().__init__(parent)
@@ -109,6 +132,7 @@ class ApiContainers(QDialog):
         self.visible = []
         self.closing = False
         self.updated = ""
+        self.log_id = None
         self.setWindowTitle("Docker API containers")
         self.setMinimumSize(740, 560)
         self.resize(810, 610)
@@ -154,6 +178,7 @@ class ApiContainers(QDialog):
         self.notice = label("Choose Load containers to read this server once.", "caption", True)
         layout.addWidget(self.notice)
         self.details = editor("API container details", output=True)
+        self.details.setUndoRedoEnabled(False)
         self.details.setFixedHeight(136)
         self.details.setPlaceholderText("Select a container to see its full ID, status and port bindings.")
         layout.addWidget(self.details)
@@ -161,7 +186,16 @@ class ApiContainers(QDialog):
         self.copy = button("Copy ID", self.copy_id, "copy")
         self.copy.setEnabled(False)
         footer.addWidget(self.copy)
+        self.logs = button("Read logs", self.read_logs, "terminal")
+        self.logs.setToolTip("Read up to 100 lines once. Output may contain secrets.")
+        self.logs.setEnabled(False)
+        self.logs.setAutoDefault(False)
+        footer.addWidget(self.logs)
+        self.back = button("Details", self.show_details)
+        self.back.hide()
+        footer.addWidget(self.back)
         footer.addStretch()
+        footer.addWidget(label("Logs may contain secrets.", "caption"))
         footer.addWidget(button("Close", self.reject))
         for item in (self.state, self.search):
             item.setEnabled(False)
@@ -209,15 +243,66 @@ class ApiContainers(QDialog):
                 if previous and entry.id == previous.id:
                     self.table.setCurrentCell(i, 0)
         self.select(self.table.currentRow())
-        if self.rows is not None:
-            summary = (f"{len(self.visible)} of {len(self.rows)} containers" if self.visible
-                       else "No matching containers" if self.rows else "No containers on this server")
-            self.notice.setText(f"{summary}  ·  Updated {self.updated}")
+
+    def show_count(self):
+        summary = (f"{len(self.visible)} of {len(self.rows)} containers" if self.visible
+                   else "No matching containers" if self.rows else "No containers on this server")
+        self.notice.setText(f"{summary}  ·  Updated {self.updated}")
 
     def select(self, index):
         self.selected = self.visible[index] if 0 <= index < len(self.visible) else None
         self.copy.setEnabled(self.selected is not None)
+        self.logs.setEnabled(bool(self.selected and not self.worker))
+        self.show_details()
+
+    def show_details(self):
+        if self.log_id and self.worker:
+            self.worker.runner.cancel()
+        self.log_id = None
+        self.back.hide()
+        self.details.setAccessibleName("API container details")
         self.details.setPlainText(self.selected.details() if self.selected else "")
+        self.details.setPlaceholderText("Select a container to see its full ID, status and port bindings.")
+        if self.rows is not None:
+            self.show_count()
+
+    def read_logs(self):
+        if self.closing or self.worker or not self.selected:
+            return
+        self.log_id = identity = self.selected.id
+        self.logs.setEnabled(False)
+        self.load.setEnabled(False)
+        self.back.show()
+        self.details.clear()
+        self.details.setPlaceholderText("Reading the last 100 lines…")
+        self.details.setAccessibleName("Docker API log snapshot")
+        self.notice.setText(f"Reading logs  ·  {identity[:12]}")
+        self.worker = Task(lambda run: log_snapshot(self.runtime, run, identity), None)
+        self.worker.finished.connect(self.logs_loaded)
+        self.worker.start()
+
+    def logs_loaded(self):
+        task, self.worker = self.worker, None
+        result, task.result = task.result, None
+        task.exception = None
+        task.deleteLater()
+        if self.closing:
+            return
+        self.logs.setEnabled(self.selected is not None)
+        self.load.setEnabled(True)
+        if task.runner.cancelled or not self.selected or self.selected.id != self.log_id:
+            return
+        if task.error:
+            self.notice.setText(f"Logs unavailable  ·  {self.log_id[:12]}")
+            self.details.setPlaceholderText(task.error[:200])
+            return
+        text, truncated = result
+        note = "  ·  Older output omitted" if truncated else ""
+        self.notice.setText(f"Logs  ·  {self.log_id[:12]}  ·  Up to 100 lines{note}")
+        self.details.setPlaceholderText("No retained output.")
+        self.details.setPlainText(text)
+        bar = self.details.verticalScrollBar()
+        bar.setValue(bar.maximum())
 
     def copy_id(self):
         if self.selected:
@@ -228,4 +313,6 @@ class ApiContainers(QDialog):
         if self.worker:
             self.worker.runner.cancel()
             self.worker.wait()
+            self.worker.result = self.worker.exception = None
+        self.details.clear()
         super().done(result)

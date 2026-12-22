@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 import time
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -39,6 +40,32 @@ class SnapshotTests(unittest.TestCase):
             self.assertIn("53/udp (exposed only)", entry.ports)
             with self.assertRaises(ValueError):
                 engine.checked_id(entry.id)
+
+    def test_log_reads_are_bounded_by_identity_and_use_only_the_runtime_socket(self):
+        identity = "a" * 64
+        for managed in (True, False):
+            runtime = engine.Engine("/bolt", managed_wsl=managed)
+            for text in ("", "<b>Hello</b>", "x" * 32768):
+                queue = Queue(json.dumps(dict(id=identity, text=text, truncated=False)))
+                self.assertEqual(api.log_snapshot(runtime, queue, identity), (text, False))
+                mode = ["--wsl"] if managed else []
+                self.assertEqual(queue.argv, [runtime.arguments("container", "logs", "--json", *mode, identity, timeout=12)])
+        for identity in ("name", "a" * 32, "a" * 63 + "?"):
+            with self.assertRaises(ValueError):
+                api.log_snapshot(runtime, Queue(), identity)
+
+    def test_log_errors_and_malformed_responses_hide_partial_data(self):
+        runtime, identity = engine.Engine("/bolt"), "a" * 64
+        for changes in ({"id": "b" * 64}, {"truncated": 1}, {"text": "x" * 32769}, {"text": "x\n" * 101}):
+            data = dict(id=identity, text="private", truncated=False)
+            data.update(changes)
+            with self.assertRaisesRegex(ValueError, "invalid log snapshot"):
+                api.log_snapshot(runtime, Queue(json.dumps(data)), identity)
+        for result in (engine.Result(1, "private"), engine.Result(0, "private", timed_out=True)):
+            with patch.object(engine.Runner, "run", return_value=result):
+                with self.assertRaises(RuntimeError) as caught:
+                    api.log_snapshot(runtime, engine.Runner(), identity)
+                self.assertNotIn("private", str(caught.exception))
 
     def test_original_image_spelling_keeps_the_whole_snapshot_readable(self):
         # An OCI tag and the default Docker Hub prefix both disappear
@@ -111,3 +138,64 @@ class SnapshotDialogTests(unittest.TestCase):
             self.assertFalse(window.copy.isEnabled())
             self.assertFalse(window.details.toPlainText())
             self.assertEqual(window.table.rowCount(), 0)
+
+    def test_logs_require_a_click_and_display_only_literal_text(self):
+        text = "<b>private</b> & <img src='secret'>"
+        log = dict(id="a" * 64, text=text, truncated=True)
+        listed = engine.Result(0, json.dumps([sample()]))
+        results = [listed, engine.Result(0, json.dumps(log)), engine.Result(1, "raw secret"), listed]
+        with patch.object(engine.Runner, "run", side_effect=results) as run:
+            window = api.ApiContainers(None, engine.Engine("/bolt"))
+            self.addCleanup(window.reject)
+            window.show()
+            window.load.click()
+            self.wait(window)
+            self.assertFalse(window.logs.isEnabled())
+            window.table.setCurrentCell(0, 0)
+            self.assertEqual(run.call_count, 1)
+            window.logs.click()
+            self.wait(window)
+            self.assertEqual(window.details.toPlainText(), text)
+            self.assertTrue(window.details.isReadOnly())
+            self.assertIn("omitted", window.notice.text())
+            window.back.click()
+            self.assertNotIn("private", window.details.toPlainText())
+            window.logs.click()
+            self.wait(window)
+            self.assertFalse(window.details.toPlainText())
+            self.assertNotIn("secret", window.details.placeholderText())
+            window.load.click()
+            self.wait(window)
+            self.assertEqual(run.call_count, 4)
+            self.assertFalse(window.logs.isEnabled())
+            self.assertFalse(window.details.toPlainText())
+
+    def test_switching_even_back_to_the_original_id_discards_pending_logs(self):
+        other = sample(name="other", id="b" * 64)
+        pending, finish = threading.Event(), threading.Event()
+
+        def run(runner, args, seconds):
+            if "ls" in args:
+                return engine.Result(0, json.dumps([sample(), other]))
+            pending.set()
+            finish.wait(2)
+            return engine.Result(0, json.dumps(dict(id="a" * 64, text="late secret", truncated=False)))
+
+        with patch.object(engine.Runner, "run", run):
+            window = api.ApiContainers(None, engine.Engine("/bolt"))
+            self.addCleanup(window.reject)
+            self.addCleanup(finish.set)
+            window.show()
+            window.load.click()
+            self.wait(window)
+            window.table.setCurrentCell(0, 0)
+            window.logs.click()
+            self.assertTrue(pending.wait(1))
+            window.table.setCurrentCell(1, 0)
+            window.table.setCurrentCell(0, 0)
+            self.assertTrue(window.worker.runner.cancelled)
+            finish.set()
+            self.wait(window)
+            self.assertNotIn("secret", window.details.toPlainText())
+            self.assertIn("demo-db", window.details.toPlainText())
+            self.assertTrue(window.logs.isEnabled())

@@ -77,13 +77,14 @@ impl Client {
         let mut message = head.into_bytes();
         message.extend_from_slice(data);
         stream.get_mut().write_all(&message)?;
-        let (status, framing, reusable) = read_head(&mut stream, method)?;
+        let (status, framing, reusable, logs) = read_head(&mut stream, method)?;
         Ok(Reply {
             client: self,
             stream: Some(stream),
             status,
             framing,
             reusable,
+            logs,
         })
     }
 
@@ -134,7 +135,7 @@ impl Client {
             return Err(e).context("reading what to send");
         }
         let answer = read_head(&mut stream, "POST");
-        let (status, framing, reusable) = match (sent, answer) {
+        let (status, framing, reusable, logs) = match (sent, answer) {
             (_, Ok(head)) if head.0 >= 400 => head,
             (Err(e), _) => return Err(e).context("sending the request body"),
             (Ok(()), answer) => answer?,
@@ -145,6 +146,7 @@ impl Client {
             status,
             framing,
             reusable,
+            logs,
         })
     }
 
@@ -163,7 +165,7 @@ impl Client {
             body.len()
         );
         stream.get_mut().write_all(head.as_bytes())?;
-        let (status, framing, reusable) = read_head(&mut stream, "POST")?;
+        let (status, framing, reusable, logs) = read_head(&mut stream, "POST")?;
         if status != 101 {
             let reply = Reply {
                 client: self,
@@ -171,6 +173,7 @@ impl Client {
                 status,
                 framing,
                 reusable,
+                logs,
             };
             reply.success()?;
             bail!("the engine did not open a stream (HTTP {status})");
@@ -211,12 +214,21 @@ enum Framing {
     Done,
 }
 
+/// The payload format comes from the server. A raw terminal can output
+/// bytes that look exactly like Docker stream frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LogHeaders {
+    pub raw: bool,
+    pub truncated: bool,
+}
+
 pub(crate) struct Reply<'a> {
     client: &'a mut Client,
     stream: Option<BufReader<UnixStream>>,
     status: u16,
     framing: Framing,
     reusable: bool,
+    pub(crate) logs: Option<LogHeaders>,
 }
 
 impl Reply<'_> {
@@ -327,7 +339,10 @@ fn chunk_size(stream: &mut impl BufRead) -> io::Result<u64> {
     }
 }
 
-fn read_head(stream: &mut impl BufRead, method: &str) -> Result<(u16, Framing, bool)> {
+fn read_head(
+    stream: &mut impl BufRead,
+    method: &str,
+) -> Result<(u16, Framing, bool, Option<LogHeaders>)> {
     let mut head = Vec::new();
     loop {
         let line = line(stream, MAX_HEAD).context("the engine closed the connection")?;
@@ -359,13 +374,46 @@ fn read_head(stream: &mut impl BufRead, method: &str) -> Result<(u16, Framing, b
     };
     let reusable = framing != Framing::Close
         && !find("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
-    Ok((status, framing, reusable))
+    let logs = match (find("content-type"), find("x-bolt-logs-truncated")) {
+        (Some(kind), Some(value @ ("true" | "false"))) if framing != Framing::Close => match kind {
+            "application/vnd.docker.raw-stream" | "application/vnd.docker.multiplexed-stream" => {
+                Some(LogHeaders {
+                    raw: kind.ends_with(".raw-stream"),
+                    truncated: value == "true",
+                })
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    Ok((status, framing, reusable, logs))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{os::unix::net::UnixListener, thread};
+
+    #[test]
+    fn log_headers_distinguish_terminal_and_multiplexed_snapshots() {
+        for (kind, raw, framing) in [
+            ("raw", true, "Content-Length: 2"),
+            ("multiplexed", false, "Transfer-Encoding: chunked"),
+        ] {
+            let data = format!("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.{kind}-stream\r\nX-Bolt-Logs-Truncated: true\r\n{framing}\r\n\r\n");
+            let (_, _, _, logs) = read_head(&mut data.as_bytes(), "GET").unwrap();
+            assert_eq!(
+                logs,
+                Some(LogHeaders {
+                    raw,
+                    truncated: true
+                })
+            );
+        }
+        let mut bad =
+            &b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n\r\n"[..];
+        assert_eq!(read_head(&mut bad, "GET").unwrap().3, None);
+    }
 
     /// Serve the given raw replies, one per request, on one connection each.
     fn serve(name: &str, connections: Vec<Vec<&'static str>>) -> (PathBuf, thread::JoinHandle<()>) {

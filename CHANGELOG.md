@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Request a snapshot of the last 100 lines of Docker API logs from Linux or Windows Desktop, or use `bolt container logs` with the full API ID on Linux. The display is limited to 32 KiB.
+- Configure per-service `dns_search` and `dns_opt` on a [native Compose bridge](docs/compose.md). Custom upstream DNS servers remain unsupported.
 - Set CPU quotas, periods, shares, CPU placement and swap limits in [native Compose](docs/compose.md#cpu-time-placement-and-swap). Docker clients can remove a CPU quota with `docker update --cpu-quota=-1`.
 - Inspect a local Dockerfile’s [build arguments and mount requirements](docs/build.md#inspect-build-inputs-with-buildx) with `docker buildx build --call=outline .` without executing any steps.
 - Rebuild selected stages with [`bolt build --no-cache-filter`](docs/build.md#rebuild-selected-stages-with-bolt) or `build.no_cache_filter` in Bolt Compose.

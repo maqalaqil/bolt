@@ -8,6 +8,14 @@ use std::{path::Path, time::Duration};
 // The shared endpoint from windows/src/guest.rs. Never probe a second server.
 const WSL: &str = "/mnt/wsl/bolt/docker.sock";
 
+pub(super) fn endpoint<'a>(local: &'a Path, args: &Args) -> &'a Path {
+    if args.has("--wsl") {
+        Path::new(WSL)
+    } else {
+        local
+    }
+}
+
 pub(super) fn execute(local: &Path, args: Vec<String>) -> Result<i32> {
     let args = Args::parse(
         args,
@@ -19,11 +27,7 @@ pub(super) fn execute(local: &Path, args: Vec<String>) -> Result<i32> {
         ],
     )?;
     args.names(0, 0)?;
-    let socket = if args.has("--wsl") {
-        Path::new(WSL)
-    } else {
-        local
-    };
+    let socket = endpoint(local, &args);
     let mut client = Client::new(socket, Some(Duration::from_secs(5)));
     let rows = snapshot(args.has("--all"), |route| client.json("GET", route, None)).with_context(
         || {
@@ -51,12 +55,17 @@ pub(super) fn execute(local: &Path, args: Vec<String>) -> Result<i32> {
     Ok(0)
 }
 
-fn snapshot(all: bool, mut get: impl FnMut(&str) -> Result<Value>) -> Result<Vec<Value>> {
+pub(super) fn require_bolt(mut get: impl FnMut(&str) -> Result<Value>) -> Result<()> {
     let version = get("/v1.44/version")?;
     ensure!(
         version["Platform"]["Name"] == "Bolt" && version["BoltVersion"].is_string(),
         "expected a Bolt server"
     );
+    Ok(())
+}
+
+fn snapshot(all: bool, mut get: impl FnMut(&str) -> Result<Value>) -> Result<Vec<Value>> {
+    require_bolt(&mut get)?;
     let rows = get(if all {
         "/v1.44/containers/json?all=1"
     } else {

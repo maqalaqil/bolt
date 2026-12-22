@@ -149,33 +149,67 @@ fn base_image_resolution_and_build_cache_are_independent() {
 fn buildkit_receives_one_stage_filter_without_disabling_all_caching() {
     let p = Project::new("stage-filter");
     p.helper("buildctl", r#"printf '%s\n' "$@" > arguments; exit 23"#);
+    // The empty scratch target forces a late fallback from Bolt's own
+    // builder. A registry cache forces an early fallback during planning.
+    fs::write(
+        p.0.join("app source/Dockerfile"),
+        "FROM scratch AS package\n",
+    )
+    .unwrap();
+    let cache = "--cache-from=example.invalid/app:cache";
+    let args = [
+        "-t",
+        "demo",
+        "--target=package",
+        "--no-cache-filter",
+        "Package,test",
+        "--no-cache-filter=lint,test",
+        "app source",
+    ];
+    for mode in [
+        &["--builder=buildkit"][..],
+        &["--builder=auto"],
+        &["--builder=auto", cache],
+    ] {
+        let out = p.build(mode).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(125), "{mode:?}: {out:?}");
+        let path = p.0.join("arguments");
+        let actual = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        let passed: Vec<_> = actual.lines().collect();
+        assert!(!passed.contains(&"--no-cache"), "{passed:?}");
+        assert_eq!(
+            passed
+                .iter()
+                .filter(|arg| arg.starts_with("no-cache="))
+                .count(),
+            1
+        );
+        for option in ["target=package", "no-cache=lint,package,test"] {
+            assert!(
+                passed.windows(2).any(|pair| pair == ["--opt", option]),
+                "{mode:?}: {passed:?}"
+            );
+        }
+        assert_eq!(
+            passed.windows(2).any(|pair| {
+                pair == [
+                    "--import-cache",
+                    "type=registry,ref=example.invalid/app:cache",
+                ]
+            }),
+            mode.contains(&cache)
+        );
+        p.check_cleanup();
+    }
+    // A native-only request must never silently invoke the external helper.
     let out = p
-        .build(&[
-            "--builder=buildkit",
-            "-t",
-            "demo",
-            "--no-cache-filter",
-            "Package,test",
-            "--no-cache-filter=lint,test",
-            "app source",
-        ])
+        .build(&["--builder=native", cache])
+        .args(args)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(125), "{out:?}");
-    let actual = fs::read_to_string(p.0.join("arguments")).unwrap();
-    let args: Vec<_> = actual.lines().collect();
-    assert!(!args.contains(&"--no-cache"), "{args:?}");
-    assert_eq!(
-        args.iter()
-            .filter(|arg| arg.starts_with("no-cache="))
-            .count(),
-        1
-    );
-    assert!(
-        args.windows(2)
-            .any(|pair| pair == ["--opt", "no-cache=lint,package,test"]),
-        "{args:?}"
-    );
+    assert!(!p.0.join("arguments").exists());
     p.check_cleanup();
 }
 

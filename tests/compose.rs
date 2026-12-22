@@ -1201,6 +1201,72 @@ services:
 }
 
 #[test]
+fn service_resolver_options_need_a_visible_bridged_resolver() {
+    let store = Store::new();
+    let project = |settings: &str| format!("services:\n  app: {{image: demo, {settings}}}");
+    for settings in [
+        "network_mode: bridge, dns_search: app.test",
+        "network_mode: slirp, dns_search: '.', dns_opt: ['timeout:1']",
+        "network_mode: bridge, dns_search: [a.test, b.test], dns_opt: ['ndots:2', rotate]",
+    ] {
+        let config = store.accept(&project(settings));
+        store.accept(&config);
+    }
+    for settings in [
+        "dns_search: app.test",
+        "network_mode: none, dns_opt: [rotate]",
+        "network_mode: loopback, dns_search: app.test",
+        "network_mode: bridge, dns: 192.0.2.10",
+        "network_mode: bridge, dns_opt: ['two words']",
+        "network_mode: bridge, dns_search: ['#comment']",
+        r#"network_mode: bridge, dns_search: ["test\nnameserver 192.0.2.1"]"#,
+        "network_mode: bridge, dns_opt: [rotate], volumes: ['./conf:/etc/resolv.conf']",
+        "network_mode: bridge, dns_search: app.test, volumes: ['./config:/etc']",
+    ] {
+        store.refuse(&project(settings));
+    }
+    let many = (0..33).map(|i| format!("d{i}.test")).collect::<Vec<_>>();
+    store.refuse(&project(&format!(
+        "network_mode: bridge, dns_search: [{}]",
+        many.join(", ")
+    )));
+    store.refuse(&project(&format!(
+        "network_mode: bridge, dns_opt: [{}]",
+        "x".repeat(1024)
+    )));
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and a private Linux bridge"]
+fn resolver_files_are_private_to_each_compose_service() {
+    let store = setup();
+    let yaml = r#"
+networks:
+  default: {internal: true}
+services:
+  first:
+    image: demo
+    read_only: true
+    dns_search: [one.test, two.test]
+    dns_opt: ["timeout:1"]
+    extra_hosts: ["cache.test=192.0.2.10"]
+    command: [sh, -ec, 'grep -q cache.test /etc/hosts; cat /etc/resolv.conf']
+  second:
+    image: demo
+    depends_on: {first: {condition: service_completed_successfully}}
+    dns_search: "."
+    dns_opt: ["ndots:2"]
+    command: [cat, /etc/resolv.conf]
+"#;
+    let output = store.compose(yaml, &["up"], 0);
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "nameserver 10.0.2.1\nsearch one.test two.test\noptions timeout:1 ndots:0\n\
+         nameserver 10.0.2.1\noptions ndots:2\n"
+    );
+}
+
+#[test]
 fn bridge_aliases_roundtrip_and_require_unambiguous_dns_names() {
     let store = Store::new();
     let yaml = r#"

@@ -8,9 +8,6 @@ use serde_json::Value;
 use std::net::IpAddr;
 
 const MAX_SERVERS: usize = 3;
-/// The C library reads this many search domains and bytes per line.
-const MAX_WORDS: usize = 32;
-const MAX_LINE: usize = 1024;
 
 fn words(host: &Value, key: &str) -> Result<Vec<String>> {
     let list = match &host[key] {
@@ -19,19 +16,13 @@ fn words(host: &Value, key: &str) -> Result<Vec<String>> {
     };
     let list = list.with_context(|| format!("{key} must be a list"))?;
     let word = |value: &Value| {
-        let text = value.as_str().filter(|text| {
-            // Each entry becomes one word of a line in resolv.conf.
-            !text.is_empty() && text.bytes().all(|b| b.is_ascii_graphic() && b != b'#')
-        });
-        let text = text.with_context(|| format!("invalid {key} entry {value}"))?;
+        let text = value
+            .as_str()
+            .with_context(|| format!("invalid {key} entry {value}"))?;
         Ok(text.to_owned())
     };
     let list: Vec<String> = list.iter().map(word).collect::<Result<_>>()?;
-    let size: usize = list.iter().map(|word| word.len() + 1).sum();
-    ensure!(
-        list.len() <= MAX_WORDS && size <= MAX_LINE,
-        "too many {key} entries"
-    );
+    Dns::check_words(key, &list)?;
     Ok(list)
 }
 

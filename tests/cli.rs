@@ -117,7 +117,7 @@ impl Drop for Server {
 #[ignore = "set BOLT_TEST_ROOTFS"]
 fn manages_the_whole_life_of_a_container() {
     let server = Server::start("cli-life");
-    server.create("web", &["/bin/sh", "-c", "exit 7"]);
+    server.create("web", &["/bin/sh", "-c", "echo api-example; exit 7"]);
     server.create("idle", &["/bin/sleep", "300"]);
     let status = |name| server.ok(&["inspect", "-f", "{{.State.Status}}", name]);
     assert_eq!(status("web").trim(), "created");
@@ -142,6 +142,14 @@ fn manages_the_whole_life_of_a_container() {
 
     server.ok(&["rename", "web", "site"]);
     assert_eq!(status("site").trim(), "exited");
+    // A rename must not redirect a snapshot or require a new name.
+    let api_id = web["id"].as_str().unwrap();
+    let logs: Value =
+        serde_json::from_str(&server.ok(&["container", "logs", "--json", api_id])).unwrap();
+    assert_eq!(logs["id"], api_id);
+    assert_eq!(logs["text"], "api-example\n");
+    assert_eq!(logs["truncated"], false);
+    assert!(!server.bolt(&["container", "logs", "site"]).status.success());
     let pid = || server.ok(&["inspect", "--format={{.State.Pid}}", "idle"]);
     let before = pid();
     assert_eq!(server.ok(&["restart", "-t", "0", "idle"]), "idle\n");

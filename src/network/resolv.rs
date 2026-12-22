@@ -30,6 +30,21 @@ pub(crate) struct Dns {
     pub(crate) domain: String,
 }
 
+impl Dns {
+    /// API and Compose entries each occupy one word on a generated line.
+    pub(crate) fn check_words(key: &str, words: &[String]) -> anyhow::Result<()> {
+        let size: usize = words.iter().map(|word| word.len() + 1).sum();
+        anyhow::ensure!(words.len() <= 32 && size <= 1024, "too many {key} entries");
+        for word in words {
+            anyhow::ensure!(
+                !word.is_empty() && word.bytes().all(|b| b.is_ascii_graphic() && b != b'#'),
+                "invalid {key} entry {word:?}"
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Config {
     pub(super) servers: Vec<SocketAddr>,
