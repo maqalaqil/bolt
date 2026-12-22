@@ -16,6 +16,10 @@ services:
     volumes: ["data:/data:ro", "./site:/site"]
     depends_on: {db: {condition: service_healthy}}
     restart: unless-stopped
+    mem_reservation: 32m
+    shm_size: 128m
+    ulimits: {nofile: {soft: 128, hard: 256}, core: 0}
+    extra_hosts: ["cache.test=192.0.2.1", "api.test=[2001:db8::1]"]
   db:
     <<: [*common]
     command: sleep "60"

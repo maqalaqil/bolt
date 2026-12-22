@@ -397,6 +397,138 @@ services:
 }
 
 #[test]
+fn process_limits_and_shared_memory_are_checked_before_launch() {
+    let store = Store::new();
+    let job = |option| format!("services:\n  job: {{image: demo, command: [echo], {option}}}");
+    let yaml = job("ulimits: {core: 0, nofile: {soft: 64, hard: 128}}, shm_size: 1.5m");
+    let normalized = store.accept(&yaml);
+    assert_eq!(store.accept(&normalized), normalized);
+    let config: serde_json::Value = yaml_serde::from_str(&normalized).unwrap();
+    let service = &config["services"]["job"];
+    assert_eq!(service["shm_size"], "1572864");
+    assert_eq!(service["ulimits"]["core"], 0);
+    assert_eq!(service["ulimits"]["nofile"]["hard"], 128);
+    store.accept(&job("shm_size: 0, ulimits: {nofile: 64}"));
+    for bad in [
+        "shm_size: 1",
+        "ulimits: {unknown: 123}",
+        "ulimits: {nofile: -2}",
+        "ulimits: {nofile: {soft: 128, hard: 64}}",
+        "ulimits: {nofile: {soft: -1, hard: 64}}",
+        "build: {context: ., ulimits: {nofile: 64}}",
+    ] {
+        store.refuse(&job(bad));
+    }
+    store.compose(&job("ulimits: {nofile: {soft: 64}}"), &["config"], 125);
+    assert!(!store.0.join("store").exists());
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
+fn service_process_limits_and_shared_memory_apply_in_both_modes() {
+    let store = setup();
+    let yaml = r#"
+services:
+  check:
+    image: demo
+    read_only: true
+    shm_size: 1m
+    ulimits: {core: 0, nofile: {soft: 64, hard: 128}}
+    command:
+      - sh
+      - -ec
+      - |
+        ulimit -Sc
+        ulimit -Hc
+        ulimit -Sn
+        ulimit -Hn
+        head -c 1m /dev/zero >/dev/shm/full
+        if (echo overflow >/dev/shm/extra) 2>/dev/null; then exit 1; fi
+        echo full
+"#;
+    for args in [&["up"][..], &["up", "--exit-code-from", "check"]] {
+        let out = store.compose(yaml, args, 0);
+        assert_eq!(out.stdout, b"0\n0\n64\n128\nfull\n", "{out:?}");
+    }
+}
+
+#[test]
+fn service_extra_hosts_are_validated_offline() {
+    let store = Store::new();
+    let job = |option| format!("services:\n  job: {{image: demo, command: [echo], {option}}}");
+    for hosts in [
+        "extra_hosts: {db: 192.0.2.12, replica: '[2001:db8::7]'}",
+        "extra_hosts: ['db:192.0.2.12', 'replica=[2001:db8::7]']",
+    ] {
+        let config = store.accept(&job(hosts));
+        let value: serde_json::Value = yaml_serde::from_str(&config).unwrap();
+        assert_eq!(
+            value["services"]["job"]["extra_hosts"],
+            serde_json::json!(["db=192.0.2.12", "replica=2001:db8::7"])
+        );
+    }
+    for invalid in [
+        "extra_hosts: ['db=internal.test']",
+        "extra_hosts: ['db=host-gateway']",
+        "extra_hosts: ['db other=192.0.2.9']",
+        r#"extra_hosts: ["db\nother=192.0.2.9"]"#,
+        "extra_hosts: ['db=192.0.2.9'], volumes: ['./settings:/etc']",
+    ] {
+        store.refuse(&job(invalid));
+    }
+    store.refuse(
+        "services:\n  server: {image: demo, network_mode: loopback}\n  client: {image: demo, network_mode: 'service:server', extra_hosts: ['db=192.0.2.9']}",
+    );
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
+fn service_extra_hosts_are_private_even_when_offline() {
+    let store = setup();
+    let yaml = r#"
+services:
+  first:
+    image: demo
+    network_mode: none
+    read_only: true
+    extra_hosts:
+      private.test: [192.0.2.8, "2001:db8::9"]
+    command: [cat, /etc/hosts]
+  second:
+    image: demo
+    depends_on: [first]
+    extra_hosts: ["other.test:192.0.2.10"]
+    command: [cat, /etc/hosts]
+"#;
+    let out = store.compose(yaml, &["up"], 0);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text.matches("\tprivate.test\n").count(), 2, "{text}");
+    assert!(text.contains("192.0.2.8\tprivate.test\n2001:db8::9\tprivate.test\n"));
+    assert!(text.ends_with("192.0.2.10\tother.test\n"), "{text}");
+}
+
+#[test]
+fn service_memory_reservations_are_checked_against_limits() {
+    let store = Store::new();
+    let job = |option| format!("services:\n  job: {{image: demo, mem_limit: 64m, {option}}}");
+    for option in [
+        "mem_reservation: 32m",
+        "deploy: {resources: {reservations: {memory: 32m}}}",
+        "mem_reservation: 32768k, deploy: {resources: {reservations: {memory: 32m}}}",
+    ] {
+        let out = store.compose(&job(option), &["config", "-q"], 0);
+        assert!(out.stderr.is_empty(), "{out:?}");
+    }
+    store.refuse(&job("mem_reservation: 65m"));
+    store.refuse(&job("deploy: {resources: {reservations: {memory: 65m}}}"));
+    store.compose(
+        &job("mem_reservation: 32m, deploy: {resources: {reservations: {memory: 16m}}}"),
+        &["config"],
+        125,
+    );
+}
+
+#[test]
 fn reject_invalid_or_unsupported_jobs_before_launch() {
     let store = Store::new();
     let job = |option| format!("services:\n  job: {{image: demo, command: [echo], {option}}}");
@@ -451,20 +583,22 @@ fn reject_invalid_or_unsupported_jobs_before_launch() {
         "security_opt: [label=type:custom]",
         "working_dir: relative",
         "mem_limit: 10",
+        "stop_grace_period: 601s",
         "restart: sometimes",
         "gpus: all",
         "devices: [/dev/fuse]",
         "pid: host",
         "tty: true",
-        "ulimits: {nofile: 1024}",
         "sysctls: {net.core.somaxconn: 1024}",
-        "extra_hosts: ['db:10.0.0.1']",
         "scale: 2",
         "deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}",
     ] {
         store.refuse(&job(refused));
     }
     for accepted in [
+        "stop_grace_period: 0s",
+        "stop_grace_period: 250ms",
+        "stop_grace_period: 10m",
         "build: https://example.com/context.git#v1:app",
         "build: {context: ., ssh: [default], labels: {a: b}, tags: [x:1], provenance: false}",
         "build: {dockerfile_inline: FROM demo, extra_hosts: ['db:10.0.0.1'], network: none}",

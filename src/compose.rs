@@ -287,7 +287,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
             .zip(controls)
             .map(|(s, control)| {
                 let label = (s.name, s.image, s.completed, s.healthy);
-                (label, (s.job, control, s.restart))
+                (label, (s.job, control, s.restart, s.stop_grace))
             })
             .unzip();
         fn names(list: &[String]) -> Vec<&str> {
@@ -297,7 +297,10 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
             .iter()
             .zip(jobs)
             .map(
-                |((name, image, completed, healthy), (job, (health, stop_signal), restart))| {
+                |(
+                    (name, image, completed, healthy),
+                    (job, (health, stop_signal), restart, stop_grace),
+                )| {
                     supervisor::Task {
                         name,
                         identity: None,
@@ -312,6 +315,7 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
                         healthy: names(healthy),
                         health,
                         stop_signal,
+                        stop_grace,
                         restart,
                     }
                 },

@@ -71,12 +71,12 @@ Use the same options and `BOLT_HOME` for subsequent control commands.
 | `env [ls \| set NAME[=VALUE]... \| rm NAME...]` | Keep [variables](#variables) for this project. |
 | `up -d` | Start a supervised project in the background. `--detach` is equivalent. The command prints the project key after startup. |
 | `up --wait` | Detach after checks pass. `--wait-timeout SECONDS` implies `--wait` and accepts 1–3600 whole seconds. The default is 120. Both conflict with `--exit-code-from`. |
-| `up --exit-code-from SERVICE` | Run in the foreground and stop the stack when that service exits. A failing sibling can also end the run. Use this for integration tests. |
+| `up --exit-code-from SERVICE` | Run in the foreground. When the selected service succeeds, stop its siblings using their [shutdown periods](#service-shutdown). A final failure in any service triggers immediate cleanup. |
 | `ps` | List pending, running, restarting and exited services with health and retry counts while the supervisor is active. |
 | `port SERVICE CONTAINER_PORT[/tcp\|/udp]` | Read the active supervisor’s published host addresses for a service port, one per line. |
 | `logs [--tail N] [SERVICE]` | Read captured output for one or all detached services. Foreground output goes directly to the terminal. |
 | `exec [-T or -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...]` | Run a command inside one running service. Use `-it` for an interactive terminal or `-i` for piped input. `-T` explicitly selects the default pipe mode. |
-| `down [-t SECONDS]` | Send the [stop signal](services.md#graceful-shutdown) to all running services and allow ten seconds by default before SIGKILL. Use `-t` or `--timeout` with 0–600 whole seconds for the [shared shutdown deadline](services.md#graceful-shutdown). Zero forces immediate cleanup. Images and named volumes remain. |
+| `down [-t SECONDS]` | Stop all services using their [shutdown periods](#service-shutdown). Pass `-t` or `--timeout` with 0–600 whole seconds to override every service. Zero forces immediate cleanup. Images and named volumes remain. |
 
 `bolt compose logs --tail 20` prints up to 20 retained lines **per service**, grouped under service names. Add a service name to read just its output without a heading. The [log retention and line limits](services.md#supervision-and-cleanup) match `bolt logs`. Zero still checks the target and prints nothing, including headings.
 
@@ -124,6 +124,12 @@ A `CMD` list executes a program directly. A string or `["CMD-SHELL", "command"]`
 Once running, an unhealthy service can recover on the next successful check. Only a process exit triggers `restart`. Choose `"no"` (default), `on-failure`, `"on-failure:N"` for a positive retry limit, `always` or `unless-stopped`. A retry replaces just that service. `--exit-code-from` observes the selected service’s first exit even if it has a retry policy.
 
 A nonzero exit with no retries left stops the project. A successful one-shot job can exit while other services keep running. When all jobs finish, the supervisor exits and its logs disappear. Use foreground mode for a batch expected to finish quickly. See [service controls and shutdown](services.md) for log retention and stop behavior.
+
+### Service shutdown
+
+Set `stop_grace_period` on a service to give it time to finish writes after its [stop signal](services.md#graceful-shutdown). For example, a worker can use `stop_grace_period: 3s` while a database in the same project uses `stop_grace_period: 1m`. Both clocks start together. After three seconds Bolt sends SIGKILL to a surviving worker while the database keeps its full minute.
+
+The default is ten seconds. Durations up to ten minutes are supported, including fractions such as `500ms`. Zero skips the stop signal and forces cleanup. `bolt compose down -t 20` replaces all configured periods with twenty seconds. The supervisor uses the settings from startup even if you edit the project file later. These periods apply to supervised shutdown, including SIGTERM or SIGINT to the supervisor. A plain sequential batch has no supervisor.
 
 ## Image defaults and overrides
 
@@ -239,12 +245,42 @@ A service with `profiles: [debug]` is inactive until you enable the profile with
 - `tmpfs` takes one entry or a list such as `["/run", "/tmp:size=64m"]` and keeps these folders in memory.
 - Declare named volumes at the top level. Use `volumes: {data: {name: shared-data}}` to deliberately share a stable volume across projects or CLI jobs.
 
+### Memory reservations
+
+Set `mem_reservation: 128m` on a service to ask Linux to protect up to 128 MiB from reclaim when memory is tight. Bolt writes [`memory.low`](limits.md) in the service’s cgroup. This is best-effort protection. Use `mem_limit` for a hard cap.
+
+The equivalent deployment field is `deploy.resources.reservations.memory`. If both spellings appear, their byte counts must agree. A reservation cannot exceed the memory limit. A zero reservation leaves protection unset. CPU reservations still produce a warning.
+
+### Process limits and shared memory
+
+Set `ulimits` and `shm_size` directly on a service. With the [offline example image](#try-an-offline-batch) imported, run this project with `bolt compose up`. It prints the soft and hard limits on open file descriptors (1,024 and 2,048 per process) and the size of the shared memory filesystem (256 MiB).
+
+```yaml
+services:
+  check:
+    image: alpine:demo
+    command:
+      - sh
+      - -ec
+      - |
+        ulimit -Sn
+        ulimit -Hn
+        df -k /dev/shm
+    shm_size: 256m
+    ulimits:
+      nofile: {soft: 1024, hard: 2048}
+      core: 0
+```
+
+A single number sets both the soft and hard limits. Here `core: 0` disables core dumps. Use `-1` for unlimited only where the launching account allows it. Bolt checks the limit names, the soft and hard values and the account’s hard limits before starting any service. The same limits apply to commands started with `bolt compose exec`.
+
+`shm_size` sets the size of the service’s private `/dev/shm` in bytes or [size units](limits.md). A positive size must be at least 4,096 bytes. Omit it or use zero for the 64 MiB default. These settings work in batch and supervised projects without cgroup delegation.
+
 ### Settings that Bolt cannot run yet
 
-`up` checks the whole project first. It refuses a setting that it cannot provide, names it, and changes nothing. Examples are `secrets`, `configs`, `devices`, `ulimits`, `extra_hosts`, `tty` and more than one replica.
-`up` checks the whole project first. It refuses a setting that it cannot provide, names it, and changes nothing. Examples are `secrets` outside of `build`, `configs`, `devices`, `ulimits`, `tmpfs`, `extra_hosts`, `tty` and more than one replica.
+`up` checks the whole project first. It refuses a setting that it cannot provide, names it, and changes nothing. Examples are service `secrets`, `configs`, `devices`, `tty`, more than one replica, `build.ulimits` and `build.shm_size`.
 
-Settings without an effect in Bolt print a warning and the project runs. These are `annotations`, `attach`, `container_name`, `develop`, `expose`, `labels`, `logging`, `mem_reservation`, `pull_policy`, `stop_grace_period`, and the `deploy` settings for a cluster. Check `stop_grace_period` in particular. Pass the time to [`down -t`](services.md#graceful-shutdown) instead.
+Settings without an effect in Bolt print a warning and the project runs. These are `annotations`, `attach`, `container_name`, `develop`, `expose`, `labels`, `logging`, `pull_policy`, and the `deploy` settings for a cluster.
 
 ### External volumes
 
@@ -290,6 +326,19 @@ Paths are relative to the project directory and can lead outside it. They must n
 ### Networking
 
 Services are offline by default. For separate addresses and service-name DNS, use the [bridge example](../examples/bridge.yaml) and [networking guide](networking.md). Set `internal: true` for a private project or `internal: false` to grant all bridge members [outbound IPv4](networking.md#enable-outbound-access). Bolt accepts one bridge per project. Use `network_mode: none` to isolate individual services.
+
+Use `extra_hosts` for static names in one service’s private `/etc/hosts`. This works even in offline jobs and grants no network access. For example, `extra_hosts: ["db.test=192.0.2.8", "replica.test=[2001:db8::9]"]` adds two entries. You can also write a map and give a name several addresses.
+
+```yaml
+services:
+  check:
+    image: alpine:demo
+    extra_hosts:
+      db.test: [192.0.2.8, "2001:db8::9"]
+    command: [cat, /etc/hosts]
+```
+
+Use literal IPv4 or IPv6 addresses. Native Compose rejects `host-gateway`, `extra_hosts` on a service using `network_mode: service:...`, and explicit mounts that hide the hosts file. Images that use a symbolic link for `/etc/hosts` retain their own file.
 
 To give a service another DNS name, use the map form of `networks` on that service. For example, `networks: {backend: {aliases: [api, web.test]}}` joins the declared `backend` bridge and registers both aliases alongside the service name. Each name must be unique on the bridge, ignoring case. Other members can use `networks: [backend]` as usual. See the [lookup example](networking.md#try-the-private-bridge).
 

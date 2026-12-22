@@ -1,5 +1,5 @@
 //! Project-wide shutdown. Keep the control socket and both log pipes active
-//! until the last service exits or the shared grace period runs out.
+//! while each service gets its own grace period.
 use super::{handle, poll, send, Control, Service, STOP};
 use anyhow::{ensure, Context, Result};
 use std::{
@@ -16,12 +16,13 @@ use std::{
 /// How long a container has to stop unless it or the caller says otherwise.
 /// The API uses the same time, and so does Docker.
 pub(crate) const DEFAULT_GRACE: Duration = Duration::from_secs(10);
+pub(crate) const MAX_GRACE: Duration = Duration::from_secs(600);
 const TIMEOUT_USAGE: &str = "expected --timeout in whole seconds from 0 to 600";
 
 pub(super) fn parse_seconds(input: &str) -> Result<Duration> {
     ensure!(input.bytes().all(|b| b.is_ascii_digit()), TIMEOUT_USAGE);
     let seconds: u64 = input.parse().context(TIMEOUT_USAGE)?;
-    ensure!(seconds <= 600, TIMEOUT_USAGE);
+    ensure!(seconds <= MAX_GRACE.as_secs(), TIMEOUT_USAGE);
     Ok(Duration::from_secs(seconds))
 }
 
@@ -49,19 +50,24 @@ pub fn stop(base: &Path, key: &str, grace: Option<Duration>) -> Result<i32> {
         // a distinct action with an invalid service name for custom grace
         // so unsupported timeouts cannot turn into immediate SIGKILL.
         Some(d) => send(base, key, &format!("shutdown timeout={}", d.as_secs()), d),
+        // Only the live supervisor knows the periods from startup. Allow
+        // the largest supported one without changing the legacy request.
+        None if key.starts_with("compose-") => send(base, key, "down ", MAX_GRACE),
         None => send(base, key, "down ", DEFAULT_GRACE),
     }
 }
 
 pub(super) struct Shutdown {
-    deadline: Instant,
+    started: Instant,
+    grace: Option<Duration>,
     waiters: Vec<UnixStream>,
 }
 
 impl Shutdown {
-    pub fn new(client: Option<UnixStream>, grace: Duration) -> Self {
+    pub fn new(client: Option<UnixStream>, grace: Option<Duration>) -> Self {
         Self {
-            deadline: Instant::now() + grace,
+            started: Instant::now(),
+            grace,
             waiters: client.into_iter().collect(),
         }
     }
@@ -72,17 +78,20 @@ impl Shutdown {
         jobs: &mut BTreeMap<&str, Service<'_>>,
         detached: bool,
     ) -> Result<()> {
-        if Instant::now() >= self.deadline {
+        if self.grace == Some(Duration::ZERO) {
             return Ok(());
         }
-        for service in jobs.values_mut() {
-            service.begin_shutdown()?;
+        let mut deadlines = BTreeMap::new();
+        for (&name, service) in jobs.iter_mut() {
+            let end = self.started + self.grace.unwrap_or(service.task.stop_grace);
+            let force = Instant::now() >= end;
+            service.begin_shutdown(force)?;
+            if !force && service.live().is_some() {
+                deadlines.insert(name, end);
+            }
         }
         let mut fds = Vec::new();
-        while Instant::now() < self.deadline
-            && !STOP.load(Ordering::Relaxed)
-            && jobs.values().any(|job| job.live().is_some())
-        {
+        while !deadlines.is_empty() && !STOP.load(Ordering::Relaxed) {
             fds.clear();
             fds.push(libc::pollfd {
                 fd: control.listener.as_raw_fd(),
@@ -90,17 +99,39 @@ impl Shutdown {
                 revents: 0,
             });
             // Recheck STOP even if a signal arrives just before poll.
-            let mut wake = self.deadline.min(Instant::now() + Duration::from_secs(1));
-            for job in jobs.values_mut() {
+            let now = Instant::now();
+            let mut wake = now + Duration::from_secs(1);
+            for (&name, job) in jobs.iter_mut() {
+                if let Some(&end) = deadlines.get(name) {
+                    if now >= end {
+                        // Do not block on reaping one service while the others
+                        // still need their pipes drained and deadlines watched.
+                        if let Some(child) = job.live() {
+                            child.signal(libc::SIGKILL)?;
+                        }
+                        deadlines.remove(name);
+                    } else {
+                        wake = wake.min(end);
+                    }
+                }
                 job.watch(&mut fds, &mut wake);
+            }
+            if deadlines.is_empty() {
+                break;
             }
             if !poll(&mut fds, wake)? {
                 continue;
             }
-            for job in jobs.values_mut() {
+            for (&name, job) in jobs.iter_mut() {
                 job.drain_shutdown(&fds)?;
+                if job.live().is_none() {
+                    deadlines.remove(name);
+                }
             }
-            if fds[0].revents & libc::POLLIN == 0 || Instant::now() >= self.deadline {
+            if fds[0].revents & libc::POLLIN == 0
+                || deadlines.is_empty()
+                || deadlines.values().any(|&end| end <= Instant::now())
+            {
                 continue;
             }
             if let Ok((client, _)) = control.listener.accept() {
@@ -109,7 +140,10 @@ impl Shutdown {
                         let _ = client.write_all(b"\x01too many stop requests");
                     } else {
                         // A second stop may expedite cleanup, never delay it.
-                        self.deadline = self.deadline.min(Instant::now() + grace);
+                        let now = Instant::now();
+                        for (&name, end) in &mut deadlines {
+                            *end = (*end).min(now + grace.unwrap_or(jobs[name].task.stop_grace));
+                        }
                         self.waiters.push(client);
                     }
                 }

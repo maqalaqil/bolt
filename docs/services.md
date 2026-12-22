@@ -207,18 +207,18 @@ The supervisor keeps up to 256 KiB of combined output per detached service in me
 
 ## Graceful shutdown
 
-`bolt stop NAME` and `bolt compose down` send the stop signal to each running service’s PID 1. That is `--stop-signal`, the image's STOPSIGNAL or SIGTERM. The supervisor allows ten seconds for clean exit before it sends SIGKILL to survivors. Linux namespace PID 1 needs an explicit SIGTERM handler to act on this signal. Launch the application directly or use shell `exec` so the signal reaches the intended process. Test that your application flushes important writes to a bind mount or named volume.
+`bolt stop NAME` and `bolt compose down` send the stop signal to each running service’s PID 1. That is `--stop-signal`, the image's STOPSIGNAL or SIGTERM. By default the supervisor allows ten seconds for clean exit before it sends SIGKILL to survivors. Linux namespace PID 1 needs an explicit SIGTERM handler to act on this signal. Launch the application directly or use shell `exec` so the signal reaches the intended process. Test that your application flushes important writes to a bind mount or named volume.
 
 ```sh
 bolt stop --timeout 15 worker
 bolt compose down -t 30
 ```
 
-The timeout accepts whole seconds from 0 to 600. Set it before the name. Zero skips the stop signal and forces immediate cleanup. All services in a project share one deadline and receive the signal before the supervisor waits. A second stop can shorten the remaining grace period. A supervisor started by an earlier Bolt version keeps its original shutdown behavior. Restart it with the new binary to use graceful stops.
+The timeout accepts whole seconds from 0 to 600. Set it before the name. Zero skips the stop signal and forces immediate cleanup. All services receive their signals before the supervisor waits. Compose honors each service’s [`stop_grace_period`](compose.md#service-shutdown) unless you supply an explicit timeout for the whole project. A second stop can shorten the remaining grace period. A supervisor started by an earlier Bolt version keeps its original shutdown behavior. Restart it with the new binary to use the new settings.
 
 During shutdown, the supervisor cancels exec commands, probes and retries. `ps` shows `stopping` and `logs` remains available while the supervisor drains output. New exec commands are rejected. A successful stop confirms that cleanup finished, even when Bolt had to force termination. Cleanup can take additional time beyond the grace period. The supervisor reaps children, releases port listeners and volume locks, and removes its control socket. Scratch files disappear even without `--rm`. Named volumes and changes made through writable binds persist.
 
-SIGTERM and SIGINT to the supervisor also request the default grace period. A second signal forces cleanup. Startup failures and automatic teardown after a service failure still trigger immediate cleanup. For [Docker API jobs](api.md#send-a-signal-or-stop-a-job), use `docker stop` with the Bolt socket. The default grace period is also ten seconds. The API accepts a per-job stop signal and timeout.
+SIGTERM and SIGINT to the supervisor also use the configured grace periods. A second signal forces cleanup. When the service selected by `bolt compose up --exit-code-from SERVICE` exits successfully, its siblings get their configured stop signals and grace periods. Startup failures and automatic teardown after a service failure still trigger immediate cleanup. For [Docker API jobs](api.md#send-a-signal-or-stop-a-job), use `docker stop` with the Bolt socket. The default grace period is also ten seconds. The API accepts a per-job stop signal and timeout.
 
 If a service disappears from `bolt ps`, check that you are using the same store. Run the command without `-d` and `--name` to see startup errors and the final exit code. If a port cannot bind, choose another host port or stop the service already using it. See the [operations guide](operations.md) for host requirements and recovery.
 

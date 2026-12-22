@@ -721,6 +721,60 @@ fn stop_keeps_controls_responsive_and_a_second_stop_can_force_cleanup() {
 
 #[test]
 #[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn compose_down_uses_startup_grace_per_service_unless_overridden() {
+    let s = Store::fixture("per-service-grace");
+    let state = s.0.join("state");
+    fs::create_dir(&state).unwrap();
+    let project = r#"
+services:
+  short:
+    image: demo
+    volumes: ['./state:/state']
+    stop_grace_period: 250ms
+    command:
+      - sh
+      - -ec
+      - |
+        trap 'sleep 1; touch /state/short; exit 0' TERM
+        echo ready
+        while :; do sleep .05; done
+  long:
+    image: demo
+    volumes: ['./state:/state']
+    stop_grace_period: 5s
+    command:
+      - sh
+      - -ec
+      - |
+        trap 'sleep 1; touch /state/long; exit 0' TERM
+        echo ready
+        while :; do sleep .05; done
+"#;
+    for (args, short, long) in [
+        (&["compose", "down"][..], false, true),
+        (&["compose", "down", "--timeout=5"], true, true),
+        (&["compose", "down", "-t", "0"], false, false),
+    ] {
+        s.project(project);
+        s.call(&["compose", "up", "-d"], 0);
+        for name in ["short", "long"] {
+            s.wait_for(&["compose", "logs", name], "ready");
+        }
+        // Changing the file must not change the live supervisor's policy.
+        s.project(&project.replace("250ms", "5s"));
+        s.call(args, 0);
+        for (name, expected) in [("short", short), ("long", long)] {
+            let marker = state.join(name);
+            assert_eq!(marker.exists(), expected, "{args:?} {name}");
+            if expected {
+                fs::remove_file(marker).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
 fn compose_down_signals_the_entire_project_before_waiting() {
     let s = Store::fixture("down");
     // Each service can finish only after the other receives SIGTERM.
@@ -845,6 +899,40 @@ fn declare(s: &Store) {
 const TRAPS: &str =
     "trap 'echo usr1 >>/state/by; exit' USR1; trap 'echo term >>/state/by; exit' TERM; \
     touch /tmp/ok; echo ready; while :; do sleep .05; done";
+
+#[test]
+#[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]
+fn compose_exit_code_from_gracefully_stops_siblings_only_on_success() {
+    let s = Store::fixture("exit-grace");
+    declare(&s);
+    let state = s.0.join("state");
+    fs::create_dir(&state).unwrap();
+    // The image check waits until the shell has installed both traps.
+    for (code, grace, saved) in [(0, "3s", true), (0, "0s", false), (23, "3s", false)] {
+        s.project(&format!(
+            r#"
+services:
+  db:
+    image: declared
+    volumes: ['./state:/state']
+    stop_grace_period: {grace}
+    command: [sh, -c, "{TRAPS}"]
+  worker:
+    image: demo
+    depends_on:
+      db: {{condition: service_healthy}}
+    command: [sh, -c, "exit {code}"]
+"#
+        ));
+        s.call(&["compose", "up", "--exit-code-from", "worker"], code);
+        let marker = state.join("by");
+        assert_eq!(marker.exists(), saved, "code={code} grace={grace}");
+        if saved {
+            assert_eq!(fs::read_to_string(&marker).unwrap(), "usr1\n");
+            fs::remove_file(marker).unwrap();
+        }
+    }
+}
 
 #[test]
 #[ignore = "requires Linux namespaces and BOLT_TEST_ROOTFS"]

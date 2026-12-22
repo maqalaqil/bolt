@@ -17,6 +17,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     path::{Path, PathBuf},
+    time::Duration,
 };
 use yaml_serde::Value;
 
@@ -93,7 +94,14 @@ struct Resources {
     #[serde(default)]
     limits: Limits,
     #[serde(default)]
-    reservations: Rest,
+    reservations: Reservations,
+}
+
+#[derive(Default, Deserialize)]
+struct Reservations {
+    memory: Option<String>,
+    #[serde(flatten)]
+    rest: Rest,
 }
 
 #[derive(Default, Deserialize)]
@@ -101,6 +109,13 @@ struct Limits {
     cpus: Option<f64>,
     memory: Option<String>,
     pids: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Ulimit {
+    Both(i64),
+    Pair { soft: i64, hard: i64 },
 }
 
 #[derive(Deserialize)]
@@ -120,12 +135,15 @@ pub(super) struct Service {
     healthcheck: Option<health::Config>,
     restart: Option<String>,
     stop_signal: Option<String>,
+    stop_grace_period: Option<String>,
     #[serde(default)]
     env_file: Vec<EnvFile>,
     #[serde(default)]
     environment: BTreeMap<String, Option<String>>,
     working_dir: Option<String>,
     hostname: Option<String>,
+    #[serde(default)]
+    extra_hosts: Vec<String>,
     user: Option<String>,
     #[serde(default)]
     group_add: Vec<String>,
@@ -138,8 +156,12 @@ pub(super) struct Service {
     #[serde(default)]
     privileged: bool,
     mem_limit: Option<String>,
+    mem_reservation: Option<String>,
     cpus: Option<f64>,
     pids_limit: Option<i64>,
+    shm_size: Option<String>,
+    #[serde(default)]
+    ulimits: BTreeMap<String, Ulimit>,
     #[serde(default)]
     read_only: bool,
     #[serde(default)]
@@ -208,6 +230,7 @@ pub(super) struct Step {
     pub completed: Vec<String>,
     pub health: health::Declared,
     pub stop_signal: Option<String>,
+    pub stop_grace: Duration,
     pub restart: supervisor::Restart,
     /// Bind sources that Docker creates when they are missing.
     pub create: Vec<PathBuf>,
@@ -357,12 +380,8 @@ impl Service {
 
     fn limits(&self, notes: &Notes) -> Result<crate::limits::Limits> {
         let limits = &self.deploy.resources.limits;
-        let reserved: Rest = self.deploy.resources.reservations.clone();
-        notes.check(
-            "deploy.resources.reservations",
-            &reserved,
-            &["cpus", "memory"],
-        )?;
+        let reserved = &self.deploy.resources.reservations;
+        notes.check("deploy.resources.reservations", &reserved.rest, &["cpus"])?;
         let mut out = crate::limits::Limits::default();
         // Docker reads 0 as no limit, like for the other two.
         if let Some(cpus) = self.cpus.or(limits.cpus).filter(|cpus| *cpus != 0.0) {
@@ -378,8 +397,52 @@ impl Service {
         if let Some(memory) = self.mem_limit.as_ref().or(limits.memory.as_ref()) {
             out.memory = Some(units::bytes(memory)?).filter(|bytes| *bytes > 0);
         }
+        if let Some(size) = self.mem_reservation.as_ref().or(reserved.memory.as_ref()) {
+            out.reservation = Some(units::bytes(size)?).filter(|bytes| *bytes > 0);
+        }
+        if let Some(size) = &self.shm_size {
+            out.shm = Some(units::bytes(size)?).filter(|bytes| *bytes > 0);
+        }
+        for (name, limit) in &self.ulimits {
+            let (soft, hard) = match *limit {
+                Ulimit::Both(value) => (value, value),
+                Ulimit::Pair { soft, hard } => (soft, hard),
+            };
+            out.ulimits.push(crate::limits::Ulimit {
+                name: name.clone(),
+                soft,
+                hard,
+            });
+        }
         out.validate()?;
         Ok(out)
+    }
+
+    fn add_hosts(&self, job: &mut runtime::Job) -> Result<()> {
+        if self.extra_hosts.is_empty() {
+            return Ok(());
+        }
+        ensure!(
+            self.peer().is_none(),
+            "extra_hosts cannot be set when sharing another service's network"
+        );
+        ensure!(
+            !job.mounts
+                .iter()
+                .any(|mount| Path::new("/etc/hosts").starts_with(mount.target())),
+            "a mount hides /etc/hosts needed for extra_hosts"
+        );
+        let mut dns = job.network.dns().clone();
+        for entry in &self.extra_hosts {
+            ensure!(
+                !entry.ends_with("=host-gateway"),
+                "extra_hosts requires a literal IP address instead of host-gateway"
+            );
+            let (name, address) = crate::build::host(entry).context("extra_hosts")?;
+            dns.hosts.push((name, Some(address)));
+        }
+        job.network.set_dns(dns);
+        Ok(())
     }
 
     fn job(&self, name: &str, context: &Inputs) -> Result<Job> {
@@ -398,9 +461,7 @@ impl Service {
                 "expose",
                 "labels",
                 "logging",
-                "mem_reservation",
                 "pull_policy",
-                "stop_grace_period",
             ],
         )?;
         notes.check(
@@ -491,6 +552,7 @@ impl Service {
         args.extend(arguments("command", command)?);
         let mut job = job_from(args)?.1;
         job.network.service_names(name, aliases)?;
+        self.add_hosts(&mut job)?;
         job.entrypoint = self
             .entrypoint
             .as_deref()
@@ -696,6 +758,16 @@ impl Project {
             .context("healthcheck")?
             .unwrap_or_default();
         signals::stop(service.stop_signal.as_deref(), None)?;
+        let stop_grace = service
+            .stop_grace_period
+            .as_deref()
+            .map(units::duration)
+            .transpose()?
+            .unwrap_or(supervisor::DEFAULT_GRACE);
+        ensure!(
+            stop_grace <= supervisor::MAX_GRACE,
+            "stop_grace_period must not exceed 600 seconds"
+        );
         let restart = service
             .restart
             .as_deref()
@@ -713,6 +785,7 @@ impl Project {
             completed,
             health,
             stop_signal: service.stop_signal.clone(),
+            stop_grace,
             restart,
             create,
         })

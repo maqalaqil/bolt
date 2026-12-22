@@ -284,12 +284,16 @@ impl<'a> Service<'a> {
         Ok(Some(code))
     }
 
-    pub fn begin_shutdown(&mut self) -> Result<()> {
+    pub fn begin_shutdown(&mut self, force: bool) -> Result<()> {
         // Dropping the monitor cancels any in-flight probe. Never let a
         // pending launch or a retry enter the workload during shutdown.
         self.health = None;
         if let Some(child) = self.live() {
-            child.signal(self.task.stop_signal)?;
+            child.signal(if force {
+                libc::SIGKILL
+            } else {
+                self.task.stop_signal
+            })?;
         } else if !matches!(self.phase, Phase::Exited(_)) {
             self.phase = Phase::Exited(125);
         }

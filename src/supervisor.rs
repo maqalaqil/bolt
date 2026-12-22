@@ -19,8 +19,8 @@ pub(crate) use service::backoff;
 pub use service::Restart;
 use service::Service;
 use shutdown::Shutdown;
-pub(crate) use shutdown::DEFAULT_GRACE;
 pub use shutdown::{stop, stop_timeout};
+pub(crate) use shutdown::{DEFAULT_GRACE, MAX_GRACE};
 pub use standalone::{service_request, Identity};
 use std::{
     cell::Cell,
@@ -50,6 +50,7 @@ pub struct Task<'a> {
     pub healthy: Vec<&'a str>,
     pub health: Option<health::Check>,
     pub stop_signal: i32,
+    pub stop_grace: Duration,
     pub restart: Restart,
 }
 
@@ -488,7 +489,7 @@ fn handle(
     commands: Option<&mut Vec<Invocation>>,
     jobs: &mut BTreeMap<&str, Service<'_>>,
     detached: bool,
-) -> Result<Option<(UnixStream, Duration)>> {
+) -> Result<Option<(UnixStream, Option<Duration>)>> {
     let timeout = Some(Duration::from_millis(250));
     client.set_write_timeout(timeout)?;
     let command = control_header(&mut client)?;
@@ -618,7 +619,7 @@ fn handle(
             .strip_prefix("timeout=")
             .and_then(|s| shutdown::parse_seconds(s).ok());
         if let Some(grace) = grace {
-            return Ok(Some((client, grace)));
+            return Ok(Some((client, Some(grace))));
         }
         client.write_all(b"\x01invalid stop timeout")?;
         return Ok(None);
@@ -632,7 +633,7 @@ fn handle(
         return Ok(None);
     }
     if action == "down" {
-        return Ok(Some((client, DEFAULT_GRACE)));
+        return Ok(Some((client, None)));
     }
     client.write_all(&[0])?;
     match action {
@@ -737,7 +738,7 @@ fn run<'a>(
     let mut fds = Vec::new();
     let result = loop {
         if STOP.swap(false, Ordering::Relaxed) {
-            shutdown = Some(Shutdown::new(None, DEFAULT_GRACE));
+            shutdown = Some(Shutdown::new(None, None));
             break 130;
         }
         session.check()?;
@@ -821,6 +822,11 @@ fn run<'a>(
         }
         session.check()?;
         if let Some(code) = exit {
+            // A successful --exit-code-from job stops its siblings normally.
+            // Any final failure in this poll still takes the fast cleanup path.
+            if code == 0 {
+                shutdown = Some(Shutdown::new(None, None));
+            }
             break code;
         }
         if jobs.values().all(Service::completed) {

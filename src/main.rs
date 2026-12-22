@@ -644,6 +644,7 @@ fn execute() -> Result<i32> {
                     healthy: vec![],
                     health,
                     stop_signal,
+                    stop_grace: supervisor::DEFAULT_GRACE,
                     restart: opts.restart.unwrap_or_default(),
                 };
                 return supervisor::start(
