@@ -316,6 +316,46 @@ fn the_docker_command_builds_without_buildkit() {
 }
 
 #[test]
+#[ignore = "requires Docker CLI with Buildx, BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
+fn buildx_lists_targets_without_executing_stages() {
+    let Some(builder) = Builder::new("buildx-targets") else {
+        return;
+    };
+    let server = &builder.0;
+    let Some(mut cli) = docker_command(server, &["buildx", "build", "--help"]) else {
+        return;
+    };
+    let help = cli.output().unwrap();
+    if !String::from_utf8_lossy(&help.stdout).contains("--call") {
+        eprintln!("skipping, Buildx --call is unavailable");
+        return;
+    }
+    let project = server.base.join("list-targets");
+    fs::create_dir(&project).unwrap();
+    // No image can be built successfully. Listing stages still must work.
+    fs::write(project.join("Dockerfile"),
+        "# tools Compile helpers\nFROM scratch AS tools\nRUN false\n\
+         # app Ship binaries\nFROM tools AS app\nRUN --mount=type=secret,id=missing,required=true false\n",
+    ).unwrap();
+    let output = docker_command(server, &["buildx", "build", "--call=targets"])
+        .unwrap()
+        .arg(&project)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let list = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        list.contains("tools") && list.contains("Compile helpers"),
+        "{list}"
+    );
+    assert!(
+        list.contains("app (default)") && list.contains("Ship binaries"),
+        "{list}"
+    );
+    assert_eq!(builder.contexts(), 0);
+}
+
+#[test]
 #[ignore = "needs the Docker CLI with Buildx, BOLT_TEST_ROOTFS and BOLT_TEST_USERMAP=1"]
 fn the_docker_command_builds_through_its_session() {
     let Some(builder) = Builder::new("buildx") else {
@@ -392,6 +432,28 @@ fn the_docker_command_builds_through_its_session() {
         "changed\n/all\n/all/.dockerignore\n/all/Dockerfile\n/all/key\n/all/large\n\
          /all/large/inside\n/all/sub\n/all/sub/empty\n/all/sub/empty/new\n/all/sub/kept.log\n"
     );
+
+    // A secret's value is not in the cache key. Changing its length makes
+    // it possible to see which stage actually ran, without checking logs.
+    write(
+        "Dockerfile",
+        "FROM demo AS base\n\
+         RUN --mount=type=secret,id=key echo $(wc -c < /run/secrets/key) > /first\n\
+         FROM base AS package\n\
+         RUN --mount=type=secret,id=key echo $(wc -c < /run/secrets/key) > /second\n",
+    );
+    let lengths = || builder.bolt(&["run", "x:1", "/bin/cat", "/first", "/second"]);
+    write("key", "123");
+    let (worked, text) = build(&[]);
+    assert!(worked, "{text}");
+    assert_eq!(lengths(), "3\n3\n");
+    write("key", "1234");
+    let (worked, text) = build(&["--no-cache-filter", "PACKAGE"]);
+    assert!(worked, "{text}");
+    assert_eq!(lengths(), "3\n4\n");
+    let (worked, text) = build(&["--no-cache-filter", "base,package"]);
+    assert!(worked, "{text}");
+    assert_eq!(lengths(), "4\n4\n");
 
     // An extra context, a host name and an agent without keys.
     let docs = server.base.join("docs");

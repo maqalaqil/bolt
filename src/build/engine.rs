@@ -54,7 +54,7 @@ pub struct Request<'a> {
     pub dockerfile: &'a Path,
     pub args: Env,
     pub target: Option<&'a str>,
-    pub no_cache: bool,
+    pub skip_cache: &'a dyn Fn(Option<&str>) -> bool,
     pub pull: bool,
     pub tags: Vec<&'a str>,
     /// Gets the files of the last stage as a tar archive. The store then gets
@@ -116,6 +116,8 @@ struct Engine<'a> {
     recorded: RefCell<Option<Recorded>>,
     /// The layers of the current stage become part of the image.
     published: bool,
+    /// Skip layer lookups for this stage, including during parallel probing.
+    skip_cache: bool,
 }
 
 /// A stage between two of its steps.
@@ -187,17 +189,23 @@ pub struct Built {
     pub changed: bool,
 }
 
-/// Build and tag an image. An `Unsupported` error means that nothing was
-/// published and that another builder can take over.
-pub fn build(base: &Path, request: &Request) -> Result<Built> {
-    let text = read_limited(request.dockerfile, dockerfile::MAX_FILE)?;
-    let file = Dockerfile::parse(&text)?;
+/// A target listing must use the same Dockerfile frontend as a build.
+pub(super) fn parse(text: &str) -> Result<Dockerfile> {
+    let file = Dockerfile::parse(text)?;
     if let Some(syntax) = &file.syntax {
         let name = syntax.trim_start_matches("docker.io/");
         if name != "docker/dockerfile" && !name.starts_with("docker/dockerfile:1") {
             return Err(Unsupported(format!("the Dockerfile frontend {syntax}")).into());
         }
     }
+    Ok(file)
+}
+
+/// Build and tag an image. An `Unsupported` error means that nothing was
+/// published and that another builder can take over.
+pub fn build(base: &Path, request: &Request) -> Result<Built> {
+    let text = read_limited(request.dockerfile, dockerfile::MAX_FILE)?;
+    let file = parse(&text)?;
     let mut plan = Plan::new(
         file,
         &request.args,
@@ -264,6 +272,7 @@ pub fn build(base: &Path, request: &Request) -> Result<Built> {
         portable: Cell::new(false),
         recorded: RefCell::new(None),
         published: false,
+        skip_cache: false,
     };
     for (name, image) in resolved {
         let stage = engine.load(&image)?;
@@ -388,7 +397,7 @@ impl Engine<'_> {
             }
             return Ok((key, hit));
         }
-        if self.request.no_cache {
+        if self.skip_cache {
             return Ok((key, None));
         }
         let mut hit = self.cache.get(&key);
@@ -633,6 +642,7 @@ impl Engine<'_> {
         let steps = &plan.stages[index].steps;
         let count = steps.len();
         self.published = plan.publishes(index);
+        self.skip_cache = (self.request.skip_cache)(plan.stages[index].name.as_deref());
         while let Some(step) = steps.get(progress.next) {
             let stage = &mut progress.stage;
             let before = self.probing.then(|| stage.state.clone());

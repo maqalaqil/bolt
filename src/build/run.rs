@@ -586,7 +586,7 @@ impl Engine<'_> {
     /// is kept like any other layer.
     fn filtered(&mut self, mount: &Mount, items: &[Item]) -> Result<Layer> {
         let key = Key::new("filtered").part(tree::digest(items)).finish();
-        if !self.request.no_cache {
+        if !self.skip_cache {
             if let Some(hit) = self.cache.get(&key) {
                 return Ok(hit.layer);
             }

@@ -25,7 +25,7 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, DirBuilder, File},
     io::{self, Read},
     os::{
@@ -49,6 +49,7 @@ pub(crate) struct Options {
     pub labels: Vec<(String, String)>,
     pub target: Option<String>,
     pub no_cache: bool,
+    pub no_cache_filter: HashSet<String>,
     pub pull: bool,
     /// Commands get no network.
     pub offline: bool,
@@ -71,6 +72,65 @@ pub(crate) struct Options {
     pub wanted: Vec<(usize, String)>,
     /// Where the files go as a tar archive, instead of an image.
     pub output: Option<File>,
+}
+
+/// Buildx asks for all stages in source order, even unreachable ones.
+/// Parse the file, but never resolve a base, expand arguments or plan a RUN.
+pub(crate) fn targets(text: &str) -> Result<(String, String)> {
+    let file = engine::parse(text)?;
+    let mut lines = text.lines().enumerate().peekable();
+    let mut stages = file
+        .instructions
+        .iter()
+        .filter_map(|step| match &step.kind {
+            Kind::From { image, name } => Some((step, image, name.as_deref().unwrap_or_default())),
+            _ => None,
+        })
+        .peekable();
+    let mut targets = Vec::new();
+    let mut table = String::from("TARGET\tDESCRIPTION\n");
+    while let Some((step, base, name)) = stages.next() {
+        step.allow(&["platform"])?;
+        let platform = step.flag("platform")?.unwrap_or_default();
+        let default = stages.peek().is_none();
+        let mut description = "";
+        // Only the contiguous comment block above this FROM can document it.
+        while let Some((_, line)) = lines.next_if(|(index, _)| *index + 1 < step.line) {
+            match line.trim().strip_prefix('#') {
+                None => description = "",
+                Some(comment) if !name.is_empty() && description.is_empty() => {
+                    if let Some((alias, doc)) = comment.trim().split_once(' ') {
+                        if alias == name && !doc.contains(char::is_control) {
+                            description = doc.trim();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        targets.push(serde_json::json!({
+            "name": name, "default": default, "description": description,
+            "base": base, "platform": platform,
+        }));
+        table.push_str(name);
+        if default {
+            table.push_str(if name.is_empty() {
+                "(default)"
+            } else {
+                " (default)"
+            });
+        }
+        table.push('\t');
+        table.push_str(description);
+        table.push('\n');
+    }
+    ensure!(
+        !targets.is_empty(),
+        "the Dockerfile has no FROM instruction"
+    );
+    // Omit the optional source bytes. They can contain private build details.
+    let metadata = serde_json::json!({"targets": targets, "sources": []});
+    Ok((metadata.to_string(), table))
 }
 
 /// What a Dockerfile needs from the client before its build starts.
@@ -334,6 +394,12 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 }
 
 impl Options {
+    /// The Dockerfile parser lowercases stage aliases. Unnamed stages and
+    /// extra directory contexts have no alias, even if progress gives one.
+    pub fn skip_cache(&self, stage: Option<&str>) -> bool {
+        self.no_cache || stage.is_some_and(|name| self.no_cache_filter.contains(name))
+    }
+
     /// Get a context from an address that the client sent. It is complete
     /// once the worker has ended.
     pub fn fetch(&self, base: &Path, address: &str, files: &Files) -> Result<(Address, Worker)> {
@@ -731,7 +797,7 @@ impl<'a> Build<'a> {
                 dockerfile: &self.upload.path.join("Dockerfile"),
                 args,
                 target: options.target.as_deref(),
-                no_cache: options.no_cache,
+                skip_cache: &|stage| options.skip_cache(stage),
                 pull: options.pull,
                 tags: options.tags.iter().map(String::as_str).collect(),
                 output: options.output.as_ref(),

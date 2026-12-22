@@ -41,6 +41,7 @@ pub(super) const COMMAND: &str = "__grpc";
 const MAX_HEADERS: usize = 64;
 /// The client names extra build contexts.
 const CONTEXTS: &str = "moby.buildkit.frontend.contexts";
+const SUBREQUESTS: &str = "moby.buildkit.frontend.subrequests";
 /// Docker's limit for a Dockerfile in a session is the same as Bolt's.
 const MAX_TEXT: u64 = build::MAX_DOCKERFILE;
 const MAX_LINE: usize = 64 * 1024;
@@ -431,6 +432,11 @@ impl Server {
         let built = async {
             let frontend = Frontend::parse(input)?;
             let mut options = frontend.options()?;
+            let targets = frontend.targets();
+            ensure!(
+                !targets || options.remote.is_none(),
+                "listing targets needs a local Dockerfile context"
+            );
             let exported = match control.output()? {
                 Output::Image(tags) => {
                     options.tags = tags;
@@ -451,6 +457,11 @@ impl Server {
                     let text = session.file("dockerfile", file, MAX_TEXT).await?;
                     let text =
                         text.with_context(|| format!("cannot locate the Dockerfile {file:?}"))?;
+                    if targets {
+                        // A metadata-only solve has no reference or exported image.
+                        let result = target_metadata(&text)?;
+                        return Ok((None, Some(result)));
+                    }
                     let own = format!("{file}.dockerignore");
                     let mut ignore = session.file("dockerfile", &own, MAX_TEXT).await?;
                     if ignore.is_none() && remote.is_none() {
@@ -476,7 +487,7 @@ impl Server {
             };
             let id = self.run(&session, &options, context, &mut progress).await?;
             let (Some(archive), Some(mut files)) = (exported, options.output) else {
-                return Ok(Some(id));
+                return Ok((Some(id), None));
             };
             progress.start("exporting to client");
             files.rewind()?;
@@ -484,13 +495,16 @@ impl Server {
                 true => session.export_archive(&files).await?,
                 false => session.export_files(&files).await?,
             }
-            Ok(None)
+            Ok((None, None))
         }
         .await;
         match built {
-            Ok(id) => {
+            Ok((id, metadata)) => {
                 progress.close(None);
                 *solve.image.borrow_mut() = id;
+                if let Some(result) = metadata {
+                    return Ok(Message::default().message(3, &result));
+                }
                 // The client passes this reference back, and nothing else.
                 let reference = Message::default().bytes(1, b"bolt");
                 let result = Message::default().message(3, &reference);
@@ -896,6 +910,15 @@ enum Output {
     Files { archive: bool },
 }
 
+/// BuildKit gateway Result.metadata, without a filesystem reference.
+fn target_metadata(text: &str) -> Result<Message> {
+    let (json, table) = classic::targets(text)?;
+    Ok(Message::default()
+        .entry(10, "version", b"1.0.0")
+        .entry(10, "result.json", json.as_bytes())
+        .entry(10, "result.txt", table.as_bytes()))
+}
+
 /// The inner request: the options of `docker build`.
 struct Frontend(BTreeMap<String, String>);
 
@@ -937,6 +960,12 @@ impl Frontend {
         Ok(Self(options))
     }
 
+    fn targets(&self) -> bool {
+        self.0
+            .get("requestid")
+            .is_some_and(|id| id == "frontend.targets")
+    }
+
     /// The Dockerfile comes from the client, and the context does not.
     fn separate(&self) -> bool {
         self.0
@@ -955,8 +984,15 @@ impl Frontend {
                 "target" => options.target = Some(value.clone()),
                 "context" => options.remote = Some(value.clone()),
                 "dockerfilekey" if value == "dockerfile" => {}
-                // With a value, it names the stages.
+                // Buildx sends either --no-cache or a comma-separated list
+                // of aliases from --no-cache-filter in this same attribute.
                 "no-cache" if value.is_empty() => options.no_cache = true,
+                "no-cache" => {
+                    for stage in value.split(',') {
+                        ensure!(!stage.is_empty(), "empty stage in --no-cache-filter");
+                        options.no_cache_filter.insert(stage.to_ascii_lowercase());
+                    }
+                }
                 "image-resolve-mode" => match value.as_str() {
                     "local" | "default" | "" => {}
                     "pull" => options.pull = true,
@@ -969,11 +1005,13 @@ impl Frontend {
                     _ => bail!("Bolt's build engine does not support --network {value}"),
                 },
                 "add-hosts" => options.hosts = build::hosts(value)?,
+                "requestid" if self.targets() => {}
                 // What this build asks of the frontend.
                 "frontend.caps" => {
                     for wanted in value.split(',') {
+                        let capability = wanted.strip_suffix("+forward").unwrap_or(wanted);
                         ensure!(
-                            wanted.trim_end_matches("+forward") == CONTEXTS,
+                            capability == CONTEXTS || (capability == SUBREQUESTS && self.targets()),
                             "Bolt's build engine does not support {wanted}"
                         );
                     }
@@ -1220,7 +1258,7 @@ mod tests {
             ("vcs:localdir:", "."),
             ("vcs:unknown", "x"),
             ("context:other", "oci-layout://x"),
-            ("no-cache", "stage"),
+            ("no-cache", "test,,release"),
             ("force-network-mode", "host"),
             ("add-hosts", "a=host-gateway"),
             ("requestid", "frontend.lint"),
@@ -1228,6 +1266,79 @@ mod tests {
             ("platform", "windows/amd64"),
         ] {
             assert!(parse(&[bad]).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn buildx_targets_returns_metadata_without_a_build_reference() {
+        let frontend = |id: &str| {
+            let message = Message::default()
+                .bytes(2, b"dockerfile.v0")
+                .entry(
+                    3,
+                    "frontend.caps",
+                    b"moby.buildkit.frontend.subrequests+forward",
+                )
+                .entry(3, "requestid", id.as_bytes());
+            Frontend::parse(&request(&message)).unwrap()
+        };
+        let listing = frontend("frontend.targets");
+        assert!(listing.targets());
+        assert!(listing.options().is_ok());
+        for name in ["frontend.lint", "frontend.outline", "unrecognized"] {
+            assert!(frontend(name).options().is_err());
+        }
+        let file = "# compile Build the tools\nFROM --platform=$BUILDPLATFORM demo AS compile\n\
+                    RUN <<EOF\nFROM ignored AS fake\nEOF\n\
+                    # package discarded\n\nFROM scratch AS package\n";
+        let message = target_metadata(file).unwrap();
+        let mut metadata = BTreeMap::new();
+        fields(&request(&message), |number, value| {
+            assert_eq!(number, 10);
+            entry(value.bytes()?, &mut metadata)
+        })
+        .unwrap();
+        assert_eq!(metadata["version"], "1.0.0");
+        assert!(metadata["result.txt"].contains("package (default)"));
+        let result: serde_json::Value = serde_json::from_str(&metadata["result.json"]).unwrap();
+        assert_eq!(result["sources"], json!([]));
+        let targets = result["targets"].as_array().unwrap();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0]["name"], "compile");
+        assert_eq!(targets[0]["description"], "Build the tools");
+        assert_eq!(targets[0]["platform"], "$BUILDPLATFORM");
+        assert_eq!(targets[0]["default"], false);
+        assert_eq!(targets[1]["base"], "scratch");
+        assert_eq!(targets[1]["description"], "");
+        assert_eq!(targets[1]["default"], true);
+        assert!(classic::targets("FROM scratch\n")
+            .unwrap()
+            .1
+            .contains("(default)"));
+        assert!(target_metadata("# syntax=example.com/custom\nFROM scratch\n").is_err());
+        assert!(target_metadata("ARG X\n").is_err());
+    }
+
+    #[test]
+    fn buildx_cache_filters_apply_to_named_stages_only() {
+        let parse = |value: Option<&str>| {
+            let mut message = Message::default().bytes(2, b"dockerfile.v0");
+            if let Some(value) = value {
+                message = message.entry(3, "no-cache", value.as_bytes());
+            }
+            Frontend::parse(&request(&message))
+                .unwrap()
+                .options()
+                .unwrap()
+        };
+        let filtered = parse(Some("Test,pack-age,test"));
+        assert!(filtered.skip_cache(Some("test")));
+        assert!(filtered.skip_cache(Some("pack-age")));
+        assert!(!filtered.skip_cache(Some("testing")));
+        assert!(!filtered.skip_cache(None));
+        for name in [None, Some("test")] {
+            assert!(!parse(None).skip_cache(name));
+            assert!(parse(Some("")).skip_cache(name));
         }
     }
 

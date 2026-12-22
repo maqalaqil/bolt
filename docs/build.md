@@ -67,6 +67,28 @@ The engine supports every Dockerfile instruction, multiple stages, heredocs, `.d
 
 A step is taken from the cache when its instruction, the layers before it, the build arguments that it can see and the content, mode and names of the copied files are all the same. File times do not matter, as in Docker.
 
+### List Dockerfile targets with Buildx
+
+With a build of Bolt from source after dev.31, connect [Docker to Bolt](docker-cli.md#buildx) and run the following in a local project with a Dockerfile.
+
+```sh
+docker buildx build --call=targets .
+```
+
+Buildx lists stages in Dockerfile order and marks the last as the default. To describe a stage named `package`, put a comment such as `# package Assemble the application` directly above its `FROM … AS package`. Use the stage name with `--target` on a subsequent build.
+
+Bolt reads the local Dockerfile through the client session. It does not request secrets, pull base images, execute steps or create an image. The result omits the Dockerfile source and line locations. Remote contexts, custom frontends, `--call=outline` and `--check` are unsupported here. Listing targets cannot establish whether a build will succeed.
+
+### Rebuild selected stages with Buildx
+
+On builds from source after dev.31, [Docker clients connected to Bolt](docker-cli.md#buildx) can use [`--no-cache-filter`](https://docs.docker.com/reference/cli/docker/buildx/build/#no-cache-filter). For a Dockerfile with `FROM … AS deps` and `FROM deps AS package`, refresh the packaging steps while reusing unchanged dependencies.
+
+```sh
+docker buildx build --no-cache-filter package -t app:dev .
+```
+
+To refresh both stages, use `--no-cache-filter deps,package`. Bolt matches aliases case-insensitively. A name that matches no stage has no effect. The filter does not select a target or run unreachable stages. Other stages follow normal cache rules and may rebuild when their inputs change. Cache mounts keep their contents. Use `--no-cache` alone to rerun all required stages. The native `bolt build` command and the classic Docker endpoint still support only the whole-build switch.
+
 ### Files from an address
 
 ```dockerfile

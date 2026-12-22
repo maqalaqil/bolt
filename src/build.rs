@@ -85,7 +85,7 @@ impl Build {
                 args: options.args.clone(),
                 target: options.target.as_deref(),
                 platform: options.platform.clone(),
-                no_cache: options.no_cache,
+                skip_cache: &|_| options.no_cache,
                 pull: options.pull,
                 offline: options.offline,
                 tags: options.tags.iter().map(String::as_str).collect(),
