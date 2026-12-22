@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
@@ -11,8 +12,40 @@ from PySide6.QtWidgets import (
 )
 
 import engine
-from style import box, button, container_art, editor, icon, label, line, row
+from style import Selector, box, button, container_art, editor, icon, label, line, row
 from tasks import Task
+
+
+def port_label(mapping):
+    # The native supervisor prints "80/tcp -> 127.0.0.1:31234". Keep the
+    # complete binding in Inspect and the tooltip, including IPv6 addresses.
+    match = re.fullmatch(r"(\d+)/(tcp|udp) -> .+:(\d+)", mapping)
+    if not match:
+        return mapping
+    target, protocol, host = match.groups()
+    return f"{host}:{target}" + ("/udp" if protocol == "udp" else "")
+
+
+def matching_port(entry, query):
+    if query:
+        for mapping in entry.ports:
+            if query in mapping.casefold() or query in port_label(mapping).casefold():
+                return mapping
+    return None
+
+
+def matches(entry, query, state):
+    if state and getattr(entry, state[0]) != state[1]:
+        return False
+    if not query:
+        return True
+    if query in f"{entry.name} {entry.image} {entry.pid or ''}".casefold():
+        return True
+    if entry.id and entry.id.startswith(query):
+        return True
+    if entry.status.casefold().startswith(query) or (entry.health or "").startswith(query) or query == entry.state.casefold():
+        return True
+    return matching_port(entry, query) is not None
 
 
 class ContainerPage(QWidget):
@@ -48,11 +81,22 @@ class ContainerPage(QWidget):
         self.filters, bar = box(horizontal=True, spacing=14)
         layout.addWidget(self.filters)
         self.find = QLineEdit()
-        self.find.setPlaceholderText("Search by container, image or status")
+        self.find.setPlaceholderText("Search names, images, IDs or ports")
         self.find.setAccessibleName("Filter containers")
         self.find.setClearButtonEnabled(True)
         self.find.textChanged.connect(self.render_table)
         bar.addWidget(self.find, 1)
+        self.state = Selector()
+        self.state.setAccessibleName("Filter by container status or health")
+        self.state.addItem("All states")
+        for status in ("running", "pending", "starting", "restarting", "stopping", "exited"):
+            self.state.addItem(status.capitalize(), ("status", status))
+        self.state.insertSeparator(self.state.count())
+        for health, text in (("healthy", "Healthy"), ("unhealthy", "Unhealthy"),
+                             ("starting", "Health starting"), (None, "No health data")):
+            self.state.addItem(text, ("health", health))
+        self.state.currentIndexChanged.connect(self.render_table)
+        bar.addWidget(self.state)
         self.summary = label("", "caption")
         bar.addWidget(self.summary)
         self.banner = label("", "notice", True)
@@ -66,9 +110,10 @@ class ContainerPage(QWidget):
         layout.addWidget(split, 1)
         panel, contents = box("card", 10, 3)
         split.addWidget(panel)
-        self.table = QTableWidget(0, 4)
+        self.table = QTableWidget(0, 5)
         self.table.setAccessibleName("Active containers")
-        self.table.setHorizontalHeaderLabels(["Container", "Image", "Status", "PID"])
+        self.table.setHorizontalHeaderLabels(["Container", "Image", "Status", "Ports", "PID"])
+        self.table.horizontalHeaderItem(3).setToolTip("Host port : container port. Hover for all bindings.")
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -78,7 +123,8 @@ class ContainerPage(QWidget):
         self.table.verticalHeader().setDefaultSectionSize(45)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeToContents)
         header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         header.setMinimumSectionSize(72)
         self.table.setMinimumHeight(86)
@@ -193,12 +239,19 @@ class ContainerPage(QWidget):
         self.table.setRowCount(0)
         self.logs.clear()
         self.find.clear()
+        self.state.setCurrentIndex(0)
         self.search.clear()
 
+    def clear_filters(self):
+        with QSignalBlocker(self.find), QSignalBlocker(self.state):
+            self.find.clear()
+            self.state.setCurrentIndex(0)
+        self.render_table()
+
     def prefer(self, name):
-        self.find.clear()
         self.search.clear()
         if name:
+            self.clear_filters()
             self.inspecting = False
             self.show_logs.setChecked(True)
             self.inspect.setChecked(False)
@@ -260,8 +313,8 @@ class ContainerPage(QWidget):
 
     def render_table(self, *_args, fresh=False):
         query = self.find.text().strip().casefold()
-        rows = [entry for entry in self.rows
-                if query in f"{entry.name} {entry.image} {entry.state} {entry.pid or ''}".casefold()]
+        state = self.state.currentData()
+        rows = [entry for entry in self.rows if matches(entry, query, state)]
         self.visible = rows
         self.table.setVisible(bool(rows))
         self.empty.setVisible(not rows)
@@ -269,15 +322,17 @@ class ContainerPage(QWidget):
         self.filters.setVisible(bool(self.rows))
         self.start.setVisible(bool(self.rows and self.has_images))
         self.reload.setVisible(bool(self.engine))
-        count = f"{len(rows)} of {len(self.rows)}" if query else str(len(self.rows))
-        self.summary.setText(f"{count} active   ·   Updated {self.updated}")
+        count = f"{len(rows)} of {len(self.rows)}" if query or state else str(len(self.rows))
+        self.summary.setText(f"{count} active   ·   {self.updated}")
         self.banner.setText(self.notice)
         self.banner.setVisible(bool(self.rows and self.notice))
-        self.summary.setToolTip("Refreshes every three seconds while Containers is open.")
+        self.summary.setToolTip(f"Updated {self.updated}. Refreshes every {self.poll.interval() // 1000} s.")
         preferred = self.pending_name if fresh else None
         if fresh:
             self.pending_name = None
         if not rows:
+            with QSignalBlocker(self.table):
+                self.table.setRowCount(0)
             self.clear_selection()
             if self.starting:
                 title, hint, action = "Preparing your containers", "Checking the local engine and images…", ""
@@ -288,7 +343,7 @@ class ContainerPage(QWidget):
             elif not self.loaded:
                 title, hint, action = "Loading containers…", "", ""
             elif self.rows:
-                title, hint, action = "No matching containers", "Try a different name, image or status.", "Clear search"
+                title, hint, action = "No matching containers", "Try another search or state.", "Clear filters"
             elif not self.has_images:
                 title, hint, action = "No containers running", "Add a local image to run your first container.", "Open Images"
             else:
@@ -310,17 +365,22 @@ class ContainerPage(QWidget):
         with QSignalBlocker(self.table):
             self.table.setRowCount(len(rows))
             for i, entry in enumerate(rows):
-                for j, value in enumerate([entry.name, entry.image or "—", entry.state, str(entry.pid or "—")]):
+                ports = port_label(matching_port(entry, query) or entry.ports[0]) if entry.ports else "—"
+                if len(entry.ports) > 1:
+                    ports += f" +{len(entry.ports) - 1}"
+                for j, value in enumerate([entry.name, entry.image or "—", entry.state, ports, str(entry.pid or "—")]):
                     item = self.table.item(i, j)
+                    tooltip = "\n".join(entry.ports) if j == 3 and entry.ports else value
                     if item is None or item.text() != value:
                         item = QTableWidgetItem(value)
-                        item.setToolTip(value)
                         if j == 0:
                             item.setIcon(icon("box", "#34363d"))
                         if j == 2:
                             good = entry.status == "running" and entry.health in (None, "healthy")
                             item.setForeground(QColor("#12734b" if good else "#92531c"))
                         self.table.setItem(i, j, item)
+                    if item.toolTip() != tooltip:
+                        item.setToolTip(tooltip)
             if index is None:
                 # An immediately exited job must not expose another
                 # container's live output or Stop action as its result.
@@ -336,6 +396,8 @@ class ContainerPage(QWidget):
         self.selected = None
         self.panel.hide()
         self.stop_button.setEnabled(False)
+        self.configure_button.setEnabled(False)
+        self.copy.setEnabled(False)
         self.log_key = None
         self.raw_logs = self.log_error = ""
         self.logs.clear()
@@ -346,7 +408,7 @@ class ContainerPage(QWidget):
         elif self.list_error:
             self.refresh()
         elif self.rows:
-            self.find.clear()
+            self.clear_filters()
         elif not self.has_images:
             self.open_images.emit()
         else:

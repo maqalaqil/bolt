@@ -145,7 +145,7 @@ class Container:
                        ("Started", datetime.fromtimestamp(self.started_at).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")),
                        ("Restarts", self.restarts), ("Network", self.network),
                        ("Root", "Read only" if self.read_only else "Temporary writes"),
-                       ("TCP ports", "\n" + "\n".join(self.ports) if self.ports else "None")]
+                       ("Ports", "\n" + "\n".join(self.ports) if self.ports else "None")]
             if self.restart_policy is not None:
                 fields.append(("Restart", self.restart_policy))
                 fields.extend(self.resources)

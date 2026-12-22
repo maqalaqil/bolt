@@ -80,7 +80,13 @@ For a running native service, select **Containers → Settings** to inspect conf
 
 ## Logs and inspection
 
-By default the list refreshes every three seconds while **Containers** is visible. Search by container name, image, status or Linux PID. Select a row to follow its logs. Turn **Follow** off to pause the log snapshot. **Refresh** updates both the list and selected logs. Search filters individual log lines. **Copy** copies the displayed text. A snapshot can omit earlier lines after the supervisor's buffer fills.
+By default the list refreshes every three seconds while **Containers** is visible. Search by container name, image, status or Linux PID.
+
+In the unreleased Linux and Windows desktop, **All states** filters native services by exact status or health. For example, **Healthy** excludes unhealthy services. **No health data** includes older supervisors that report no check result. Combine this filter with a search for a supervisor ID prefix, address or port. **Clear filters** resets both controls when nothing matches.
+
+The new **Ports** column shows the host port first. For example, `31234:80 +1` means port 31234 on the Linux host or WSL guest maps to container port 80, with one more mapping. UDP mappings include `/udp`. Search checks every mapping and displays the first match. Hover over a cell or open **Inspect** to see all addresses. This list covers the same native services as before. Use the Docker client for containers managed by the Docker API.
+
+Select a row to follow its logs. Turn **Follow** off to pause the log snapshot. **Refresh** updates both the list and selected logs. Search filters individual log lines. **Copy** copies the displayed text. A snapshot can omit earlier lines after the supervisor's buffer fills.
 
 Bolt checks the supervisor ID with every log and stop request. If another container replaces one with the same name, a stale request fails safely. Older clients and supervisors may only support a basic list. Upgrade the CLI and recreate those containers to enable full controls.
 

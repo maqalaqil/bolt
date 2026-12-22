@@ -181,6 +181,69 @@ class WindowTests(unittest.TestCase):
             w.go(app.SCRIPTS)
             self.assertFalse(page.poll.isActive())
 
+    def test_container_state_ports_and_identity_filters(self):
+        w, page = self.win, self.win.containers
+        items = [listing("gateway", "a", ports=["443/tcp -> [::1]:31234", "53/udp -> 127.0.0.1:30553"]),
+                 listing("worker", "b", ports=[], health="unhealthy"),
+                 listing("jobs", "c", status="restarting", health=None, pid=None, ports=[])]
+
+        def respond(runner, argv, seconds=15):
+            if "ps" in argv:
+                return engine.Result(0, json.dumps(items))
+            if "logs" in argv:
+                return engine.Result(0, "logs for " + argv[-1])
+            raise AssertionError(argv)
+
+        with patch.object(engine.Runner, "run", respond):
+            w.connected((engine.Engine("/bin/bolt"), "bolt test", {"alpine:demo": "sha256:" + "a"*64}))
+            w.resize(910, 635)
+            w.go(app.CONTAINERS)
+            self.settle()
+            self.assertEqual(page.table.horizontalScrollBar().maximum(), 0)
+            self.assertEqual(page.table.item(0, 3).text(), "31234:443 +1")
+            self.assertIn("[::1]", page.table.item(0, 3).toolTip())
+            self.assertEqual(page.table.item(1, 3).text(), "—")
+            page.find.setText("30553:53/UDP")
+            self.assertEqual([entry.name for entry in page.visible], ["gateway"])
+            self.assertEqual(page.table.item(0, 3).text(), "30553:53/udp +1")
+            page.inspect.click()
+            self.assertIn("53/udp", page.logs.toPlainText())
+            self.assertNotIn("TCP ports", page.logs.toPlainText())
+            page.show_logs.click()
+            items[0]["ports"][1] = "53/udp -> 127.0.0.2:30553"
+            page.refresh()
+            self.settle()
+            self.assertIn("127.0.0.2", page.table.item(0, 3).toolTip())
+            page.find.setText("HEALTHY")
+            self.assertEqual([entry.name for entry in page.visible], ["gateway"])
+            page.find.clear()
+            page.state.setCurrentText("Starting")
+            self.assertFalse(page.visible)  # Restarting isn't Starting.
+            page.state.setCurrentText("Unhealthy")
+            self.settle()
+            self.assertEqual(page.selected.id, "b"*32)
+            self.assertEqual(page.logs.toPlainText(), "logs for worker")
+            page.find.setText("AAAAAAA")
+            self.assertEqual(page.table.rowCount(), 0)
+            self.assertIsNone(page.selected)
+            self.assertFalse(page.stop_button.isEnabled())
+            self.assertFalse(page.configure_button.isEnabled())
+            self.assertFalse(page.copy.isEnabled())
+            self.assertEqual(page.logs.toPlainText(), "")
+            page.action.click()
+            self.settle()
+            self.assertEqual(page.state.currentIndex(), 0)
+            self.assertEqual(page.table.rowCount(), 3)
+            page.find.setText("CCCCCCCC")
+            self.settle()
+            self.assertEqual(page.selected.name, "jobs")
+            page.state.setCurrentText("No health data")
+            page.prefer("worker")
+            self.settle()
+            self.assertEqual(page.selected.name, "worker")
+            self.assertFalse(page.find.text())
+            self.assertEqual(page.state.currentIndex(), 0)
+
     def test_start_selects_the_new_container_and_legacy_rows_cannot_stop(self):
         w, page = self.win, self.win.containers
         items = [listing("existing", "a")]
