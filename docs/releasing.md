@@ -21,7 +21,7 @@ Start with the [supported workloads](compatibility.md) and the [security policy]
 
 Run one environment at a time. Record VM sizes, node limits, image architectures, build options, artifact hashes and source revisions. Make the first request immediately after the launcher succeeds, before any warm-up or independent application probe. Capture a follow-up response separately. Verify the expected JSON, check the four control routes and record pod and node health. Remove the environment and verify the engine is empty and the ports can be rebound before continuing.
 
-Run `python3 -B scripts/check-lab-results.py /path/to/results.json` against the sanitized report. It requires exactly one result for each run from 1 to 14, complete pod counts, successful first and subsequent responses, independent verification, clean teardown flags and matching totals. See [the test fixture](../scripts/test_lab_results.py) for the schema. The checker validates digest syntax and recorded outcomes. Compare the digests with the actual binaries and retain the original teardown evidence separately. Report different build targets as separate runs.
+Run `python3 -B scripts/check-lab-results.py /path/to/results.json` against the sanitized report. It requires exactly one result for each run from 1 to 14, complete pod counts, successful first and subsequent responses, independent verification, clean teardown flags and matching totals. See the [test fixture](../scripts/test_lab_results.py) for the schema and [a completed comparison](../results/fd7704e/) for the scope of the results. The checker validates digest syntax and recorded outcomes. Compare the digests with the actual binaries and retain the original teardown evidence separately. Report different build targets as separate runs.
 
 ### Mac stress and endurance tests
 
@@ -35,6 +35,8 @@ python3 macos/test-endurance.py "$app" > endurance.jsonl
 ```
 
 Run the port test separately for dedicated loopback relays and shared bridge listeners. Each run uses the bundled Alpine image and four concurrent workers. Each worker reuses a loopback port and checks it immediately after removal. The endurance test requires the Docker CLI and one CPU, 1 GiB of guest RAM and a sparse 4 GiB disk. Every minute it checks the VM, container and process identities and samples a heartbeat on a named volume. Brief stalls between observations can go undetected. No Docker socket grant is needed. Keep the host awake. A long observation gap fails the test. Save the JSON log and the final exit code. Use `--seconds 30 --interval 5` for a rehearsal only. A rehearsal never produces a seven-day pass.
+
+After a successful seven-day run, check the complete log with `python3 -B macos/check-endurance.py endurance.jsonl`. Keep the original exit status. The offline check requires a single sequence with advancing heartbeats, bounded gaps and a final pass. It cannot repeat the live process identity checks. Compare the five starting digests with the tested bundle. Start a fresh log after an interruption and redact local paths and errors before publishing any evidence.
 
 ## Linux archives
 
@@ -60,7 +62,21 @@ bash macos/test-offline.sh "$PWD/target/Bolt.app"
 bash macos/notarize.sh "$PWD/target/Bolt.app" "$PWD/target/Bolt-macOS-arm64.zip"
 ```
 
-The final command submits the signed application to Apple. It requires an accepted result, staples the ticket and verifies Gatekeeper assessment before creating the ZIP. Test a quarantined download on a clean Mac. Check [third-party distribution obligations](../THIRD_PARTY.md) and provide the matching guest sources and notices before publishing a bundled binary. For the dev.20 to dev.23 prereleases, publish the ad-hoc signed disk image as an explicitly unnotarized preview alongside source and checksums. Warn users that macOS may block the app. Require Developer ID signing and notarization for a standard release.
+The final command submits the signed application to Apple. It requires an accepted result, staples the ticket and verifies Gatekeeper assessment before creating the ZIP. Check [third-party distribution obligations](../THIRD_PARTY.md) and provide the matching guest sources and notices before publishing a bundled binary. For the dev.20 to dev.23 prereleases, publish the ad-hoc signed disk image as an explicitly unnotarized preview alongside source and checksums. Warn users that macOS may block the app. Require Developer ID signing and notarization for a standard release.
+
+### Verify the downloaded Mac ZIP
+
+On a clean Apple Silicon Mac with Gatekeeper enabled and Xcode providing `xcrun stapler`, download the ZIP in a browser with automatic extraction disabled. Set `BOLT_ZIP_SHA256` to the 64 lowercase hex digits from the trusted signing record. Never derive the expected digest from the download under test.
+
+```bash
+zip="$HOME/Downloads/Bolt-macOS-arm64.zip"
+xattr -p com.apple.quarantine "$zip" >/dev/null &&
+  bash macos/verify-release.sh "$zip" "${BOLT_ZIP_SHA256:?Set the trusted ZIP digest}"
+```
+
+The first command after setting the path requires a quarantined download. The verifier hashes a private copy before extracting it and checks the bundle and four helpers for arm64 code, strict signatures from Bolt's Developer ID team, signing timestamps and hardened runtime. It validates the stapled ticket and asks Gatekeeper for a fresh notarized Developer ID assessment. It removes the temporary copy without installing or launching Bolt.
+
+Stop on any failure. Keep the output with the release evidence and match the reported engine version to the candidate. The [guest and runtime checks](macos.md) still require a separate launch.
 
 ## Publishing
 

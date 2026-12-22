@@ -98,6 +98,6 @@ Bolt supplies the [Kubernetes user namespace setting](https://kubernetes.io/docs
 
 [Mac dev.30 lab results](../results/0.3-dev.30/) show why a cluster check alone is insufficient. All 14 local nodes reported Ready, yet eight of 13 first product requests returned HTTP 502. Check the application route and response body through its normal ingress before sending traffic. Keep the first result when retrying.
 
-On Apple Silicon, inspect the architecture of Java images built with Maven Jib. A ready pod can still be starting an x86-64 JVM under translation. In a source build of Bolt, try [building native ARM64 images](macos.md#build-native-java-images-with-jib) and repeat the same first request with the same node limits.
+On Apple Silicon, inspect the architecture of Java images built with Maven Jib. A ready pod can still be starting an x86-64 JVM under translation. In a source build of Bolt, try [building native ARM64 images](macos.md#build-native-java-images-with-jib) and repeat the same first request with the same node limits. See the [first-response comparison](../results/fd7704e/) for the measurements and scope.
 
 Controllers such as Floci also need [socket access](api.md#let-a-container-control-the-engine). Use it only with trusted workloads. Wait for the Kubernetes node to become Ready and check pod readiness separately from the controller’s cluster status. Remove test workloads and their volumes before stopping a disposable VM.

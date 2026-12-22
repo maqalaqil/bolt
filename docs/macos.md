@@ -337,7 +337,7 @@ Expect `linux/arm64`. You can also wrap a build script that calls Maven, for exa
 
 Bolt sets `DOCKER_HOST` to the selected Bolt engine, clears Docker context and TLS overrides, and appends `-Djib.from.platforms=linux/arm64` to `MAVEN_OPTS` for that process tree. It leaves the parent shell and Docker configuration alone. The child command's exit status passes through. A missing socket, conflicting `DOCKER_DEFAULT_PLATFORM` or explicit Jib platform in the arguments or Java/Maven environment stops the command.
 
-Use this only when you intend to override the project's Jib platform. Check that the base image and any native libraries support ARM64. A script that clears Maven options or reuses an existing image may skip the setting. Request a fresh build or a new tag and inspect it. Existing images keep their architecture. Dockerfiles, Gradle and ordinary launches are unchanged.
+Use this only when you intend to override the project's Jib platform. Check that the base image and any native libraries support ARM64. A script that clears Maven options or reuses an existing image may skip the setting. Request a fresh build or a new tag and inspect it. Existing images keep their architecture. Dockerfiles, Gradle and ordinary launches are unchanged. See [the 14-environment comparison](../results/fd7704e/) for the first-request checks.
 
 ### Run x86-64 images
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Check the [downloaded Mac ZIP](docs/releasing.md#verify-the-downloaded-mac-zip) against the signing record and validate complete seven-day logs offline.
 - Add [`bolt jib`](docs/macos.md#build-native-java-images-with-jib) to request native ARM64 Java images for a Maven build or script on Apple Silicon. Ordinary builds are unchanged.
 - Check all 14 [first responses and teardowns](docs/releasing.md#check-the-first-response-in-all-14-environments) independently of the reported totals. Test PostgreSQL recovery with both packaged Linux architectures and verify installed Windows payloads against the approved ZIP.
 
