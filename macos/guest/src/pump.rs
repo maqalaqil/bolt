@@ -5,6 +5,7 @@ use std::{
     io::{self, Read, Write},
     net::Shutdown,
     os::fd::{AsRawFd, FromRawFd},
+    time::{Duration, Instant},
 };
 
 const BUFFER: usize = 256 * 1024;
@@ -24,17 +25,40 @@ fn close(file: &File, how: Shutdown) {
     unsafe { libc::shutdown(file.as_raw_fd(), how) };
 }
 
-/// Like `write_all`, but macOS answers a large write to a Unix socket with
-/// ENOBUFS when it is short of kernel buffers for a moment. Wait and retry
-/// then instead of ending the connection.
-fn send(to: &mut File, mut data: &[u8]) -> io::Result<()> {
+/// An oversized Unix socket write can return ENOBUFS repeatedly on macOS.
+/// Reduce the attempted size without losing the unsent prefix. Back off only
+/// once the write is small, and bound retries if we cannot make progress.
+/// Ordinary blocking writes and reads have no new deadline.
+fn send(to: &mut File, data: &[u8]) -> io::Result<()> {
+    send_with(data, Duration::from_secs(5), |part| to.write(part))
+}
+
+fn send_with(
+    mut data: &[u8],
+    stall_limit: Duration,
+    mut write: impl FnMut(&[u8]) -> io::Result<usize>,
+) -> io::Result<()> {
+    const SMALL: usize = 1024;
+    let mut limit = data.len();
+    let mut stalled = None;
     while !data.is_empty() {
-        match to.write(data) {
+        let size = data.len().min(limit);
+        match write(&data[..size]) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(count) => data = &data[count..],
+            Ok(count) => {
+                data = &data[count..];
+                stalled = None;
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) if error.raw_os_error() == Some(libc::ENOBUFS) => {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                if size > SMALL {
+                    limit = (size / 2).max(SMALL);
+                    continue;
+                }
+                if stalled.get_or_insert_with(Instant::now).elapsed() >= stall_limit {
+                    return Err(error);
+                }
+                std::thread::sleep(Duration::from_millis(1));
             }
             Err(error) => return Err(error),
         }
@@ -100,6 +124,43 @@ pub fn file(socket: impl std::os::fd::IntoRawFd) -> File {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn buffer_pressure_preserves_partial_writes_and_order() {
+        let data = (0..=255).cycle().take(BUFFER + 17).collect::<Vec<u8>>();
+        let mut received = Vec::new();
+        let mut interrupt = true;
+        let mut reject_small_once = true;
+        send_with(&data, Duration::from_secs(5), |part| {
+            if std::mem::take(&mut interrupt) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            // Accept a partial first write. Reject all subsequent large
+            // attempts, then reject one small write before recovering.
+            if !received.is_empty() && (part.len() > 1024 || std::mem::take(&mut reject_small_once))
+            {
+                return Err(io::Error::from_raw_os_error(libc::ENOBUFS));
+            }
+            let n = part.len().min(317);
+            received.extend_from_slice(&part[..n]);
+            Ok(n)
+        })
+        .unwrap();
+        assert!(!reject_small_once);
+        assert_eq!(received, data);
+    }
+
+    #[test]
+    fn persistent_buffer_pressure_returns_an_error_instead_of_spinning() {
+        let mut sizes = Vec::new();
+        let err = send_with(&[0; 4096], Duration::ZERO, |part| {
+            sizes.push(part.len());
+            Err(io::Error::from_raw_os_error(libc::ENOBUFS))
+        })
+        .unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOBUFS));
+        assert_eq!(sizes, [4096, 2048, 1024]);
+    }
 
     #[test]
     fn claim_signals_release_and_waits_for_the_host() {

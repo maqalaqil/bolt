@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Retry smaller socket writes in the [Mac guest](docs/macos.md#use-docker-tools-on-the-mac) and stop retrying after sustained buffer exhaustion.
 - Request a snapshot of the last 100 lines of Docker API logs from Linux or Windows Desktop, or use `bolt container logs` with the full API ID on Linux. The display is limited to 32 KiB.
 - Configure per-service `dns_search` and `dns_opt` on a [native Compose bridge](docs/compose.md). Custom upstream DNS servers remain unsupported.
 - Set CPU quotas, periods, shares, CPU placement and swap limits in [native Compose](docs/compose.md#cpu-time-placement-and-swap). Docker clients can remove a CPU quota with `docker update --cpu-quota=-1`.

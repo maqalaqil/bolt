@@ -103,6 +103,8 @@ Use **Scripts** for a one-off check. The example below uses the bundled image wi
 
 ## Use Docker tools on the Mac
 
+In source builds after dev.32, the guest retries smaller writes when a socket runs out of buffer space. If even small writes keep returning `ENOBUFS` for five seconds without progress, the relay closes the connection. Check the container’s state before repeating a command that may already have run. Ordinary transfers have no new time limit.
+
 Bolt Linux also serves the [Docker API](api.md) on a private Unix socket. Any Docker client on the Mac can use it. Install the Docker CLI yourself, Bolt does not include it. The `bolt` command is in the app bundle.
 
 ```sh
