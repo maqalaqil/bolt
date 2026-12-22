@@ -99,6 +99,10 @@ In Linux and Windows source builds after dev.32, open **Containers → Docker AP
 
 Filter by state or search for a name, image, ID, Compose project or service, address or port. Select a row to see status, full ID and bindings. **Exposed only** means the server reports no current host mapping. Compose project and service names come from labels and can be absent or supplied by the image. **Copy ID** copies the full API ID. Use a Docker client connected to the same server for changes. Native **Stop** and **Settings** remain separate.
 
+**Inspect** reads the current state, reported exit and out-of-memory information, health and consecutive failures, restart policy and count, CPU, memory and task limits, root filesystem mode, privileged mode and automatic removal. These are configured limits. They do not measure usage or include parent cgroup limits. An unset limit means this container has no configured limit of that kind. Choose **Inspect** again to update the snapshot or **Details** to return to the list summary.
+
+The [local CLI](docker-cli.md#use-bolt-instead-of-the-docker-cli) checks the full ID and returns only selected fields. This status view excludes commands, environment variables, host paths, mount details, labels and health-check output. A missing container or a mismatched response clears the result. Refresh the list before retrying.
+
 **Read logs** requests the last 100 lines of combined standard output and error once, using the selected container’s full ID. Selecting a row or refreshing the list never requests API logs. Choose **Read logs** again for a new snapshot. **Details**, a selection change, a refresh or closing the window clears the output. Logs can contain secrets. Desktop displays plain text without saving it. The server’s [log retention](api.md#inspect-jobs-and-retrieve-output) still applies.
 
 The view shows up to 32 KiB and flags missing history or clipped text. A response over 512 KiB, a timeout or a removed container leaves the panel without log text. Refresh the list before retrying. For larger output or continuous logs, use a Docker client connected to that server.

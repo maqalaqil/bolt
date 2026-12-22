@@ -101,6 +101,55 @@ def snapshot(runtime, runner):
     return records(result.text)
 
 
+def status_snapshot(runtime, runner, identity):
+    """Display only checked fields, even when a custom CLI returns extra data."""
+    if not isinstance(identity, str) or not re.fullmatch("[a-f0-9]{64}", identity):
+        raise ValueError("Refresh and choose a Docker API container.")
+    mode = ["--wsl"] if runtime.managed_wsl else []
+    args = runtime.arguments("container", "status", *mode, identity, timeout=12)
+    result = runner.run(args, 15)
+    if result.timed_out or result.cancelled:
+        result.checked()
+    if result.code:
+        raise RuntimeError("Could not inspect this container. Check the server and CLI version, then refresh.")
+    try:
+        if len(result.text) > 2048:
+            raise ValueError
+        data = json.loads(result.text)
+        numbers = ("failures", "restarts", "max_retries", "memory_bytes", "pids", "nano_cpus", "cpu_quota", "cpu_period")
+        flags = ("oom_killed", "privileged", "auto_remove", "read_only")
+        state, code, policy = data["state"], data["exit_code"], data["restart"]
+        if (data["id"] != identity or state not in STATES
+                or data["health"] not in ("none", "starting", "healthy", "unhealthy")
+                or policy not in ("no", "on-failure", "always", "unless-stopped")
+                or any(type(data[k]) is not bool for k in flags)
+                or any(type(data[k]) is not int or not 0 <= data[k] < 2**64 for k in numbers)
+                or (code is not None and type(code) is not int)
+                or (state in ("exited", "restarting")) != (code is not None)):
+            raise ValueError
+        if policy == "on-failure" and data["max_retries"]:
+            policy += f':{data["max_retries"]}'
+        cpu = "unset"
+        if data["nano_cpus"]:
+            cpu = f'{data["nano_cpus"] / 1e9:g} CPUs'
+        elif data["cpu_quota"]:
+            if not data["cpu_period"]:
+                raise ValueError
+            cpu = f'{data["cpu_quota"]}/{data["cpu_period"]} µs'
+        memory = data["memory_bytes"]
+        ram = f"{memory // 2**20} MiB" if memory % 2**20 == 0 else f"{memory} bytes"
+        yes = {True: "yes", False: "no"}
+        exit_info = f'    Exit {code}' if code is not None else ""
+        return (f'State     {state}{exit_info}    OOM killed  {yes[data["oom_killed"]]}\n'
+                f'Health    {data["health"]}    Consecutive failures  {data["failures"]}\n'
+                f'Restart   {policy}    Restarts  {data["restarts"]}\n'
+                f'Limits    CPU  {cpu}    Memory  {ram if memory else "unset"}    Tasks  {data["pids"] or "unset"}\n'
+                f'Root FS   {"read only" if data["read_only"] else "writable"}    '
+                f'Privileged  {yes[data["privileged"]]}    Auto-remove  {yes[data["auto_remove"]]}')
+    except (KeyError, TypeError, ValueError, RecursionError):
+        raise ValueError("Invalid status snapshot. Refresh the list and try again.") from None
+
+
 def log_snapshot(runtime, runner, identity):
     if not isinstance(identity, str) or not re.fullmatch("[a-f0-9]{64}", identity):
         raise ValueError("Refresh and choose a Docker API container.")
@@ -132,7 +181,7 @@ class ApiContainers(QDialog):
         self.visible = []
         self.closing = False
         self.updated = ""
-        self.log_id = None
+        self.detail_id = None
         self.setWindowTitle("Docker API containers")
         self.setMinimumSize(740, 560)
         self.resize(810, 610)
@@ -186,7 +235,12 @@ class ApiContainers(QDialog):
         self.copy = button("Copy ID", self.copy_id, "copy")
         self.copy.setEnabled(False)
         footer.addWidget(self.copy)
-        self.logs = button("Read logs", self.read_logs, "terminal")
+        self.inspect = button("Inspect", lambda: self.read_details(logs=False), "chip")
+        self.inspect.setToolTip("Read health, restarts and configured resource limits once")
+        self.inspect.setAutoDefault(False)
+        self.inspect.setEnabled(False)
+        footer.addWidget(self.inspect)
+        self.logs = button("Read logs", lambda: self.read_details(logs=True), "terminal")
         self.logs.setToolTip("Read up to 100 lines once. Output may contain secrets.")
         self.logs.setEnabled(False)
         self.logs.setAutoDefault(False)
@@ -253,12 +307,13 @@ class ApiContainers(QDialog):
         self.selected = self.visible[index] if 0 <= index < len(self.visible) else None
         self.copy.setEnabled(self.selected is not None)
         self.logs.setEnabled(bool(self.selected and not self.worker))
+        self.inspect.setEnabled(bool(self.selected and not self.worker))
         self.show_details()
 
     def show_details(self):
-        if self.log_id and self.worker:
+        if self.detail_id and self.worker:
             self.worker.runner.cancel()
-        self.log_id = None
+        self.detail_id = None
         self.back.hide()
         self.details.setAccessibleName("API container details")
         self.details.setPlainText(self.selected.details() if self.selected else "")
@@ -266,22 +321,25 @@ class ApiContainers(QDialog):
         if self.rows is not None:
             self.show_count()
 
-    def read_logs(self):
+    def read_details(self, *, logs):
         if self.closing or self.worker or not self.selected:
             return
-        self.log_id = identity = self.selected.id
+        self.detail_id = identity = self.selected.id
+        self.reading_logs = logs
         self.logs.setEnabled(False)
+        self.inspect.setEnabled(False)
         self.load.setEnabled(False)
         self.back.show()
         self.details.clear()
-        self.details.setPlaceholderText("Reading the last 100 lines…")
-        self.details.setAccessibleName("Docker API log snapshot")
-        self.notice.setText(f"Reading logs  ·  {identity[:12]}")
-        self.worker = Task(lambda run: log_snapshot(self.runtime, run, identity), None)
-        self.worker.finished.connect(self.logs_loaded)
+        self.details.setPlaceholderText("Reading the last 100 lines…" if logs else "Reading container status…")
+        self.details.setAccessibleName("Docker API log snapshot" if logs else "Docker API container status")
+        self.notice.setText(("Reading logs" if logs else "Inspecting") + f"  ·  {identity[:12]}")
+        operation = log_snapshot if logs else status_snapshot
+        self.worker = Task(lambda run: operation(self.runtime, run, identity), None)
+        self.worker.finished.connect(self.details_loaded)
         self.worker.start()
 
-    def logs_loaded(self):
+    def details_loaded(self):
         task, self.worker = self.worker, None
         result, task.result = task.result, None
         task.exception = None
@@ -289,16 +347,23 @@ class ApiContainers(QDialog):
         if self.closing:
             return
         self.logs.setEnabled(self.selected is not None)
+        self.inspect.setEnabled(self.selected is not None)
         self.load.setEnabled(True)
-        if task.runner.cancelled or not self.selected or self.selected.id != self.log_id:
+        if task.runner.cancelled or not self.selected or self.selected.id != self.detail_id:
             return
         if task.error:
-            self.notice.setText(f"Logs unavailable  ·  {self.log_id[:12]}")
+            kind = "Logs" if self.reading_logs else "Status"
+            self.notice.setText(f"{kind} unavailable  ·  {self.detail_id[:12]}")
             self.details.setPlaceholderText(task.error[:200])
+            return
+        if not self.reading_logs:
+            self.notice.setText(f"Status  ·  {self.detail_id[:12]}  ·  Read at {datetime.now():%H:%M:%S}")
+            self.details.setPlainText(result)
+            self.details.verticalScrollBar().setValue(0)
             return
         text, truncated = result
         note = "  ·  Older output omitted" if truncated else ""
-        self.notice.setText(f"Logs  ·  {self.log_id[:12]}  ·  Up to 100 lines{note}")
+        self.notice.setText(f"Logs  ·  {self.detail_id[:12]}  ·  Up to 100 lines{note}")
         self.details.setPlaceholderText("No retained output.")
         self.details.setPlainText(text)
         bar = self.details.verticalScrollBar()

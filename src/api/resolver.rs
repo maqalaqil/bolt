@@ -70,13 +70,7 @@ fn domain(body: &Value) -> Result<String> {
         Value::Null => return Ok(String::new()),
         name => name.as_str().context("Domainname must be a string")?,
     };
-    // The kernel keeps at most 64 bytes.
-    let valid = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
-    ensure!(
-        name.len() <= 64 && name.bytes().all(valid),
-        "invalid domain name {name:?}"
-    );
-    Ok(name.to_owned())
+    Dns::domain_name(name)
 }
 
 /// Read names and servers from a create request.

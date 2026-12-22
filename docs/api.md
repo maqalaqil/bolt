@@ -581,7 +581,7 @@ While a fallback tunnel reserve is active, matching start requests can queue in 
 
 ## Create options
 
-Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.com/reference/api/engine/version/v1.44/). Send a JSON body with Content-Length. Supply a local `Image` tag and a `HostConfig` with a network mode. You may also set `Hostname`. At create time Bolt resolves the tag once and stores the resulting image ID and execution settings with the job. Changing the tag before start leaves existing jobs unchanged.
+Bolt implements a subset of the [Docker Engine API v1.44](https://docs.docker.com/reference/api/engine/version/v1.44/). Send a JSON body with Content-Length. Supply a local `Image` tag and a `HostConfig` with a network mode. You may also set `Hostname` and `Domainname` at the top level. The [domain name](networking.md#choose-addresses-names-and-dns-servers) accepts up to 64 ASCII letters, digits, dots, underscores or hyphens. At create time Bolt resolves the tag once and stores the resulting image ID and execution settings with the job. Changing the tag before start leaves existing jobs unchanged.
 
 | Request field | How Bolt selects the value |
 | --- | --- |
@@ -615,7 +615,7 @@ Bolt dev.28 and later accept the extra `"containerConfig": null` sent by docker-
 
 Every create field of the Docker API may be `null` or hold Docker’s empty value: `false`, `0`, `""`, `[]` or `{}`. Bolt treats these like a missing field. The same applies to a restart policy of `no`, a `json-file` log configuration without options, `PidsLimit` and `MemorySwappiness` of `-1`, `IpcMode` `private` and `Isolation` `default`. `Cmd` and `Entrypoint` are the exception, because an empty array there [clears a default](#create-options). An empty `MaskedPaths` or `ReadonlyPaths` array asks Docker to drop a protection, so Bolt rejects it.
 
-Any other value must be supported. For example, `--domainname example.test` fails with `unsupported create option "Domainname"`. Bolt also rejects field names that it does not know, which catches spelling mistakes that Docker ignores. `ContainerIDFile` is accepted because the Docker CLI writes that file itself.
+Bolt rejects unsupported values and unknown field names, which catches spelling mistakes that Docker ignores. `ContainerIDFile` is accepted because the Docker CLI writes that file itself.
 
 The create query takes `name` and `platform`. Images are stored for the host’s architecture, so any other platform returns an error. Parameters that repeat a field of the body are ignored, as some Node.js clients send them. Other requests accept a JSON body only if it repeats their query.
 

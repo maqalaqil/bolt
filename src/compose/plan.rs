@@ -142,6 +142,7 @@ pub(super) struct Service {
     environment: BTreeMap<String, Option<String>>,
     working_dir: Option<String>,
     hostname: Option<String>,
+    domainname: Option<String>,
     #[serde(default)]
     dns_search: Vec<String>,
     #[serde(default)]
@@ -447,7 +448,11 @@ impl Service {
     }
 
     fn configure_names(&self, job: &mut runtime::Job) -> Result<()> {
-        if self.dns_search.is_empty() && self.dns_opt.is_empty() && self.extra_hosts.is_empty() {
+        if self.domainname.is_none()
+            && self.dns_search.is_empty()
+            && self.dns_opt.is_empty()
+            && self.extra_hosts.is_empty()
+        {
             return Ok(());
         }
         let hidden = |path: &str| {
@@ -456,6 +461,9 @@ impl Service {
                 .any(|mount| Path::new(path).starts_with(mount.target()))
         };
         let mut dns = job.network.dns().clone();
+        if let Some(domain) = &self.domainname {
+            dns.domain = network::Dns::domain_name(domain).context("domainname")?;
+        }
         if !self.dns_search.is_empty() || !self.dns_opt.is_empty() {
             ensure!(
                 job.network.bridged(),
@@ -619,9 +627,20 @@ struct Job {
 
 impl Project {
     pub fn new(loaded: &Loaded) -> Result<Self> {
+        Self::with_build_settings(loaded, |_| {})
+    }
+
+    pub fn with_build_settings(loaded: &Loaded, apply: impl Fn(&mut Build)) -> Result<Self> {
         let root = super::load::used(&loaded.root);
         let mut project: Self =
             yaml_serde::from_value(Value::Mapping(root)).context("unexpected Compose structure")?;
+        for build in project
+            .services
+            .values_mut()
+            .filter_map(|s| s.build.as_mut())
+        {
+            apply(build);
+        }
         project.builds = Builds::new(&project.services, &project.secrets, loaded);
         // Optional dependencies may belong to an inactive profile.
         let names: BTreeSet<String> = project.services.keys().cloned().collect();

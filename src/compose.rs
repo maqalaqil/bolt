@@ -28,7 +28,7 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "bolt compose [-f FILE]... [-p NAME] [--env-file FILE]... [--profile NAME]... [--project-directory DIR] config [--services | --images | --volumes | --networks | --profiles | --quiet | -q] [--format yaml|json] [--no-interpolate] | build [SERVICE...] | pull [SERVICE...] | up [-d] [--build] [--no-deps] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] [SERVICE...] | env [ls [--json] | set NAME[=VALUE]... | rm NAME... | rm --all] | ps | logs [--tail N] [SERVICE] | port SERVICE CONTAINER_PORT[/tcp] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down [-t|--timeout SECONDS]";
+const USAGE: &str = "bolt compose [-f FILE]... [-p NAME] [--env-file FILE]... [--profile NAME]... [--project-directory DIR] config [--services | --images | --volumes | --networks | --profiles | --quiet | -q] [--format yaml|json] [--no-interpolate] | build [--pull] [--no-cache] [--build-arg NAME[=VALUE]]... [SERVICE...] | pull [SERVICE...] | up [-d] [--build] [--no-deps] [--wait] [--wait-timeout SECONDS] [--exit-code-from SERVICE] [SERVICE...] | env [ls [--json] | set NAME[=VALUE]... | rm NAME... | rm --all] | ps | logs [--tail N] [SERVICE] | port SERVICE CONTAINER_PORT[/tcp] | exec [-T | -t] [-i] [-e NAME=VALUE] [-w PATH] SERVICE PROGRAM [args...] | down [-t|--timeout SECONDS]";
 
 fn wait_timeout(seconds: &str) -> Result<Duration> {
     let valid = "expected --wait-timeout in whole seconds from 1 to 3600";
@@ -170,13 +170,18 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     if action == "config" {
         return config(base, &mut source, &mut options, args);
     }
+    let mut flags = build::Flags::default();
     let up = match action.as_str() {
         "up" => {
             let (up, names) = Up::parse(args)?;
             options.named = names;
             Some(up)
         }
-        "pull" | "build" => {
+        "build" => {
+            (flags, options.named) = build::Flags::parse(text_args(args)?)?;
+            None
+        }
+        "pull" => {
             options.named = service_names(args)?;
             None
         }
@@ -184,7 +189,8 @@ pub fn execute(base: &Path, args: Vec<OsString>) -> Result<i32> {
     };
     let legacy = legacy(base, &source, &options)?;
     let loaded = source.load(&options)?;
-    let mut project = Project::new(&loaded)?;
+    let mut project =
+        Project::with_build_settings(&loaded, |build| flags.apply(build, &source.variables))?;
     // Only `up` starts dependencies, so only `up` needs their images.
     let alone = up.as_ref().is_none_or(|up| up.alone);
     project.select(&options.named, alone);

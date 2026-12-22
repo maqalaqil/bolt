@@ -16,6 +16,17 @@ pub(super) fn endpoint<'a>(local: &'a Path, args: &Args) -> &'a Path {
     }
 }
 
+pub(super) fn check_id(id: &str) -> Result<()> {
+    ensure!(
+        id.len() == 64
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+        "use a full 64-character API container ID from bolt container ls --all --json"
+    );
+    Ok(())
+}
+
 pub(super) fn execute(local: &Path, args: Vec<String>) -> Result<i32> {
     let args = Args::parse(
         args,
@@ -86,10 +97,7 @@ fn summary(row: &Value) -> Result<Value> {
             .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| (32..127).contains(&c)))
     };
     let id = row["Id"].as_str().context("missing container ID")?;
-    ensure!(
-        id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()),
-        "invalid container ID"
-    );
+    check_id(id)?;
     ensure!(
         text(&row["Names"][0])
             && text(&row["Image"])

@@ -47,7 +47,7 @@ The downloads above are prereleases for trusted workloads. The [release checklis
 - **[Find images by label](docs/docker-cli.md#list-and-tag-local-images-through-the-docker-cli)** and request shared layer sizes through the Docker API.
 - **[Filter native services](docs/desktop.md)** by state, health, ID or published port on Windows and Linux.
 
-**Building from source?** [Changes since dev.32](CHANGELOG.md#unreleased) include Compose resource and DNS controls, Buildx input inspection, selective rebuilds in the native CLI and on-demand Docker API logs on Linux and Windows.
+**Building from source?** [Changes since dev.32](CHANGELOG.md#unreleased) include Compose resource, DNS and build controls, Buildx input inspection, selective rebuilds in the native CLI and on-demand Docker API status and logs on Linux and Windows.
 
 ## What works today
 

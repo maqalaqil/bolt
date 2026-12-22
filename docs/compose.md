@@ -64,7 +64,7 @@ Use the same options and `BOLT_HOME` for subsequent control commands.
 | `config --volumes` or `config --networks` | Print the declared keys in alphabetical order, including unused declarations. An explicit `name` or a generated project prefix does not change the output. |
 | `config --profiles` | Print every profile named in the file. |
 | `config --quiet` or `config -q` | Validate without printing the project. A valid project returns 0, even if `up` cannot run it yet. Errors go to stderr and return 125. |
-| `build [SERVICE...]` | Build the image of every service that declares a `build`. Name services to build only those and the images that they copy from. |
+| `build [OPTIONS] [SERVICE...]` | Build each service with a `build` definition. Name services to build only those and the images that they copy from. You can [override build settings](#override-build-settings) for one invocation. |
 | `pull [SERVICE...]` | Resolve each unique tag, fetching full images for [deferred aliases](registry.md). Existing local tags stay unchanged. |
 | `up` | Build missing declared images, resolve all tags and check the resulting commands before launching any service in the foreground. Add `--build` to rebuild declared images first. |
 | `up SERVICE...` | Start only the named services and everything in their `depends_on`. A named service needs no active profile, but its dependencies do. Add `--no-deps` to leave the dependencies out. A running project must be stopped before `up` can start other services. |
@@ -83,6 +83,22 @@ Use the same options and `BOLT_HOME` for subsequent control commands.
 Choose at most one of the list options and `--quiet`. Every mode validates the entire project, including referenced environment files, before producing output. Use `bolt compose config -q` in CI to avoid printing inline environment values. Validation runs without fetching or building images or creating volumes.
 
 The [exec options](services.md#run-a-command-inside-a-service) work with both detached and foreground service projects. Exec uses the active supervisor’s configuration. Editing the YAML does not change running jobs. A pending service, a completed initializer or an offline sequential batch cannot accept exec commands.
+
+### Override build settings
+
+In builds from source after dev.32, you can refresh an image for CI without editing the Compose file. For a service named `web` whose Dockerfile declares `ARG VERSION`, run
+
+```sh
+bolt compose build --pull --no-cache --build-arg VERSION=1.4.2 web
+```
+
+The flags apply to the selected builds and any images they need from `additional_contexts` entries that use `service:NAME`. They leave the project file, stored variables and running containers unchanged.
+
+- `--pull` checks the registry for updated base images. A pinned digest still selects the same image.
+- `--no-cache` rebuilds every required stage. It conflicts with [`build.no_cache_filter`](build.md#rebuild-selected-stages-with-bolt). Bolt checks the selected builds for conflicts before starting the first one. An explicit `--pull=false` or `--no-cache=false` leaves the project setting in effect.
+- Repeat `--build-arg NAME=VALUE` to override `build.args`. The last value for a name wins. `NAME=` supplies an empty string. `--build-arg NAME` reads the [project environment](#variables). If the name is missing, Bolt omits that argument so the Dockerfile default can apply.
+
+Build argument values can appear in image history and build output. Use [secret mounts](build.md#secrets-and-ssh-keys) for credentials.
 
 ### Dependency and exit behavior
 
@@ -353,7 +369,9 @@ Paths are relative to the project directory and can lead outside it. They must n
 
 Services are offline by default. For separate addresses and service-name DNS, use the [bridge example](../examples/bridge.yaml) and [networking guide](networking.md). Set `internal: true` for a private project or `internal: false` to grant all bridge members [outbound IPv4](networking.md#enable-outbound-access). Bolt accepts one bridge per project. Use `network_mode: none` to isolate individual services.
 
-In builds after dev.32, set `dns_search` and `dns_opt` on a bridged service to customize its `/etc/resolv.conf`. Run this example with `bolt compose up` after importing the [offline example image](#try-an-offline-batch).
+In builds after dev.32, set `hostname: web` and `domainname: example.test` to give a service its own domain. Read it with `cat /proc/sys/kernel/domainname` even when offline. On a private loopback or bridge, Bolt’s generated `/etc/hosts` lists `web.example.test` and `web` together. This leaves DNS search settings and aliases for other services unchanged. Bolt rejects domains longer than 64 bytes or containing anything outside ASCII letters, digits, dots, underscores and hyphens.
+
+Builds after dev.32 also accept `dns_search` and `dns_opt` on a bridged service to customize its `/etc/resolv.conf`. Run this example with `bolt compose up` after importing the [offline example image](#try-an-offline-batch).
 
 ```yaml
 networks:

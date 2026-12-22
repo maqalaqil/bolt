@@ -13,13 +13,7 @@ const INPUT: usize = 512 * 1024;
 const DISPLAY: usize = 32 * 1024;
 
 fn target(id: &str) -> Result<String> {
-    ensure!(
-        id.len() == 64
-            && id
-                .bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
-        "use a full 64-character API container ID from bolt container ls --all --json"
-    );
+    list::check_id(id)?;
     Ok(format!(
         "/v1.44/containers/{id}/logs?stdout=1&stderr=1&tail={LINES}"
     ))

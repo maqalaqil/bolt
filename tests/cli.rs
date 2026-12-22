@@ -144,6 +144,12 @@ fn manages_the_whole_life_of_a_container() {
     assert_eq!(status("site").trim(), "exited");
     // A rename must not redirect a snapshot or require a new name.
     let api_id = web["id"].as_str().unwrap();
+    let summary: Value =
+        serde_json::from_str(&server.ok(&["container", "status", api_id])).unwrap();
+    assert_eq!(summary["id"], api_id);
+    assert_eq!(summary["state"], "exited");
+    assert_eq!(summary["exit_code"], 7);
+    assert!(!summary.to_string().contains("api-example"));
     let logs: Value =
         serde_json::from_str(&server.ok(&["container", "logs", "--json", api_id])).unwrap();
     assert_eq!(logs["id"], api_id);

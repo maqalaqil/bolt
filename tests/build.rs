@@ -214,6 +214,83 @@ fn buildkit_receives_one_stage_filter_without_disabling_all_caching() {
 }
 
 #[test]
+fn compose_build_overrides_only_the_requested_builds_and_checks_them_before_start() {
+    let p = Project::new("compose-flags");
+    p.helper("buildctl", r#"printf '%s\n' "$@" > arguments; exit 23"#);
+    ok(p.cli()
+        .args(["builder", "use", "buildkit"])
+        .output()
+        .unwrap());
+    fs::write(p.0.join(".env"), "BOLT_TEST_RELEASE_NAME=v2\n").unwrap();
+    fs::write(
+        p.0.join("compose.yaml"),
+        r#"
+name: demo
+services:
+  app:
+    image: app
+    build:
+      context: ./app source
+      args: {MODE: yaml}
+  other:
+    image: other
+    build:
+      context: ./app source
+      no_cache_filter: [package]
+"#,
+    )
+    .unwrap();
+    let compose = |args: &[&str]| {
+        let out = p
+            .cli()
+            .env("PATH", &p.0)
+            .env_remove("BOLT_TEST_RELEASE_NAME")
+            .args(["compose", "build"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(125), "{out:?}");
+        out
+    };
+    let arguments = p.0.join("arguments");
+    // The second service conflicts with the command. No service may start.
+    let refused = compose(&["--no-cache"]);
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("--no-cache-filter"),
+        "{refused:?}"
+    );
+    assert!(!arguments.exists());
+    compose(&[
+        "--pull",
+        "app",
+        "--no-cache",
+        "--build-arg=MODE=ci",
+        "--build-arg",
+        "BOLT_TEST_RELEASE_NAME",
+    ]);
+    let passed = fs::read_to_string(&arguments).unwrap();
+    let args: Vec<_> = passed.lines().collect();
+    assert!(args.contains(&"--no-cache"));
+    for option in [
+        "image-resolve-mode=pull",
+        "build-arg:MODE=ci",
+        "build-arg:BOLT_TEST_RELEASE_NAME=v2",
+    ] {
+        assert!(
+            args.windows(2).any(|pair| pair == ["--opt", option]),
+            "{passed}"
+        );
+    }
+    assert!(!passed.contains("MODE=yaml"));
+    fs::remove_file(&arguments).unwrap();
+    compose(&["app"]);
+    let normal = fs::read_to_string(arguments).unwrap();
+    assert!(normal.contains("build-arg:MODE=yaml"));
+    assert!(!normal.contains("image-resolve-mode=pull") && !normal.contains("--no-cache"));
+    p.check_cleanup();
+}
+
+#[test]
 fn failed_build_or_validation_keeps_old_image_and_cleans_scratch() {
     let p = Project::new("failed");
     p.layer();

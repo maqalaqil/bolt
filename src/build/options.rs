@@ -86,7 +86,7 @@ impl Builder {
 
 // Match the Docker CLI's Go boolean flags. A bare flag must leave the
 // following positional argument (the build context) untouched.
-fn switch(flag: &str, inline: Option<&str>) -> Result<bool> {
+pub(crate) fn switch(flag: &str, inline: Option<&str>) -> Result<bool> {
     match inline {
         None | Some("1" | "t" | "T" | "true" | "TRUE" | "True") => Ok(true),
         Some("0" | "f" | "F" | "false" | "FALSE" | "False") => Ok(false),

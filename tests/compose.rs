@@ -1201,6 +1201,65 @@ services:
 }
 
 #[test]
+fn service_domainname_is_validated_before_launch() {
+    let store = Store::new();
+    let job = |domain: &str| {
+        format!("services:\n  app: {{image: demo, hostname: web, domainname: {domain}}}")
+    };
+    for domain in ["example.test", &"a".repeat(64)] {
+        let config = store.accept(&job(domain));
+        let value: serde_json::Value = yaml_serde::from_str(&config).unwrap();
+        assert_eq!(value["services"]["app"]["domainname"], domain);
+        store.accept(&config);
+    }
+    for invalid in [
+        "'bad name'",
+        "'#comment'",
+        r#""a\nb""#,
+        "é.test",
+        &"a".repeat(65),
+    ] {
+        store.refuse(&job(invalid));
+    }
+    store.compose(&job("[example.test]"), &["config"], 125);
+}
+
+#[test]
+#[ignore = "requires a native Alpine rootfs and rootless namespaces"]
+fn service_domainname_sets_the_kernel_domain_and_local_hosts_entry() {
+    let store = setup();
+    let offline = r#"
+services:
+  worker:
+    image: demo
+    network_mode: none
+    hostname: worker
+    domainname: batch.test
+    command: [cat, /proc/sys/kernel/hostname, /proc/sys/kernel/domainname]
+"#;
+    let batch = store.compose(offline, &["up"], 0);
+    assert_eq!(batch.stdout, b"worker\nbatch.test\n");
+    let connected = r#"
+services:
+  web:
+    image: demo
+    network_mode: loopback
+    hostname: web
+    domainname: example.test
+    read_only: true
+    extra_hosts: ["cache.test=192.0.2.10"]
+    command: [cat, /proc/sys/kernel/hostname, /proc/sys/kernel/domainname, /etc/hosts]
+"#;
+    let out = store.compose(connected, &["up", "--exit-code-from", "web"], 0);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.starts_with("web\nexample.test\n"), "{text}");
+    assert!(
+        text.ends_with("127.0.0.1\tweb.example.test web\n192.0.2.10\tcache.test\n"),
+        "{text}"
+    );
+}
+
+#[test]
 fn service_resolver_options_need_a_visible_bridged_resolver() {
     let store = Store::new();
     let project = |settings: &str| format!("services:\n  app: {{image: demo, {settings}}}");

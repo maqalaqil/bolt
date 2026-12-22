@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Set `domainname` per service in [native Compose](docs/compose.md). Override builds with `bolt compose build --pull`, `--no-cache` or `--build-arg` without editing the project.
+- Inspect Docker API health, restarts and resource limits in [Linux and Windows Desktop](docs/desktop.md#inspect-docker-api-containers) or with `bolt container status` in the Linux runtime.
 - Retry smaller socket writes in the [Mac guest](docs/macos.md#use-docker-tools-on-the-mac) and stop retrying after sustained buffer exhaustion.
 - Request a snapshot of the last 100 lines of Docker API logs from Linux or Windows Desktop, or use `bolt container logs` with the full API ID on Linux. The display is limited to 32 KiB.
 - Configure per-service `dns_search` and `dns_opt` on a [native Compose bridge](docs/compose.md). Custom upstream DNS servers remain unsupported.

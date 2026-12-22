@@ -14,6 +14,66 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// One invocation of compose build. Project variables are available only
+/// after the loader has resolved the project name and its environment.
+#[derive(Default)]
+pub(super) struct Flags {
+    pull: bool,
+    no_cache: bool,
+    args: BTreeMap<String, Option<String>>,
+}
+
+impl Flags {
+    pub fn parse(arguments: Vec<String>) -> Result<(Self, Vec<String>)> {
+        let mut flags = Self::default();
+        let mut names = Vec::new();
+        let mut arguments = arguments.into_iter();
+        while let Some(arg) = arguments.next() {
+            let (flag, inline) = arg
+                .split_once('=')
+                .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
+            match flag {
+                "--pull" => flags.pull = crate::build::switch(flag, inline)?,
+                "--no-cache" => flags.no_cache = crate::build::switch(flag, inline)?,
+                "--build-arg" => {
+                    let value = inline
+                        .map(str::to_owned)
+                        .or_else(|| arguments.next())
+                        .context("--build-arg needs NAME or NAME=VALUE")?;
+                    let (name, value) = value
+                        .split_once('=')
+                        .map_or((value.as_str(), None), |(k, v)| (k, Some(v.to_owned())));
+                    ensure!(
+                        crate::build::valid_arg_name(name),
+                        "invalid build argument name"
+                    );
+                    flags.args.insert(name.to_owned(), value);
+                }
+                _ if !arg.starts_with('-') => names.push(arg),
+                _ => bail!("unsupported compose build option {flag}"),
+            }
+        }
+        Ok((flags, names))
+    }
+
+    /// Apply before planning. Cache conflicts and different builds for a
+    /// shared tag must be checked against the effective settings.
+    pub fn apply(&self, build: &mut Build, variables: &BTreeMap<String, String>) {
+        build.pull |= self.pull;
+        build.no_cache |= self.no_cache;
+        for (name, value) in &self.args {
+            match value.as_ref().or_else(|| variables.get(name)) {
+                Some(value) => {
+                    build.args.insert(name.clone(), value.clone());
+                }
+                None => {
+                    build.args.remove(name);
+                }
+            }
+        }
+    }
+}
+
 /// BuildKit's limit for one secret.
 const MAX_SECRET: u64 = 500 * 1024;
 
@@ -321,5 +381,70 @@ impl Build {
             needs,
             notes,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn parse(args: &[&str]) -> Result<(Flags, Vec<String>)> {
+        Flags::parse(args.iter().map(|arg| (*arg).to_owned()).collect())
+    }
+
+    #[test]
+    fn build_flags_preserve_yaml_and_resolve_project_arguments_once() -> Result<()> {
+        let (flags, names) = parse(&[
+            "web",
+            "--pull=false",
+            "--build-arg",
+            "MODE=first",
+            "--no-cache",
+            "--no-cache=false",
+            "--build-arg=MODE=last=value",
+            "--build-arg",
+            "EMPTY=",
+            "jobs",
+            "--build-arg",
+            "VERSION",
+            "--build-arg",
+            "MISSING",
+        ])?;
+        assert_eq!(names, ["web", "jobs"]);
+        let mut build: Build = serde_json::from_value(json!({
+            "context": ".", "pull": true,
+            "args": {"MODE":"yaml", "MISSING":"old", "KEEP":"yes"}
+        }))?;
+        flags.apply(
+            &mut build,
+            &BTreeMap::from([("VERSION".into(), "v2".into())]),
+        );
+        assert!(build.pull && !build.no_cache);
+        assert_eq!(
+            build.args,
+            BTreeMap::from([
+                ("MODE".into(), "last=value".into()),
+                ("EMPTY".into(), String::new()),
+                ("VERSION".into(), "v2".into()),
+                ("KEEP".into(), "yes".into()),
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_build_options_do_not_echo_values() {
+        for flags in [
+            &["--build-arg"][..],
+            &["--build-arg=1BAD=private"],
+            &["--build-arg", "--pull"],
+            &["--pull=private"],
+            &["--no-cache=private"],
+            &["--network=private"],
+        ] {
+            let error = parse(flags).err().expect("invalid build options");
+            assert!(!error.to_string().contains("private"));
+        }
     }
 }

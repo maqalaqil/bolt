@@ -31,6 +31,16 @@ pub(crate) struct Dns {
 }
 
 impl Dns {
+    /// The kernel keeps at most 64 bytes. The name also goes in /etc/hosts.
+    pub(crate) fn domain_name(name: &str) -> anyhow::Result<String> {
+        let valid = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
+        anyhow::ensure!(
+            name.len() <= 64 && name.bytes().all(valid),
+            "invalid domain name {name:?}"
+        );
+        Ok(name.to_owned())
+    }
+
     /// API and Compose entries each occupy one word on a generated line.
     pub(crate) fn check_words(key: &str, words: &[String]) -> anyhow::Result<()> {
         let size: usize = words.iter().map(|word| word.len() + 1).sum();

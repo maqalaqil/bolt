@@ -24,7 +24,41 @@ def sample(**changes):
     return dict(record, **changes)
 
 
+def status(**changes):
+    return dict(dict(id="a" * 64, state="running", health="unhealthy", failures=2, exit_code=None,
+                     restart="on-failure", max_retries=4, restarts=1, read_only=True, auto_remove=False,
+                     privileged=False, oom_killed=False, memory_bytes=64 << 20, pids=8,
+                     nano_cpus=500_000_000, cpu_quota=0, cpu_period=0), **changes)
+
+
 class SnapshotTests(unittest.TestCase):
+    def test_inspection_excludes_untrusted_values_and_raw_server_errors(self):
+        identity = "a" * 64
+        for managed in (True, False):
+            runtime = engine.Engine("/bolt", managed_wsl=managed)
+            mode = ["--wsl"] if managed else []
+            queue = Queue(json.dumps(status(command="private", mounts=["/private"], env=["private"])))
+            text = api.status_snapshot(runtime, queue, identity)
+            self.assertEqual(queue.argv, [runtime.arguments("container", "status", *mode, identity, timeout=12)])
+            self.assertNotIn("private", text)
+            self.assertNotIn("Exit 0", text)
+            self.assertIn("64 MiB", text)
+            self.assertIn("0.5 CPUs", text)
+            self.assertIn("on-failure:4", text)
+        exited = status(state="exited", exit_code=137, oom_killed=True, nano_cpus=0, cpu_quota=2, cpu_period=10)
+        text = api.status_snapshot(runtime, Queue(json.dumps(exited)), identity)
+        self.assertIn("Exit 137", text)
+        self.assertIn("OOM killed  yes", text)
+        self.assertIn("2/10 µs", text)
+        for item in (status(id="b" * 64), status(failures=True), status(health="private"),
+                     status(memory_bytes="private"), status(exit_code=0), status(restart="private")):
+            with self.assertRaisesRegex(ValueError, "Invalid status"):
+                api.status_snapshot(runtime, Queue(json.dumps(item)), identity)
+        with patch.object(engine.Runner, "run", return_value=engine.Result(1, "private")):
+            with self.assertRaises(RuntimeError) as caught:
+                api.status_snapshot(runtime, engine.Runner(), identity)
+            self.assertNotIn("private", str(caught.exception))
+
     def test_only_the_configured_runtime_and_fixed_read_only_command(self):
         for runtime in (engine.Engine("/opt/bolt"),
                         engine.Engine("/opt/bolt", ("wsl.exe", "--distribution", "Custom", "--exec")),
@@ -138,6 +172,30 @@ class SnapshotDialogTests(unittest.TestCase):
             self.assertFalse(window.copy.isEnabled())
             self.assertFalse(window.details.toPlainText())
             self.assertEqual(window.table.rowCount(), 0)
+
+    def test_inspect_only_reads_after_a_click_and_returns_to_summary(self):
+        results = [engine.Result(0, json.dumps([sample()])), engine.Result(0, json.dumps(status()))]
+        with patch.object(engine.Runner, "run", side_effect=results) as run:
+            window = api.ApiContainers(None, engine.Engine("/bolt"))
+            self.addCleanup(window.reject)
+            window.show()
+            self.assertFalse(window.inspect.isEnabled())
+            window.load.click()
+            self.wait(window)
+            window.table.setCurrentCell(0, 0)
+            self.assertTrue(window.inspect.isEnabled())
+            self.assertEqual(run.call_count, 1)
+            window.inspect.click()
+            self.wait(window)
+            self.assertEqual(run.call_args.args[0][-2:], ["status", "a" * 64])
+            self.assertIn("unhealthy", window.details.toPlainText())
+            self.assertIn("Status", window.notice.text())
+            window.back.click()
+            self.assertNotIn("unhealthy", window.details.toPlainText())
+            self.assertIn("demo-db", window.details.toPlainText())
+            window.state.setCurrentText("Exited")
+            self.assertFalse(window.inspect.isEnabled())
+            self.assertEqual(run.call_count, 2)
 
     def test_logs_require_a_click_and_display_only_literal_text(self):
         text = "<b>private</b> & <img src='secret'>"
