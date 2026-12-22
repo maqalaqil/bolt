@@ -52,7 +52,7 @@ The [settings controls](desktop.md#container-settings) require dev.19 or later. 
 
 ### Docker client checks
 
-**Unreleased on Mac.** [`bolt jib -- COMMAND`](macos.md#build-native-java-images-with-jib) requests Linux ARM64 for Maven Jib builds in that command. It needs a compatible base image and a running Bolt engine. It does not convert existing images. [First requests on one Mac](../results/fd7704e/) passed in 14 of 14 local environments with native images and 11 of 14 with the default Jib build.
+**New on Mac in dev.31.** [`bolt jib -- COMMAND`](macos.md#build-native-java-images-with-jib) requests Linux ARM64 for Maven Jib builds in that command. It needs a compatible base image and a running Bolt engine. It does not convert existing images. [First requests on one Mac](../results/fd7704e/) passed in 14 of 14 local environments with native images and 11 of 14 with the default Jib build.
 
 **Mac dev.30.** The [14 sequential local lab runs](../results/0.3-dev.30/) on one Apple Silicon Mac recorded 222 tracked pods ready, with all 13 checked ports free after each teardown. Eight of the 13 first product requests returned 502. All 13 later succeeded, two on separate runs. This covers local Floci and K3s emulation. For a port that stays busy outside the suite, [identify the listener](macos.md#if-a-port-stays-busy-after-removal).
 

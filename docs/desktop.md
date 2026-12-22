@@ -6,7 +6,7 @@ Use **Containers** for long-running applications. Select a running container to 
 
 ## Open the app
 
-The desktop installers include the Linux engine, Alpine 3.22.8, Python and Qt. Download the installer and matching checksum from the [Bolt dev.30 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.30). Verify the source and digest before installing a development build. The Linux and Windows builds are unsigned. Portable archives also include the engine and image. Keep all extracted files together.
+The desktop installers include the Linux engine, Alpine 3.22.8, Python and Qt. Download the installer and matching checksum from the [Bolt dev.31 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.31). Verify the source and digest before installing a development build. The Linux and Windows builds are unsigned. Portable archives also include the engine and image. Keep all extracted files together.
 
 ### Linux
 
@@ -37,7 +37,7 @@ The list includes active background containers started with Bolt Desktop or `bol
 
 ## Run a different image
 
-In the unreleased Linux and Windows apps, the local image list accepts registry paths such as `registry.example/team/api:dev` and SHA-256 references such as `postgres@sha256:…` with a full 64-digit digest. Launching these references uses `--pull never`. If the image disappeared, refresh the list. Archive imports still use a short local tag. The dev.30 app can fail to open a store containing these names even when the engine works.
+In the dev.31 Linux and Windows apps, the local image list accepts registry paths such as `registry.example/team/api:dev` and SHA-256 references such as `postgres@sha256:…` with a full 64-digit digest. Launching these references uses `--pull never`. If the image disappeared, refresh the list. Archive imports still use a short local tag. The dev.30 app can fail to open a store containing these names even when the engine works.
 
 Open **Images** to search local tags and digests. Select **Run…** beside an image. The review dialog reads the selected local image's settings when you open it or change images. You choose when to run.
 

@@ -18,15 +18,15 @@ Bolt is an open-source container engine written in Rust. Run a database for a pr
 
 ## Desktop apps
 
-The [dev.30 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.30) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.30/SHA256SUMS) before installing.
+The [dev.31 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.31) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.31/SHA256SUMS) before installing.
 
 | Platform | Download | Runtime |
 | --- | --- | --- |
-| [macOS](docs/macos.md) | [Apple Silicon app ZIP · dev.30](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.30/Bolt-macOS-arm64.zip) · [Source ZIP · dev.30](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.30/Bolt-macOS-arm64-source.zip) | Built-in Linux VM |
-| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.30/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
-| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.30/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.30/Bolt-linux-aarch64.deb) | Native Linux |
+| [macOS](docs/macos.md) | [Apple Silicon app ZIP · dev.31](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.31/Bolt-macOS-arm64.zip) · [Source ZIP · dev.31](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.31/Bolt-macOS-arm64-source.zip) | Built-in Linux VM |
+| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.31/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
+| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.31/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.31/Bolt-linux-aarch64.deb) | Native Linux |
 
-The dev.30 Apple Silicon app is signed with Developer ID and notarized by Apple. [Verify the Mac ZIP](docs/macos.md) before installing. Extract the app ZIP and drag Bolt into Applications. The Windows and Linux builds are unsigned.
+The dev.31 Apple Silicon app is signed with Developer ID and notarized by Apple. [Verify the Mac ZIP](docs/macos.md) before installing. Extract the app ZIP and drag Bolt into Applications. The Windows and Linux builds are unsigned.
 
 **Try it offline.** In **Containers**, choose **Run container…** and keep `alpine:demo` and **Keep running**. Select **Run**, open the logs and watch the clock print every five seconds. Choose **Stop** when you’re done.
 
@@ -38,12 +38,14 @@ On macOS, closing the window leaves containers running. Quitting the app shuts d
 
 ## Release status
 
-The downloads above are prereleases for trusted workloads. The [release checklist](docs/releasing.md#stable-release-checks) describes what we test before promoting a build. Changes under [Unreleased](CHANGELOG.md#unreleased), including [native Maven Jib builds on Apple Silicon](docs/macos.md#build-native-java-images-with-jib), are outside the dev.30 packages.
+The downloads above are prereleases for trusted workloads. The [release checklist](docs/releasing.md#stable-release-checks) describes what we test before promoting a build. See the [dev.31 release notes](CHANGELOG.md#030-dev31--prerelease).
 
-## New in dev.30
+## New in dev.31
 
-- **[Run Alpine as a non-root user after an upgrade](docs/macos.md#restore-non-root-access-to-the-bundled-image).** On startup, Bolt Linux restores missing ownership records when the original image matches the bundled archive. Custom tags and pending pulls stay intact.
-- **[Diagnose a failed launch](docs/registry.md#file-ownership).** If another image lacks ownership records, the Docker API tells you to import or pull it again.
+- **[Build native Java images on Apple Silicon](docs/macos.md#build-native-java-images-with-jib).** Run `bolt jib -- ./lab up` to request ARM64 images from Maven Jib without editing a project.
+- **[Reuse published ports](docs/macos.md#if-a-port-stays-busy-after-removal).** Bolt closes listeners when containers are removed during startup and checks that the Mac VM has stopped before restarting.
+- **[Recover after a Windows upgrade](docs/windows.md).** Bolt handles temporary file locks and interrupted WSL shutdowns. Linux and Windows Desktop can launch local images by registry path or digest.
+- **[Run offline MCP jobs on Mac](docs/mcp.md#choose-permissions).** With run permission, the guest accepts the local-only pull policy.
 
 ## What works today
 
@@ -56,7 +58,7 @@ The downloads above are prereleases for trusted workloads. The [release checklis
 | Manage machines | [Desktop settings](docs/desktop.md#desktop-settings) · [SSH environments](docs/remote.md) · [Host checks](docs/operations.md#check-the-host-with-bolt-doctor) |
 | Connect AI tools | [MCP Code Mode](#mcp-code-mode) · [Mesh inference](#mesh-in-bolt-desktop) · [Local chat API](mesh/docs/api.md) |
 
-**Mac source build.** [Native ARM64 Java images](docs/macos.md#build-native-java-images-with-jib) passed [14 of 14 first requests](results/fd7704e/) on one Apple Silicon Mac. The default Jib build passed 11 of 14. The new command is unreleased.
+**Mac source build.** [Native ARM64 Java images](docs/macos.md#build-native-java-images-with-jib) passed [14 of 14 first requests](results/fd7704e/) on one Apple Silicon Mac. The default Jib build passed 11 of 14. The test used the development CLI that ships in dev.31.
 
 **Mac integration checks.** On one Apple Silicon Mac, dev.30 started and removed 14 local Floci and K3s environments in sequence. All 222 tracked pods were ready at the checks. Eight of 13 first product requests returned HTTP 502. All 13 eventually succeeded, two on repeat runs. [Read the results and limits](results/0.3-dev.30/).
 
@@ -119,7 +121,7 @@ Bolt supports a [subset of Docker and Compose](docs/compatibility.md). Manage ea
 
 For the Docker row, [start the Bolt API and point the client at its private socket](docs/api.md#use-the-docker-cli) first. Otherwise Docker commands act on your current Docker context. Stopping `bolt serve` stops its API containers. Containers on the socket can [reach other machines](docs/networking.md#use-the-default-bridge-with-docker) unless you select `--network none`.
 
-**Mac dev.30** · For trusted tools that create sibling containers, start a stopped engine with `bolt engine start --allow-api-socket`. Mount Bolt’s Docker context socket at `/var/run/docker.sock`. See the [Mac socket and Floci setup](docs/macos.md#let-a-trusted-container-control-bolt). This grants full engine control even with `:ro`. The grant expires when you stop the engine and is off by default.
+**Mac dev.31** · For trusted tools that create sibling containers, start a stopped engine with `bolt engine start --allow-api-socket`. Mount Bolt’s Docker context socket at `/var/run/docker.sock`. See the [Mac socket and Floci setup](docs/macos.md#let-a-trusted-container-control-bolt). This grants full engine control even with `:ro`. The grant expires when you stop the engine and is off by default.
 
 ## Mesh in Bolt Desktop
 
@@ -139,7 +141,7 @@ async () => (await bolt.containers.list())
 
 [Connect an agent](docs/mcp.md) · [Choose permissions](docs/mcp.md#choose-permissions)
 
-**Mac dev.30 limitation.** Read-only tools work. The released guest rejects offline MCP job and service launches even with `--allow-run`. [Check the affected calls](docs/mcp.md#choose-permissions).
+On Mac, update both the app and guest to dev.31 and restart connected clients to use offline jobs and services. Execution requires explicit permission.
 
 ## Repeat the benchmarks
 

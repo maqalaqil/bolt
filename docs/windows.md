@@ -1,6 +1,6 @@
 # Bolt Desktop on Windows
 
-Open [Mesh](../mesh/README.md) with Ctrl+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.30 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
+Open [Mesh](../mesh/README.md) with Ctrl+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.31 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
 
 Use **Environments** to [manage a remote Linux host](remote.md). This requires Windows OpenSSH Client. Store keys and verified host entries in `%USERPROFILE%\.ssh`. The connection runs outside WSL.
 
@@ -14,7 +14,7 @@ this package's support.
 ## First launch
 
 1. Download `Bolt-windows-x86_64-Setup.exe` and its `.sha256` file from the
-   [Bolt dev.30 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.30). Compare
+   [Bolt dev.31 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.31). Compare
    the digest using `Get-FileHash .\Bolt-windows-x86_64-Setup.exe -Algorithm SHA256`.
    An unsigned build can trigger a Windows SmartScreen warning. Verify the
    release origin and the checksum before deciding whether to run it.
@@ -93,7 +93,7 @@ The same limits as for the [Docker API on Linux](compatibility.md) apply. Window
   the guest and data registered. Reinstalling the app reconnects to them.
 - Before updating an active installation, save work and stop your services.
   Run `& "$env:LOCALAPPDATA\Programs\Bolt\bolt-engine.exe" stop` if you started
-  the Docker endpoint. In the unreleased build the named pipe server closes
+  the Docker endpoint. In dev.31 the named pipe server closes
   the relay input and waits for the Linux server to finish. If shutdown
   cannot be confirmed, check `engine.log` and the endpoint status before
   installing. Do not terminate unrelated WSL guests.
@@ -111,7 +111,7 @@ covers those Windows requirements.
 
 For a checksum error, reinstall the complete verified package. For an
 interrupted import, reopen Bolt. It checks the existing registration before
-retrying. The unreleased build retries temporary Windows sharing locks on
+retrying. The dev.31 build retries temporary Windows sharing locks on
 the registration file and marks a new guest ready only after engine and
 starter setup complete. If the identity record is missing, the disk is unregistered, or
 the identity check fails, preserve the entire runtime folder. Use
@@ -147,7 +147,7 @@ upgrade and rollback separately on a clean Windows host.
 
 ### Signing a stable Windows release
 
-The published dev.30 packages and ordinary CI builds are unsigned. For a
+The published dev.31 packages and ordinary CI builds are unsigned. For a
 stable public build, run the signing step on a trusted Windows x64 host with
 Inno Setup and the Windows SDK's `signtool.exe` on PATH. Use the thumbprint
 of a trusted code signing certificate in the current user's Personal store
@@ -196,7 +196,7 @@ Python extensions, WSL mapping helper, Linux engine and Alpine archive.
 The uninstaller is generated separately. Other files absent from the ZIP
 are outside this check. The script reads the archive in place and never
 starts Bolt, Setup, the uninstaller or WSL. A nonzero exit blocks promotion.
-The unsigned dev.30 preview will fail.
+The unsigned dev.31 preview will fail.
 See [Microsoft's signature checks](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature),
 [SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
 and [Inno Setup signing](https://jrsoftware.org/ishelp/topic_setup_signtool.htm).

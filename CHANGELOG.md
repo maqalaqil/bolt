@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-dev.31 · Prerelease
 
 - Check the [downloaded Mac ZIP](docs/releasing.md#verify-the-downloaded-mac-zip) against the signing record and validate complete seven-day logs offline.
 - Add [`bolt jib`](docs/macos.md#build-native-java-images-with-jib) to request native ARM64 Java images for a Maven build or script on Apple Silicon. Ordinary builds are unchanged.
