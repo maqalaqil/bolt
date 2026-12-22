@@ -77,6 +77,25 @@ def workspace(package: Path, name: str):
         check_containers(gui, window)
         window.dirty = False
         window.close()
+        return client
+
+
+def check_api_snapshot(client, identity):
+    """The installed guest CLI must see the same container as the Windows pipe."""
+    import api_containers as api
+    import engine
+
+    if not client or not client.managed_wsl:
+        raise RuntimeError("Expected the managed desktop runtime.")
+    runner = engine.Runner()
+    rows = [entry for entry in api.snapshot(client, runner) if entry.name == "pipe"]
+    if len(rows) != 1 or rows[0].id != identity or rows[0].state != "running":
+        raise RuntimeError("Desktop and the Docker CLI disagree about the running container.")
+    if api.status_snapshot(client, runner, identity).split()[:2] != ["State", "running"]:
+        raise RuntimeError("Desktop could not inspect the running container.")
+    if api.log_snapshot(client, runner, identity) != ("started\n", False):
+        raise RuntimeError("Desktop could not read the expected container log.")
+    print("Managed WSL desktop list, status and logs matched the Windows pipe.", flush=True)
 
 
 def other_distribution(folder: Path):
@@ -112,7 +131,7 @@ def other_distribution(folder: Path):
     print("A second WSL distribution reached the engine.", flush=True)
 
 
-def docker_endpoint(tool: Path, *, recovered=False):
+def docker_endpoint(tool: Path, *, recovered=False, client=None):
     """Use the engine through its named pipe with the real Docker CLI."""
     def engine(*args):
         return subprocess.run([tool, *args], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -166,8 +185,8 @@ def docker_endpoint(tool: Path, *, recovered=False):
         # The container answers only after the end of its input has arrived.
         data = os.urandom(3_000_000)
         expect(hashlib.sha256(data).hexdigest().encode() + b"  -", *run, "-i", "alpine:demo", "sha256sum", input=data)
-        docker("run", "-d", "--pull", "never", "--network", "none", "--name", "pipe", "alpine:demo",
-               "sh", "-c", "echo started; exec sleep 300", check=True)
+        created = docker("run", "-d", "--pull", "never", "--network", "none", "--name", "pipe",
+                         "alpine:demo", "sh", "-c", "echo started; exec sleep 300", check=True)
         expect(b"inside", "exec", "pipe", "echo", "inside")
         # Open streams must not hold up other calls.
         followers = [subprocess.Popen(["docker", "--context", "bolt", "logs", "-f", "pipe"], env=env,
@@ -177,6 +196,7 @@ def docker_endpoint(tool: Path, *, recovered=False):
         for follower in followers:
             follower.kill()
             follower.wait(10)
+        check_api_snapshot(client, created.stdout.strip().decode("ascii"))
         expect(b"pipe", "rm", "-f", "pipe")
         other_distribution(tool.parent / "engine")
         state = json.loads(engine("status", "--json"))
@@ -231,10 +251,10 @@ def main():
         raise RuntimeError("The first launch did not finish setup.")
     faulthandler.dump_traceback_later(90, repeat=True)
     try:
-        workspace(package, before["name"])
+        client = workspace(package, before["name"])
     finally:
         faulthandler.cancel_dump_traceback_later()
-    docker_endpoint(package / "bolt-engine.exe")
+    docker_endpoint(package / "bolt-engine.exe", client=client)
     if json.loads(record.read_text(encoding="ascii")) != before:
         raise RuntimeError("Reconnecting replaced the managed guest.")
     # Only on the freshly provisioned disposable guest. Leave a stale engine

@@ -280,7 +280,7 @@ services:
 Run `bolt compose up` with the [offline example image](#try-an-offline-batch) on a [cgroup v2 host](limits.md#set-up-a-host). Expect `25000 50000` and `33554432`. Bolt refuses to run the worker if Linux cannot apply a requested limit.
 
 - `cpu_quota` sets the CPU time available across all service processes in each `cpu_period`. Both use microseconds. The default period is 100,000. Use either these fields or `cpus`, including its deployment form. A quota of `-1` leaves CPU time uncapped.
-- `cpu_shares` sets relative weight when services compete for CPU time. Values range from 2 to 262,144. Optional `cpuset: "0-2,4"` restricts placement to the listed CPUs and needs the delegated `cpuset` controller.
+- `cpu_shares` sets relative weight when services compete for CPU time. Values range from 2 to 262,144. Optional `cpuset: "0-2,4"` restricts placement to the listed CPUs and needs the delegated `cpuset` controller. Bolt checks [effective placement](limits.md) at startup and rejects a fallback outside the requested list.
 - `memswap_limit` sets the total memory and swap budget. A positive total requires `mem_limit` or `deploy.resources.limits.memory`. Set the total equal to the memory limit to disable swap for this service, or use `-1` to leave swap uncapped.
 
 Zero leaves a numeric control at its default. With a memory limit and no explicit swap budget, Bolt allows up to the same amount of swap as memory, subject to host availability.

@@ -131,7 +131,8 @@ def status_snapshot(runtime, runner, identity):
             policy += f':{data["max_retries"]}'
         cpu = "unset"
         if data["nano_cpus"]:
-            cpu = f'{data["nano_cpus"] / 1e9:g} CPUs'
+            whole, fraction = divmod(data["nano_cpus"], 1_000_000_000)
+            cpu = f"{whole}.{fraction:09d}".rstrip("0").rstrip(".") + " CPUs"
         elif data["cpu_quota"]:
             if not data["cpu_period"]:
                 raise ValueError
@@ -143,7 +144,7 @@ def status_snapshot(runtime, runner, identity):
         return (f'State     {state}{exit_info}    OOM killed  {yes[data["oom_killed"]]}\n'
                 f'Health    {data["health"]}    Consecutive failures  {data["failures"]}\n'
                 f'Restart   {policy}    Restarts  {data["restarts"]}\n'
-                f'Limits    CPU  {cpu}    Memory  {ram if memory else "unset"}    Tasks  {data["pids"] or "unset"}\n'
+                f'Limits    CPU quota  {cpu}    Memory  {ram if memory else "unset"}    Tasks  {data["pids"] or "unset"}\n'
                 f'Root FS   {"read only" if data["read_only"] else "writable"}    '
                 f'Privileged  {yes[data["privileged"]]}    Auto-remove  {yes[data["auto_remove"]]}')
     except (KeyError, TypeError, ValueError, RecursionError):
@@ -166,7 +167,9 @@ def log_snapshot(runtime, runner, identity):
         data = json.loads(result.text)
         text, truncated = data["text"], data["truncated"]
         if (data["id"] != identity or type(truncated) is not bool or not isinstance(text, str)
-                or len(text.encode()) > 32 * 1024 or len(text.splitlines()) > 100):
+                or len(text.encode()) > 32 * 1024
+                # Match the CLI and Docker tail: only LF ends a record.
+                or text.removesuffix("\n").count("\n") >= 100):
             raise ValueError
         return text, truncated
     except (KeyError, TypeError, ValueError, RecursionError):

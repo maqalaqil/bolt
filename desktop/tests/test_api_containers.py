@@ -59,6 +59,12 @@ class SnapshotTests(unittest.TestCase):
                 api.status_snapshot(runtime, engine.Runner(), identity)
             self.assertNotIn("private", str(caught.exception))
 
+    def test_cpu_quota_is_distinct_from_affinity_and_preserves_precision(self):
+        runtime = engine.Engine("/bolt")
+        for nano, wanted in ((0, "unset"), (10_000_010_000, "10.00001 CPUs"), (12_000_000_000, "12 CPUs")):
+            queue = Queue(json.dumps(status(nano_cpus=nano)))
+            self.assertIn(f"CPU quota  {wanted}    Memory", api.status_snapshot(runtime, queue, "a" * 64))
+
     def test_only_the_configured_runtime_and_fixed_read_only_command(self):
         for runtime in (engine.Engine("/opt/bolt"),
                         engine.Engine("/opt/bolt", ("wsl.exe", "--distribution", "Custom", "--exec")),
@@ -87,6 +93,16 @@ class SnapshotTests(unittest.TestCase):
         for identity in ("name", "a" * 32, "a" * 63 + "?"):
             with self.assertRaises(ValueError):
                 api.log_snapshot(runtime, Queue(), identity)
+
+    def test_only_lf_delimits_log_records_including_partial_last_lines(self):
+        runtime, identity = engine.Engine("/bolt"), "a" * 64
+        for end in ("", "\n"):
+            text = "x\u2028y\u2029z\n" * 99 + "last" + end
+            queue = Queue(json.dumps(dict(id=identity, text=text, truncated=False)))
+            self.assertEqual(api.log_snapshot(runtime, queue, identity), (text, False))
+            queue = Queue(json.dumps(dict(id=identity, text="extra\n" + text, truncated=False)))
+            with self.assertRaisesRegex(ValueError, "invalid log snapshot"):
+                api.log_snapshot(runtime, queue, identity)
 
     def test_log_errors_and_malformed_responses_hide_partial_data(self):
         runtime, identity = engine.Engine("/bolt"), "a" * 64

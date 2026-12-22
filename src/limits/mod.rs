@@ -78,19 +78,54 @@ fn weight(shares: u64) -> u64 {
     (10f64.powf(exponent).ceil() as u64).clamp(1, 10_000)
 }
 
+fn interval(range: &str) -> Option<(u32, u32)> {
+    let (first, last) = range.split_once('-').unwrap_or((range, range));
+    let number = |text: &str| {
+        text.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| text.parse::<u32>().ok())
+            .flatten()
+    };
+    let (a, b) = (number(first)?, number(last)?);
+    (a <= b).then_some((a, b))
+}
+
 fn list(value: &str, option: &str) -> Result<()> {
-    let valid = value.split(',').all(|range| {
-        let (first, last) = range.split_once('-').unwrap_or((range, range));
-        let number = |text: &str| {
-            text.bytes()
-                .all(|b| b.is_ascii_digit())
-                .then(|| text.parse::<u32>().ok())
-                .flatten()
-        };
-        matches!((number(first), number(last)), (Some(a), Some(b)) if a <= b)
-    });
-    ensure!(valid, "{option} must be a list such as 0-2,7");
+    ensure!(
+        value.split(',').all(|part| interval(part).is_some()),
+        "{option} must be a list such as 0-2,7"
+    );
     Ok(())
+}
+
+// Merge adjacent and overlapping intervals without expanding a user-supplied
+// range into a potentially enormous list of individual CPUs.
+fn mask(value: &str) -> Option<Vec<(u32, u32)>> {
+    let mut ranges = value.split(',').map(interval).collect::<Option<Vec<_>>>()?;
+    ranges.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::new();
+    for (start, end) in ranges {
+        if let Some(last) = merged.last_mut() {
+            if start <= last.1.saturating_add(1) {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        merged.push((start, end));
+    }
+    Some(merged)
+}
+
+fn placement(wanted: &str, effective: &str) -> bool {
+    let (Some(allowed), Some(active)) = (mask(wanted), mask(effective)) else {
+        return false;
+    };
+    active.iter().all(|&(start, end)| {
+        let i = allowed.partition_point(|&(_, last)| last < start);
+        allowed
+            .get(i)
+            .is_some_and(|&(first, last)| first <= start && last >= end)
+    })
 }
 
 impl Limits {
@@ -368,7 +403,14 @@ impl Group {
                     result.with_context(|| format!("setting {file} to {:?}", setting.value))?
                 }
             }
-            let actual = fs::read_to_string(&path).with_context(|| format!("verifying {file}"))?;
+            // A disjoint cpuset can read back as requested while the kernel
+            // grants the entire parent set. Resets intentionally inherit it.
+            let check = if file.starts_with("cpuset.") && setting.value != "\n" {
+                self.path.join(format!("{file}.effective"))
+            } else {
+                path
+            };
+            let actual = fs::read_to_string(check).with_context(|| format!("verifying {file}"))?;
             ensure!(
                 accepted(file, &setting.value, actual.trim()),
                 "kernel did not apply requested {file}"
@@ -474,7 +516,14 @@ fn default(file: &str) -> &'static str {
 
 /// The kernel rounds memory down to whole pages and normalizes CPU lists.
 fn accepted(file: &str, wanted: &str, actual: &str) -> bool {
-    if wanted == actual || file.starts_with("cpuset.") {
+    if file.starts_with("cpuset.") {
+        return if wanted == "\n" {
+            actual.is_empty()
+        } else {
+            placement(wanted, actual)
+        };
+    }
+    if wanted == actual {
         return true;
     }
     match (wanted.parse::<u64>(), actual.parse::<u64>()) {
@@ -531,6 +580,48 @@ mod tests {
             .into_iter()
             .map(|s| (s.file, s.value))
             .collect()
+    }
+
+    #[test]
+    fn disjoint_cpuset_fails_even_if_the_requested_mask_reads_back() {
+        let number = next_number();
+        let path = leaf(&std::env::temp_dir(), std::process::id(), number);
+        fs::create_dir(&path).unwrap();
+        let group = Group::with_directory(path.clone(), number).unwrap();
+        let settings = Limits {
+            cpuset_cpus: Some("4-5".into()),
+            ..Limits::default()
+        }
+        .settings()
+        .unwrap();
+        let configured = path.join("cpuset.cpus");
+        let effective = path.join("cpuset.cpus.effective");
+        fs::write(&configured, "").unwrap();
+        fs::write(&effective, "0-3\n").unwrap();
+        let error = group.apply(&settings).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("kernel did not apply requested cpuset.cpus"));
+        assert_eq!(fs::read_to_string(&configured).unwrap(), "4-5");
+        fs::write(&effective, "5\n").unwrap();
+        group.apply(&settings).unwrap();
+        fs::remove_file(configured).unwrap();
+        fs::remove_file(effective).unwrap();
+    }
+
+    #[test]
+    fn cpuset_checks_effective_placement_and_explicit_reset() {
+        for file in ["cpuset.cpus", "cpuset.mems"] {
+            assert!(!accepted(file, "4-5", "0-3"));
+            assert!(!accepted(file, "0,2", "0-2"));
+            assert!(!accepted(file, "0", ""));
+            assert!(!accepted(file, "0", "invalid"));
+            assert!(accepted(file, "2,0-1,1,7", "0-2,7"));
+            assert!(accepted(file, "0-3,5-8", "1,3,7"));
+            assert!(accepted(file, "0-4294967295", "1,4294967295"));
+            assert!(accepted(file, "\n", ""));
+            assert!(!accepted(file, "\n", "0"));
+        }
     }
 
     #[test]

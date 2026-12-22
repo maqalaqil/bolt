@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Verify effective [CPU and memory node placement](docs/limits.md) at startup and on updates, rejecting grants outside the requested set.
 - Set `domainname` per service in [native Compose](docs/compose.md). Override builds with `bolt compose build --pull`, `--no-cache` or `--build-arg` without editing the project.
 - Inspect Docker API health, restarts and resource limits in [Linux and Windows Desktop](docs/desktop.md#inspect-docker-api-containers) or with `bolt container status` in the Linux runtime.
 - Retry smaller socket writes in the [Mac guest](docs/macos.md#use-docker-tools-on-the-mac) and stop retrying after sustained buffer exhaustion.

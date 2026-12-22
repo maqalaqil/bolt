@@ -22,6 +22,8 @@ On a Linux host with systemd, memory, CPU time and process limits need no setup.
 | `--ulimit nofile=1024:2048` | `setrlimit` | Soft and hard limit for each process. Repeat it for more limits. `-1` means unlimited. |
 | `--shm-size 256m` | tmpfs size | A separate `/dev/shm` of this size. |
 
+On current master, Bolt checks the effective CPU and memory node lists when applying a placement limit. Linux may grant a smaller set if some requested entries are unavailable. Bolt rejects an empty set or a grant outside the requested list, including a fallback to the entire parent set. This check runs at launch and on updates. It does not monitor later CPU hotplug events.
+
 Sizes accept `b`, `k`, `m`, `g` and `t`, in powers of 1024. `--ulimit` and `--shm-size` need no cgroup. An account cannot raise its own hard limits, so Bolt refuses a `--ulimit` above the hard limit of the launching shell or service. A parent cgroup can impose stricter limits than the job asks for.
 
 A command without limits gets no cgroup and pays nothing for this feature. `bolt serve` gives every container a new cgroup, so that it can be paused or limited later. The server makes and removes cgroups while no client waits for it. Under sustained load a small helper process, `bolt-cgroups`, does that work until the load ends.
