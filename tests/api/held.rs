@@ -40,14 +40,23 @@ impl Drop for Debugger {
 }
 
 /// The slowest of many requests by other clients.
-fn slowest(server: &Server) -> Duration {
-    let ping = || {
+fn assert_responsive(server: &Server) {
+    let mut worst = Duration::ZERO;
+    let mut longest_pause = Duration::ZERO;
+    for _ in 0..50 {
         let started = Instant::now();
         server.call("GET", "/version", 200);
+        worst = worst.max(started.elapsed());
+        // Keep the requests spaced apart. A delayed wakeup after a
+        // completed response is not part of the response time.
+        let pause = Instant::now();
         thread::sleep(Duration::from_millis(5));
-        started.elapsed()
-    };
-    (0..50).map(|_| ping()).max().unwrap()
+        longest_pause = longest_pause.max(pause.elapsed());
+    }
+    assert!(
+        worst < Duration::from_millis(200),
+        "slowest /version response {worst:?}, longest 5 ms client pause {longest_pause:?}"
+    );
 }
 
 fn pid(value: &Value) -> i32 {
@@ -67,7 +76,7 @@ fn a_container_that_does_not_end_holds_up_nobody() {
     };
     let first = server.request("DELETE", &format!("{job}?force=1"), "");
     let second = server.request("DELETE", &format!("{job}?force=1"), "");
-    assert!(slowest(&server) < Duration::from_millis(200));
+    assert_responsive(&server);
     // It still exists, and nothing new can start in it. Only while the
     // debugger holds it: say so if that one has gone.
     let mut reply = String::new();
@@ -106,7 +115,7 @@ fn a_command_that_does_not_end_holds_up_nobody() {
     };
     // The server kills the command of a client that disconnects.
     drop(client);
-    assert!(slowest(&server) < Duration::from_millis(200));
+    assert_responsive(&server);
     let state = server.call("GET", &format!("{id}/json"), 200);
     assert_eq!(state["Running"], true);
 
@@ -183,7 +192,7 @@ fn only_the_unnamed_volumes_of_a_held_container_go_with_it() {
     let second = server.request("DELETE", &format!("{job}?force=1&v=1"), "");
     let third = server.request("DELETE", &format!("{spared}?force=1"), "");
     // Far longer than the server waits for a killed process.
-    assert!(slowest(&server) < Duration::from_millis(200));
+    assert_responsive(&server);
     assert_eq!(names(), all);
     assert!(contains(&own, "own\n") && contains(&shared, "shared\n"));
 

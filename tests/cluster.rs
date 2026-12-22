@@ -55,7 +55,10 @@ case "$1" in
       esac
     fi
     echo "$@" ;;
-  patch) echo "$@" >>/etc/rancher/patches ;;
+  patch)
+    # The TCP listener can already serve while Kubernetes processes the patch.
+    while [ -f /etc/rancher/hold-patch ]; do sleep .05; done
+    echo "$@" >>/etc/rancher/patches ;;
   *) echo "$@" ;;
 esac
 "#;
@@ -344,9 +347,20 @@ fn load_balancer_services_answer_on_localhost() {
     let status = cluster.text(&["k8s", "status"]);
     assert!(status.contains("already allocated"), "{status}");
 
+    // Exercise the ordering that used to race the read of "patches".
+    // The service must answer even with its status update still pending.
+    let hold = config.join("hold-patch");
+    fs::write(&hold, b"").unwrap();
     drop(taken);
     eventually("the answer of the service", || {
         answer(service).as_deref() == Some("service\n")
+    });
+    assert!(!config.join("patches").try_exists().unwrap());
+    fs::remove_file(hold).unwrap();
+
+    // The balancer clears the recorded conflict after kubectl returns.
+    eventually("the service port conflict to clear", || {
+        !cluster.text(&["k8s", "status"]).contains(&problem)
     });
     let patches = cluster.node_file("patches");
     let last = patches.lines().last().unwrap();
@@ -355,7 +369,14 @@ fn load_balancer_services_answer_on_localhost() {
         "{patches}"
     );
     assert!(last.contains(r#""hostname":"localhost""#), "{patches}");
-    assert!(!cluster.text(&["k8s", "status"]).contains(&problem));
+    let (_, patch) = last.split_once(" --patch ").unwrap();
+    let patch: serde_json::Value = serde_json::from_str(patch).unwrap();
+    let ingress = &patch["status"]["loadBalancer"]["ingress"][0];
+    assert_eq!(ingress["hostname"], "localhost");
+    assert_eq!(
+        ingress["ports"],
+        serde_json::json!([{"port": service, "protocol": "TCP"}]),
+    );
 
     cluster.call(&["k8s", "stop"], 0);
     eventually("the end of the port", || {
