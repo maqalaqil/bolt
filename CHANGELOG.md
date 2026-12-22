@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-dev.32 · Prerelease
 
 - Filter `docker image ls` by image labels and request shared layer sizes with [the image list API](docs/docker-cli.md#list-and-tag-local-images-through-the-docker-cli).
 - Configure [native Compose](docs/compose.md) services with static `extra_hosts`, memory reservations, `ulimits`, `shm_size` and individual `stop_grace_period` values.

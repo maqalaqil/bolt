@@ -69,7 +69,7 @@ A step is taken from the cache when its instruction, the layers before it, the b
 
 ### List Dockerfile targets with Buildx
 
-With a build of Bolt from source after dev.31, connect [Docker to Bolt](docker-cli.md#buildx) and run the following in a local project with a Dockerfile.
+With Bolt dev.32, connect [Docker to Bolt](docker-cli.md#buildx) and run the following in a local project with a Dockerfile.
 
 ```sh
 docker buildx build --call=targets .
@@ -81,7 +81,7 @@ Bolt reads the local Dockerfile through the client session. It does not request 
 
 ### Rebuild selected stages with Buildx
 
-On builds from source after dev.31, [Docker clients connected to Bolt](docker-cli.md#buildx) can use [`--no-cache-filter`](https://docs.docker.com/reference/cli/docker/buildx/build/#no-cache-filter). For a Dockerfile with `FROM … AS deps` and `FROM deps AS package`, refresh the packaging steps while reusing unchanged dependencies.
+In dev.32, [Docker clients connected to Bolt](docker-cli.md#buildx) can use [`--no-cache-filter`](https://docs.docker.com/reference/cli/docker/buildx/build/#no-cache-filter). For a Dockerfile with `FROM … AS deps` and `FROM deps AS package`, refresh the packaging steps while reusing unchanged dependencies.
 
 ```sh
 docker buildx build --no-cache-filter package -t app:dev .
