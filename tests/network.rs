@@ -4,7 +4,7 @@ mod port;
 use std::{
     env, fs,
     io::{BufRead, BufReader, ErrorKind, Read, Write},
-    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
+    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket},
     os::unix::fs::{symlink, DirBuilderExt},
     path::PathBuf,
     process::{Command, Stdio},
@@ -425,6 +425,114 @@ services:
         );
         s.call(&["compose", "exec", "-T", "client", "sh", "-ec", &check], 0);
     }
+}
+
+/// The outer namespace has no external routes. Its default server (.53)
+/// and two custom servers give distinct answers to the same question.
+/// The fourth server (.56) returns SERVFAIL to exercise ordered failover.
+#[test]
+#[ignore = "run in the isolated DNS namespace in scripts/check-linux.sh"]
+fn compose_forwards_dns_only_to_each_services_chosen_servers() {
+    let marker = env::var_os("BOLT_TEST_DNS_MARKER").expect("run scripts/check-linux.sh");
+    assert_eq!(
+        fs::read_to_string("/etc/resolv.conf").unwrap(),
+        "nameserver 192.0.2.53\n"
+    );
+    let s = Store::new("custom-dns");
+    let servers = [53, 54, 55, 56].map(|n| {
+        let socket = UdpSocket::bind((Ipv4Addr::new(192, 0, 2, n), 53)).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        (n, socket)
+    });
+    let yaml = r#"
+networks:
+  default: {internal: false}
+services:
+  standard:
+    image: demo
+    networks:
+      default: {aliases: [local.test]}
+    command: [sh, -ec, 'nslookup -type=A fixture.test | grep -Fq 198.51.100.53']
+  offline:
+    image: demo
+    network_mode: none
+    depends_on: {standard: {condition: service_completed_successfully}}
+    command: ["true"]
+  custom:
+    image: demo
+    depends_on: {offline: {condition: service_completed_successfully}}
+    read_only: true
+    dns: 192.0.2.54
+    dns_search: "."
+    dns_opt: ["timeout:1"]
+    command:
+      - sh
+      - -ec
+      - |
+        grep -Fxq 'nameserver 10.0.2.1' /etc/resolv.conf
+        grep -Fxq 'options timeout:1' /etc/resolv.conf
+        nslookup -type=A local.test | grep -Eq '10[.]0[.]2[.][0-9][0-9]'
+        nslookup -type=A fixture.test | grep -Fq 198.51.100.54
+  failover:
+    image: demo
+    depends_on: {custom: {condition: service_completed_successfully}}
+    dns: [192.0.2.56, 192.0.2.55]
+    command: [sh, -ec, 'nslookup -type=A fixture.test | grep -Fq 198.51.100.55']
+  blocked:
+    image: demo
+    depends_on: {failover: {condition: service_completed_successfully}}
+    dns: 192.0.2.56
+    command: [sh, -ec, 'if nslookup -type=A blocked.test | grep -Fq 198.51.100.; then exit 1; fi']
+"#;
+    fs::write(s.0.join("compose.yaml"), yaml).unwrap();
+    for args in [
+        &["compose", "up"][..],
+        &["compose", "up", "--exit-code-from", "blocked"],
+    ] {
+        let mut seen = [false; 4];
+        let mut blocked = false;
+        thread::scope(|scope| {
+            let client = scope.spawn(|| s.call(args, 0));
+            let mut wire = [0; 512];
+            while !client.is_finished() {
+                for (i, (n, socket)) in servers.iter().enumerate() {
+                    let (size, peer) = match socket.recv_from(&mut wire) {
+                        Ok(pair) => pair,
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => continue,
+                        Err(e) => panic!("DNS fixture: {e}"),
+                    };
+                    let name = &wire[12..size];
+                    if name.starts_with(b"\x07blocked\x04test\0") {
+                        assert_eq!(*n, 56, "custom DNS fell back to server {n}");
+                        blocked = true;
+                    } else {
+                        assert!(
+                            name.starts_with(b"\x07fixture\x04test\0"),
+                            "local DNS leaked to server {n}: {name:?}"
+                        );
+                        seen[i] = true;
+                    }
+                    let end = 12 + name.iter().position(|b| *b == 0).unwrap() + 5;
+                    let mut reply = wire[..end].to_vec();
+                    reply[2..12].copy_from_slice(&[0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0]);
+                    if *n == 56 {
+                        reply[3] |= 2;
+                    } else {
+                        reply[7] = 1;
+                        reply.extend_from_slice(&[
+                            0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 198, 51, 100, *n,
+                        ]);
+                    }
+                    socket.send_to(&reply, peer).unwrap();
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            client.join().unwrap();
+        });
+        assert_eq!(seen, [true; 4]);
+        assert!(blocked, "failed DNS lookup did not reach its custom server");
+    }
+    fs::write(marker, "passed").unwrap();
 }
 
 #[test]

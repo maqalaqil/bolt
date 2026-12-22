@@ -65,6 +65,24 @@ class SnapshotTests(unittest.TestCase):
             queue = Queue(json.dumps(status(nano_cpus=nano)))
             self.assertIn(f"CPU quota  {wanted}    Memory", api.status_snapshot(runtime, queue, "a" * 64))
 
+    def test_single_target_actions_use_the_verified_runtime_and_bounded_deadlines(self):
+        target, = api.records(json.dumps([sample()]))
+        for runtime in (engine.Engine("/bolt"),
+                        engine.Engine("/bolt", ("wsl.exe", "--distribution", "Custom", "--exec")),
+                        engine.Engine("/bolt", ("wsl.exe", "--distribution", "Bolt", "--exec"), managed_wsl=True)):
+            mode = ["--wsl"] if runtime.managed_wsl else []
+            queue = Queue(json.dumps(dict(id=target.id, action="stop", result="accepted")))
+            self.assertEqual(api.perform_action(runtime, queue, target, "stop", True), "accepted")
+            expected = runtime.arguments("container", "action", *mode, "--auto-remove", "--state",
+                                         "running", "stop", target.id, timeout=650)
+            self.assertEqual(queue.argv, [expected])
+        for action, auto in (("kill", False), ("restart", True), ("start", False), ("stop", "yes")):
+            with self.assertRaises(ValueError):
+                api.perform_action(runtime, Queue(), target, action, auto)
+        for args in (dict(id="b" * 64, action="stop"), dict(id=target.id, action="start")):
+            reply = json.dumps(dict(args, result="accepted"))
+            self.assertEqual(api.perform_action(runtime, Queue(reply), target, "stop", False), "unknown")
+
     def test_only_the_configured_runtime_and_fixed_read_only_command(self):
         for runtime in (engine.Engine("/opt/bolt"),
                         engine.Engine("/opt/bolt", ("wsl.exe", "--distribution", "Custom", "--exec")),
@@ -188,6 +206,85 @@ class SnapshotDialogTests(unittest.TestCase):
             self.assertFalse(window.copy.isEnabled())
             self.assertFalse(window.details.toPlainText())
             self.assertEqual(window.table.rowCount(), 0)
+
+    def test_only_confirmed_id_acts_and_reselects_even_after_a_rename(self):
+        listed = engine.Result(0, json.dumps([sample()]))
+        results = [listed, engine.Result(0, json.dumps(status(auto_remove=True))),
+                   engine.Result(0, json.dumps(dict(id="a" * 64, action="stop", result="accepted"))),
+                   engine.Result(0, json.dumps([sample(id="b" * 64), sample(name="renamed", state="exited")]))]
+        with patch.object(engine.Runner, "run", side_effect=results) as run, \
+                patch.object(api, "confirm", return_value=True) as confirm:
+            window = api.ApiContainers(None, engine.Engine("/bolt", managed_wsl=True))
+            self.addCleanup(window.reject)
+            window.show()
+            window.load.click()
+            self.wait(window)
+            window.table.setCurrentCell(0, 0)
+            confirm.assert_not_called()
+            self.assertFalse(window.controls["start"].isEnabled())
+            window.controls["stop"].click()
+            window.controls["stop"].click()
+            self.wait(window)
+            confirm.assert_called_once()
+            self.assertIn("Auto-remove", confirm.call_args.args[2])
+            self.assertIn("a" * 64, confirm.call_args.args[2])
+            self.assertIn("/mnt/wsl/bolt/docker.sock", confirm.call_args.args[2])
+            self.assertEqual([c.args[0][c.args[0].index("container") + 1] for c in run.call_args_list],
+                             ["ls", "status", "action", "ls"])
+            self.assertIn("--auto-remove", run.call_args_list[2].args[0])
+            self.assertEqual(window.selected.name, "renamed")
+            self.assertTrue(window.controls["start"].isEnabled())
+            self.assertFalse(window.controls["restart"].isEnabled())
+            self.assertIn("accepted", window.notice.text())
+
+    def test_cancel_stale_selection_ineligible_restart_and_changed_state_never_write(self):
+        listed = [sample(), sample(name="other", id="b" * 64)]
+        results = [engine.Result(0, json.dumps(item)) for item in (
+            listed, status(), status(auto_remove=True), status(state="paused"), status())]
+        with patch.object(engine.Runner, "run", side_effect=results) as run, \
+                patch.object(api, "confirm", return_value=False) as confirm:
+            window = api.ApiContainers(None, engine.Engine("/bolt"))
+            self.addCleanup(window.reject)
+            window.show()
+            window.load.click()
+            self.wait(window)
+            window.table.setCurrentCell(0, 0)
+            for _ in range(3):
+                window.controls["restart"].click()
+                self.wait(window)
+            confirm.assert_called_once()
+
+            def switch(*args):
+                window.table.setCurrentCell(1, 0)
+                window.table.setCurrentCell(0, 0)
+                return True
+
+            confirm.side_effect = switch
+            window.controls["restart"].click()
+            self.wait(window)
+            self.assertEqual(window.selected.name, "demo-db")
+            self.assertEqual(run.call_count, 5)
+            self.assertFalse(any("action" in c.args[0] for c in run.call_args_list))
+
+    def test_uncertain_write_is_not_retried_or_redirected_to_a_same_name_replacement(self):
+        results = [engine.Result(0, json.dumps([sample()])), engine.Result(0, json.dumps(status())),
+                   engine.Result(1, "private engine warning", timed_out=True),
+                   engine.Result(0, json.dumps([sample(id="b" * 64)]))]
+        with patch.object(engine.Runner, "run", side_effect=results) as run, \
+                patch.object(api, "confirm", return_value=True):
+            window = api.ApiContainers(None, engine.Engine("/bolt"))
+            self.addCleanup(window.reject)
+            window.show()
+            window.load.click()
+            self.wait(window)
+            window.table.setCurrentCell(0, 0)
+            window.controls["restart"].click()
+            self.wait(window)
+            self.assertEqual(run.call_count, 4)
+            self.assertIn("Outcome unknown", window.notice.text())
+            self.assertNotIn("private", window.notice.text())
+            self.assertIsNone(window.selected)
+            self.assertTrue(all(not button.isEnabled() for button in window.controls.values()))
 
     def test_inspect_only_reads_after_a_click_and_returns_to_summary(self):
         results = [engine.Result(0, json.dumps([sample()])), engine.Result(0, json.dumps(status()))]

@@ -78,7 +78,7 @@ class ContainerPage(QWidget):
         self.reload = button("Refresh", self.refresh, "refresh")
         self.start = button("  Run container…", self.launch.emit, "plus", "primary", "#ffffff")
         self.api = button("Docker API…", self.open_api, "server")
-        self.api.setToolTip("Inspect containers on the local Bolt API server")
+        self.api.setToolTip("Inspect and manage containers on the local Bolt API server")
         actions.addWidget(self.api)
         actions.addWidget(self.reload)
         actions.addWidget(self.start)

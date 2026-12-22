@@ -94,6 +94,7 @@ bolt compose build --pull --no-cache --build-arg VERSION=1.4.2 web
 
 The flags apply to the selected builds and any images they need from `additional_contexts` entries that use `service:NAME`. They leave the project file, stored variables and running containers unchanged.
 
+- Add [`--print`](build.md#preview-a-compose-build) to preview the effective Bake JSON offline. The output includes resolved build arguments. Keep it out of public logs.
 - `--pull` checks the registry for updated base images. A pinned digest still selects the same image.
 - `--no-cache` rebuilds every required stage. It conflicts with [`build.no_cache_filter`](build.md#rebuild-selected-stages-with-bolt). Bolt checks the selected builds for conflicts before starting the first one. An explicit `--pull=false` or `--no-cache=false` leaves the project setting in effect.
 - Repeat `--build-arg NAME=VALUE` to override `build.args`. The last value for a name wins. `NAME=` supplies an empty string. `--build-arg NAME` reads the [project environment](#variables). If the name is missing, Bolt omits that argument so the Dockerfile default can apply.
@@ -386,7 +387,28 @@ services:
 
 The file lists the project nameserver, `search app.test team.test` and `options timeout:1 ndots:2`. Use a single search domain or a list. Set `dns_search: "."` to clear inherited search domains. With search domains present, Bolt adds `ndots:0` unless you specify `ndots` yourself. Resolver libraries decide which options they honor.
 
-These settings keep the project's existing network access. Native Compose rejects custom upstream `dns` servers, resolver settings on offline or loopback services and mounts hiding the configured file. Each list accepts up to 32 entries and 1,024 bytes including separators. Each entry must be a nonempty printable ASCII word without spaces or `#`.
+The `dns_search` and `dns_opt` lists each accept up to 32 entries and 1,024 bytes including separators. Each entry must be a nonempty printable ASCII word without spaces or `#`. Bolt rejects resolver settings on offline or loopback services and mounts hiding the configured file.
+
+#### Choose a service’s DNS servers
+
+In builds after dev.32, native Compose accepts `dns` on an explicitly outbound bridge. Set `internal: false` on the project bridge or use `network_mode: slirp` without a declared network. This grants outbound IPv4 access. Keep private bridges internal when services only need local names.
+
+Replace the example addresses with one to three reachable IPv4 DNS servers. Use `bolt compose config` to check the file for warnings before running `bolt compose up`.
+
+```yaml
+networks:
+  default: {internal: false}
+services:
+  lookup:
+    image: alpine:demo
+    dns: [192.0.2.53, 192.0.2.54]
+    dns_search: "."
+    command: [nslookup, example.org]
+```
+
+A single address such as `dns: 192.0.2.53` also works. Bolt’s project resolver stays at `10.0.2.1` in `/etc/resolv.conf`. It answers service names and aliases locally. For other names it tries the selected servers in order on timeout or `SERVFAIL`. If all fail, the lookup fails. Services without `dns` continue using the host’s upstreams. Set `dns_search: "."` to prevent inherited search suffixes from reaching a custom server.
+
+Bolt rejects loopback, link-local, unspecified and multicast addresses, server names, port suffixes and the native project subnet `10.0.2.0/24`. Service addresses can change at startup. For a DNS server running as a peer on an internal bridge, use [Docker Compose against Bolt’s API](networking.md#choose-addresses-names-and-dns-servers) with a fixed peer address.
 
 Use `extra_hosts` for static names in one service’s private `/etc/hosts`. This works even in offline jobs and grants no network access. For example, `extra_hosts: ["db.test=192.0.2.8", "replica.test=[2001:db8::9]"]` adds two entries. You can also write a map and give a name several addresses.
 

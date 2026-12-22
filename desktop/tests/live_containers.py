@@ -145,3 +145,46 @@ def check_containers(gui, window, configured=None):
             wait_for(lambda: not page.rows and page.selected is None, "stop configured container")
             print("Verified the configured image command and literal arguments.", flush=True)
         print("Verified direct and image-row launches, log follow, search, inspection and guarded stop.", flush=True)
+
+
+def check_api_actions(client, identity, inspect):
+    """Drive the real dialog. Independently check every transition on the fixture server."""
+    import api_containers as api
+
+    gui = app.application()
+    dialog = api.ApiContainers(None, client)
+
+    def settle():
+        deadline = time.monotonic() + 40
+        while dialog.worker and time.monotonic() < deadline:
+            gui.processEvents()
+            time.sleep(.01)
+        if dialog.worker:
+            raise RuntimeError("Desktop did not finish the API request.")
+
+    def approve(parent, title, message, action):
+        return parent is dialog and identity in message and client.label in message
+
+    with patch.object(api, "confirm", side_effect=approve):
+        try:
+            dialog.show()
+            dialog.load.click()
+            settle()
+            index = next(i for i, entry in enumerate(dialog.visible) if entry.id == identity)
+            dialog.table.setCurrentCell(index, 0)
+            before = inspect()["State"]["StartedAt"]
+            for action, expected in (("stop", "exited"), ("start", "running"), ("restart", "running")):
+                dialog.controls[action].click()
+                settle()
+                data = inspect()
+                if (not dialog.selected or dialog.selected.id != identity or dialog.selected.state != expected
+                        or data["Id"] != identity or data["State"]["Status"] != expected
+                        or "Request accepted" not in dialog.notice.text()):
+                    raise RuntimeError(f"Unexpected {action} result. {dialog.notice.text()}")
+                if expected == "running":
+                    if data["State"]["StartedAt"] == before:
+                        raise RuntimeError(f"No new process after {action}")
+                    before = data["State"]["StartedAt"]
+                print(f"Verified Desktop API {action} by full ID.", flush=True)
+        finally:
+            dialog.reject()

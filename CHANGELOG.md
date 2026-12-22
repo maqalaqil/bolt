@@ -2,12 +2,16 @@
 
 ## Unreleased
 
+- Start, stop and restart [Docker API containers in Linux and Windows Desktop](docs/desktop.md#inspect-docker-api-containers). Bolt verifies the full container ID and checks for state changes before acting.
+- Preview a [native Compose build](docs/compose.md#override-build-settings) as Bake JSON with `bolt compose build --print`. The preview includes resolved build arguments. Check the output before sharing it.
+- Set up to three [DNS servers per service](docs/compose.md#networking) on an outbound native Compose bridge. Private bridges stay isolated. Docker API bridge DNS now rejects IPv4 link-local resolvers, including IPv4 addresses mapped into IPv6.
+
 - Verify effective [CPU and memory node placement](docs/limits.md) at startup and on updates, rejecting grants outside the requested set.
 - Set `domainname` per service in [native Compose](docs/compose.md). Override builds with `bolt compose build --pull`, `--no-cache` or `--build-arg` without editing the project.
 - Inspect Docker API health, restarts and resource limits in [Linux and Windows Desktop](docs/desktop.md#inspect-docker-api-containers) or with `bolt container status` in the Linux runtime.
 - Retry smaller socket writes in the [Mac guest](docs/macos.md#use-docker-tools-on-the-mac) and stop retrying after sustained buffer exhaustion.
 - Request a snapshot of the last 100 lines of Docker API logs from Linux or Windows Desktop, or use `bolt container logs` with the full API ID on Linux. The display is limited to 32 KiB.
-- Configure per-service `dns_search` and `dns_opt` on a [native Compose bridge](docs/compose.md). Custom upstream DNS servers remain unsupported.
+- Configure per-service `dns_search` and `dns_opt` on a [native Compose bridge](docs/compose.md). Custom servers require outbound access.
 - Set CPU quotas, periods, shares, CPU placement and swap limits in [native Compose](docs/compose.md#cpu-time-placement-and-swap). Docker clients can remove a CPU quota with `docker update --cpu-quota=-1`.
 - Inspect a local Dockerfile’s [build arguments and mount requirements](docs/build.md#inspect-build-inputs-with-buildx) with `docker buildx build --call=outline .` without executing any steps.
 - Rebuild selected stages with [`bolt build --no-cache-filter`](docs/build.md#rebuild-selected-stages-with-bolt) or `build.no_cache_filter` in Bolt Compose.

@@ -41,6 +41,17 @@ impl Client {
         Ok(BufReader::new(stream))
     }
 
+    /// Keep a verified socket for the next request. A fresh connection
+    /// might reach a different server if the socket path was replaced.
+    pub(crate) fn require_connection(&self, timeout: Duration) -> Result<()> {
+        let stream = self
+            .stream
+            .as_ref()
+            .context("server closed the verified connection")?;
+        stream.get_ref().set_read_timeout(Some(timeout))?;
+        Ok(())
+    }
+
     /// Send one request. `target` must already be escaped.
     pub(crate) fn send(
         &mut self,

@@ -129,7 +129,7 @@ fn prepare(
 pub(super) fn serve(
     settings: &Settings,
     enter: impl FnOnce() -> Result<()>,
-    names: BTreeMap<String, Ipv4Addr>,
+    names: Names,
     ready: UnixStream,
 ) -> Result<()> {
     let relay = Relay::default();
@@ -139,7 +139,7 @@ pub(super) fn serve(
     let publisher = dynamic.then(|| Publisher::new(relay, settings.outbound.then_some(subnet)));
     let address = if dynamic { RESOLVER } else { subnet.gateway };
     let door = (dynamic && settings.outbound).then_some(subnet.gateway);
-    let names = Names::new(names).with_host(door);
+    let names = names.with_host(door);
     dns::serve(address, names, Some(upstream), ready, publisher)
 }
 
@@ -156,10 +156,7 @@ pub(crate) fn probe(outbound: bool) -> Result<()> {
 
 /// Start a helper that waits in the host's network until the launcher has
 /// created the project's namespaces.
-pub(super) fn prepare_outbound(
-    session: &mut Session,
-    names: BTreeMap<String, Ipv4Addr>,
-) -> Result<UnixStream> {
+pub(super) fn prepare_outbound(session: &mut Session, names: Names) -> Result<UnixStream> {
     let (monitor, mut helper) = UnixStream::pair()?;
     session.spawn("outbound network", move |parent| {
         isolate(parent, [helper.as_raw_fd()])?;

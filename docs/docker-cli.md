@@ -15,12 +15,19 @@ These `bolt` commands send the same requests as their Docker counterparts to the
 | `bolt wait NAME...` | Prints each exit code once the container has stopped. |
 | `bolt rename NAME NEW_NAME`, `bolt rm [-f] [-v] NAME...` | `-f` also stops a running container. |
 | `bolt container ls [-a] [--json] [--wsl]` | In source builds after dev.32, list active API containers. Use `-a` or `--all` to include stopped and created records. `--json` adds full IDs, port mappings and Compose project and service labels. `--wsl` selects the [Windows engine’s shared WSL socket](windows.md#use-the-engine-from-other-wsl-distributions) for this request. |
+| `bolt container action [--wsl] [--auto-remove] --state STATE ACTION ID` | In source builds after dev.32, request one start, stop or restart by full API ID. |
 | `bolt container status [--wsl] ID` | In source builds after dev.32, print a limited JSON summary of state, health, restarts, configured limits and runtime flags. Use the full ID from `bolt container ls -a --json` and the same `--wsl` choice. |
 | `bolt container logs [--json] [--wsl] ID` | In source builds after dev.32, request one snapshot using the full 64-character ID from `bolt container ls -a --json`. Use the same `--wsl` choice on both commands. This reads API containers only. |
 | `bolt container prune -f [--filter KEY=VALUE]...` | Accepts the [prune filters](api.md#remove-completed-containers). Without `-f` it does nothing and exits with status 125. |
 | `bolt network create`, `ls`, `inspect`, `rm` | Subject to the [network limits](networking.md#share-an-internal-bridge-with-docker) of the API. |
 | `bolt events [--since TIME] [--until TIME] [--filter KEY=VALUE]...` | Follows until you interrupt it. Times are Unix seconds. |
 | `bolt info [-f FORMAT]` | Also available as `bolt system info`. |
+
+Use the same socket for listing and acting. For example, to start one exited container, copy its full ID from `bolt container ls -a --json`, then run `bolt container action --state exited start ID`. Substitute the 64-character lowercase ID for `ID`. Include `--wsl` on both commands when using the shared Windows socket. The CLI sends the request without prompting.
+
+- Use `start` with `created` or `exited`, `stop` with `running` or `restarting`, and `restart` with `running`. Use top-level `bolt stop` only for [native services](services.md#start-inspect-and-stop).
+- Include `--auto-remove` only to acknowledge an existing auto-removal setting. It never changes the setting. These containers are deleted on exit and cannot restart. Stop and restart honor the configured signal and grace period.
+- The [Desktop actions](desktop.md#inspect-docker-api-containers) use this same command. It rechecks the full ID, state and auto-removal flag on a single Bolt connection before sending one request. Concurrent changes remain possible. The JSON reply includes `id`, `action` and `result`. Exit status 0 means `accepted` or `already`. Status 1 means the operation was refused, failed or its outcome is unknown. Check `bolt container status` before retrying after a disconnect. The engine may continue after the client exits.
 
 `bolt container status` reads the [inspect response](api.md#inspect-jobs-and-retrieve-output) locally, verifies the ID and emits only known values. It excludes command lines, labels, environment variables, mount and host paths, and probe output. The full `bolt inspect` response can contain sensitive data. The summary gives memory in bytes and CPU as nano-CPUs or quota and period in microseconds. Zero means an unset limit. `exit_code` is null unless the state is exited or restarting.
 

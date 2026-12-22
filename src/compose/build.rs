@@ -1,4 +1,6 @@
 //! The `build` settings of services, as arguments for `bolt build`.
+mod preview;
+
 use super::{
     load::{Loaded, Source},
     plan::{Notes, Rest, Service},
@@ -18,6 +20,7 @@ use std::{
 /// after the loader has resolved the project name and its environment.
 #[derive(Default)]
 pub(super) struct Flags {
+    pub print: bool,
     pull: bool,
     no_cache: bool,
     args: BTreeMap<String, Option<String>>,
@@ -33,6 +36,7 @@ impl Flags {
                 .split_once('=')
                 .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
             match flag {
+                "--print" => flags.print = crate::build::switch(flag, inline)?,
                 "--pull" => flags.pull = crate::build::switch(flag, inline)?,
                 "--no-cache" => flags.no_cache = crate::build::switch(flag, inline)?,
                 "--build-arg" => {
@@ -214,17 +218,21 @@ impl Builds {
         Ok(order)
     }
 
+    fn ready(&self, name: &str) -> Result<&Ready> {
+        match self.0.get(name) {
+            Some(Ok(ready)) => Ok(ready),
+            Some(Err(reason)) => bail!("service {name}: {reason}"),
+            None => bail!("service {name} has no build"),
+        }
+    }
+
     fn add<'a>(
         &'a self,
         name: &str,
         open: &mut Vec<String>,
         order: &mut Vec<&'a Ready>,
     ) -> Result<()> {
-        let ready = match self.0.get(name) {
-            Some(Ok(ready)) => ready,
-            Some(Err(reason)) => bail!("service {name}: {reason}"),
-            None => bail!("service {name} has no build"),
-        };
+        let ready = self.ready(name)?;
         if let Some(same) = order.iter().find(|known| known.image == ready.image) {
             ensure!(*same == ready, "different builds for the same image");
             return Ok(());
@@ -257,7 +265,22 @@ fn pair(arguments: &mut Vec<OsString>, flag: &str, value: impl Into<OsString>) {
     arguments.extend([flag.into(), value.into()]);
 }
 
+fn local_cache(cache: &str) -> bool {
+    cache.split(',').any(|part| part == "type=local")
+}
+
 impl Build {
+    fn stage_filter(&self) -> Result<Option<String>> {
+        let mut filter = crate::build::StageFilter::default();
+        for names in &self.no_cache_filter {
+            filter.add(names).context("build.no_cache_filter")?;
+        }
+        filter
+            .check(self.no_cache)
+            .context("build.no_cache_filter")?;
+        Ok(filter.names())
+    }
+
     fn ready(
         &self,
         tag: &str,
@@ -322,9 +345,8 @@ impl Build {
             [platform] => pair(&mut arguments, "--platform", platform),
             _ => bail!("Bolt builds one of build.platforms at a time"),
         }
-        let local = |cache: &str| cache.split(',').any(|part| part == "type=local");
         for cache in &self.cache_from {
-            if local(cache) {
+            if local_cache(cache) {
                 pair(&mut arguments, "--cache-from", cache);
             } else {
                 notes.push(format!(
@@ -334,19 +356,12 @@ impl Build {
         }
         for cache in &self.cache_to {
             ensure!(
-                local(cache),
+                local_cache(cache),
                 "Bolt writes a build cache to a directory, not to {cache}"
             );
             pair(&mut arguments, "--cache-to", cache);
         }
-        let mut filter = crate::build::StageFilter::default();
-        for names in &self.no_cache_filter {
-            filter.add(names).context("build.no_cache_filter")?;
-        }
-        filter
-            .check(self.no_cache)
-            .context("build.no_cache_filter")?;
-        if let Some(names) = filter.names() {
+        if let Some(names) = self.stage_filter()? {
             pair(&mut arguments, "--no-cache-filter", names);
         }
         for (flag, on) in [("--no-cache", self.no_cache), ("--pull", self.pull)] {
@@ -439,6 +454,7 @@ mod tests {
             &["--build-arg"][..],
             &["--build-arg=1BAD=private"],
             &["--build-arg", "--pull"],
+            &["--print=private"],
             &["--pull=private"],
             &["--no-cache=private"],
             &["--network=private"],

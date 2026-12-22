@@ -144,6 +144,8 @@ pub(super) struct Service {
     hostname: Option<String>,
     domainname: Option<String>,
     #[serde(default)]
+    dns: Vec<String>,
+    #[serde(default)]
     dns_search: Vec<String>,
     #[serde(default)]
     dns_opt: Vec<String>,
@@ -449,6 +451,7 @@ impl Service {
 
     fn configure_names(&self, job: &mut runtime::Job) -> Result<()> {
         if self.domainname.is_none()
+            && self.dns.is_empty()
             && self.dns_search.is_empty()
             && self.dns_opt.is_empty()
             && self.extra_hosts.is_empty()
@@ -464,14 +467,17 @@ impl Service {
         if let Some(domain) = &self.domainname {
             dns.domain = network::Dns::domain_name(domain).context("domainname")?;
         }
-        if !self.dns_search.is_empty() || !self.dns_opt.is_empty() {
+        if !self.dns.is_empty() {
+            dns.servers = job.network.compose_servers(&self.dns).context("dns")?;
+        }
+        if !self.dns.is_empty() || !self.dns_search.is_empty() || !self.dns_opt.is_empty() {
             ensure!(
                 job.network.bridged(),
                 "dns_search and dns_opt require a project bridge"
             );
             ensure!(
                 !hidden("/etc/resolv.conf"),
-                "a mount hides /etc/resolv.conf needed for dns_search or dns_opt"
+                "a mount hides /etc/resolv.conf needed for dns, dns_search or dns_opt"
             );
             network::Dns::check_words("dns_search", &self.dns_search)?;
             network::Dns::check_words("dns_opt", &self.dns_opt)?;

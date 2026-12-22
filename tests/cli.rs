@@ -179,6 +179,38 @@ fn manages_the_whole_life_of_a_container() {
 
 #[test]
 #[ignore = "set BOLT_TEST_ROOTFS"]
+fn desktop_actions_follow_one_api_id_and_refuse_stale_targets() {
+    let server = Server::start("cli-action");
+    server.create_with("runner", &["/bin/sleep", "300"], json!({"StopTimeout":1}));
+    let inspect = |field| server.ok(&["inspect", "-f", field, "runner"]);
+    let identity = inspect("{{.Id}}");
+    let id = identity.trim();
+    let request = |expected, action, state| {
+        let out = server.bolt(&["container", "action", "--state", state, action, id]);
+        assert_eq!(out.status.success(), expected == "accepted", "{out:?}");
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result, json!({"id":id,"action":action,"result":expected}));
+    };
+    request("accepted", "start", "created");
+    let before = inspect("{{.State.StartedAt}}");
+    request("changed", "start", "created");
+    assert_eq!(inspect("{{.State.StartedAt}}"), before);
+    request("accepted", "restart", "running");
+    assert_ne!(inspect("{{.State.StartedAt}}"), before);
+    request("accepted", "stop", "running");
+    assert_eq!(inspect("{{.State.Status}}").trim(), "exited");
+    server.ok(&["rename", "runner", "previous"]);
+    server.create("runner", &["/bin/sleep", "300"]);
+    request("accepted", "start", "exited");
+    assert_eq!(inspect("{{.State.Status}}").trim(), "created");
+    server.ok(&["rm", "-f", "previous"]);
+    request("unavailable", "start", "created");
+    assert_eq!(inspect("{{.State.Status}}").trim(), "created");
+    server.ok(&["rm", "runner"]);
+}
+
+#[test]
+#[ignore = "set BOLT_TEST_ROOTFS"]
 fn lists_networks_and_streams_events() {
     let server = Server::start("cli-net");
     let mut events = server

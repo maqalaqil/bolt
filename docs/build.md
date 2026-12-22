@@ -93,6 +93,20 @@ Omit `--target` to inspect the last stage. The outline includes the selected sta
 
 Bolt reads one local Dockerfile without requesting secrets, contacting an SSH agent, pulling images or executing instructions. It cannot see settings or `ONBUILD` triggers from external images. Remote or additional contexts, custom frontends, source bytes and line locations are unsupported. An outline does not check whether the image will build.
 
+### Preview a Compose build
+
+With Bolt built from source after dev.32, use `--print` to see the effective Bake JSON before running a build. In a project with a buildable `web` service, try
+
+```sh
+bolt compose build --print --pull --build-arg VERSION=1.4.2 web
+```
+
+Read `group.default.targets` for the selected builds and `target.web` for the context, Dockerfile, tags and [build overrides](compose.md#override-build-settings). Omit `web` to include all active buildable services. A `service:base` build context adds the `base` target and becomes `target:base` in the plan. Runtime dependencies alone do not add builds. A selection with only prebuilt images succeeds with empty stdout.
+
+The preview works offline. Bolt loads the project and checks the selected build graph without starting a builder, fetching contexts, reading Dockerfiles from disk, opening secret files or contacting an SSH agent. It cannot verify that a later build will succeed. The version label identifies Bolt. Dots in service names become underscores in target names. A name collision, invalid build graph or unsupported build setting stops the preview before any JSON is written.
+
+**Treat the plan as sensitive.** It includes resolved argument values, paths, inline Dockerfiles, secret references and SSH settings. Use file or environment [secret mounts](#secrets-and-ssh-keys) for credentials. Bolt refuses to preview secrets supplied as inline `content` or secret references containing commas, double quotes or line breaks.
+
 ### Rebuild selected stages with Bolt
 
 With Bolt built from source after dev.32, you can rerun a stage that uses a changed secret while keeping cached dependencies. For a Dockerfile with `FROM … AS deps` and `FROM deps AS package`, run

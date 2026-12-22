@@ -69,7 +69,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt snapshot SOURCE NEW_TAG PROGRAM [args...]
   bolt clone SOURCE NEW_TAG [--count N]
   bolt pool [--size N] [--parallel N] [--runs N] [run options] TAG [program [args...]]
-  bolt compose [-f FILE]... [-p NAME] [--env-file FILE] [--profile NAME] config [--services | --images | --volumes | --networks | --profiles | --quiet | -q] [--format yaml|json] | build [--pull] [--no-cache] [--build-arg NAME[=VALUE]]... [SERVICE...] | pull | up [--build] [-d] [--wait] [--wait-timeout SECONDS]
+  bolt compose [-f FILE]... [-p NAME] [--env-file FILE] [--profile NAME] config [--services | --images | --volumes | --networks | --profiles | --quiet | -q] [--format yaml|json] | build [--print] [--pull] [--no-cache] [--build-arg NAME[=VALUE]]... [SERVICE...] | pull | up [--build] [-d] [--wait] [--wait-timeout SECONDS]
   bolt compose [-f FILE] ps | logs [--tail N] [SERVICE] | down [-t SECONDS]
   bolt run [options] <tag> [program [args...]]
   bolt exec [-i] [-t] [-e NAME=VALUE] [-w PATH] NAME PROGRAM [args...]
@@ -84,6 +84,7 @@ const HELP: &str = "Bolt — rootless Linux containers for long-running applicat
   bolt attach [--no-stdin] [--sig-proxy=false] [--detach-keys KEYS] NAME
   bolt kill [-s SIGNAL] NAME... | wait NAME... | rename NAME NEW_NAME | rm [-f] [-v] NAME...
   bolt container ls [-a] [--json] [--wsl]  List Docker API containers
+  bolt container action [--wsl] [--auto-remove] --state STATE start|stop|restart ID
   bolt container status [--wsl] ID       API health, restart and limit summary in JSON
   bolt container logs [--json] [--wsl] ID  Last 100 API log lines, up to 32 KiB
   bolt container prune -f [--filter KEY=VALUE]...

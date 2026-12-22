@@ -143,7 +143,9 @@ The [hosted acceptance check](../desktop/tests/live_wsl.ps1) silently installs
 that installer in a path containing spaces, invokes the installed app on an
 empty Bolt profile, and requires a real job in WSL 2. It then reconnects
 through Qt, runs the four examples and exercises container logs, guarded stop
-and MCP jobs and services. It checks a named volume across an engine restart,
+and MCP jobs and services. The source tests after dev.32 also compare the
+[Docker API container view](desktop.md#inspect-docker-api-containers) with the Windows named pipe
+before and after stop, start and restart. The suite checks a named volume across an engine restart,
 simulates an interrupted setup with an outdated guest executable, reruns the
 same installer and confirms that the original volume survives uninstall and
 reinstall. The test runs only on a disposable

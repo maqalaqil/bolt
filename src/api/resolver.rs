@@ -7,8 +7,6 @@ use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::net::IpAddr;
 
-const MAX_SERVERS: usize = 3;
-
 fn words(host: &Value, key: &str) -> Result<Vec<String>> {
     let list = match &host[key] {
         Value::Null => return Ok(Vec::new()),
@@ -24,27 +22,6 @@ fn words(host: &Value, key: &str) -> Result<Vec<String>> {
     let list: Vec<String> = list.iter().map(word).collect::<Result<_>>()?;
     Dns::check_words(key, &list)?;
     Ok(list)
-}
-
-/// Queries leave from the host, so a container must never choose a server
-/// that only the host itself can reach.
-fn server(text: &str) -> Result<IpAddr> {
-    let ip: IpAddr = text
-        .parse()
-        .with_context(|| format!("invalid DNS server address {text:?}"))?;
-    let ip = ip.to_canonical();
-    let reachable = match ip {
-        IpAddr::V4(ip) => crate::network::routable(ip),
-        IpAddr::V6(ip) => {
-            !(ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || ip.is_unicast_link_local()
-                || ip.to_ipv4().is_some())
-        }
-    };
-    ensure!(reachable, "containers cannot reach the DNS server {text}");
-    Ok(ip)
 }
 
 /// `--add-host NAME:ADDRESS`. Docker's clients turn `NAME=ADDRESS` into this.
@@ -78,21 +55,8 @@ pub(super) fn configure(body: &Value, mode: &mut Mode) -> Result<()> {
     let host = &body["HostConfig"];
     let hosts = words(host, "ExtraHosts")?;
     let servers = words(host, "Dns")?;
-    ensure!(
-        servers.len() <= MAX_SERVERS,
-        "at most {MAX_SERVERS} DNS servers"
-    );
-    let on_host = mode.on_host();
-    let servers: Result<Vec<IpAddr>> = servers
-        .iter()
-        .map(|text| match text.parse() {
-            // On the host's network, its loopback is the container's own.
-            Ok(ip) if on_host => Ok(ip),
-            _ => server(text),
-        })
-        .collect();
     let dns = Dns {
-        servers: servers?,
+        servers: Dns::parse_servers(&servers, mode.on_host())?,
         search: words(host, "DnsSearch")?,
         options: words(host, "DnsOptions")?,
         hosts: hosts
@@ -138,12 +102,16 @@ mod tests {
 
     #[test]
     fn servers_that_only_the_host_can_reach_are_refused() {
+        let server = |text: &str| Dns::parse_servers(&[text.to_owned()], false);
+        assert!(Dns::parse_servers(&["127.0.0.1".into()], true).is_ok());
         for good in ["9.9.9.9", "10.0.0.2", "172.20.0.5", "2620:fe::fe"] {
             assert!(server(good).is_ok(), "{good}");
         }
         for bad in [
             "127.0.0.1",
             "127.0.0.53",
+            "169.254.1.1",
+            "::ffff:169.254.1.1",
             "0.0.0.0",
             "224.0.0.251",
             "::1",

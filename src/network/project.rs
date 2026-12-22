@@ -144,7 +144,7 @@ impl Project {
             // Changing identity clears the parent-death signal.
             guard_parent(parent)?;
             let enter = super::private_network;
-            bridge::serve(&settings, enter, BTreeMap::new(), child)
+            bridge::serve(&settings, enter, Default::default(), child)
         })?;
         let mut ready = [0];
         control

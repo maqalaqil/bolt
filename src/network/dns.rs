@@ -140,7 +140,8 @@ impl Query {
     fn forward(&self, upstream: &Upstream, servers: &[SocketAddr]) -> Vec<u8> {
         for server in servers {
             match exchange(&self.wire, upstream, *server) {
-                Ok(answer) if self.answered_by(&answer) => return answer,
+                // As for UDP, retry SERVFAIL only within the chosen list.
+                Ok(answer) if self.answered_by(&answer) && answer[3] & 15 != 2 => return answer,
                 _ => (),
             }
         }
@@ -468,6 +469,35 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(query.forward(&peer, &servers)[3] & 15, 2);
         }
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn tcp_retries_only_the_selected_servers_on_servfail() {
+        let listener = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let default = listener();
+        let peer = Upstream::fixed(vec![default.local_addr().unwrap()]);
+        let failing = listener();
+        let good = listener();
+        let chosen = [failing.local_addr().unwrap(), good.local_addr().unwrap()];
+        let worker = thread::spawn(move || {
+            for (server, code) in [(&failing, 2), (&good, 0), (&failing, 2)] {
+                let (mut stream, _) = server.accept().unwrap();
+                assert_eq!(frame(&mut stream, MAX_QUERY).unwrap(), WEB);
+                let reply = Query::parse(WEB).unwrap().reply(&[IP], code, true);
+                send(&mut stream, &reply).unwrap();
+            }
+        });
+        let query = Query::parse(WEB).unwrap();
+        let success = query.forward(&peer, &chosen);
+        assert_eq!(success[3] & 15, 0);
+        assert!(success.ends_with(&IP.octets()));
+        assert_eq!(query.forward(&peer, &chosen[..1])[3] & 15, 2);
+        default.set_nonblocking(true).unwrap();
+        assert_eq!(
+            default.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
         worker.join().unwrap();
     }
 

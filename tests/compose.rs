@@ -1260,6 +1260,87 @@ services:
 }
 
 #[test]
+fn custom_dns_requires_routable_servers_and_explicit_outbound_access() {
+    let store = Store::new();
+    let app = |options: &str| format!("services:\n  app: {{image: demo, {options}}}");
+    let project = |dns: &str| {
+        format!(
+            "networks: {{default: {{internal: false}}}}\n{}",
+            app(&format!("dns: {dns}"))
+        )
+    };
+    for yaml in [
+        app("network_mode: slirp, dns: 192.0.2.53, dns_search: x.test, dns_opt: [rotate]"),
+        project("[192.0.2.53, 192.0.2.54, 192.0.2.55]"),
+        app("network_mode: none, dns: []"),
+    ] {
+        let config = store.accept(&yaml);
+        store.accept(&config);
+    }
+    for dns in [
+        "['']",
+        "dns.test",
+        "'192.0.2.1:53'",
+        "0.0.0.0",
+        "127.0.0.1",
+        "'::ffff:127.0.0.1'",
+        "'::ffff:169.254.1.1'",
+        "169.254.1.1",
+        "224.0.0.251",
+        "255.255.255.255",
+        "10.0.2.1",
+        "10.0.2.34",
+        "'2001:db8::1'",
+        "[192.0.2.1, 192.0.2.2, 192.0.2.3, 192.0.2.4]",
+    ] {
+        store.refuse(&project(dns));
+    }
+    for options in [
+        "dns: 192.0.2.53",
+        "network_mode: loopback, dns: 192.0.2.53",
+        "network_mode: none, dns: 192.0.2.53",
+        "network_mode: slirp, dns: 192.0.2.53, volumes: ['./file:/etc/resolv.conf']",
+        "network_mode: slirp, dns: 192.0.2.53, volumes: ['./config:/etc']",
+    ] {
+        store.refuse(&app(options));
+    }
+    store.refuse(&project("192.0.2.53").replace("internal: false", "internal: true"));
+    store.refuse(&project("192.0.2.53").replace("internal: false", "external: true"));
+    store.refuse("services:\n  web: {image: demo, network_mode: loopback}\n  app: {image: demo, network_mode: 'service:web', dns: 192.0.2.53}");
+    store.compose(&project("[false]"), &["config"], 125);
+}
+
+#[test]
+fn compose_merge_preserves_the_custom_dns_order_and_enforces_the_total() {
+    let store = Store::new();
+    fs::write(
+        store.0.join("base.yaml"),
+        "services: {app: {image: demo, network_mode: slirp, dns: 192.0.2.53}}",
+    )
+    .unwrap();
+    let args = [
+        "-f",
+        "base.yaml",
+        "-f",
+        "compose.yaml",
+        "config",
+        "--format=json",
+    ];
+    let result = store.compose("services: {app: {dns: [192.0.2.55, 192.0.2.54]}}", &args, 0);
+    let config: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        config["services"]["app"]["dns"],
+        serde_json::json!(["192.0.2.53", "192.0.2.55", "192.0.2.54"])
+    );
+    let result = store.compose(
+        "services: {app: {dns: [192.0.2.55, 192.0.2.54, 192.0.2.56]}}",
+        &args,
+        0,
+    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains("at most 3 DNS servers"));
+}
+
+#[test]
 fn service_resolver_options_need_a_visible_bridged_resolver() {
     let store = Store::new();
     let project = |settings: &str| format!("services:\n  app: {{image: demo, {settings}}}");

@@ -290,6 +290,176 @@ services:
     p.check_cleanup();
 }
 
+fn preview(p: &Project, args: &[&str]) -> Output {
+    p.cli()
+        .env_clear()
+        .env("BOLT_HOME", p.0.join("store"))
+        .env("PATH", &p.0)
+        .env("VERSION", "from-shell")
+        .args(["compose", "build", "--print"])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn bake(out: Output) -> Value {
+    assert!(out.status.success(), "{out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn compose_build_print_matches_the_selected_bake_plan_without_a_builder() {
+    let p = Project::new("preview");
+    p.helper("buildctl", "> called; exit 23");
+    fs::write(p.0.join(".env"), "VERSION=from-file\nFILE_ONLY=v3\n").unwrap();
+    fs::write(
+        p.0.join("compose.yaml"),
+        r#"
+name: sample
+services:
+  app:
+    image: app
+    build:
+      context: ./app source
+      args: {MODE: yaml, MISSING: from-yaml, KEEP: "yes", VERSION: from-yaml}
+  other:
+    build: {context: ./other, pull: true, no_cache: true}
+  db:
+    image: db
+"#,
+    )
+    .unwrap();
+    let plan = bake(preview(
+        &p,
+        &[
+            "--no-cache",
+            "--pull",
+            "app",
+            "--build-arg",
+            "MODE=first",
+            "--build-arg=MODE=second=value",
+            "--build-arg",
+            "VERSION",
+            "--build-arg",
+            "FILE_ONLY",
+            "--build-arg",
+            "EMPTY=",
+            "--build-arg",
+            "MISSING",
+        ],
+    ));
+    let context = p.0.canonicalize().unwrap().join("app source");
+    assert_eq!(
+        plan,
+        json!({
+            "group":{"default":{"targets":["app"]}},
+            "target":{"app":{
+                "context":context, "dockerfile":context.join("Dockerfile"),
+                "args":{"EMPTY":"","FILE_ONLY":"v3","KEEP":"yes","MODE":"second=value","VERSION":"from-shell"},
+                "labels":{"com.docker.compose.project":"sample","com.docker.compose.service":"app",
+                    "com.docker.compose.version":env!("CARGO_PKG_VERSION")},
+                "tags":["app"], "pull":true, "no-cache":true, "output":["type=docker"]
+            }}
+        })
+    );
+    let all = bake(preview(&p, &["--no-cache=false", "--pull=false"]));
+    assert_eq!(all["group"]["default"]["targets"], json!(["app", "other"]));
+    assert_eq!(all["target"]["app"]["args"]["MODE"], "yaml");
+    assert!(all["target"]["app"].get("pull").is_none());
+    assert_eq!(all["target"]["other"]["pull"], true);
+    assert_eq!(all["target"]["other"]["no-cache"], true);
+    assert_eq!(all["target"]["other"]["tags"], json!(["sample-other"]));
+    let skipped = preview(&p, &["db"]);
+    assert!(skipped.status.success() && skipped.stdout.is_empty());
+    assert!(!p.0.join("called").exists() && !p.0.join("store").exists());
+}
+
+#[test]
+fn compose_preview_follows_build_contexts_without_reading_secrets_or_runtime_files() {
+    let p = Project::new("contexts");
+    fs::write(
+        p.0.join("compose.yaml"),
+        r#"
+name: sample
+services:
+  app:
+    env_file: missing.env
+    depends_on: [db]
+    build:
+      dockerfile_inline: FROM scratch
+      additional_contexts: {base: "service:base.img"}
+      secrets: [{source: token, target: private}, key]
+      ssh: [default]
+      no_cache_filter: [Package, lint]
+  base.img:
+    build:
+      context: ./base
+      additional_contexts: {lib: "service:lib"}
+  lib: {build: ./lib}
+  db: {build: ./db}
+secrets:
+  token: {file: missing.token}
+  key: {environment: MISSING_KEY}
+"#,
+    )
+    .unwrap();
+    let plan = bake(preview(&p, &["app", "--build-arg", "MODE=dev"]));
+    assert_eq!(
+        plan["group"]["default"]["targets"],
+        json!(["app", "base_img", "lib"])
+    );
+    let targets = &plan["target"];
+    let app = &targets["app"];
+    assert_eq!(app["contexts"]["base"], "target:base_img");
+    assert_eq!(targets["base_img"]["contexts"]["lib"], "target:lib");
+    assert_eq!(targets["lib"]["args"]["MODE"], "dev");
+    assert_eq!(app["dockerfile-inline"], "FROM scratch");
+    assert!(app.get("dockerfile").is_none());
+    assert_eq!(app["no-cache-filter"], json!(["lint", "package"]));
+    let root = p.0.canonicalize().unwrap();
+    assert_eq!(
+        app["secret"],
+        json!([
+            format!("id=private,type=file,src={}/missing.token", root.display()),
+            "id=key,type=env,env=MISSING_KEY"
+        ])
+    );
+    assert_eq!(app["ssh"], json!(["default"]));
+}
+
+#[test]
+fn compose_preview_refuses_unsafe_or_invalid_plans_without_partial_output() {
+    let p = Project::new("preview-errors");
+    fs::write(
+        p.0.join("compose.yaml"),
+        r#"
+name: sample
+services:
+  ok: {build: .}
+  bad: {build: {secrets: [token]}}
+  app: {build: {no_cache_filter: [package]}}
+  a.b: {build: .}
+  a_b: {build: .}
+secrets:
+  token: {content: do-not-print-this}
+"#,
+    )
+    .unwrap();
+    for (args, reason) in [
+        (&["ok", "unknown"][..], "no such service"),
+        (&["ok", "bad"], "inline build secrets"),
+        (&["ok", "app", "--no-cache"], "--no-cache-filter"),
+        (&["a.b", "a_b"], "duplicate Bake target"),
+    ] {
+        let out = preview(&p, args);
+        assert_eq!(out.status.code(), Some(125), "{out:?}");
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains(reason), "{error}");
+        assert!(!error.contains("do-not-print-this"));
+    }
+}
+
 #[test]
 fn failed_build_or_validation_keeps_old_image_and_cleans_scratch() {
     let p = Project::new("failed");

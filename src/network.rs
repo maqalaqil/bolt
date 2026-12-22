@@ -31,7 +31,6 @@ pub(crate) use bridge::probe;
 pub use bridge::Link;
 pub(crate) use dial::dial;
 pub(crate) use live::Target;
-pub(crate) use packet::routable;
 pub(crate) use ports::Refused;
 use ports::{Protocol, Request};
 pub(crate) use project::{dns_name, Endpoint, Plan, Project, Request as NetworkRequest};
@@ -41,7 +40,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs, io,
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
 use subnet::NATIVE;
@@ -177,6 +176,24 @@ impl Mode {
         Some(config.adjust(&self.dns).render(server))
     }
 
+    /// Native bridges have no fixed peer leases. An address inside the
+    /// project could point at a different service after changing profiles.
+    pub(crate) fn compose_servers(&self, entries: &[String]) -> Result<Vec<IpAddr>> {
+        ensure!(
+            self.kind() == Kind::Outbound,
+            "dns requires an explicitly outbound bridge (internal: false or network_mode: slirp)"
+        );
+        let servers = Dns::parse_servers(entries, false)?;
+        for server in &servers {
+            ensure!(
+                matches!(server, IpAddr::V4(ip) if !NATIVE.contains(*ip)),
+                "dns requires IPv4 servers outside the native project subnet {}",
+                NATIVE.range()
+            );
+        }
+        Ok(servers)
+    }
+
     pub(crate) fn set_dns(&mut self, dns: Dns) {
         self.dns = dns;
     }
@@ -285,6 +302,7 @@ impl Mode {
 struct Layout {
     kind: Option<Kind>,
     services: BTreeMap<String, Ipv4Addr>,
+    servers: Vec<(Ipv4Addr, Vec<IpAddr>)>,
     addresses: Vec<Ipv4Addr>,
 }
 
@@ -320,6 +338,13 @@ fn layout<'a>(modes: impl IntoIterator<Item = &'a Mode>) -> Result<Layout> {
         } else {
             Ipv4Addr::LOCALHOST
         };
+        if !mode.dns.servers.is_empty() {
+            ensure!(
+                kind == Kind::Outbound,
+                "custom DNS requires outbound access"
+            );
+            plan.servers.push((addr, mode.dns.servers.clone()));
+        }
         plan.addresses.push(addr);
         for port in &mode.ports {
             published += 1;
@@ -474,7 +499,11 @@ impl Session {
         if kind == Kind::Outbound {
             // The helper has to exist before this process leaves the host's
             // network, and can only join the private one afterwards.
-            let ready = bridge::prepare_outbound(&mut session, plan.services)?;
+            let mut names = names::Names::new(plan.services);
+            for (client, servers) in plan.servers {
+                names.serve(client, servers);
+            }
+            let ready = bridge::prepare_outbound(&mut session, names)?;
             private_loopback()?;
             bridge::start_outbound(ready)?;
         } else {
@@ -697,6 +726,32 @@ mod tests {
             }
             assert_eq!(plan.services["db"], plan.addresses[1]);
         }
+    }
+
+    #[test]
+    fn custom_servers_follow_service_addresses_across_offline_jobs_and_aliases() {
+        let offline = Mode::default();
+        let mut first = Mode::default();
+        let mut second = Mode::default();
+        let mut third = Mode::default();
+        for service in [&mut first, &mut second, &mut third] {
+            service.set("slirp").unwrap();
+        }
+        first.service_names("web", &["api".into()]).unwrap();
+        first.dns.servers = first.compose_servers(&["192.0.2.53".into()]).unwrap();
+        third.dns.servers = third
+            .compose_servers(&["192.0.2.55".into(), "192.0.2.54".into()])
+            .unwrap();
+        let plan = layout([&first, &offline, &second, &third]).unwrap();
+        assert_eq!(
+            plan.servers,
+            [
+                (plan.addresses[0], first.dns.servers.clone()),
+                (plan.addresses[2], third.dns.servers.clone())
+            ]
+        );
+        let reordered = layout([&third, &second, &first]).unwrap();
+        assert_eq!(reordered.servers[0], (plan.addresses[0], third.dns.servers));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-"""Manual snapshots of the selected runtime's Bolt Docker API server."""
+"""Snapshots and confirmed lifecycle actions on the selected runtime's Bolt Docker API server."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,7 +9,7 @@ import re
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QApplication, QAbstractItemView, QDialog, QHeaderView, QLineEdit,
+    QApplication, QAbstractItemView, QDialog, QHeaderView, QLineEdit, QMessageBox,
     QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
@@ -101,7 +101,7 @@ def snapshot(runtime, runner):
     return records(result.text)
 
 
-def status_snapshot(runtime, runner, identity):
+def read_status(runtime, runner, identity):
     """Display only checked fields, even when a custom CLI returns extra data."""
     if not isinstance(identity, str) or not re.fullmatch("[a-f0-9]{64}", identity):
         raise ValueError("Refresh and choose a Docker API container.")
@@ -127,28 +127,34 @@ def status_snapshot(runtime, runner, identity):
                 or (code is not None and type(code) is not int)
                 or (state in ("exited", "restarting")) != (code is not None)):
             raise ValueError
-        if policy == "on-failure" and data["max_retries"]:
-            policy += f':{data["max_retries"]}'
-        cpu = "unset"
-        if data["nano_cpus"]:
-            whole, fraction = divmod(data["nano_cpus"], 1_000_000_000)
-            cpu = f"{whole}.{fraction:09d}".rstrip("0").rstrip(".") + " CPUs"
-        elif data["cpu_quota"]:
-            if not data["cpu_period"]:
-                raise ValueError
-            cpu = f'{data["cpu_quota"]}/{data["cpu_period"]} µs'
-        memory = data["memory_bytes"]
-        ram = f"{memory // 2**20} MiB" if memory % 2**20 == 0 else f"{memory} bytes"
-        yes = {True: "yes", False: "no"}
-        exit_info = f'    Exit {code}' if code is not None else ""
-        return (f'State     {state}{exit_info}    OOM killed  {yes[data["oom_killed"]]}\n'
-                f'Health    {data["health"]}    Consecutive failures  {data["failures"]}\n'
-                f'Restart   {policy}    Restarts  {data["restarts"]}\n'
-                f'Limits    CPU quota  {cpu}    Memory  {ram if memory else "unset"}    Tasks  {data["pids"] or "unset"}\n'
-                f'Root FS   {"read only" if data["read_only"] else "writable"}    '
-                f'Privileged  {yes[data["privileged"]]}    Auto-remove  {yes[data["auto_remove"]]}')
+        if data["cpu_quota"] and not data["cpu_period"]:
+            raise ValueError
+        return data
     except (KeyError, TypeError, ValueError, RecursionError):
         raise ValueError("Invalid status snapshot. Refresh the list and try again.") from None
+
+
+def status_snapshot(runtime, runner, identity):
+    data = read_status(runtime, runner, identity)
+    state, code, policy = data["state"], data["exit_code"], data["restart"]
+    if policy == "on-failure" and data["max_retries"]:
+        policy += f':{data["max_retries"]}'
+    cpu = "unset"
+    if data["nano_cpus"]:
+        whole, fraction = divmod(data["nano_cpus"], 1_000_000_000)
+        cpu = f"{whole}.{fraction:09d}".rstrip("0").rstrip(".") + " CPUs"
+    elif data["cpu_quota"]:
+        cpu = f'{data["cpu_quota"]}/{data["cpu_period"]} µs'
+    memory = data["memory_bytes"]
+    ram = f"{memory // 2**20} MiB" if memory % 2**20 == 0 else f"{memory} bytes"
+    yes = {True: "yes", False: "no"}
+    exit_info = f'    Exit {code}' if code is not None else ""
+    return (f'State     {state}{exit_info}    OOM killed  {yes[data["oom_killed"]]}\n'
+            f'Health    {data["health"]}    Consecutive failures  {data["failures"]}\n'
+            f'Restart   {policy}    Restarts  {data["restarts"]}\n'
+            f'Limits    CPU quota  {cpu}    Memory  {ram if memory else "unset"}    Tasks  {data["pids"] or "unset"}\n'
+            f'Root FS   {"read only" if data["read_only"] else "writable"}    '
+            f'Privileged  {yes[data["privileged"]]}    Auto-remove  {yes[data["auto_remove"]]}')
 
 
 def log_snapshot(runtime, runner, identity):
@@ -176,13 +182,66 @@ def log_snapshot(runtime, runner, identity):
         raise ValueError("Incomplete or invalid log snapshot. Refresh the list and try again.") from None
 
 
+ACTIONS = {"start": ("created", "exited"), "stop": ("running", "restarting"), "restart": ("running",)}
+OUTCOMES = {
+    "accepted": "Request accepted.",
+    "already": "Already in the requested state.",
+    "changed": "State or auto-removal changed. No action sent.",
+    "unavailable": "Could not verify this container. No action sent.",
+    "gone": "Container removed.",
+    "conflict": "Engine refused the change. Check the container state.",
+    "failed": "Action failed. Check the engine and current state.",
+    "unknown": "Outcome unknown. Check the state before retrying.",
+}
+
+
+def perform_action(runtime, runner, target, action, auto_remove):
+    """Issue exactly one ID-bound request. Never retry an uncertain write."""
+    if (not re.fullmatch("[a-f0-9]{64}", target.id) or target.state not in ACTIONS.get(action, ())
+            or type(auto_remove) is not bool or (action == "restart" and auto_remove)):
+        raise ValueError("Refresh and choose an eligible container.")
+    mode = ["--wsl"] if runtime.managed_wsl else []
+    consent = ["--auto-remove"] if auto_remove else []
+    # Include the configured stop grace (up to 600 s) and launch overhead.
+    args = runtime.arguments("container", "action", *mode, *consent, "--state", target.state,
+                             action, target.id, timeout=650)
+    reply = runner.run(args, 655)
+    if reply.cancelled or reply.timed_out or len(reply.text) > 512:
+        return "unknown"
+    try:
+        data = json.loads(reply.text)
+        outcome = data["result"]
+        expected = 0 if outcome in ("accepted", "already") else 1
+        if (reply.code == expected and data["id"] == target.id and data["action"] == action
+                and outcome in OUTCOMES):
+            return outcome
+    except (ValueError, TypeError, KeyError, RecursionError):
+        pass
+    return "unknown"
+
+
+def confirm(parent, title, message, action):
+    alert = QMessageBox(parent)
+    alert.setWindowTitle("Docker API containers")
+    alert.setTextFormat(Qt.PlainText)
+    alert.setText(title)
+    alert.setInformativeText(message)
+    accept = alert.addButton(action, QMessageBox.AcceptRole)
+    cancel = alert.addButton(QMessageBox.Cancel)
+    alert.setDefaultButton(cancel)
+    alert.exec()
+    return alert.clickedButton() == accept
+
+
 class ApiContainers(QDialog):
     def __init__(self, parent, runtime):
         super().__init__(parent)
         self.runtime = runtime
         self.worker = self.rows = self.selected = None
         self.visible = []
-        self.closing = False
+        self.closing = self.writing = False
+        self.after_action = None
+        self.selection_version = 0
         self.updated = ""
         self.detail_id = None
         self.setWindowTitle("Docker API containers")
@@ -196,9 +255,10 @@ class ApiContainers(QDialog):
         self.load = button("Load containers", self.refresh, "refresh", "primary", "#ffffff")
         header.addWidget(self.load)
         socket = "/mnt/wsl/bolt/docker.sock" if runtime.managed_wsl else "$BOLT_HOME/run/bolt.sock"
-        layout.addWidget(label(f"{runtime.label}  ·  {socket}", "strong", True))
-        layout.addWidget(label("Read-only snapshot, including stopped containers. "
-                               "This window never starts a server or changes your Docker context.", "caption", True))
+        self.endpoint = f"{runtime.label}  ·  {socket}"
+        layout.addWidget(label(self.endpoint, "strong", True))
+        layout.addWidget(label("Changes require confirmation. Loading the list never starts a server "
+                               "or changes your Docker context.", "caption", True))
         bar = row(layout)
         self.search = QLineEdit()
         self.search.setAccessibleName("Search API containers")
@@ -228,7 +288,15 @@ class ApiContainers(QDialog):
         self.table.currentCellChanged.connect(self.select)
         layout.addWidget(self.table, 1)
         self.notice = label("Choose Load containers to read this server once.", "caption", True)
-        layout.addWidget(self.notice)
+        controls = row(layout, 6)
+        controls.addWidget(self.notice, 1)
+        self.controls = {}
+        for action, icon in (("start", "play"), ("stop", "stop"), ("restart", "refresh")):
+            control = button(action.capitalize() + "…", lambda name=action: self.prepare(name), icon)
+            control.setEnabled(False)
+            control.setAutoDefault(False)
+            controls.addWidget(control)
+            self.controls[action] = control
         self.details = editor("API container details", output=True)
         self.details.setUndoRedoEnabled(False)
         self.details.setFixedHeight(136)
@@ -276,12 +344,20 @@ class ApiContainers(QDialog):
         self.load.setEnabled(True)
         self.load.setText("Refresh")
         self.load.setAccessibleName("Refresh")
+        feedback, self.after_action = self.after_action, None
         if task.error:
-            self.notice.setText(task.error)
+            self.notice.setText(feedback[1] + " Refresh failed." if feedback else task.error)
             return
         self.rows = task.result
         self.updated = datetime.now().strftime("%H:%M:%S")
         self.render()
+        if feedback:
+            identity, message = feedback
+            for index, entry in enumerate(self.visible):
+                if entry.id == identity:
+                    self.table.setCurrentCell(index, 0)
+                    break
+            self.notice.setText(message)
 
     def render(self):
         for item in (self.state, self.search):
@@ -307,11 +383,88 @@ class ApiContainers(QDialog):
         self.notice.setText(f"{summary}  ·  Updated {self.updated}")
 
     def select(self, index):
-        self.selected = self.visible[index] if 0 <= index < len(self.visible) else None
+        selected = self.visible[index] if 0 <= index < len(self.visible) else None
+        if self.selected is not selected:
+            self.selection_version += 1
+        self.selected = selected
         self.copy.setEnabled(self.selected is not None)
-        self.logs.setEnabled(bool(self.selected and not self.worker))
-        self.inspect.setEnabled(bool(self.selected and not self.worker))
+        self.update_controls()
         self.show_details()
+
+    def update_controls(self):
+        ready = self.selected is not None and self.worker is None
+        self.logs.setEnabled(ready)
+        self.inspect.setEnabled(ready)
+        for name, control in self.controls.items():
+            control.setEnabled(ready and self.selected.state in ACTIONS[name])
+
+    def prepare(self, action):
+        target = self.selected
+        if self.closing or self.worker or not target or target.state not in ACTIONS[action]:
+            return
+        self.show_details()
+        self.notice.setText(f"Checking {target.name}…")
+        for widget in (self.search, self.state, self.table, self.load):
+            widget.setEnabled(False)
+        self.worker = Task(lambda run: read_status(self.runtime, run, target.id), None)
+        self.pending = target, action, self.selection_version
+        self.worker.finished.connect(self.checked)
+        self.update_controls()
+        self.worker.start()
+
+    def checked(self):
+        target, action, version = self.pending
+        task = self.worker
+        if self.closing:
+            return
+        label_text = action.capitalize()
+        warning = {
+            "start": "Run the configured command with this container’s existing mounts and permissions.",
+            "stop": "Interrupt the service and cancel pending automatic retries.",
+            "restart": "Interrupt the service and launch it again. Published ports may change.",
+        }[action]
+        error = ""
+        if task.error or task.runner.cancelled or task.result["state"] != target.state:
+            error = "Container unavailable or state changed. Refresh before retrying."
+        elif task.result["auto_remove"]:
+            if action == "restart":
+                error = "An auto-remove container cannot restart."
+            else:
+                warning += "\n\nAuto-remove is enabled. On exit Bolt deletes the container and its writable files."
+        if not error and self.selection_version == version:
+            message = f"{self.endpoint}\n{target.image}\n{target.id}\n\n{warning}"
+            if (confirm(self, f"{label_text} {target.name}?", message, label_text)
+                    and not self.closing and self.selection_version == version):
+                auto = task.result["auto_remove"]
+                task.deleteLater()
+                self.writing = True
+                self.notice.setText(f"{label_text} requested  ·  {target.id[:12]}")
+                self.worker = Task(lambda run: perform_action(self.runtime, run, target, action, auto), None)
+                self.worker.finished.connect(self.action_finished)
+                self.worker.start()
+                return
+        self.release_action()
+        if error:
+            self.notice.setText(error)
+        else:
+            self.show_count()
+
+    def release_action(self):
+        self.worker.deleteLater()
+        self.worker = None
+        self.writing = False
+        for widget in (self.search, self.state, self.table, self.load):
+            widget.setEnabled(True)
+        self.update_controls()
+
+    def action_finished(self):
+        target, action, _ = self.pending
+        if self.closing:
+            return
+        result = OUTCOMES.get(self.worker.result, OUTCOMES["unknown"])
+        self.after_action = (target.id, f"{action.capitalize()}  ·  {target.id[:12]}  ·  {result}")
+        self.release_action()
+        self.refresh()
 
     def show_details(self):
         if self.detail_id and self.worker:
@@ -329,8 +482,6 @@ class ApiContainers(QDialog):
             return
         self.detail_id = identity = self.selected.id
         self.reading_logs = logs
-        self.logs.setEnabled(False)
-        self.inspect.setEnabled(False)
         self.load.setEnabled(False)
         self.back.show()
         self.details.clear()
@@ -340,6 +491,7 @@ class ApiContainers(QDialog):
         operation = log_snapshot if logs else status_snapshot
         self.worker = Task(lambda run: operation(self.runtime, run, identity), None)
         self.worker.finished.connect(self.details_loaded)
+        self.update_controls()
         self.worker.start()
 
     def details_loaded(self):
@@ -349,8 +501,7 @@ class ApiContainers(QDialog):
         task.deleteLater()
         if self.closing:
             return
-        self.logs.setEnabled(self.selected is not None)
-        self.inspect.setEnabled(self.selected is not None)
+        self.update_controls()
         self.load.setEnabled(True)
         if task.runner.cancelled or not self.selected or self.selected.id != self.detail_id:
             return
@@ -377,6 +528,9 @@ class ApiContainers(QDialog):
             QApplication.clipboard().setText(self.selected.id)
 
     def done(self, result):
+        if self.writing and not confirm(self, "Stop waiting for the engine?",
+                                        "The request can still complete. Refresh before retrying.", "Stop waiting"):
+            return
         self.closing = True
         if self.worker:
             self.worker.runner.cancel()

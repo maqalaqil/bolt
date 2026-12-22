@@ -4,6 +4,7 @@ use super::{
     host::{self, Host},
     subnet::Subnet,
 };
+use anyhow::{ensure, Context};
 use std::{
     fs,
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6},
@@ -31,6 +32,39 @@ pub(crate) struct Dns {
 }
 
 impl Dns {
+    /// Only a container explicitly sharing the host network can select
+    /// loopback or link-local servers. Canonicalize mapped IPv4 first.
+    pub(crate) fn parse_servers(entries: &[String], on_host: bool) -> anyhow::Result<Vec<IpAddr>> {
+        ensure!(
+            entries.len() <= MAX_SERVERS,
+            "at most {MAX_SERVERS} DNS servers"
+        );
+        entries
+            .iter()
+            .map(|text| {
+                let ip: IpAddr = text
+                    .parse()
+                    .with_context(|| format!("invalid DNS server address {text:?}"))?;
+                if on_host {
+                    return Ok(ip);
+                }
+                let ip = ip.to_canonical();
+                let reachable = match ip {
+                    IpAddr::V4(ip) => super::packet::routable(ip) && !ip.is_link_local(),
+                    IpAddr::V6(ip) => {
+                        !(ip.is_loopback()
+                            || ip.is_unspecified()
+                            || ip.is_multicast()
+                            || ip.is_unicast_link_local()
+                            || ip.to_ipv4().is_some())
+                    }
+                };
+                ensure!(reachable, "containers cannot reach the DNS server {text}");
+                Ok(ip)
+            })
+            .collect()
+    }
+
     /// The kernel keeps at most 64 bytes. The name also goes in /etc/hosts.
     pub(crate) fn domain_name(name: &str) -> anyhow::Result<String> {
         let valid = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);

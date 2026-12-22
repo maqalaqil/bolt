@@ -95,9 +95,21 @@ Bolt checks the supervisor ID with every log and stop request. If another contai
 In Linux and Windows source builds after dev.32, open **Containers → Docker API…**. Check the runtime and socket shown, then choose **Load containers**. This reads the selected Bolt server once, including stopped and paused containers. Use **Refresh** for a new snapshot. The window never starts a server or changes the Docker context.
 
 - On Linux or in a custom WSL distribution, start [the local API](api.md#run-a-job) in the same store as Desktop. The socket is `$BOLT_HOME/run/bolt.sock`. The default store is `$HOME/.local/share/bolt`.
-- In the managed Windows guest, [start the engine](windows.md#use-docker-tools-on-windows) with `bolt-engine start` in PowerShell. The window reads `/mnt/wsl/bolt/docker.sock` inside that guest. If the relay only has a private fallback socket, use the Docker CLI on the Windows pipe. The window never probes another endpoint.
+- In the managed Windows guest, [start the engine](windows.md#use-docker-tools-on-windows) with `bolt-engine start` in PowerShell. The window uses `/mnt/wsl/bolt/docker.sock` inside that guest. If the relay only has a private fallback socket, use the Docker CLI on the Windows pipe. The window never probes another endpoint.
 
-Filter by state or search for a name, image, ID, Compose project or service, address or port. Select a row to see status, full ID and bindings. **Exposed only** means the server reports no current host mapping. Compose project and service names come from labels and can be absent or supplied by the image. **Copy ID** copies the full API ID. Use a Docker client connected to the same server for changes. Native **Stop** and **Settings** remain separate.
+Filter by state or search for a name, image, ID, Compose project or service, address or port. Select a row to see status, full ID and bindings. **Exposed only** means the server reports no current host mapping. Compose project and service names come from labels and can be absent or supplied by the image. **Copy ID** copies the full API ID. Native **Stop** and **Settings** remain separate.
+
+Choose an action for one API container. Check the runtime, container name, image and full ID in the confirmation dialog. Cancel is the default.
+
+| Action | When available | Effect |
+| --- | --- | --- |
+| **Start…** | Created or exited | Runs the configured command with the existing mounts and permissions. |
+| **Stop…** | Running or waiting for an automatic restart | Interrupts the service and cancels pending retries. If auto-removal is enabled, Bolt deletes the container and its writable files on exit. |
+| **Restart…** | Running and retained | Requests one [daemon-managed restart](api.md#restart-a-container). Published ports may change. Auto-remove containers cannot restart. |
+
+Desktop checks state before confirmation. The CLI rechecks the ID, state and auto-removal setting before the request. Another client can still change the state during this interval. A replacement with the same name has a different ID and cannot receive the request. Stop and restart use the configured stop signal and grace period. Bolt can force termination after that period.
+
+The list refreshes after a request without fetching logs. A process can exit immediately after launch. If you stop waiting, the connection breaks or the outcome is unknown, refresh and inspect before trying again. Desktop never retries a change automatically.
 
 **Inspect** reads the current state, reported exit and out-of-memory information, health and consecutive failures, restart policy and count, CPU quota, memory and task limits, root filesystem mode, privileged mode and automatic removal. These are configured limits. They do not measure usage or include parent cgroup limits. An unset CPU quota still allows CPU affinity restrictions. Choose **Inspect** again to update the snapshot or **Details** to return to the list summary.
 
@@ -107,7 +119,7 @@ The [local CLI](docker-cli.md#use-bolt-instead-of-the-docker-cli) checks the ful
 
 The view shows up to 32 KiB and flags missing history or clipped text. A response over 512 KiB, a timeout or a removed container leaves the panel without log text. Refresh the list before retrying. For larger output or continuous logs, use a Docker client connected to that server.
 
-The window issues only read requests. The socket itself grants full engine control, so keep it private. The app discards incomplete snapshots. For a container list above 256 KiB, use [`bolt container ls -a --json`](docker-cli.md#use-bolt-instead-of-the-docker-cli) in that Linux runtime. Add `--wsl` when reading the managed Windows engine’s shared socket. If an older custom CLI lacks the command, update it or select the bundled engine.
+The socket itself grants full engine control, so keep it private. The app discards incomplete snapshots. For a container list above 256 KiB, use [`bolt container ls -a --json`](docker-cli.md#use-bolt-instead-of-the-docker-cli) in that Linux runtime. Add `--wsl` when reading the managed Windows engine’s shared socket. If an older custom CLI lacks the command, update it or select the bundled engine.
 
 ## Scripts and history
 

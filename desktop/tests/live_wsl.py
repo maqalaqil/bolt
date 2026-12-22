@@ -196,7 +196,10 @@ def docker_endpoint(tool: Path, *, recovered=False, client=None):
         for follower in followers:
             follower.kill()
             follower.wait(10)
-        check_api_snapshot(client, created.stdout.strip().decode("ascii"))
+        from live_containers import check_api_actions
+        identity = created.stdout.strip().decode("ascii")
+        check_api_snapshot(client, identity)
+        check_api_actions(client, identity, lambda: json.loads(docker("inspect", identity, check=True).stdout)[0])
         expect(b"pipe", "rm", "-f", "pipe")
         other_distribution(tool.parent / "engine")
         state = json.loads(engine("status", "--json"))

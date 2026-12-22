@@ -66,24 +66,30 @@ else
     echo "No systemd user session: tests of enforced resource limits are skipped."
 fi
 outbound=outbound_is_opt_in_and_excludes_host_loopback
+dns=compose_forwards_dns_only_to_each_services_chosen_servers
 target="$(uname -m)-unknown-linux-musl"
 build=(--locked)
 if [[ ${BOLT_TEST_RELEASE:-} == 1 ]]; then
     build+=(--release --target "$target")
 fi
-cargo test "${build[@]}" --no-fail-fast -- --include-ignored --skip "$outbound"
-# Give the HTTP fixture a non-loopback address in a disposable outer network.
-# No access to the host's interfaces or the public internet is needed here.
+cargo test "${build[@]}" --no-fail-fast -- --include-ignored --skip "$outbound" --skip "$dns"
+# Give HTTP and DNS fixtures private addresses and a controlled default resolver.
+# Both the mount and network are disposable. No public traffic is possible.
+printf 'nameserver 192.0.2.53\n' > "$work/resolv.conf"
 # The inner shell expands its positional parameters after entering the network.
 # shellcheck disable=SC2016
-unshare -Urn sh -ec '
+unshare -Urnm sh -ec '
     ip link set lo up
-    ip addr add 192.0.2.1/32 dev lo
+    for n in 1 53 54 55 56; do ip addr add 192.0.2.$n/32 dev lo; done
+    mount --bind "$1/resolv.conf" /etc/resolv.conf
     export BOLT_TEST_OUTBOUND=192.0.2.1
-    name=$1
-    shift
-    cargo test "$@" --offline --test network -- --ignored --exact "$name"
-' sh "$outbound" "${build[@]}"
+    export BOLT_TEST_DNS_MARKER="$1/dns-tested"
+    name=$2
+    dns=$3
+    shift 3
+    cargo test "$@" --offline --test network -- --ignored --exact "$name" "$dns"
+    test -f "$BOLT_TEST_DNS_MARKER"
+' sh "$work" "$outbound" "$dns" "${build[@]}"
 
 cargo build --locked --release --target "$target"
 bolt="${CARGO_TARGET_DIR:-target}/$target/release/bolt"
