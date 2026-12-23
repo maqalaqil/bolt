@@ -60,7 +60,10 @@ class VerifyTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="Bolt QA ")
         self.addCleanup(temporary.cleanup)
-        self.folder = Path(temporary.name)
+        # Windows may return a short (8.3) TEMP path. Use the canonical
+        # spelling for both the install directory and the RunOnce fixture,
+        # just as windows_runtime._resume_once resolves sys.executable.
+        self.folder = Path(temporary.name).resolve(strict=True)
         self.install = self.folder / "Install [QA]"
         (self.install / "engine").mkdir(parents=True)
         self.setup = self.folder / f"{BASE}-Setup.exe"
@@ -109,7 +112,7 @@ class VerifyTests(unittest.TestCase):
                               text=True, timeout=30, env=env)
 
     def test_registration_matches_current_install_and_clears_after_sign_in(self):
-        line = f'"{self.install / "Bolt.exe"}"'
+        line = f'"{(self.install / "Bolt.exe").resolve(strict=True)}"'
         for state, expected in (("Cleared", None), ("Scheduled", line)):
             result = self.invoke(resume=state, command_line=expected)
             self.assertEqual(result.returncode, 0, result.stdout)
