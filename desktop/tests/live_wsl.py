@@ -12,7 +12,6 @@ import threading
 import time
 import tomllib
 from unittest.mock import patch
-import zipfile
 
 DESKTOP = Path(__file__).resolve().parents[1]
 
@@ -224,10 +223,6 @@ def main():
             or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or os.getenv("RUNNER_ARCH") != "X64"):
         raise SystemExit("Requires a GitHub-hosted Windows x64 runner.")
     package = Path(sys.argv[1]).resolve(strict=True)
-    with zipfile.ZipFile(DESKTOP.parent / "target/desktop/Bolt-windows-x86_64.zip") as archive:
-        for item in ("Bolt.exe", "bolt-mcp.exe", "MCP-NOTICES.txt", "remote.md", "bolt-engine.exe", "bolt-idmap", "engine/bolt", "engine/alpine.tar.gz", "engine/SHA256SUMS"):
-            if (package / item).read_bytes() != archive.read("Bolt/" + item):
-                raise RuntimeError(f"Installer changed the package contents at {item}.")
     runtime = Path(os.environ["LOCALAPPDATA"]) / "Bolt/Runtime"
     record = runtime / "runtime.json"
     recovered = sys.argv[2:] == ["--verify-reinstall"]

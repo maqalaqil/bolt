@@ -43,6 +43,11 @@ $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
 $previousDefault = (Get-ItemProperty -LiteralPath $registry -ErrorAction SilentlyContinue).DefaultDistribution
 
 $python = (Get-Command python).Source
+function Assert-Payload {
+    & $python "$PSScriptRoot/wsl_payload.py" $folder "$out/Bolt-windows-x86_64.zip"
+    if ($LASTEXITCODE) { throw 'Installed Bolt does not match the Windows ZIP.' }
+}
+Assert-Payload
 $code = Invoke-Bounded $python @('-u', "`"$PSScriptRoot/live_wsl.py`"", "`"$folder`"") 360
 if ($code -ne 0) {
     Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '**Windows setup or WSL 2 acceptance failed.** See the step log.'
@@ -75,8 +80,11 @@ function Uninstall-Bolt {
     Assert-Guest
 }
 Write-Host 'Testing in-place repair and recovery of interrupted first launch'
+# Simulate a missing packaged file as well as an interrupted WSL setup.
+Remove-Item -LiteralPath "$folder/MCP-NOTICES.txt"
 $code = Invoke-Bounded $installer $arguments 60
 if ($code -ne 0) { throw "In-place repair failed with exit code $code." }
+Assert-Payload
 $report = Join-Path $env:RUNNER_TEMP ('repair-' + [guid]::NewGuid().ToString('N'))
 $code = Invoke-Bounded "$folder\Bolt.exe" @('--check-install', ('"{0}"' -f $report)) 90
 if ($code -ne 0 -or (Get-Content -Raw -LiteralPath $report) -notmatch 'alpine:demo OK') {
@@ -87,6 +95,7 @@ Uninstall-Bolt
 Write-Host 'Reinstalling with the existing guest and reading the original volume'
 $code = Invoke-Bounded $installer $arguments 60
 if ($code -ne 0) { throw "Reinstall failed with exit code $code." }
+Assert-Payload
 $code = Invoke-Bounded $python @('-u', "`"$PSScriptRoot/live_wsl.py`"", "`"$folder`"", '--verify-reinstall') 150
 if ($code -ne 0) { throw "Reinstall check failed with exit code $code." }
 Uninstall-Bolt

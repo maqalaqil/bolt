@@ -9,6 +9,8 @@ import tempfile
 import unittest
 import zipfile
 
+from wsl_payload import check_payload
+
 VERIFY = Path(__file__).resolve().parents[1] / "windows/verify.ps1"
 PUBLISHER = "abc1234567" * 4
 BASE = "Bolt-windows-x86_64"
@@ -19,6 +21,38 @@ LIBRARIES = ("_internal/PySide6/Qt6Core.dll", "_internal/_ssl.pyd")
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class HostedInstallerTests(unittest.TestCase):
+    def test_assembly_repair_and_stale_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            portable = root / f"{BASE}.zip"
+            with zipfile.ZipFile(portable, "w") as archive:
+                for name in (*FILES, *LIBRARIES, "remote.md", "MCP-NOTICES.txt"):
+                    archive.writestr(f"Bolt/{name}", name)
+            checksum = portable.with_suffix(".zip.sha256")
+            checksum.write_text(f"{digest(portable)}  {portable.name}\n", encoding="ascii")
+            with zipfile.ZipFile(portable) as archive:
+                archive.extractall(root)
+            installed = root / "Bolt"
+            (installed / "unins000.dat").write_bytes(b"Inno")
+            check_payload(installed, portable)
+            target = installed / LIBRARIES[0]
+            target.write_bytes(b"stale")
+            with self.assertRaisesRegex(RuntimeError, "changed the package"):
+                check_payload(installed, portable)
+            target.unlink()
+            with self.assertRaisesRegex(RuntimeError, "Missing installed file"):
+                check_payload(installed, portable)
+            target.write_text(LIBRARIES[0], encoding="ascii")
+            check_payload(installed, portable)
+            (installed / "old.dll").write_bytes(b"leftover")
+            with self.assertRaisesRegex(RuntimeError, "Unexpected installed file"):
+                check_payload(installed, portable)
+            checksum.write_text("wrong", encoding="ascii")
+            with self.assertRaisesRegex(RuntimeError, "ZIP checksum"):
+                check_payload(installed, portable)
 
 
 @unittest.skipUnless(shutil.which("pwsh"), "PowerShell 7 is required")
@@ -45,6 +79,7 @@ class VerifyTests(unittest.TestCase):
         source = VERIFY.read_text(encoding="utf-8")
         call = r"Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $Path"
         self.assertEqual(source.count(call), 1)
+        source = source.replace("$command = Read-Resume", "$command = $env:BOLT_TEST_RESUME")
         self.fixture = self.folder / "fixture.ps1"
         self.fixture.write_text(source.replace("$IsWindows", "$true").replace(call, """
             [pscustomobject]@{
@@ -55,7 +90,8 @@ class VerifyTests(unittest.TestCase):
             }
         """), encoding="utf-8")
 
-    def invoke(self, *, real=False, setup_only=False, publisher=PUBLISHER, bad_signatures=False):
+    def invoke(self, *, real=False, setup_only=False, publisher=PUBLISHER, bad_signatures=False,
+               resume=None, command_line=None):
         command = ["pwsh", "-NoProfile", "-NonInteractive", "-File", VERIFY if real else self.fixture,
                    "-ReleaseDirectory", self.folder, "-SigningThumbprint", publisher,
                    "-InstallerSha256", self.hashes[0]]
@@ -63,8 +99,34 @@ class VerifyTests(unittest.TestCase):
             command += ["-InstallerOnly"]
         else:
             command += ["-ZipSha256", self.hashes[1], "-InstallDirectory", self.install]
+        if resume:
+            command += ["-ResumeState", resume]
+        env = dict(os.environ, BOLT_TEST_FAIL="1" if bad_signatures else "")
+        env.pop("BOLT_TEST_RESUME", None)
+        if command_line is not None:
+            env["BOLT_TEST_RESUME"] = command_line
         return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              text=True, timeout=30, env=dict(os.environ, BOLT_TEST_FAIL="1" if bad_signatures else ""))
+                              text=True, timeout=30, env=env)
+
+    def test_registration_matches_current_install_and_clears_after_sign_in(self):
+        line = f'"{self.install / "Bolt.exe"}"'
+        for state, expected in (("Cleared", None), ("Scheduled", line)):
+            result = self.invoke(resume=state, command_line=expected)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn(f"PASS Bolt RunOnce entry {state}", result.stdout)
+        for state, wrong in (("Cleared", line), ("Scheduled", None), ("Scheduled", line + " --extra"),
+                             ("Scheduled", line.replace("Bolt.exe", "old.exe"))):
+            result = self.invoke(resume=state, command_line=wrong)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("one-time", result.stdout)
+
+    def test_extra_installed_module_blocks_promotion(self):
+        (self.install / "unins000.dat").write_bytes(b"uninstaller data")
+        (self.install / "_internal/PySide6/leftover.dll").write_bytes(b"older release")
+        result = self.invoke()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unexpected installed file", result.stdout)
+        self.assertIn("leftover.dll", result.stdout)
 
     def test_real_verifier_refuses_unsigned_setup_or_non_windows_host(self):
         result = self.invoke(real=True, setup_only=True)

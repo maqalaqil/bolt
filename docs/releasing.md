@@ -21,7 +21,23 @@ Start with the [supported workloads](compatibility.md) and the [security policy]
 
 Run one environment at a time. Record VM sizes, node limits, image architectures, build options, artifact hashes and source revisions. Make the first request immediately after the launcher succeeds, before any warm-up or independent application probe. Capture a follow-up response separately. Verify the expected JSON, check the four control routes and record pod and node health. Remove the environment and verify the engine is empty and the ports can be rebound before continuing.
 
-Run `python3 -B scripts/check-lab-results.py /path/to/results.json` against the sanitized report. It requires exactly one result for each run from 1 to 14, complete pod counts, successful first and subsequent responses, independent verification, clean teardown flags and matching totals. See the [test fixture](../scripts/test_lab_results.py) for the schema and [a completed comparison](../results/fd7704e/) for the scope of the results. The checker validates digest syntax and recorded outcomes. Compare the digests with the actual binaries and retain the original teardown evidence separately. Report different build targets as separate runs.
+Before starting a Mac run, record SHA-256 digests for the following files under the tested app’s `Contents` directory. Keep the original teardown evidence separately. Report different build targets as separate runs.
+
+| Report field | File |
+| --- | --- |
+| `guest_sha256` | `Resources/guest.img` |
+| `helper_sha256` | `MacOS/BoltGuest` |
+| `initrd_sha256` | `Resources/initramfs` |
+| `kernel_sha256` | `Resources/vmlinuz` |
+| `cli_sha256` | `Resources/bin/bolt` |
+
+Check the sanitized results against the same app extracted from the verified release ZIP.
+
+```sh
+python3 -B scripts/check-lab-results.py /path/to/results.json --app /path/to/Bolt.app
+```
+
+The checker fails if a component is missing, empty or has a different digest. It also requires exactly one result for each run from 1 to 14, complete pod counts, successful first and subsequent responses, independent verification, clean teardown flags and matching totals. See the [test fixture](../scripts/test_lab_results.py) for the schema and [a completed comparison](../results/fd7704e/) for the scope of the results. Omit `--app` to inspect historical reports that lack kernel and CLI hashes. This checks reported outcomes and digest syntax only.
 
 ### Mac stress and endurance tests
 
@@ -36,7 +52,21 @@ python3 macos/test-endurance.py "$app" > endurance.jsonl
 
 Run the port test separately for dedicated loopback relays and shared bridge listeners. Each run uses the bundled Alpine image and four concurrent workers. Each worker reuses a loopback port and checks it immediately after removal. The endurance test requires the Docker CLI and one CPU, 1 GiB of guest RAM and a sparse 4 GiB disk. Every minute it checks the VM, container and process identities and samples a heartbeat on a named volume. Brief stalls between observations can go undetected. No Docker socket grant is needed. Keep the host awake. A long observation gap fails the test. Save the JSON log and the final exit code. Use `--seconds 30 --interval 5` for a rehearsal only. A rehearsal never produces a seven-day pass.
 
-After a successful seven-day run, check the complete log with `python3 -B macos/check-endurance.py endurance.jsonl`. Keep the original exit status. The offline check requires a single sequence with advancing heartbeats, bounded gaps and a final pass. It cannot repeat the live process identity checks. Compare the five starting digests with the tested bundle. Start a fresh log after an interruption and redact local paths and errors before publishing any evidence.
+While the monitor runs, use a second terminal to check progress. Point `app` at the same bundle. The checker reads files only and never contacts the VM.
+
+```sh
+python3 -B macos/check-endurance.py endurance.jsonl --app "$app" --progress
+```
+
+Progress requires at least one probe, advancing heartbeats and a fresh last observation. The maximum gap is twice the probe interval or 30 seconds, whichever is greater. A future timestamp, stale probe or finished run fails this mode. A successful progress check **does not qualify a release**.
+
+After the monitor exits successfully, keep its original exit status and run the final check without `--progress`.
+
+```sh
+python3 -B macos/check-endurance.py endurance.jsonl --app "$app"
+```
+
+The final check requires a single uninterrupted sequence covering the requested duration of at least seven days and a final pass. Both commands compare the starting SHA-256 digests of the guest image, initramfs, kernel, CLI and BoltGuest with the supplied app. Omitting `--app` checks the log and digest format only. The offline checker cannot repeat live process identity checks. Start a fresh log after an interruption and redact local paths and errors before publishing any evidence.
 
 ## Linux archives
 
@@ -70,13 +100,14 @@ On a clean Apple Silicon Mac with Gatekeeper enabled and Xcode providing `xcrun 
 
 ```bash
 zip="$HOME/Downloads/Bolt-macOS-arm64.zip"
-xattr -p com.apple.quarantine "$zip" >/dev/null &&
-  bash macos/verify-release.sh "$zip" "${BOLT_ZIP_SHA256:?Set the trusted ZIP digest}"
+bash macos/verify-release.sh --require-quarantine "$zip" "${BOLT_ZIP_SHA256:?Set the trusted ZIP digest}"
 ```
 
-The first command after setting the path requires a quarantined download. The verifier hashes a private copy before extracting it and checks the bundle and four helpers for arm64 code, strict signatures from Bolt's Developer ID team, signing timestamps and hardened runtime. It validates the stapled ticket and asks Gatekeeper for a fresh notarized Developer ID assessment. It removes the temporary copy without installing or launching Bolt.
+The verifier requires a nonempty quarantine attribute on the original ZIP and its private copy. If the attribute is missing, download the ZIP again in a browser. Never add quarantine metadata by hand. The verifier hashes the copy before extracting it and checks the bundle and four helpers for arm64 code, strict signatures from Bolt's Developer ID team, signing timestamps and hardened runtime. It validates the stapled ticket and asks Gatekeeper for a fresh notarized Developer ID assessment. It removes the temporary copy without installing or launching Bolt.
 
-Stop on any failure. Keep the output with the release evidence and match the reported engine version to the candidate. The [guest and runtime checks](macos.md) still require a separate launch.
+Stop on any failure. Keep the output with the release evidence and match the reported engine version to the candidate. Record the test host's clean state and browser separately. A quarantine attribute alone cannot establish either. The [guest and runtime checks](macos.md) still require a separate launch.
+
+For a package integrity check on a build machine, omit `--require-quarantine`. This mode reports the clean download check as pending even if all signature and ticket checks pass. Run `bash macos/test-release.sh` on Apple Silicon to test the rejection paths with local fixtures.
 
 ## Publishing
 

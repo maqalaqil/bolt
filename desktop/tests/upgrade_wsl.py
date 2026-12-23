@@ -1,4 +1,4 @@
-"""Upgrade a real dev.30 installation on a disposable, dedicated WSL 2 runner."""
+"""Upgrade the last published installation on a disposable, dedicated WSL 2 runner."""
 import hashlib
 import json
 import os
@@ -10,12 +10,12 @@ import sys
 import tempfile
 import time
 import tomllib
-import zipfile
+from wsl_payload import check_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = "Bolt-windows-x86_64-Setup.exe"
-PREVIOUS = "0.3.0-dev.30"
-PREVIOUS_SHA = "bd14d8b762361b9f494a7deef73644284acab4d183e5671889984ca7ad0301ee"
+PREVIOUS = "0.3.0-dev.33"
+PREVIOUS_SHA = "2f5acabd95b53e8b3ebf9f01d5d62da339c00bd84d3ebbc3f051153a5396adf8"
 IMAGE = "postgres@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea"
 PIPE = "npipe:////./pipe/bolt_engine"
 SILENT = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
@@ -119,8 +119,9 @@ def exercise(work, runtime):
     def install(setup, expected, stage):
         print(f"Installing {stage}")
         run(setup, *SILENT, "/SP-", f"/DIR={package}", timeout=120)
-        if stage != "rollback":
-            check_install(package / "Bolt.exe", work / f"{stage}.txt", expected, stage)
+        if setup == candidate:
+            check_payload(package, candidate.parent / "Bolt-windows-x86_64.zip")
+        check_install(package / "Bolt.exe", work / f"{stage}.txt", expected, stage)
         current = json.loads(record.read_text(encoding="ascii"))
         require(current.get("ready") is True and re.fullmatch("Bolt-[a-f0-9]{24}", current["name"]),
                 "Invalid guest registration")
@@ -130,7 +131,7 @@ def exercise(work, runtime):
         return json.loads(run(tool, "status", "--json", stdout=subprocess.PIPE).stdout)
 
     def start():
-        # Versions on master may still use the dev.30 string. Check actual bytes.
+        # The working tree may still use the published version. Check actual bytes.
         for name in ("bolt", "alpine.tar.gz"):
             installed = digest(package / "engine" / name)
             require(guest("/usr/bin/sha256sum", f".bolt-desktop/{name}").split()[0].decode() == installed,
@@ -150,7 +151,10 @@ def exercise(work, runtime):
     # only on the fresh runner. Never register or remove other distributions.
     try:
         identity = install(old, PREVIOUS, "previous")
-        previous = {name: digest(package / name) for name in ("engine/bolt", "engine/alpine.tar.gz", "bolt-engine.exe")}
+        previous = {name: digest(package / name) for name in (
+            "Bolt.exe", "engine/bolt", "engine/alpine.tar.gz", "bolt-engine.exe", "bolt-idmap",
+            "bolt-mcp.exe", "bolt-mesh.exe",
+        )}
         start()
         require(not docker("ps", "-aq"), "Expected an empty WSL engine")
         docker("pull", IMAGE, timeout=420)
@@ -162,7 +166,7 @@ def exercise(work, runtime):
                      env=dict(os.environ, POSTGRES_PASSWORD=secrets.token_hex(24)))
         ready("initial launch")
         sql("CREATE TABLE proof(seq integer PRIMARY KEY, value text); INSERT INTO proof VALUES(1,'before')")
-        check(cid, ["before"], "dev.30 committed write")
+        check(cid, ["before"], f"{PREVIOUS} committed write")
         stop()
         # Copy with the engine's UID mapping, including the database owner.
         copy = ["/home/bolt/.bolt-desktop/bolt", "unshare", "/bin/cp", "-a"]
@@ -170,10 +174,6 @@ def exercise(work, runtime):
         guest("/bin/cp", "-a", ".bolt-desktop", "before-engine")
 
         require(install(candidate, version, "candidate") == identity, "Upgrade replaced the guest")
-        with zipfile.ZipFile(candidate.parent / "Bolt-windows-x86_64.zip") as archive:
-            for item in ("engine/bolt", "bolt-engine.exe", "bolt-idmap"):
-                require(archive.read(f"Bolt/{item}") == (package / item).read_bytes(),
-                        f"Upgrade did not install the packaged {item}")
         start()
         docker("start", "db")
         check(cid, ["before"], "upgrade in place")
@@ -196,8 +196,6 @@ def exercise(work, runtime):
         guest("/bin/mv", "restored", ".local/share/bolt")
         guest("/bin/mv", ".bolt-desktop", "after-engine")
         guest("/bin/mv", "restored-engine", ".bolt-desktop")
-        # dev.30's GUI cannot parse digest-qualified names. Exercise its
-        # actual named pipe and restored guest without opening that old GUI.
         require(install(old, PREVIOUS, "rollback") == identity, "Rollback replaced the guest")
         require(all(digest(package / name) == value for name, value in previous.items()),
                 "Rollback did not restore the old engine")
@@ -205,7 +203,21 @@ def exercise(work, runtime):
         require(docker("image", "inspect", "--format", "{{.Id}}", IMAGE) == image_id,
                 "Rollback changed the digest-pinned image")
         docker("start", "db")
-        check(cid, ["before"], "dev.30 rollback from separate backup")
+        check(cid, ["before"], f"{PREVIOUS} rollback from separate backup")
+        sql("INSERT INTO proof VALUES(2,'rollback')")
+        check(cid, ["before", "rollback"], "restored database accepts writes")
+        stop()
+
+        # Reopen the preserved candidate with the candidate itself. A write
+        # through the previous release must not have reached its data.
+        guest("/bin/mv", ".local/share/bolt", "after-rollback")
+        guest("/bin/mv", "after-upgrade", ".local/share/bolt")
+        guest("/bin/mv", ".bolt-desktop", "rollback-engine")
+        guest("/bin/mv", "after-engine", ".bolt-desktop")
+        require(install(candidate, version, "reopen") == identity, "Reopening replaced the guest")
+        start()
+        docker("start", "db")
+        check(cid, ["before", "after"], "upgraded database intact after rollback")
         stop()
     finally:
         if tool.is_file():

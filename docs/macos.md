@@ -391,9 +391,26 @@ bash macos/dmg.sh "$PWD/target/Bolt.app" "$PWD/target/Bolt-macOS-arm64.dmg"
 
 To reuse downloaded guest media, cache the Rust dependencies first. The MCP packaging step also needs access to the pinned runtime and npm packages. Set `BOLT_FIXTURE` to a local copy of `alpine-minirootfs-3.22.8-aarch64.tar.gz`, `BOLT_ALPINE_ISO` to `alpine-virt-3.22.8-aarch64.iso` and `BOLT_SQUASHFS_WHEEL` to `PySquashfsImage-0.9.0-py2.py3-none-any.whl`. The wheel is used only during packaging to extract matching virtual socket drivers from the ISO. The packaging script verifies all three SHA-256 digests and builds the boot files, Linux executable, SwiftUI application and virtualization helper. It signs the local build ad hoc by default. The preview uses this local signature. A standard Mac release requires Developer ID signing and notarization.
 
+### Check a packaged Mac app
+
+Run the checks from a checkout matching the candidate. Use the app extracted from the [verified release ZIP](releasing.md#verify-the-downloaded-mac-zip). Each runtime check uses its own temporary engine or disposable guest. Run them one at a time so the port and disk tests have enough resources. Close other test tools that use ports starting at 27900.
+
+```sh
+app="$HOME/Applications/Bolt.app"
+swift test --package-path macos
+python3 -B macos/test-jib.py "$app"
+for check in offline managed docker mcp ports pages settings shares ssh api-socket outbound rosetta disk sleep; do
+  bash "macos/test-$check.sh" "$app" || exit 1
+done
+```
+
+The suite uses the Docker CLI, Swift and Rust. The outbound check contacts Apple. The x86-64 check needs Rosetta and downloads a pinned Alpine image. The disk test simulates low space on a separate sparse disk. The sleep test puts its private guest to sleep. Neither requires restarting the Mac.
+
+For import, point `BOLT_IMPORT_SOURCE` at a disposable ARM64 Docker socket and run `bash macos/test-import.sh "$app"`. It creates and removes test images, volumes and a container on that engine. Use a separate test engine with no personal workloads. Run the [database upgrade and rollback](operations.md#rehearse-a-mac-database-upgrade-and-rollback) and [stress and endurance tests](releasing.md#mac-stress-and-endurance-tests) separately.
+
 ### Build only the engine
 
-`bash macos/engine.sh "$PWD/target/Engine.app/Contents"` builds the VM, its boot files and the signed helper without the desktop app. The `test-*.sh` scripts accept the result.
+`bash macos/engine.sh "$PWD/target/Engine.app/Contents"` builds the VM, its boot files and the signed helper without the desktop app. Use the full app for release checks that require bundled Desktop helpers.
 
 ### Measure cold starts
 

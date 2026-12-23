@@ -34,14 +34,15 @@ if [[ $# == 2 ]]; then
     previous=$(realpath -e "$2")
 else
     arch=$(uname -m)
+    version=0.3.0-dev.33
     case $arch in
-        aarch64) sha=4797cc321fc25bea892b8e6292d8d3cd59d9dae30396601747063e0642b8c4f0 ;;
-        x86_64) sha=323512a28b325a2cd2f32b8d6f3e02c40a36f61cb4e2361c318062ce6436c828 ;;
+        aarch64) sha=3f059411898a06c8b455c1d446286307b42cfeacb70fdd31d560a55ea29fb693 ;;
+        x86_64) sha=4dabbdb4f803f9bc057dedcba214b5b0c2e67767fe202315830a574b33a9a748 ;;
         *) echo "No previous release for $arch" >&2; exit 1 ;;
     esac
-    file=bolt-0.3.0-dev.30-linux-$arch
+    file=bolt-$version-linux-$arch
     curl -q -fsSL --proto '=https' --retry 2 --max-time 180 -o "$work/previous.tgz" \
-        "https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.30/$file.tar.gz"
+        "https://github.com/maqalaqil/bolt/releases/download/v$version/$file.tar.gz"
     echo "$sha  $work/previous.tgz" | sha256sum -c -
     tar -xzf "$work/previous.tgz" -C "$work" "$file/bolt"
     previous="$work/$file/bolt"

@@ -161,10 +161,12 @@ For AI clients, review [MCP permissions and limits](mcp.md#choose-permissions). 
 
 ## Rehearse a Linux database upgrade and rollback
 
-Use a disposable Linux account with 65,536 subordinate UIDs and GIDs, uidmap, the Docker CLI, curl and about 3 GiB free in `/tmp`. The [recovery test](../scripts/check-linux-recovery.sh) downloads the checksum-verified dev.30 CLI and a pinned PostgreSQL 16 image. Pass the previous Linux executable as a second argument to test another upgrade path.
+Use a disposable Linux account with 65,536 subordinate UIDs and GIDs, uidmap, the Docker CLI, curl and about 3 GiB free in `/tmp`. The [recovery test](../scripts/check-linux-recovery.sh) downloads the checksum-verified dev.33 CLI for ARM64 or x86-64 and a pinned PostgreSQL 16 image. Pass the previous Linux executable as a second argument to test another upgrade path.
 
 ```sh
 bash scripts/check-linux-recovery.sh /path/to/candidate/bolt
+# To test the published dev.32 to dev.33 upgrade instead
+bash scripts/check-linux-recovery.sh /path/to/dev.33/bolt /path/to/dev.32/bolt
 ```
 
 Use the executable extracted from the [verified Linux archive](releasing.md#linux-archives) on its matching architecture. Keep the output with the release evidence. The test records both executable digests and the PostgreSQL image ID.
@@ -183,6 +185,8 @@ python3 macos/test-database.py "$HOME/Applications/Bolt.app" "$PWD/target/Bolt.a
 
 The test creates a private 4 GiB disk with two CPUs and 2 GiB of memory. It pulls a pinned PostgreSQL 16 image, then runs it offline with a named volume, no published ports and no socket grant. It never switches your Docker context or opens your regular engine store.
 
-The old app commits a record, stops its VM and clones the stopped store. The candidate opens the original test store, checks the record and commits another. Both records must survive a forced PostgreSQL process exit followed by a manual start, then an engine restart. Finally the previous app opens a separate copy of the backup. Only the first record should be present. The test checks the container ID and volume at each stage and removes its files after verified shutdown.
+The old app commits a record, stops its VM and clones the stopped store. The candidate opens the original test store, checks the record and commits another. Both records must survive a forced PostgreSQL process exit followed by a manual start, then an engine restart.
+
+The previous app opens a separate copy of the backup, verifies that only the first record exists and commits a distinct record. The candidate then reopens the upgraded store. It must contain only the first two records. At every stage the test checks the container and image IDs, the named volume, offline networking, the `unless-stopped` policy and the real and effective user IDs of the PostgreSQL server. The test removes its files after verified shutdown.
 
 For a real rollback, stop writes and save a database backup and any post-upgrade changes separately. Shut down the VM before copying its entire store. Keep the original backup untouched and restore a copy with the matching previous app. Confirm the expected records before reopening service. An APFS clone on the same disk cannot protect against disk failure. The process crash test does not simulate host power loss.

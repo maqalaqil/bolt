@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- [Release checks](docs/releasing.md#stable-release-checks) can compare lab and endurance evidence with the tested Mac app. Check a running endurance log without contacting its VM.
+- [Mac verification](docs/releasing.md#verify-the-downloaded-mac-zip) distinguishes package integrity from a quarantined browser download. [Windows verification](docs/windows.md#signing-a-stable-windows-release) checks the installed file list and optional restart registration.
+- Database rehearsals check that writes to restored backups stay out of upgraded stores. Linux and Windows now use dev.33 as the default previous release.
+- The dependency audit checks pinned Desktop wheels against PyPI for missing hashes, withdrawn files and active advisories.
+
 ## 0.3.0-dev.33 · Prerelease
 
 - Start, stop and restart [Docker API containers in Linux and Windows Desktop](docs/desktop.md#inspect-docker-api-containers). Bolt verifies the full container ID and checks for state changes before acting.

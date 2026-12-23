@@ -4,24 +4,39 @@ set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 umask 077
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+require_quarantine=false
+if [[ ${1:-} == --require-quarantine ]]; then
+    require_quarantine=true
+    shift
+fi
 if [[ $# != 2 || ! $2 =~ ^[0-9a-f]{64}$ ]]; then
-    echo 'Usage: bash macos/verify-release.sh DOWNLOAD.zip TRUSTED_SHA256' >&2
+    echo 'Usage: bash macos/verify-release.sh [--require-quarantine] DOWNLOAD.zip TRUSTED_SHA256' >&2
     exit 2
 fi
 [[ $(uname -sm) == 'Darwin arm64' ]] || fail 'Use an Apple Silicon Mac.'
 [[ -f $1 && ! -L $1 ]] || fail 'Expected a regular ZIP file.'
-[[ $(spctl --status) == 'assessments enabled' ]] || fail 'Gatekeeper must be enabled.'
 archive=$1
 [[ $archive == /* ]] || archive=$PWD/$archive
+quarantine() {
+    local value
+    value=$(xattr -p com.apple.quarantine "$1" 2>/dev/null) && [[ -n $value ]]
+}
+if [[ $require_quarantine == true ]]; then
+    quarantine "$archive" || fail 'Missing download quarantine. Download the ZIP in a browser on a clean Mac.'
+fi
+[[ $(spctl --status) == 'assessments enabled' ]] || fail 'Gatekeeper must be enabled.'
 work=$(mktemp -d /private/tmp/bolt-verify.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 
 # Hash the private copy that ditto will actually read.
 cp "$archive" "$work/download.zip"
+if [[ $require_quarantine == true ]]; then
+    quarantine "$work/download.zip" || fail 'Private copy lost the download quarantine.'
+fi
 digest=$(shasum -a 256 < "$work/download.zip")
 [[ ${digest%% *} == "$2" ]] || fail 'ZIP SHA-256 mismatch. Nothing extracted.'
 printf 'macOS %s arm64, archive SHA-256 %s\n' "$(sw_vers -productVersion)" "$2"
-ditto -x -k "$work/download.zip" "$work/unpacked"
+ditto --qtn -x -k "$work/download.zip" "$work/unpacked"
 app=$work/unpacked/Bolt.app
 bin=$app/Contents/MacOS
 shopt -s dotglob nullglob
@@ -57,3 +72,8 @@ spctl --assess --type execute --ignore-cache --no-cache --verbose=2 "$app" 2>&1 
 grep -qx 'source=Notarized Developer ID' "$work/assessment" || fail 'Unexpected Gatekeeper approval source.'
 version=$(plutil -extract BoltEngineVersion raw -o - "$app/Contents/Info.plist")
 printf 'PASS Bolt %s, stapled ticket and Gatekeeper assessment\n' "$version"
+if [[ $require_quarantine == true ]]; then
+    echo 'PASS Quarantine present on the original ZIP and verified copy.'
+else
+    echo 'PENDING Run --require-quarantine on a fresh browser download on a clean Mac.'
+fi

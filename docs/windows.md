@@ -146,9 +146,11 @@ through Qt, runs the four examples and exercises container logs, guarded stop
 and MCP jobs and services. The dev.33 tests also compare the
 [Docker API container view](desktop.md#inspect-docker-api-containers) with the Windows named pipe
 before and after stop, start and restart. The suite checks a named volume across an engine restart,
-simulates an interrupted setup with an outdated guest executable, reruns the
-same installer and confirms that the original volume survives uninstall and
-reinstall. The test runs only on a disposable
+simulates an interrupted setup with an outdated guest executable and a missing
+installed file, reruns the same installer and confirms that the original volume
+survives uninstall and reinstall. Before launching Bolt after installation,
+repair or reinstall, the test checks every installed payload file against the
+checksum-verified portable ZIP. The test runs only on a disposable
 GitHub-hosted Windows x64 machine, in its own CI job after the packages are
 uploaded. Hosted machines have occasionally frozen while WSL 2 was running.
 When that job ends without a log, repeat only that job with
@@ -204,8 +206,10 @@ expected publisher certificate and a timestamp certificate on Setup, the
 four installed Windows executables and `unins000.exe`. It compares every
 file in the approved ZIP with its installed copy, including the Qt libraries,
 Python extensions, WSL mapping helper, Linux engine and Alpine archive.
-The uninstaller is generated separately. Other files absent from the ZIP
-are outside this check. The script reads the archive in place and never
+Inno Setup adds its own signed uninstaller and bookkeeping files
+(`unins000.dat` and optionally `unins000.msg`). Any other file outside the ZIP
+or a link inside the installation blocks verification. Investigate unexpected
+files before starting the app. The script reads the archive in place and never
 starts Bolt, Setup, the uninstaller or WSL. A nonzero exit blocks promotion.
 The unsigned dev.33 preview will fail.
 See [Microsoft's signature checks](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature),
@@ -215,8 +219,16 @@ and [Inno Setup signing](https://jrsoftware.org/ishelp/topic_setup_signtool.htm)
 Record these separate checks on physical x64 hardware before promotion.
 
 1. On a clean test PC without WSL, decline the setup prompt and confirm
-   installation waits. Reopen Bolt, approve the Microsoft WSL installation
-   prompt, restart Windows and confirm setup resumes after sign-in.
+   installation waits. Add `-ResumeState Cleared` to the full verification
+   command to confirm Bolt has no pending sign-in command. Reopen Bolt and
+   approve Microsoft's WSL installation prompt. When Bolt reports that it
+   will reopen, run the full check with `-ResumeState Scheduled` before
+   restarting Windows. It requires a RunOnce entry naming exactly this
+   installation's quoted `Bolt.exe` without arguments. After restarting,
+   observe Bolt finish setup at sign-in and repeat the check with
+   `-ResumeState Cleared`. Windows can remove the entry even if the app
+   fails to start, so check both. If policy prevents scheduling, record
+   that limitation and verify manual launch separately.
 2. Run a starter job and keep a named volume with known data. Restart the
    engine and verify the volume. Stop the engine and close Bolt before
    rerunning the same verified Setup to repair the app. Repeat the full
@@ -233,6 +245,8 @@ Once the managed guest is ready, open **Runtime → [MCP Code Mode](mcp.md)** an
 
 ## Check a Windows database upgrade
 
-The [WSL 2 upgrade job](../desktop/tests/upgrade_wsl.py) runs on a fresh GitHub-hosted Windows x64 runner with WSL available. It checks the dev.30 installer digest, installs that version and writes a record to PostgreSQL 16 as a non-root service. It backs up the stopped store, installs the proposed build and compares the installed engine with the downloaded package and guest. It checks the same database after a process crash and engine restart, then restores a separate copy with the previous installer. The restored database should have only the first record. The initial installation and the upgrade must pass the desktop startup check. Because the dev.30 desktop rejects digest-qualified image names, the rollback check restores the previous guest executable and verifies the database through the dev.30 engine pipe. It does not establish that the old GUI can open the restored store.
+The [WSL 2 upgrade job](../desktop/tests/upgrade_wsl.py) runs on a fresh GitHub-hosted Windows x64 runner with WSL available. It checks the pinned dev.33 installer digest, installs that version and writes a record to PostgreSQL 16 as a non-root service. It backs up the stopped store, installs the proposed build and compares the installation with the candidate ZIP and the running guest with its packaged engine. It adds a second record and checks both records after a process crash and engine restart.
+
+Rollback runs the dev.33 installer against a separate copy of the backup. The job requires Desktop startup to pass and the same database to contain only its original record. It writes a different second record to the restored database, then reopens the upgraded store with the candidate and checks that only its own two records are present. The original backup remains untouched.
 
 This job terminates its own WSL distribution between installations. It refuses to run on personal machines. It cannot check first-time WSL elevation or a real PC reboot.

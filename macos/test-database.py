@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -27,7 +28,8 @@ def test(previous, candidate):
         print(role, "guest.img SHA-256", hashlib.sha256(guest.read_bytes()).hexdigest(), flush=True)
 
     root = Path(tempfile.mkdtemp(prefix="bolt-postgres.", dir="/private/tmp"))
-    store = root / "engine"
+    upgraded = root / "engine"
+    store = upgraded
     backup = root / "backup"
     restored = root / "rollback"
     config = root / "docker"
@@ -83,6 +85,15 @@ def test(previous, candidate):
             time.sleep(1)
         obj = json.loads(docker("inspect", cid))[0]
         require(obj["Id"] == cid and obj["State"]["Running"], "Container identity changed")
+        require(obj["Image"] == image_id and
+                docker("image", "inspect", "--format", "{{.Id}}", IMAGE) == image_id,
+                "PostgreSQL image changed")
+        host = obj["HostConfig"]
+        require(host["NetworkMode"] == "none" and host["RestartPolicy"]["Name"] == "unless-stopped",
+                "Database network or restart policy changed")
+        uid = docker("exec", cid, "id", "-u", "postgres")
+        ids = docker("exec", cid, "awk", '/^Uid:/ {print $2, $3}', "/proc/1/status").split()
+        require(int(uid) > 0 and ids == [uid, uid], "Postmaster must run as the postgres user")
         require(any(m["Name"] == "pgdata" and m["Destination"] == "/var/lib/postgresql/data"
                     for m in obj["Mounts"] if m["Type"] == "volume"), "Data volume changed")
 
@@ -101,6 +112,9 @@ def test(previous, candidate):
         require(not docker("ps", "-aq"), "Expected a clean VM")
         print("Pulling", IMAGE, flush=True)
         docker("pull", IMAGE, timeout=600)
+        image_id = docker("image", "inspect", "--format", "{{.Id}}", IMAGE)
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", image_id), "Missing PostgreSQL image ID")
+        print("PostgreSQL image", image_id, flush=True)
         cid = docker("run", "-d", "--pull", "never", "--name", "db", "--restart", "unless-stopped",
                      "--network", "none", "-e", "POSTGRES_PASSWORD",
                      "-v", "pgdata:/var/lib/postgresql/data", IMAGE)
@@ -125,6 +139,13 @@ def test(previous, candidate):
         app, store = previous, restored
         start()
         verify("rollback to pre-upgrade backup", [before])
+        marker = secrets.token_hex(16)
+        sql(f"INSERT INTO proof VALUES (3,'{marker}')")
+        verify("write to restored copy", [before, marker])
+        stop()
+        app, store = candidate, upgraded
+        start()
+        verify("upgraded store intact after rollback", [before, after])
     except subprocess.CalledProcessError as exc:
         if exc.stderr:
             print(exc.stderr.replace(env["POSTGRES_PASSWORD"], "[redacted]"), flush=True)

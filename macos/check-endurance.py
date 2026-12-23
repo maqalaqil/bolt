@@ -1,13 +1,17 @@
-"""Validate a complete seven-day JSONL log from test-endurance.py offline."""
+"""Check a seven-day JSONL log from test-endurance.py without contacting the VM."""
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
 
 
 WEEK = 7 * 24 * 3600
-ARTIFACTS = ("guest.img", "initramfs", "vmlinuz", "bolt", "BoltGuest")
+ARTIFACTS = (
+    "Resources/guest.img", "Resources/initramfs", "Resources/vmlinuz",
+    "Resources/bin/bolt", "MacOS/BoltGuest",
+)
 
 
 def require(ok, message):
@@ -21,7 +25,23 @@ def unique(pairs):
     return obj
 
 
-def check(lines):
+def verify_artifacts(hashes, app):
+    for relative in ARTIFACTS:
+        key = Path(relative).name
+        digest = hashes.get(key) if isinstance(hashes, dict) else None
+        require(isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest),
+                f"missing or invalid digest for {key}")
+        if app is not None:
+            path = app / "Contents" / relative
+            require(path.is_file() and path.stat().st_size, f"missing or empty {key}")
+            actual = hashlib.sha256()
+            with path.open("rb") as src:
+                for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                    actual.update(chunk)
+            require(actual.hexdigest() == digest, f"digest mismatch for {key}")
+
+
+def check(lines, *, app=None, progress=False, now=None):
     probes = elapsed = count = 0
     previous = None
     passed = False
@@ -39,21 +59,21 @@ def check(lines):
             seconds, interval = row.get("seconds"), row.get("interval")
             require(type(seconds) is int and seconds >= WEEK, "requires at least seven days")
             require(type(interval) is int and 3 <= interval <= 60, "invalid interval")
-            hashes = row.get("sha256")
-            for key in ARTIFACTS:
-                digest = hashes.get(key) if isinstance(hashes, dict) else None
-                require(isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest),
-                        f"missing or invalid digest for {key}")
-            previous = stamp
+            verify_artifacts(row.get("sha256"), app)
+            max_gap = max(30, 2 * interval)
+            start = previous = stamp
             continue
 
         require(stamp >= previous, "timestamps went backwards")
         number = row.get("probes")
         if event == "passed":
             require(elapsed >= seconds, "premature pass")
+            require((previous - start).total_seconds() >= seconds,
+                    "probe timestamps do not cover the requested duration")
             require(type(number) is int and number == probes, "wrong final probe count")
             require(type(row.get("seconds")) is int and row["seconds"] == seconds,
                     "wrong final duration")
+            previous = stamp
             passed = True
             continue
 
@@ -61,7 +81,7 @@ def check(lines):
         require(type(number) is int and number == probes + 1, "missing or duplicate probe")
         current, heartbeat, gap = row.get("elapsed"), row.get("count"), row.get("gap")
         minimum = interval if probes else 3
-        require(type(gap) in (int, float) and minimum <= gap <= max(30, 2 * interval),
+        require(type(gap) in (int, float) and minimum <= gap <= max_gap,
                 "invalid observation gap")
         # Elapsed is truncated to seconds. Gap is the larger of monotonic
         # and wall-clock intervals rounded to hundredths of a second.
@@ -70,21 +90,38 @@ def check(lines):
         wall = (stamp - previous).total_seconds()
         require(wall >= minimum - 1, "timestamps did not advance with probes")
         if probes:
+            require(wall <= max_gap, "observation gap exceeds limit")
             require(abs(max(wall, current - elapsed) - gap) <= 1.01,
                     "gap disagrees with timestamps")
         require(type(heartbeat) is int and heartbeat > count, "heartbeat stalled or reset")
         probes, elapsed, count, previous = number, current, heartbeat, stamp
-    require(passed, "incomplete run")
+    require(probes, "missing probes")
+    # Read the clock after reaching EOF. A new probe can arrive during hashing.
+    age = ((now or datetime.now(timezone.utc)) - previous).total_seconds()
+    require(age >= 0, "timestamp in the future")
+    if progress:
+        require(not passed, "run finished, rerun without --progress")
+        require(age <= max_gap, "stale last probe")
+    else:
+        require(passed, "incomplete run")
     return probes
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
+    parser.add_argument("--app", type=Path, help="compare all five starting hashes with this app bundle")
+    parser.add_argument("--progress", action="store_true",
+                        help="check a fresh partial run only, without certifying completion")
     args = parser.parse_args()
     try:
         with args.log.open(encoding="utf-8") as lines:
-            total = check(lines)
+            total = check(lines, app=args.app, progress=args.progress)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Invalid endurance evidence: {error}\n")
-    print(f"Verified a complete endurance log with {total} probes.")
+    if args.progress:
+        print(f"In progress with {total} valid probes. A seven-day pass is still pending.")
+    else:
+        print(f"Verified a complete endurance log with {total} probes.")
+    if args.app:
+        print("All five runtime digests match the supplied app.")

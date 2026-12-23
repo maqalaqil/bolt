@@ -8,7 +8,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}\z')][string]$InstallerSha256,
     [Parameter(ParameterSetName='Setup', Mandatory)][switch]$InstallerOnly,
     [Parameter(ParameterSetName='Installed', Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}\z')][string]$ZipSha256,
-    [Parameter(ParameterSetName='Installed')][string]$InstallDirectory
+    [Parameter(ParameterSetName='Installed')][string]$InstallDirectory,
+    [Parameter(ParameterSetName='Installed')][ValidateSet('Scheduled','Cleared')][string]$ResumeState
 )
 
 $ErrorActionPreference = 'Stop'
@@ -52,6 +53,30 @@ function Read-Payload($Archive) {
     return $files
 }
 
+function Check-Inventory([string]$Directory, [string]$Prefix, $Files) {
+    if ((Get-Item -LiteralPath $Directory -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'unexpected directory link'
+    }
+    foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
+        $name = $Prefix + $item.Name
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "unexpected link at $name" }
+        if ($item.PSIsContainer) {
+            Check-Inventory $item.FullName "$name/" $Files
+        } elseif ($name -notin @('unins000.exe', 'unins000.dat', 'unins000.msg') -and
+                  -not $Files.ContainsKey($name)) {
+            throw "unexpected installed file $name"
+        }
+    }
+}
+
+function Read-Resume {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\RunOnce')
+    if ($null -eq $key) { return $null }
+    try {
+        return $key.GetValue('BoltDesktopCompleteSetup', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    } finally { $key.Dispose() }
+}
+
 $base = 'Bolt-windows-x86_64'
 $setup = Join-Path $ReleaseDirectory "$base-Setup.exe"
 try {
@@ -72,6 +97,21 @@ if (-not $InstallerOnly) {
         Write-Output 'PASS ZIP checksum'
     } catch { $failed.Add("ZIP - $($_.Exception.Message)") }
 
+    if ($null -ne $payload) {
+        try { Check-Inventory $InstallDirectory '' $payload }
+        catch { $failed.Add("Installation - $($_.Exception.Message)") }
+    }
+    if ($ResumeState) {
+        $command = Read-Resume
+        if ($ResumeState -eq 'Scheduled') {
+            $exe = (Get-Item -LiteralPath (Join-Path $InstallDirectory 'Bolt.exe')).FullName
+            if ($command -isnot [string] -or $command -ne ('"' + $exe + '"')) {
+                $failed.Add('Expected one-time setup for the installed Bolt.exe without arguments.')
+            }
+        } elseif ($null -ne $command) {
+            $failed.Add('The one-time Bolt setup entry is still present.')
+        }
+    }
     $programs = @('Bolt.exe', 'bolt-engine.exe', 'bolt-mcp.exe', 'bolt-mesh.exe')
     $guest = @('bolt-idmap', 'engine/bolt', 'engine/alpine.tar.gz', 'engine/SHA256SUMS')
     $required = $programs + $guest + 'unins000.exe'
@@ -116,5 +156,6 @@ if (-not $InstallerOnly) {
 }
 
 if ($failed.Count) { throw ("Windows verification failed:`n" + ($failed -join "`n")) }
+if ($ResumeState) { Write-Output "PASS Bolt RunOnce entry $ResumeState" }
 if ($InstallerOnly) { Write-Output 'PENDING Installed files have not been checked.' }
 Write-Output 'MANUAL Check WSL elevation, reboot, first launch, repair and upgrade on physical Windows hardware.'

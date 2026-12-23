@@ -1,5 +1,6 @@
 """Offline checks for the release report gate using synthetic data."""
 
+import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -69,10 +70,52 @@ class LabResults(unittest.TestCase):
 
     def test_missing_digests_or_inconsistent_totals(self):
         for key, value in (("helper_sha256", "bad"), ("strict", 1),
+                           ("cli_sha256", None), ("kernel_sha256", "bad"),
                            ("clean_runs", 13), ("first_successes", 14.0)):
             report = passing_report()
             report[key] = value
             self.assertTrue(list(problems(report)), key)
+
+    def test_candidate_must_match_all_five_runtime_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory) / "private-name.app"
+            report = passing_report()
+            files = {}
+            for key, relative in (("guest_sha256", "Resources/guest.img"),
+                                  ("helper_sha256", "MacOS/BoltGuest"),
+                                  ("initrd_sha256", "Resources/initramfs"),
+                                  ("kernel_sha256", "Resources/vmlinuz"),
+                                  ("cli_sha256", "Resources/bin/bolt")):
+                path = app / "Contents" / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(key.encode())
+                report[key] = hashlib.sha256(path.read_bytes()).hexdigest().upper()
+                files[key] = path
+            self.assertFalse(list(problems(report, app)))
+            for key, path in files.items():
+                old = report.copy()
+                del old[key]
+                self.assertTrue(list(problems(old, app)), key)
+                for contents in (b"changed", b"", None):
+                    if contents is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(contents)
+                    errors = list(problems(report, app))
+                    self.assertTrue(any(key in error for error in errors), errors)
+                    self.assertNotIn("private-name", str(errors))
+                path.write_bytes(key.encode())
+
+            path = Path(directory) / "report.json"
+            path.write_text(json.dumps(report), encoding="utf-8")
+            cmd = [sys.executable, str(SCRIPT), str(path), "--app", str(app)]
+            run = subprocess.run(cmd, text=True, capture_output=True, timeout=5)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("Matched 5 runtime digests", run.stdout)
+            files["cli_sha256"].write_bytes(b"new CLI")
+            run = subprocess.run(cmd, text=True, capture_output=True, timeout=5)
+            self.assertEqual(run.returncode, 1)
+            self.assertIn("candidate mismatch for cli_sha256", run.stderr)
 
     def test_command_exit_codes_and_privacy(self):
         with tempfile.TemporaryDirectory() as directory:
