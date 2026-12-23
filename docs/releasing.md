@@ -37,7 +37,7 @@ Check the sanitized results against the same app extracted from the verified rel
 python3 -B scripts/check-lab-results.py /path/to/results.json --app /path/to/Bolt.app
 ```
 
-The checker fails if a component is missing, empty or has a different digest. It also requires exactly one result for each run from 1 to 14, complete pod counts, successful first and subsequent responses, independent verification, clean teardown flags and matching totals. See the [test fixture](../scripts/test_lab_results.py) for the schema and [a completed comparison](../results/fd7704e/) for the scope of the results. Omit `--app` to inspect historical reports that lack kernel and CLI hashes. This checks reported outcomes and digest syntax only.
+The checker fails if a component is missing, empty or has a different digest. It also requires exactly one result for each run from 1 to 14, complete pod counts, successful first and subsequent responses, independent verification, clean teardown flags and matching totals. See the [test fixture](../scripts/test_lab_results.py) for the schema and the [dev.33 report](../results/0.3-dev.33/) for an example where all nodes were ready and the first-response check still failed. The [earlier comparison](../results/fd7704e/) includes a passing native build. Omit `--app` to inspect historical reports that lack kernel and CLI hashes. This checks reported outcomes and digest syntax only.
 
 ### Mac stress and endurance tests
 

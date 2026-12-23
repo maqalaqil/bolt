@@ -203,7 +203,7 @@ Bolt accepts the exact Mac proxy path, `/var/run/docker.sock` or `/run/docker.so
 
 For **Floci 2.2.0 on dev.29 and later**, use your existing Compose file with the shared network and socket mount. Remove any override that was only needed to set `container=bolt` on dev.28. Check `docker --context bolt ps` for sibling containers, then use the cluster’s kubeconfig and `kubectl get nodes` to confirm the local node is Ready.
 
-[See the dev.31 test results](../results/0.3-dev.31/) for the VM size, node readiness checks and first HTTP responses.
+Check the application through its published ingress as well. In the [dev.33 test](../results/0.3-dev.33/), all 14 local nodes were ready, but one first request timed out.
 
 If pods are evicted, check `kubectl describe node` for `DiskPressure` and check free space on the Mac as well as in the VM. A sparse virtual disk can advertise more capacity than the Mac has free. Expanding it cannot free space on the Mac.
 
@@ -339,7 +339,7 @@ Expect `linux/arm64`. You can also wrap a build script that calls Maven, for exa
 
 Bolt sets `DOCKER_HOST` to the selected Bolt engine, clears Docker context and TLS overrides, and appends `-Djib.from.platforms=linux/arm64` to `MAVEN_OPTS` for that process tree. It leaves the parent shell and Docker configuration alone. The child command's exit status passes through. A missing socket, conflicting `DOCKER_DEFAULT_PLATFORM` or explicit Jib platform in the arguments or Java/Maven environment stops the command.
 
-Use this only when you intend to override the project's Jib platform. Check that the base image and any native libraries support ARM64. A script that clears Maven options or reuses an existing image may skip the setting. Request a fresh build or a new tag and inspect it. Existing images keep their architecture. Dockerfiles, Gradle and ordinary launches are unchanged. See the [dev.31 release results](../results/0.3-dev.31/) and the earlier [build comparison](../results/fd7704e/) for the first-request checks.
+Use this only when you intend to override the project's Jib platform. Check that the base image and any native libraries support ARM64. A script that clears Maven options or reuses an existing image may skip the setting. Request a fresh build or a new tag and inspect it. Existing images keep their architecture. Dockerfiles, Gradle and ordinary launches are unchanged. See the [dev.33 release results](../results/0.3-dev.33/) and the earlier [build comparison](../results/fd7704e/) for the first-request checks.
 
 ### Run x86-64 images
 
