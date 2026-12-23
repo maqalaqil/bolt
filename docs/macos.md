@@ -1,6 +1,6 @@
 # Bolt for macOS
 
-Open [Mesh](../mesh/README.md) with Command+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.32 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
+Open [Mesh](../mesh/README.md) with Command+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.33 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
 
 Choose **Environments** in Bolt Desktop to [manage a remote Linux host](remote.md) through the Mac’s system SSH client. This connection runs outside the private VM. Closing the app leaves remote workloads running.
 
@@ -8,7 +8,7 @@ The complete Apple silicon app includes the Linux engine, an Alpine image, a ker
 
 ## Start here
 
-Download the [Apple Silicon app ZIP · dev.32](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.32/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.32/Bolt-macOS-arm64.zip.sha256). The dev.32 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.32/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
+Download the [Apple Silicon app ZIP · dev.33](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.33/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.33/Bolt-macOS-arm64.zip.sha256). The dev.33 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.33/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
 
 In the download folder, run `shasum -a 256 -c Bolt-macOS-arm64.zip.sha256`. If the checksum passes, extract the ZIP with Archive Utility and drag **Bolt** into **Applications**. Keep macOS security checks enabled.
 
@@ -51,7 +51,7 @@ Log and stop requests include the supervisor ID. If another container takes the 
 
 ### Images and storage
 
-The dev.32 Mac app can display native services whose images use a registry path or a SHA-256 digest. The native script picker and archive import still require a short local tag.
+The dev.33 Mac app can display native services whose images use a registry path or a SHA-256 digest. The native script picker and archive import still require a short local tag.
 
 **Images** starts with `alpine:demo`. Select **Import archive…** to add a trusted ARM64 Linux root filesystem tar or tar.gz up to 512 MiB. Use a flattened filesystem with `/bin/sh`, such as a container export. Multi-layer Docker save archives need conversion before import. Choose an unused local tag, review the filename and confirm. The app sends only the selected file into the guest. It never mounts your Mac folders. No script runs during import.
 
@@ -103,7 +103,7 @@ Use **Scripts** for a one-off check. The example below uses the bundled image wi
 
 ## Use Docker tools on the Mac
 
-In source builds after dev.32, the guest retries smaller writes when a socket runs out of buffer space. If even small writes keep returning `ENOBUFS` for five seconds without progress, the relay closes the connection. Check the container’s state before repeating a command that may already have run. Ordinary transfers have no new time limit.
+In dev.33, the guest retries smaller writes when a socket runs out of buffer space. If even small writes keep returning `ENOBUFS` for five seconds without progress, the relay closes the connection. Check the container’s state before repeating a command that may already have run. Ordinary transfers have no new time limit.
 
 Bolt Linux also serves the [Docker API](api.md) on a private Unix socket. Any Docker client on the Mac can use it. Install the Docker CLI yourself, Bolt does not include it. The `bolt` command is in the app bundle.
 
@@ -136,7 +136,7 @@ The app and the command use the same engine. If the app started Linux, quitting 
 
 ### Check MCP access
 
-On macOS 13.5 or later, connect a client from **Runtime → MCP Code Mode**. Start with the [read-only connection check](mcp.md#choose-permissions). The dev.32 guest accepts offline MCP jobs and services with run permission. Restart the updated guest and reconnect clients after upgrading from dev.30. The client and the guest enforce separate checks.
+On macOS 13.5 or later, connect a client from **Runtime → MCP Code Mode**. Start with the [read-only connection check](mcp.md#choose-permissions). The dev.33 guest accepts offline MCP jobs and services with run permission. Restart the updated guest and reconnect clients after upgrading from dev.30. The client and the guest enforce separate checks.
 
 ### Restore non-root access to the bundled image
 
@@ -232,7 +232,7 @@ bolt engine status --json
 
 If the engine owns the listener without a matching container, record the output before restarting. When it is safe to interrupt **all** workloads, run `bolt engine restart` and repeat the checks. The VM PID should change. A container that starts automatically may reclaim a port. A plain restart also clears the Docker socket grant for the previous boot.
 
-In dev.32, `bolt engine status` exits with an error if the control socket does not answer while the VM still owns the store. Starting a replacement also fails in this state. Save `engine.log` and retry once the engine is responsive. The guest sends an explicit release message for each published port. This also covers removing a container before its relay starts. On a shared bridge, removing a service closes its listeners and keeps the other services available. See the [port reuse tests](releasing.md#mac-stress-and-endurance-tests). If the engine does not answer a stop request, Bolt checks the VM's disk lock and retries once while the lock is held. If it cannot verify shutdown, restart returns an error. Check the engine log before retrying.
+In dev.33, `bolt engine status` exits with an error if the control socket does not answer while the VM still owns the store. Starting a replacement also fails in this state. Save `engine.log` and retry once the engine is responsive. The guest sends an explicit release message for each published port. This also covers removing a container before its relay starts. On a shared bridge, removing a service closes its listeners and keeps the other services available. See the [port reuse tests](releasing.md#mac-stress-and-endurance-tests). If the engine does not answer a stop request, Bolt checks the VM's disk lock and retries once while the lock is held. If it cannot verify shutdown, restart returns an error. Check the engine log before retrying.
 
 Containers reach the internet through the Mac, also while a VPN is connected: Linux asks the Mac for names.
 
@@ -326,7 +326,7 @@ docker --context bolt run --rm --pull never --network none -v "$PWD:/work" -w /w
 
 ### Build native Java images with Jib
 
-**Since dev.31.** On Apple Silicon, Maven Jib can build an x86-64 image even when the Docker engine runs on ARM64. If the JVM needs Rosetta, startup may compete with other services for a limited CPU budget. To choose a Linux ARM64 base before Jib sends the image to Docker, use the Mac CLI from the dev.32 app.
+**Since dev.31.** On Apple Silicon, Maven Jib can build an x86-64 image even when the Docker engine runs on ARM64. If the JVM needs Rosetta, startup may compete with other services for a limited CPU budget. To choose a Linux ARM64 base before Jib sends the image to Docker, use the Mac CLI from the dev.33 app.
 
 From a trusted Maven project with a multi-architecture base, a JDK, the Maven wrapper, Jib and the Docker CLI, run the following with the Bolt engine running. The example uses Jib Maven plugin 3.5.2.
 

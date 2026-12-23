@@ -86,7 +86,7 @@ The [exec options](services.md#run-a-command-inside-a-service) work with both de
 
 ### Override build settings
 
-In builds from source after dev.32, you can refresh an image for CI without editing the Compose file. For a service named `web` whose Dockerfile declares `ARG VERSION`, run
+In dev.33, you can refresh an image for CI without editing the Compose file. For a service named `web` whose Dockerfile declares `ARG VERSION`, run
 
 ```sh
 bolt compose build --pull --no-cache --build-arg VERSION=1.4.2 web
@@ -250,7 +250,7 @@ A service with `profiles: [debug]` is inactive until you enable the profile with
 ### Service settings
 
 - Each service needs an `image`, a `build`, or both. A service with only `build` gets the image name `PROJECT-SERVICE`. See [image defaults and overrides](#image-defaults-and-overrides) for `command` and `entrypoint`.
-- `build` takes a directory, [an address or a Git repository](build.md#build-without-a-local-directory), or a mapping. The mapping supports `context`, `dockerfile`, `dockerfile_inline`, `args`, `target`, `labels`, `tags`, `additional_contexts`, `secrets`, `ssh`, `extra_hosts`, `network` (`default` or `none`), one entry in `platforms`, `no_cache`, `pull`, and `cache_from` and `cache_to` with [`type=local`](build.md#move-the-cache-between-machines). From source after dev.32, [`no_cache_filter`](build.md#rebuild-selected-stages-with-bolt) accepts a stage name or a list of names. With `additional_contexts: {base: "service:NAME"}`, the image of that service is built first. Services can share one image name if their builds are identical.
+- `build` takes a directory, [an address or a Git repository](build.md#build-without-a-local-directory), or a mapping. The mapping supports `context`, `dockerfile`, `dockerfile_inline`, `args`, `target`, `labels`, `tags`, `additional_contexts`, `secrets`, `ssh`, `extra_hosts`, `network` (`default` or `none`), one entry in `platforms`, `no_cache`, `pull`, and `cache_from` and `cache_to` with [`type=local`](build.md#move-the-cache-between-machines). In dev.33, [`no_cache_filter`](build.md#rebuild-selected-stages-with-bolt) accepts a stage name or a list of names. With `additional_contexts: {base: "service:NAME"}`, the image of that service is built first. Services can share one image name if their builds are identical.
 - `environment` accepts a map or a list of `NAME=VALUE`. A name without a value takes it from your [variables](#variables). If it is unset there, the container does not get it, not even from an `env_file`.
 - `env_file` accepts a path or an ordered list of [environment files](#environment-files).
 - `init: true` runs a small [init process](services.md#run-an-init-process) above the command.
@@ -264,7 +264,7 @@ A service with `profiles: [debug]` is inactive until you enable the profile with
 
 ### CPU time, placement and swap
 
-In builds after dev.32, native Compose applies these service controls in both batch and supervised mode. This example gives the worker up to half a CPU and 32 MiB of swap.
+In dev.33, native Compose applies these service controls in both batch and supervised mode. This example gives the worker up to half a CPU and 32 MiB of swap.
 
 ```yaml
 services:
@@ -286,7 +286,7 @@ Run `bolt compose up` with the [offline example image](#try-an-offline-batch) on
 
 Zero leaves a numeric control at its default. With a memory limit and no explicit swap budget, Bolt allows up to the same amount of swap as memory, subject to host availability.
 
-When you use `docker compose` against Bolt’s [Docker API](api.md), Docker Compose sends these settings as `CpuPeriod`, `CpuQuota`, `CpuShares`, `CpusetCpus` and `MemorySwap` in `HostConfig`. The API takes integer bytes for memory and swap. Use `docker inspect` on the same socket to check the resulting limits. On dev.32 the API rejects `cpu_quota: -1` and reports a standalone positive quota in `NanoCpus`. Builds after dev.32 accept `-1` and report positive quotas in microseconds.
+When you use `docker compose` against Bolt’s [Docker API](api.md), Docker Compose sends these settings as `CpuPeriod`, `CpuQuota`, `CpuShares`, `CpusetCpus` and `MemorySwap` in `HostConfig`. The API takes integer bytes for memory and swap. Use `docker inspect` on the same socket to check the resulting limits. On dev.32 the API rejects `cpu_quota: -1` and reports a standalone positive quota in `NanoCpus`. Dev.33 builds accept `-1` and report positive quotas in microseconds.
 
 ### Memory reservations
 
@@ -370,9 +370,9 @@ Paths are relative to the project directory and can lead outside it. They must n
 
 Services are offline by default. For separate addresses and service-name DNS, use the [bridge example](../examples/bridge.yaml) and [networking guide](networking.md). Set `internal: true` for a private project or `internal: false` to grant all bridge members [outbound IPv4](networking.md#enable-outbound-access). Bolt accepts one bridge per project. Use `network_mode: none` to isolate individual services.
 
-In builds after dev.32, set `hostname: web` and `domainname: example.test` to give a service its own domain. Read it with `cat /proc/sys/kernel/domainname` even when offline. On a private loopback or bridge, Bolt’s generated `/etc/hosts` lists `web.example.test` and `web` together. This leaves DNS search settings and aliases for other services unchanged. Bolt rejects domains longer than 64 bytes or containing anything outside ASCII letters, digits, dots, underscores and hyphens.
+In dev.33, set `hostname: web` and `domainname: example.test` to give a service its own domain. Read it with `cat /proc/sys/kernel/domainname` even when offline. On a private loopback or bridge, Bolt’s generated `/etc/hosts` lists `web.example.test` and `web` together. This leaves DNS search settings and aliases for other services unchanged. Bolt rejects domains longer than 64 bytes or containing anything outside ASCII letters, digits, dots, underscores and hyphens.
 
-Builds after dev.32 also accept `dns_search` and `dns_opt` on a bridged service to customize its `/etc/resolv.conf`. Run this example with `bolt compose up` after importing the [offline example image](#try-an-offline-batch).
+Dev.33 builds also accept `dns_search` and `dns_opt` on a bridged service to customize its `/etc/resolv.conf`. Run this example with `bolt compose up` after importing the [offline example image](#try-an-offline-batch).
 
 ```yaml
 networks:
@@ -391,7 +391,7 @@ The `dns_search` and `dns_opt` lists each accept up to 32 entries and 1,024 byte
 
 #### Choose a service’s DNS servers
 
-In builds after dev.32, native Compose accepts `dns` on an explicitly outbound bridge. Set `internal: false` on the project bridge or use `network_mode: slirp` without a declared network. This grants outbound IPv4 access. Keep private bridges internal when services only need local names.
+In dev.33, native Compose accepts `dns` on an explicitly outbound bridge. Set `internal: false` on the project bridge or use `network_mode: slirp` without a declared network. This grants outbound IPv4 access. Keep private bridges internal when services only need local names.
 
 Replace the example addresses with one to three reachable IPv4 DNS servers. Use `bolt compose config` to check the file for warnings before running `bolt compose up`.
 

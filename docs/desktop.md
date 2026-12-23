@@ -6,7 +6,7 @@ Use **Containers** for long-running applications. Select a running container to 
 
 ## Open the app
 
-The desktop installers include the Linux engine, Alpine 3.22.8, Python and Qt. Download the installer and matching checksum from the [Bolt dev.32 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.32). Verify the source and digest before installing a development build. The Linux and Windows builds are unsigned. Portable archives also include the engine and image. Keep all extracted files together.
+The desktop installers include the Linux engine, Alpine 3.22.8, Python and Qt. Download the installer and matching checksum from the [Bolt dev.33 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.33). Verify the source and digest before installing a development build. The Linux and Windows builds are unsigned. Portable archives also include the engine and image. Keep all extracted files together.
 
 ### Linux
 
@@ -37,7 +37,7 @@ The list includes active background containers started with Bolt Desktop or `bol
 
 ## Run a different image
 
-In the dev.32 Linux and Windows apps, the local image list accepts registry paths such as `registry.example/team/api:dev` and SHA-256 references such as `postgres@sha256:…` with a full 64-digit digest. Launching these references uses `--pull never`. If the image disappeared, refresh the list. Archive imports still use a short local tag. The dev.30 app can fail to open a store containing these names even when the engine works.
+In the dev.33 Linux and Windows apps, the local image list accepts registry paths such as `registry.example/team/api:dev` and SHA-256 references such as `postgres@sha256:…` with a full 64-digit digest. Launching these references uses `--pull never`. If the image disappeared, refresh the list. Archive imports still use a short local tag. The dev.30 app can fail to open a store containing these names even when the engine works.
 
 Open **Images** to search local tags and digests. Select **Run…** beside an image. The review dialog reads the selected local image's settings when you open it or change images. You choose when to run.
 
@@ -82,7 +82,7 @@ For a running native service, select **Containers → Settings** to inspect conf
 
 By default the list refreshes every three seconds while **Containers** is visible. Search by container name, image, status or Linux PID.
 
-In the dev.32 Linux and Windows desktop, **All states** filters native services by exact status or health. For example, **Healthy** excludes unhealthy services. **No health data** includes older supervisors that report no check result. Combine this filter with a search for a supervisor ID prefix, address or port. **Clear filters** resets both controls when nothing matches.
+In the dev.33 Linux and Windows desktop, **All states** filters native services by exact status or health. For example, **Healthy** excludes unhealthy services. **No health data** includes older supervisors that report no check result. Combine this filter with a search for a supervisor ID prefix, address or port. **Clear filters** resets both controls when nothing matches.
 
 The new **Ports** column shows the host port first. For example, `31234:80 +1` means port 31234 on the Linux host or WSL guest maps to container port 80, with one more mapping. UDP mappings include `/udp`. Search checks every mapping and displays the first match. Hover over a cell or open **Inspect** to see all addresses. This list covers the same native services as before. Use the [separate snapshot](#inspect-docker-api-containers) for containers managed by the Docker API.
 
@@ -92,7 +92,7 @@ Bolt checks the supervisor ID with every log and stop request. If another contai
 
 ## Inspect Docker API containers
 
-In Linux and Windows source builds after dev.32, open **Containers → Docker API…**. Check the runtime and socket shown, then choose **Load containers**. This reads the selected Bolt server once, including stopped and paused containers. Use **Refresh** for a new snapshot. The window never starts a server or changes the Docker context.
+In the Linux and Windows dev.33 apps, open **Containers → Docker API…**. Check the runtime and socket shown, then choose **Load containers**. This reads the selected Bolt server once, including stopped and paused containers. Use **Refresh** for a new snapshot. The window never starts a server or changes the Docker context.
 
 - On Linux or in a custom WSL distribution, start [the local API](api.md#run-a-job) in the same store as Desktop. The socket is `$BOLT_HOME/run/bolt.sock`. The default store is `$HOME/.local/share/bolt`.
 - In the managed Windows guest, [start the engine](windows.md#use-docker-tools-on-windows) with `bolt-engine start` in PowerShell. The window uses `/mnt/wsl/bolt/docker.sock` inside that guest. If the relay only has a private fallback socket, use the Docker CLI on the Windows pipe. The window never probes another endpoint.

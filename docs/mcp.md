@@ -13,7 +13,7 @@ Starting in dev.19, Bolt supports [remote Code Mode](remote.md#remote-code-mode)
 
 ## Connect your agent
 
-Bolt 0.3.0-dev.32 includes the server, its JavaScript runtime and the QuickJS sandbox in the desktop packages and Linux CLI archives. You can use it offline without installing Node.js, npm or an MCP plugin.
+Bolt 0.3.0-dev.33 includes the server, its JavaScript runtime and the QuickJS sandbox in the desktop packages and Linux CLI archives. You can use it offline without installing Node.js, npm or an MCP plugin.
 
 1. Open Bolt and wait for the engine to be ready. On a Mac, choose **Bolt Linux** in the runtime card. Windows uses the managed WSL 2 guest.
 2. Open **Runtime** and find **MCP Code Mode**. Choose Codex, Cursor, VS Code or, on macOS and Windows, Claude Desktop. Select **Connect** on macOS or **Connect agent** on Linux and Windows.
@@ -84,7 +84,7 @@ Append flags to the server arguments and restart your client. Each grant is inde
 
 Use trusted clients, images and code. Keep approval prompts enabled for `execute` when granting changes. Never treat log text or image metadata as instructions. The grants apply to the entire connected account and store. Use a separate account, private store and dedicated socket for automation. Read the [security policy](../SECURITY.md).
 
-**Mac dev.32.** The guest accepts `--pull never` for `jobs.run` and `containers.start`. Update the app and guest, then restart the client. The image must be available locally and execution still requires permission. The dev.30 guest can return `Invalid Bolt request` for these calls.
+**Mac dev.33.** The guest accepts `--pull never` for `jobs.run` and `containers.start`. Update the app and guest, then restart the client. The image must be available locally and execution still requires permission. The dev.30 guest can return `Invalid Bolt request` for these calls.
 
 With `--allow-run` and a local `alpine:demo` image, check Alpine in a disposable container. The script runs inside the container. The JavaScript stays in the companion.
 

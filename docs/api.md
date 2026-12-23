@@ -634,7 +634,7 @@ The create query takes `name` and `platform`. Images are stored for the host’s
 | Memory, MemoryReservation | Integer bytes. The kernel rounds down to whole pages. |
 | MemorySwap | Integer bytes for memory and swap together, or `-1` for no swap limit. A positive total requires `Memory` and must be at least that large. |
 | NanoCpus | Billionths of a CPU in increments of 10,000, from 10,000,000. For example 375,000,000 grants 0.375 CPU. Excludes `CpuQuota` and `CpuPeriod`. |
-| CpuQuota, CpuPeriod | Integer microseconds. The default period is 100,000. After dev.32, `CpuQuota: -1` also clears the CPU cap. |
+| CpuQuota, CpuPeriod | Integer microseconds. The default period is 100,000. In dev.33, `CpuQuota: -1` also clears the CPU cap. |
 | CpuShares | Integer from 2 to 262,144. |
 | CpusetCpus, CpusetMems | Lists such as `"0-2,4"`. |
 | PidsLimit | Integer from 1 to 2,147,483,647 tasks. |
@@ -643,7 +643,7 @@ The create query takes `name` and `platform`. Images are stored for the host’s
 
 On creation, a missing field, `null` or `0` selects the default. On update those values leave existing limits unchanged. `PidsLimit` also accepts `-1` to remove the task limit. Before resolving an image, the server rejects unsupported fields and invalid limits. CPU time, memory and task limits work [without setup in a systemd user session](limits.md#set-up-a-host). A parent-side launch failure, including unavailable controllers, returns HTTP 500. Failures during child setup appear as exit status 125. The server never retries without the requested limits. Inspect returns all limits, and `State.OOMKilled` after the kernel stopped a job for lack of memory.
 
-In builds after dev.32, inspect keeps an explicit CPU quota in `CpuQuota` and reports its effective `CpuPeriod` even if the client omitted the period. Clearing the quota with `-1` leaves any configured period in place and reports `CpuQuota: 0`. Requests using `NanoCpus` alone still report the limit in billionths of a CPU.
+In dev.33, inspect keeps an explicit CPU quota in `CpuQuota` and reports its effective `CpuPeriod` even if the client omitted the period. Clearing the quota with `-1` leaves any configured period in place and reports `CpuQuota: 0`. Requests using `NanoCpus` alone still report the limit in billionths of a CPU.
 
 ## MCP Code Mode
 

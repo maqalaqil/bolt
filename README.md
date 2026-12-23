@@ -18,15 +18,15 @@ Bolt is an open-source container engine written in Rust. Run a database for a pr
 
 ## Desktop apps
 
-The [dev.32 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.32) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.32/SHA256SUMS) before installing.
+The [dev.33 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.33) includes the engine, an offline Alpine image, [Bolt Mesh](mesh/README.md) and MCP Code Mode. Pick your platform and verify the [SHA-256 checksum](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.33/SHA256SUMS) before installing.
 
 | Platform | Download | Runtime |
 | --- | --- | --- |
-| [macOS](docs/macos.md) | [Apple Silicon app ZIP · dev.32](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.32/Bolt-macOS-arm64.zip) · [Source ZIP · dev.32](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.32/Bolt-macOS-arm64-source.zip) | Built-in Linux VM |
-| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.32/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
-| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.32/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.32/Bolt-linux-aarch64.deb) | Native Linux |
+| [macOS](docs/macos.md) | [Apple Silicon app ZIP · dev.33](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.33/Bolt-macOS-arm64.zip) · [Source ZIP · dev.33](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.33/Bolt-macOS-arm64-source.zip) | Built-in Linux VM |
+| [Windows](docs/windows.md) | [x64 installer](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.33/Bolt-windows-x86_64-Setup.exe) | Managed WSL 2 guest |
+| [Ubuntu](docs/linux.md) | [x86-64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.33/Bolt-linux-x86_64.deb) · [ARM64 DEB](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.33/Bolt-linux-aarch64.deb) | Native Linux |
 
-The dev.32 Apple Silicon app is signed with Developer ID and notarized by Apple. [Verify the Mac ZIP](docs/macos.md) before installing. Extract the app ZIP and drag Bolt into Applications. The Windows and Linux builds are unsigned.
+The dev.33 Apple Silicon app is signed with Developer ID and notarized by Apple. [Verify the Mac ZIP](docs/macos.md) before installing. Extract the app ZIP and drag Bolt into Applications. The Windows and Linux builds are unsigned.
 
 **Try it offline.** In **Containers**, choose **Run container…** and keep `alpine:demo` and **Keep running**. Select **Run**, open the logs and watch the clock print every five seconds. Choose **Stop** when you’re done.
 
@@ -38,16 +38,15 @@ On macOS, closing the window leaves containers running. Quitting the app shuts d
 
 ## Release status
 
-The downloads above are prereleases for trusted workloads. The [release checklist](docs/releasing.md#stable-release-checks) describes what we test before promoting a build. See the [dev.32 release notes](CHANGELOG.md#030-dev32--prerelease).
+The downloads above are prereleases for trusted workloads. The [release checklist](docs/releasing.md#stable-release-checks) describes what we test before promoting a build. See the [dev.33 release notes](CHANGELOG.md#030-dev33--prerelease).
 
-## New in dev.32
+## New in dev.33
 
-- **[List Dockerfile targets](docs/build.md#list-dockerfile-targets-with-buildx)** with `docker buildx build --call=targets .`. Rebuild specific stages with `--no-cache-filter`.
-- **[Control native Compose services](docs/compose.md)** with static hosts, memory reservations, shared memory sizes, process limits and per-service shutdown periods.
-- **[Find images by label](docs/docker-cli.md#list-and-tag-local-images-through-the-docker-cli)** and request shared layer sizes through the Docker API.
-- **[Filter native services](docs/desktop.md)** by state, health, ID or published port on Windows and Linux.
-
-**Building from source?** [Changes since dev.32](CHANGELOG.md#unreleased) let you preview a build with `bolt compose build --print`, [choose DNS servers per service](docs/compose.md#networking) on an outbound bridge and [start, stop or restart a Docker API container](docs/desktop.md#inspect-docker-api-containers) in Linux and Windows Desktop.
+- **[Manage Docker API containers](docs/desktop.md#inspect-docker-api-containers)** in Windows and Linux Desktop. Check health, logs and limits, then confirm start, stop or restart for a specific container.
+- **[Preview a Compose build](docs/compose.md#override-build-settings)** with `bolt compose build --print`. Inspect resolved arguments and dependencies offline. Keep the output private if it contains sensitive values.
+- **[Choose DNS servers per service](docs/compose.md#networking)** on outbound native bridges. Set CPU placement, quotas and swap limits in the same Compose file.
+- **[Inspect build inputs](docs/build.md#inspect-build-inputs-with-buildx)** with `docker buildx build --call=outline .` and [rebuild selected stages](docs/build.md#rebuild-selected-stages-with-bolt) with Bolt.
+- **[Mac guest](docs/macos.md#use-docker-tools-on-the-mac)** retries smaller writes when socket buffers fill and bounds retries if the relay cannot make progress.
 
 ## What works today
 
@@ -121,7 +120,7 @@ Bolt supports a [subset of Docker and Compose](docs/compatibility.md). Manage ea
 
 For the Docker row, [start the Bolt API and point the client at its private socket](docs/api.md#use-the-docker-cli) first. Otherwise Docker commands act on your current Docker context. Stopping `bolt serve` stops its API containers. Containers on the socket can [reach other machines](docs/networking.md#use-the-default-bridge-with-docker) unless you select `--network none`.
 
-**Mac dev.32** · For trusted tools that create sibling containers, start a stopped engine with `bolt engine start --allow-api-socket`. Mount Bolt’s Docker context socket at `/var/run/docker.sock`. See the [Mac socket and Floci setup](docs/macos.md#let-a-trusted-container-control-bolt). This grants full engine control even with `:ro`. The grant expires when you stop the engine and is off by default.
+**Mac dev.33** · For trusted tools that create sibling containers, start a stopped engine with `bolt engine start --allow-api-socket`. Mount Bolt’s Docker context socket at `/var/run/docker.sock`. See the [Mac socket and Floci setup](docs/macos.md#let-a-trusted-container-control-bolt). This grants full engine control even with `:ro`. The grant expires when you stop the engine and is off by default.
 
 ## Mesh in Bolt Desktop
 
@@ -141,7 +140,7 @@ async () => (await bolt.containers.list())
 
 [Connect an agent](docs/mcp.md) · [Choose permissions](docs/mcp.md#choose-permissions)
 
-On Mac, update both the app and guest to dev.32 and restart connected clients to use offline jobs and services. Execution requires explicit permission.
+On Mac, update both the app and guest to dev.33 and restart connected clients to use offline jobs and services. Execution requires explicit permission.
 
 ## Repeat the benchmarks
 

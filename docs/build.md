@@ -53,7 +53,7 @@ The three runs print `hello from Bolt`, the Alpine release and `/app`, respectiv
 | `--cache-from`, `--cache-to` | Read or write the cache in [a directory](#move-the-cache-between-machines). |
 | `--pull` | Check the registry for updated base images. A digest pin still selects that exact image. |
 | `--no-cache` | Run every step again. |
-| `--no-cache-filter STAGE[,STAGE...]` | [Rebuild selected stages](#rebuild-selected-stages-with-bolt) from source after dev.32. |
+| `--no-cache-filter STAGE[,STAGE...]` | [Rebuild selected stages](#rebuild-selected-stages-with-bolt) in dev.33. |
 | `-o DEST`, `--output DEST` | [Store the files](#get-files-instead-of-an-image) of the last stage in a directory or a tar archive. No image is created. |
 | `-q`, `--quiet` | Print only the image ID. A failed build still shows its output. |
 | `--iidfile FILE` | Write the image ID to a file. |
@@ -82,7 +82,7 @@ Bolt reads the local Dockerfile through the client session. It does not request 
 
 ### Inspect build inputs with Buildx
 
-With Bolt built from source after dev.32, use `--call=outline` to check the arguments and mounts needed by a target before building it.
+With Bolt dev.33, use `--call=outline` to check the arguments and mounts needed by a target before building it.
 
 ```sh
 docker buildx build --call=outline --target package .
@@ -95,7 +95,7 @@ Bolt reads one local Dockerfile without requesting secrets, contacting an SSH ag
 
 ### Preview a Compose build
 
-With Bolt built from source after dev.32, use `--print` to see the effective Bake JSON before running a build. In a project with a buildable `web` service, try
+With Bolt dev.33, use `--print` to see the effective Bake JSON before running a build. In a project with a buildable `web` service, try
 
 ```sh
 bolt compose build --print --pull --build-arg VERSION=1.4.2 web
@@ -109,7 +109,7 @@ The preview works offline. Bolt loads the project and checks the selected build 
 
 ### Rebuild selected stages with Bolt
 
-With Bolt built from source after dev.32, you can rerun a stage that uses a changed secret while keeping cached dependencies. For a Dockerfile with `FROM … AS deps` and `FROM deps AS package`, run
+With Bolt dev.33, you can rerun a stage that uses a changed secret while keeping cached dependencies. For a Dockerfile with `FROM … AS deps` and `FROM deps AS package`, run
 
 ```sh
 bolt build --no-cache-filter package -t app:dev .

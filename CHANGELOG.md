@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-dev.33 · Prerelease
 
 - Start, stop and restart [Docker API containers in Linux and Windows Desktop](docs/desktop.md#inspect-docker-api-containers). Bolt verifies the full container ID and checks for state changes before acting.
 - Preview a [native Compose build](docs/compose.md#override-build-settings) as Bake JSON with `bolt compose build --print`. The preview includes resolved build arguments. Check the output before sharing it.
