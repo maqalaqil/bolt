@@ -25,6 +25,10 @@ All four control requests succeeded and all 14 tracked pods were ready when chec
 
 In a [separate run of lab 9](isolated.json) on a fresh VM, the first request returned a valid product in 40 ms and the next in 16 ms. We used the same five runtime components, VM settings, build command and eight-second client deadline. The node had a two-CPU quota. After the first response, its cumulative counters showed throttling in 267 of 5,050 periods and zero out-of-memory events. The four sampled application containers showed no restarts. These counters came from the successful repeat only. The repeat does not change the 13/14 score.
 
+On December 27, 2026, a [second isolated run](isolated-dec27.json) used the same dev.33 components, unmodified workload and eight-second deadline. The first connection took 0.159 ms. The first byte arrived after 102.216 ms and the valid response completed in 102.239 ms. The follow-up took 8.815 ms. All 14 pods, four controls, independent JSON check and teardown passed.
+
+The Mac recorded no swap use in 204 samples during this run. Immediately after the request the node reported 67 throttled periods out of 10,327 since startup and no out-of-memory events. Neither isolated run reproduced the timeout. The cause remains open, and a new complete sequence is still required.
+
 ## Test conditions
 
 - We ran the [published dev.33 Mac build](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.33) on December 23, 2026. The release commit was `dbc438ca9d2178514c8270a400081b97d1082cd0`, bundle build 3038. The ZIP had SHA-256 `f34ffc4fd276864930d5b91af01f6379018ea5ba073b85afc74c39f3c0ff2fb6`.
