@@ -5,14 +5,14 @@ from datetime import datetime
 import re
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QApplication, QAbstractItemView, QHeaderView, QLineEdit, QPushButton, QSizePolicy,
-    QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QApplication, QLineEdit, QPushButton, QSizePolicy,
+    QSplitter, QVBoxLayout, QWidget,
 )
 
 import engine
 from api_containers import ApiContainers
+from container_ui import container_row, container_table, detail_tabs
 from style import Selector, box, button, container_art, editor, icon, label, line, row
 from tasks import Task
 
@@ -49,6 +49,27 @@ def matches(entry, query, state):
     return matching_port(entry, query) is not None
 
 
+def native_network(entry):
+    if not entry.id:
+        return "Network details unavailable with this supervisor."
+    mode = {"none": "Offline", "loopback": "Container loopback",
+            "bridge": "Bridge", "slirp": "Outbound (slirp)"}.get(entry.network, "Not reported")
+    bindings = "\n              ".join(entry.ports) or "No published ports"
+    return f"Network       {mode}\nBindings      {bindings}"
+
+
+def native_storage(entry):
+    if not entry.id:
+        return "Storage details unavailable with this supervisor."
+    info = dict(entry.resources)
+    mode = "Read only" if entry.read_only else "Temporary writes"
+    rows = [f"Root          {mode}"]
+    if not entry.read_only and "Scratch MiB" in info:
+        rows.append(f"Write limit   {info['Scratch MiB']} MiB")
+    rows.append(f"Mounts        {info.get('Mounts', 'Not reported')}")
+    return "\n".join(rows)
+
+
 class ContainerPage(QWidget):
     open_runtime = Signal()
     open_images = Signal()
@@ -62,7 +83,8 @@ class ContainerPage(QWidget):
         self.rows = []
         self.has_images = False
         self.starting = False
-        self.active = self.again = self.loaded = self.inspecting = False
+        self.active = self.again = self.loaded = False
+        self.pane = "Logs"
         self.pending_name = self.log_key = None
         self.updated = self.notice = ""
         self.raw_logs = self.log_error = self.list_error = ""
@@ -73,10 +95,10 @@ class ContainerPage(QWidget):
         self.poll.timeout.connect(lambda: self.refresh(False))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(14)
+        layout.setSpacing(10)
         self.actions, actions = box(horizontal=True, spacing=8)
         self.reload = button("Refresh", self.refresh, "refresh")
-        self.start = button("  Run container…", self.launch.emit, "plus", "primary", "#ffffff")
+        self.start = button("  Run container…", self.launch.emit, "plus", "runContainer", "#ffffff")
         self.api = button("Docker API…", self.open_api, "server")
         self.api.setToolTip("Inspect and manage containers on the local Bolt API server")
         actions.addWidget(self.api)
@@ -114,23 +136,8 @@ class ContainerPage(QWidget):
         layout.addWidget(split, 1)
         panel, contents = box("card", 10, 3)
         split.addWidget(panel)
-        self.table = QTableWidget(0, 5)
-        self.table.setAccessibleName("Active containers")
-        self.table.setHorizontalHeaderLabels(["Container", "Image", "Status", "Ports", "PID"])
+        self.table = container_table("Active containers", "PID")
         self.table.horizontalHeaderItem(3).setToolTip("Host port : container port. Hover for all bindings.")
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setShowGrid(False)
-        self.table.setWordWrap(False)
-        self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(45)
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(4, QHeaderView.ResizeToContents)
-        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        header.setMinimumSectionSize(72)
         self.table.setMinimumHeight(86)
         self.table.currentCellChanged.connect(self.select)
         contents.addWidget(self.table)
@@ -152,18 +159,16 @@ class ContainerPage(QWidget):
         empty.addStretch()
         contents.addWidget(self.empty, 1)
 
-        self.panel, body = box("terminal", (16, 9, 16, 11), 7)
+        self.panel, body = box("containerConsole", (16, 10, 16, 11), 4)
         split.addWidget(self.panel)
         header = row(body, 4)
         self.name = label("", "screenTitle")
-        self.name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        header.addWidget(self.name, 1)
-        self.show_logs = button("Logs", lambda: self.tab(False), "terminal", "screen", "#d2d4db")
-        self.inspect = button("Inspect", lambda: self.tab(True), "chip", "screen", "#d2d4db")
-        for item in (self.show_logs, self.inspect):
-            item.setCheckable(True)
-            header.addWidget(item)
-        self.show_logs.setChecked(True)
+        self.name.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+        header.addWidget(self.name)
+        self.identity = label("", "screenHint")
+        header.addSpacing(6)
+        header.addWidget(self.identity)
+        header.addStretch()
         self.configure_button = button("Settings", self.open_settings, "settings", "screen", "#d2d4db")
         header.addWidget(self.configure_button)
         self.copy = button("Copy", self.copy_visible, "copy", "screen", "#d2d4db")
@@ -172,6 +177,9 @@ class ContainerPage(QWidget):
         self.stop_button = button("Stop…", self.confirm_stop, "stop", "danger", "#ffb6a9")
         header.addSpacing(10)
         header.addWidget(self.stop_button)
+        self.tabs = detail_tabs(body, self.tab)
+        self.show_logs, self.inspect = self.tabs["Logs"], self.tabs["Inspect"]
+        self.network, self.storage = self.tabs["Network"], self.tabs["Storage"]
         line(body, True)
         self.tools, tools = box(spacing=9, horizontal=True)
         body.addWidget(self.tools)
@@ -187,16 +195,22 @@ class ContainerPage(QWidget):
         self.follow.setAccessibleName("Follow")
         self.follow.setCursor(Qt.PointingHandCursor)
         self.follow.setCheckable(True)
-        self.follow.setIcon(icon("check", "#ffbb9e"))
+        self.follow.setIcon(icon("check", "#a6f5d7"))
         self.follow.setToolTip("Refresh the log snapshot and scroll to the latest line every 3 seconds")
         self.follow.setChecked(True)
         self.follow.toggled.connect(self.follow_changed)
         tools.addWidget(self.follow)
         self.logs = editor("Container output", output=True)
+        self.logs.setMinimumHeight(78)
+        self.logs.setUndoRedoEnabled(False)
         self.logs.verticalScrollBar().rangeChanged.connect(self.follow_tail)
         body.addWidget(self.logs, 1)
         self.foot = label("", "screenHint", True)
         body.addWidget(self.foot)
+        self.lifetime = label("Stop discards logs and temporary files. Named volumes and bind mounts keep their data.",
+                              "small", True)
+        layout.addWidget(self.lifetime)
+        self.lifetime.hide()
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
         split.setSizes([225, 295])
@@ -257,9 +271,9 @@ class ContainerPage(QWidget):
         self.search.clear()
         if name:
             self.clear_filters()
-            self.inspecting = False
+            self.pane = "Logs"
+            self.logs.setAccessibleName("Container logs")
             self.show_logs.setChecked(True)
-            self.inspect.setChecked(False)
             self.tools.show()
             self.follow.setChecked(self.default_follow)
         # Only consume this preference when a fresh listing has arrived.
@@ -276,7 +290,7 @@ class ContainerPage(QWidget):
             self.again |= manual
             return
         current, selected = self.engine, self.selected
-        read_logs = bool(selected and selected.id and not self.inspecting and
+        read_logs = bool(selected and selected.id and self.pane == "Logs" and
                          (manual or self.follow.isChecked() or self.log_key != selected.key))
 
         def operation(runner):
@@ -328,7 +342,8 @@ class ContainerPage(QWidget):
         self.start.setVisible(bool(self.rows and self.has_images))
         self.reload.setVisible(bool(self.engine))
         count = f"{len(rows)} of {len(self.rows)}" if query or state else str(len(self.rows))
-        self.summary.setText(f"{count} active   ·   {self.updated}")
+        running = sum(entry.status == "running" for entry in rows)
+        self.summary.setText(f"{count} shown   ·   {running} running")
         self.banner.setText(self.notice)
         self.banner.setVisible(bool(self.rows and self.notice))
         self.summary.setToolTip(f"Updated {self.updated}. Refreshes every {self.poll.interval() // 1000} s.")
@@ -373,19 +388,8 @@ class ContainerPage(QWidget):
                 ports = port_label(matching_port(entry, query) or entry.ports[0]) if entry.ports else "—"
                 if len(entry.ports) > 1:
                     ports += f" +{len(entry.ports) - 1}"
-                for j, value in enumerate([entry.name, entry.image or "—", entry.state, ports, str(entry.pid or "—")]):
-                    item = self.table.item(i, j)
-                    tooltip = "\n".join(entry.ports) if j == 3 and entry.ports else value
-                    if item is None or item.text() != value:
-                        item = QTableWidgetItem(value)
-                        if j == 0:
-                            item.setIcon(icon("box", "#34363d"))
-                        if j == 2:
-                            good = entry.status == "running" and entry.health in (None, "healthy")
-                            item.setForeground(QColor("#12734b" if good else "#92531c"))
-                        self.table.setItem(i, j, item)
-                    if item.toolTip() != tooltip:
-                        item.setToolTip(tooltip)
+                good = entry.status == "running" and entry.health in (None, "healthy")
+                container_row(self.table, i, entry, "Native CLI", entry.state, good, ports, str(entry.pid or "—"))
             if index is None:
                 # An immediately exited job must not expose another
                 # container's live output or Stop action as its result.
@@ -400,6 +404,7 @@ class ContainerPage(QWidget):
     def clear_selection(self):
         self.selected = None
         self.panel.hide()
+        self.lifetime.hide()
         self.stop_button.setEnabled(False)
         self.configure_button.setEnabled(False)
         self.copy.setEnabled(False)
@@ -428,13 +433,16 @@ class ContainerPage(QWidget):
         changed = not self.selected or self.selected.key != entry.key
         self.selected = entry
         self.panel.show()
+        self.lifetime.show()
         if not self.positioned:
             self.positioned = True
             available = max(420, self.split.height() - self.split.handleWidth())
-            top = min(available // 2, max(156, len(self.visible) * 45 + 60))
+            top = min(available // 2, max(156, len(self.visible) * self.table.verticalHeader().defaultSectionSize() + 60))
             self.split.setSizes([top, available - top])
-        self.name.setText(self.name.fontMetrics().elidedText(entry.name, Qt.ElideMiddle, 210))
+        self.name.setText(self.name.fontMetrics().elidedText(entry.name, Qt.ElideMiddle, 175))
         self.name.setToolTip(entry.name)
+        self.identity.setText(entry.id[:12] if entry.id else "")
+        self.identity.setToolTip(entry.id or "")
         self.configure_button.setEnabled(bool(entry.id))
         self.stop_button.setEnabled(bool(entry.id) and entry.status not in ("stopping", "exited"))
         self.stop_button.setToolTip("Stop this container" if entry.id else "Update Bolt for identity-checked stop")
@@ -446,7 +454,7 @@ class ContainerPage(QWidget):
             self.log_key = None
             self.search.clear()
             self.logs.verticalScrollBar().setValue(0)
-            if entry.id and not self.inspecting:
+            if entry.id and self.pane == "Logs":
                 self.refresh()
         self.render_output()
 
@@ -464,19 +472,19 @@ class ContainerPage(QWidget):
         if self.selected and self.selected.id:
             self.stop.emit(self.selected)
 
-    def tab(self, inspect):
-        if self.inspecting != inspect:
+    def tab(self, pane):
+        if self.pane != pane:
             self.logs.verticalScrollBar().setValue(0)
-        self.inspecting = inspect
-        self.inspect.setChecked(inspect)
-        self.show_logs.setChecked(not inspect)
-        self.tools.setVisible(not inspect)
+        self.pane = pane
+        self.tabs[pane].setChecked(True)
+        self.logs.setAccessibleName(f"Container {pane.lower()}")
+        self.tools.setVisible(pane == "Logs")
         self.render_output()
-        if not inspect:
+        if pane == "Logs":
             self.refresh()
 
     def set_follow_icon(self, enabled):
-        self.follow.setIcon(icon("check" if enabled else "pause", "#ffbb9e" if enabled else "#d2d4db"))
+        self.follow.setIcon(icon("check" if enabled else "pause", "#a6f5d7" if enabled else "#d2d4db"))
 
     def follow_changed(self, enabled):
         self.set_follow_icon(enabled)
@@ -488,7 +496,7 @@ class ContainerPage(QWidget):
             self.worker.runner.cancel()
 
     def follow_tail(self):
-        if self.follow.isChecked() and not self.inspecting:
+        if self.follow.isChecked() and self.pane == "Logs":
             bar = self.logs.verticalScrollBar()
             bar.setValue(bar.maximum())
 
@@ -496,10 +504,14 @@ class ContainerPage(QWidget):
         entry = self.selected
         if not entry or not self.engine:
             return
-        if not entry.id and not self.inspecting:
+        if not entry.id and self.pane == "Logs":
             text, hint = "", "The current engine cannot verify which container owns these logs."
-        elif self.inspecting:
+        elif self.pane == "Inspect":
             text, hint = entry.inspect(self.engine.label), ""
+        elif self.pane == "Network":
+            text, hint = native_network(entry), ""
+        elif self.pane == "Storage":
+            text, hint = native_storage(entry), ""
         else:
             data = "".join(self.raw_logs.splitlines(keepends=True)[-self.line_limit:]) if self.line_limit else self.raw_logs
             text = engine.matching_lines(data, self.search.text())
@@ -509,13 +521,13 @@ class ContainerPage(QWidget):
             bar = self.logs.verticalScrollBar()
             position = bar.value()
             self.logs.setPlainText(text)
-            bar.setValue(bar.maximum() if self.follow.isChecked() and not self.inspecting else position)
+            bar.setValue(bar.maximum() if self.follow.isChecked() and self.pane == "Logs" else position)
         self.logs.setPlaceholderText(hint[:270])
         self.copy.setEnabled(bool(text))
         if not entry.id:
             status = "Older engine · Update Bolt and recreate old containers for logs and safe stop."
-        elif self.inspecting:
-            status = "Details from the active Linux supervisor."
+        elif self.pane != "Logs":
+            status = f"{self.engine.label}   ·   Updated {self.updated}"
         elif self.search.text():
             status = f"{len(text.splitlines())} matching lines"
         else:

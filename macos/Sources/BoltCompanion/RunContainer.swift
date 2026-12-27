@@ -42,7 +42,7 @@ struct RunContainer: View {
             Tile(icon: "cube.fill", size: 42)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Run container").font(.system(size: 22, weight: .bold)).kerning(-0.4)
-                Text(request.target.title).font(.callout).foregroundColor(.muted)
+                Text("Native CLI · " + request.target.title).font(.callout).foregroundColor(.muted)
             }
             Spacer()
             Label(launch.settings.network == "none" ? "Offline" : launch.settings.network.capitalized, systemImage: launch.settings.network == "none" ? "network.slash" : "network").foregroundColor(.muted).font(.callout)

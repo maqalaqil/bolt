@@ -30,9 +30,11 @@ The dev.33 Apple Silicon app is signed with Developer ID and notarized by Apple.
 
 **Try it offline.** In **Containers**, choose **Run container…** and keep `alpine:demo` and **Keep running**. Select **Run**, open the logs and watch the clock print every five seconds. Choose **Stop** when you’re done.
 
-On a Mac, choose **Docker and Compose** to see projects created through the Bolt socket. In this dev.30 screenshot, the web server and worker are running. The one-off check exited successfully.
+**New in the source build.** Select a container to see who manages it, read logs, inspect its network and check what happens to files when it stops. The [Desktop guide](docs/compatibility.md#what-can-i-do-in-bolt-desktop) explains how to find Docker and Compose containers in the dev.33 downloads.
 
-![Bolt Desktop dev.30 on macOS showing the studio Compose project with two running services and a completed check](assets/bolt-containers.png)
+![Mac development build showing a Compose project and the selected container’s writable layer and named volume](assets/bolt-container-storage.png)
+
+_Storage view rendered on macOS 27.2 with sample containers. [Windows and Linux preview](assets/bolt-container-network.png) · [Mac dev.30 screenshot](assets/bolt-containers.png)_
 
 On macOS, closing the window leaves containers running. Quitting the app shuts down a VM it started. An engine started with `bolt engine start` keeps running until you stop it.
 

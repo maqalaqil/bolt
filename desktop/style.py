@@ -249,3 +249,35 @@ QFrame#line { background:#e9eaed; border:none; }
 QFrame#screenLine { background:#31333a; border:none; }
 QToolTip { background:white; color:#34363d; border:1px solid #cdd0d5; padding:5px; }
 """
+
+# Local container workspace. Keep the script and remote terminals distinct.
+STYLE += """
+QTableWidget#containerTable { selection-background-color:#e5f5ee; selection-color:#153f32; }
+QTableWidget#containerTable::item { border-bottom:1px solid #e5eeea; padding:4px 9px; }
+QTableWidget#containerTable::item:hover:!selected { background:#f3f8f6; }
+QTableWidget#containerTable QHeaderView::section { color:#506960; background:white; padding:7px 9px; }
+QWidget#containerConsole { background:#112b24; border:1px solid #112b24; border-radius:12px; }
+QWidget#containerConsole QFrame#screenLine { background:#36564b; }
+QWidget#containerConsole QLabel#screenHint { color:#b4cdc3; font-size:12px; }
+QWidget#containerConsole QPlainTextEdit#screen { background:#112b24; color:#edf7f4;
+    placeholder-text-color:#b4cdc3; font-size:13px; selection-background-color:#306957; }
+QWidget#containerConsole QPushButton#screen, QWidget#containerConsole QPushButton#danger {
+    border:1px solid #3f5c52; background:#203d35; font-size:12px; padding:6px 9px; }
+QWidget#containerConsole QPushButton#screen:hover { background:#33574c; }
+QWidget#containerConsole QPushButton#danger:hover { background:#62342e; }
+QWidget#containerConsole QPushButton#screen:focus, QWidget#containerConsole QPushButton#danger:focus {
+    border-color:#79dcba; }
+QPushButton#detailTab { color:#c3dcd2; border:none; border-radius:0;
+    border-bottom:2px solid transparent; padding:6px; font-size:13px; }
+QPushButton#detailTab:hover, QPushButton#detailTab:focus { background:#244a3e; }
+QPushButton#detailTab:checked { color:#a6f5d7; border-bottom:2px solid #6de3b7; }
+QPushButton#detailTab:disabled { color:#87a59a; }
+QWidget#containerConsole QLineEdit#logSearch, QWidget#containerConsole QPushButton#follow {
+    background:#203d35; border-color:#3f5c52; color:#c5d9d1; }
+QWidget#containerConsole QPushButton#follow:checked { background:#214f41; color:#a6f5d7; }
+QWidget#containerConsole QLineEdit#logSearch:focus, QWidget#containerConsole QPushButton#follow:focus {
+    border-color:#79dcba; }
+QPushButton#runContainer { background:#006f52; color:white; padding:10px 15px; font-weight:650; }
+QPushButton#runContainer:hover { background:#00543e; }
+QPushButton#runContainer:disabled { background:#dfebe6; color:#475e55; }
+"""

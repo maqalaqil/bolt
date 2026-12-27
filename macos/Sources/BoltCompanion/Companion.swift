@@ -50,7 +50,7 @@ enum Page: String, CaseIterable {
         case .editor: return "Run a one-off shell script in a fresh container."
         case .history: return "Review your recent scripts, results and exit codes."
         case .images: return "Inspect local images or run one as a container."
-        case .services: return "View live logs, inspect settings and stop containers."
+        case .services: return "Manage services and inspect logs, networks and storage."
         case .volumes: return "See the data that Docker containers keep."
         case .networks: return "See how Docker containers reach each other."
         }
@@ -125,13 +125,12 @@ struct Dashboard: View {
             }
             VStack(spacing: 0) {
                 header
-                if session.backend == .managed, page == .services || page == .images {
+                if session.backend == .managed, page == .images {
                     DockerSwitch(docker: $docker)
                 }
                 switch page {
                 case .mesh: MeshPage(session: application.mesh)
                 case .editor: workspace
-                case .services where showsDocker: dockerPage(.containers)
                 case .images where showsDocker: dockerPage(.images)
                 case .volumes: dockerPage(.volumes)
                 case .networks: dockerPage(.networks)
@@ -149,10 +148,10 @@ struct Dashboard: View {
                         BuiltInContainers(session: session, fontSize: fontSize, workspace: { page = .editor },
                             configure: { showingRuntime = true }, details: { showingHistory = $0 })
                     } else if let target = session.target(instance) {
-                        Containers(target: target, connected: !session.version.isEmpty,
+                        Containers(target: target, docker: session.docker, connected: !session.version.isEmpty,
                                    starting: session.connecting, image: session.selection, fontSize: fontSize, changes: changes,
                                    configure: { showingRuntime = true },
-                                   openImages: { page = .images },
+                                   openImages: { docker = false; page = .images },
                                    run: { review($0) }, canRun: session.ready && !session.busy, availableImages: session.tags)
                             .id(target)
                     } else {
@@ -225,8 +224,8 @@ struct Dashboard: View {
     private var showsDocker: Bool { docker && session.backend == .managed }
 
     @ViewBuilder private func dockerPage(_ kind: DockerKind) -> some View {
-        if session.backend == .managed, let store = session.docker {
-            DockerPage(kind: kind, connected: !session.version.isEmpty, store: store).id(kind)
+        if session.backend == .managed {
+            DockerPage(kind: kind, connected: !session.version.isEmpty, store: session.docker).id(kind)
         } else {
             Text("Docker \(kind.rawValue) need Bolt Linux. Choose it in Runtime.")
             Button("Open Runtime") { showingRuntime = true }
@@ -259,7 +258,7 @@ struct Dashboard: View {
                 Button { showingRuntime = true } label: {
                     Label("Set up runtime", systemImage: "slider.horizontal.3")
                 }.buttonStyle(ActionStyle())
-            } else if (page == .services || page == .images) && !showsDocker && session.backend != .offline && session.ready {
+            } else if (page == .services || (page == .images && !showsDocker)) && session.backend != .offline && session.ready {
                 Button { if let image = session.selection { review(image) } } label: {
                     Label("Run container…", systemImage: "plus")
                 }.buttonStyle(ActionStyle()).fixedSize().disabled(changes.busy)

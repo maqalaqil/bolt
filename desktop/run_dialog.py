@@ -33,11 +33,15 @@ class RunDialog(QDialog):
         layout.setSpacing(10)
         layout.addWidget(label("Run container", "dialogTitle"))
         location = label("", "caption")
-        location.setText(location.fontMetrics().elidedText(runtime.label, Qt.ElideMiddle, 415))
+        location.setText("Native CLI   ·   " + location.fontMetrics().elidedText(runtime.label, Qt.ElideMiddle, 310))
         location.setToolTip(runtime.label)
         layout.addWidget(location)
         outer = layout
         self.tabs = tabs(outer)
+        self.tabs.tabBar().setStyleSheet("""
+            QTabBar::tab { padding:9px 7px; font-size:13px; }
+            QTabBar::tab:selected { color:#006f52; border-color:#006f52; }
+        """)
         layout = section(self.tabs, "General", form=False)
         prefs = getattr(parent, "prefs", DEFAULTS)
         self.image = Selector()
@@ -133,12 +137,14 @@ class RunDialog(QDialog):
         self.feedback = label("", "validationError", True)
         layout.addWidget(self.feedback)
         line(layout)
-        layout.addWidget(label("The container can keep running after you close Bolt. "
-                               "Stopping it discards logs and temporary files.", "caption", True))
+        self.summary = label("", "strong", True)
+        layout.addWidget(self.summary)
+        layout.addWidget(label("Closing Bolt leaves the service running. Stop discards temporary files and logs. "
+                               "Named volumes and bind mounts keep their data.", "caption", True))
         actions = row(layout)
         actions.addStretch()
         self.cancel = button("Cancel", self.reject, kind="surface")
-        self.run = button("  Run", self.accept, "play", "primary", "#ffffff")
+        self.run = button("  Run", self.accept, "play", "runContainer", "#ffffff")
         # A carriage return while editing a name must never start a process.
         for item in (self.cancel, self.run):
             item.setAutoDefault(False)
@@ -238,11 +244,17 @@ class RunDialog(QDialog):
         return self.command.toPlainText() if self.mode.currentData() == "custom" else KEEP_RUNNING
 
     def validate(self):
+        options = self.options()
+        mode = "Read-only root" if self.read_only.isChecked() else "Temporary writes"
+        ports = sum(bool(value.strip()) for value in options.ports.splitlines())
+        mounts = sum(bool(value.strip()) for value in options.mounts.splitlines())
+        self.summary.setText(f"{self.network.currentText()}   ·   {mode}   ·   "
+                             f"{ports} port{'s' if ports != 1 else ''}   ·   {mounts} mount{'s' if mounts != 1 else ''}")
         try:
             engine.valid_name(self.name.text())
             if self.script() is not None:
                 engine.check_script(self.script())
-            self.options().arguments(self.read_only.isChecked())
+            options.arguments(self.read_only.isChecked())
             message = self.problem
         except ValueError as error:
             message = str(error)

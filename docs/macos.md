@@ -27,9 +27,20 @@ In the download folder, run `shasum -a 256 -c Bolt-macOS-arm64.zip.sha256`. If t
 
 ### Background containers
 
-Open **Containers** with Command-1. The page lists active background jobs in the selected Linux account and store. Compose projects and Docker API jobs have separate controls. See [desktop and CLI capabilities](compatibility.md#what-can-i-do-in-bolt-desktop) before choosing a launch method.
+Open **Containers** with Command-1. The published dev.33 app has separate **Bolt** and **Docker and Compose** lists. See [desktop and CLI capabilities](compatibility.md#what-can-i-do-in-bolt-desktop) before choosing a launch method.
 
-Choose **Run container…** from Containers or Images, or choose **Run…** beside a specific image. The review sheet lets you choose an image, edit the generated name and decide how the container should start. Names can contain up to 128 ASCII letters, numbers, dots, underscores or hyphens and must begin with a letter or number.
+**In the next Mac build**, **All** shows active native services alongside Docker API containers, including stopped ones, in Bolt Linux. Filter by **Bolt** or **Docker and Compose**. The **Managed by** column distinguishes Native CLI, Bolt API and Compose. Selecting a row targets its owner and full ID, even if another container has the same name. Lima shows only native services. Isolated Linux continues to show short jobs.
+
+| Pane | What to check |
+| --- | --- |
+| **Logs** | Native services support **Follow**. API logs load on request as a snapshot of up to 1,000 lines. Choose **Read logs** again to refresh. Search and copy apply to the displayed lines. Treat logs as private. |
+| **Inspect** | Check the image, owner, ID, state and restart information. The API also reports the configured user and automatic removal setting. |
+| **Network** | See the network mode and published ports. The API distinguishes exposed ports without a host mapping and shows available endpoint addresses, DNS names and aliases. |
+| **Storage** | Check root filesystem access, whether stopping discards files and the native mount count. The API also displays volume names, mount destinations and available access modes. Host source paths and environment variables are omitted. |
+
+The table shows the first host binding and a count of additional mappings. Search includes ports and Compose projects. Choose **Sort Bolt** to sort native services by name, image, status or start time. Compose groups stay together. Expand the details panel for longer output.
+
+Choose **Run container…** from Containers or Images, or choose **Run…** beside a specific image. This starts a native service. To create [Docker API containers](#docker-containers-in-the-app), use a Docker client connected to Bolt. The review sheet lets you choose an image, edit the generated name and decide how the container should start. Names can contain up to 128 ASCII letters, numbers, dots, underscores or hyphens and must begin with a letter or number.
 
 | Option | Behavior |
 | --- | --- |
@@ -42,7 +53,7 @@ The launch sheet defaults to a read-only filesystem. Uncheck **Read-only filesys
 Background containers have no 60-second execution limit. If a short command exits before the list refreshes, Bolt reports the exit. Use **Run script** under Scripts to keep a short command’s output and exit code.
 
 - Select a running container and open **Settings** to inspect its configuration or change its restart policy. Use **New from image…** to review a separate launch.
-- By default the list refreshes every three seconds while the page is open. Search by name, ID, image, PID, status or health. Click **Name**, **Image**, **Status** or **Started** to sort. Click again to reverse the order.
+- By default the list refreshes every three seconds while the page is open. Search by name, ID, image, PID, status or health. In dev.33, click **Name**, **Image**, **Status** or **Started** to sort. Click again to reverse the order.
 - Select a row for **Logs** or use the row’s log button. **Follow** scrolls to the latest output at the selected refresh interval. Turn it off to pause. **Refresh** or Command-R reads the latest output. Search filters by line and **Copy** copies the visible text. Expand the details pane for more room.
 - **Inspect** shows the supervisor ID, Linux PID, image tag, start time, status, restarts, network, file access, published TCP ports and available health or exit status.
 - Copy any output you need before choosing **Stop…**. Confirm the name, runtime and ID. Stopping discards the container’s logs and temporary files. Check the list after an interrupted request before retrying.
@@ -93,7 +104,7 @@ Drag between the editor and output to resize the panes. Double-click the divider
 
 ## Find the right view
 
-The **Bolt** tab lists native services. If it looks empty, switch to **Docker and Compose** to check the [Docker API store](#docker-containers-in-the-app).
+The **Bolt** filter lists native services. If it looks empty, switch to **Docker and Compose** to check the [Docker API store](#docker-containers-in-the-app).
 
 ![The native Containers tab with the Run alpine:demo button in dev.30](../assets/bolt-home.png)
 
@@ -281,11 +292,19 @@ Linux uses Mac memory only as containers need it, up to the size in **Settings �
 
 ### Docker containers in the app
 
-The sidebar has pages for containers, images, volumes and networks. On **Containers** and **Images**, choose **Docker and Compose** to see what Docker clients created. **Bolt** shows the images and background containers of Bolt itself.
+In the source build, Bolt checks the selected container’s full ID, state, process and automatic removal setting again after you confirm a change. If the selection or process changed, refresh and review the action again. A project action checks the list of members before starting. It applies changes one at a time and stops on the first error. Changes already made remain in effect.
+
+![Mac development build on macOS 27.2 with a sample project and the Storage tab open](../assets/bolt-container-storage.png)
+
+**In dev.33**, the sidebar has pages for containers, images, volumes and networks. On **Containers** and **Images**, choose **Docker and Compose** to see what Docker clients created. **Bolt** shows the images and background containers of Bolt itself.
 
 ![Bolt dev.30 showing the studio Compose service group and two standalone containers](../assets/bolt-containers.png)
 
-Containers of a Compose project are grouped. Start, stop or remove one container or the whole project, and read the last 1,000 lines of a container's output. Removing anything asks first. Removing a project keeps its volumes.
+Containers of a Compose project are grouped. Start, stop or remove one container or the whole project, and read the last 1,000 lines of a container's output. Removing anything asks first. Removing a project keeps its named volumes.
+
+**In the next Mac build**, choose an API container to inspect it. Select **Start** for a created or exited container, **Stop** for a running or restarting container, or **Restart** for a running container with automatic removal disabled. Confirm the target before continuing. A project action includes eligible members hidden by the search field. The first failed command ends the group action. Check the refreshed list before retrying.
+
+Stopping a retained API container preserves its writable layer and logs. A restart can change dynamically assigned ports. With automatic removal enabled, exit removes the container, writable files and logs. Named volumes survive removal. Native services have a different lifetime. **Stop** removes their temporary files and logs.
 
 The following screenshots show the same sample project in the dev.30 Apple Silicon app. **Images → Docker and Compose** lists tags and sizes for the Docker API store. The sidebar badge counts native Bolt images separately.
 

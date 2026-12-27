@@ -161,7 +161,7 @@ public struct ContainerQuery: Equatable, Sendable {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let result = q.isEmpty ? items : items.filter { row in
             let fields: [String?] = [row.name, row.info?.id, row.info?.image, row.status, row.info?.health,
-                                     row.pid.map(String.init)]
+                                     row.pid.map(String.init), row.info?.ports.joined(separator: " ")]
             return fields.contains { $0?.localizedCaseInsensitiveContains(q) == true }
         }
         return result.sorted { a, b in

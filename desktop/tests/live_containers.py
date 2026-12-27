@@ -131,6 +131,12 @@ def check_containers(gui, window, configured=None):
         page.inspect.click()
         if identity not in page.logs.toPlainText() or "alpine:demo" not in page.logs.toPlainText():
             raise RuntimeError("Container inspection did not match the launched job")
+        page.network.click()
+        if "Offline" not in page.logs.toPlainText() or "No published ports" not in page.logs.toPlainText():
+            raise RuntimeError("Unexpected native network details")
+        page.storage.click()
+        if "Read only" not in page.logs.toPlainText() or page.logs.toPlainText().split()[-1] != "0":
+            raise RuntimeError("Unexpected native storage details")
         page.stop_button.click()
         wait_for(lambda: not page.rows and page.selected is None, "identity-checked stop")
         if configured:
@@ -172,7 +178,20 @@ def check_api_actions(client, identity, inspect):
             settle()
             index = next(i for i, entry in enumerate(dialog.visible) if entry.id == identity)
             dialog.table.setCurrentCell(index, 0)
-            before = inspect()["State"]["StartedAt"]
+            info = inspect()
+            before = info["State"]["StartedAt"]
+            dialog.network.click()
+            settle()
+            if "Offline" not in dialog.details.toPlainText() or info["HostConfig"]["NetworkMode"] != "none":
+                raise RuntimeError("Unexpected API network details")
+            dialog.storage.click()
+            settle()
+            storage = dialog.details.toPlainText()
+            if ([mount["Destination"] for mount in info["Mounts"]] != ["/state"]
+                    or "Retained across restarts" not in storage
+                    or not any(line.split() == ["Mounts", "1"] for line in storage.splitlines())):
+                raise RuntimeError("API storage details differ from inspect")
+            print("Verified Desktop API network mode and mount count.", flush=True)
             for action, expected in (("stop", "exited"), ("start", "running"), ("restart", "running")):
                 dialog.controls[action].click()
                 settle()

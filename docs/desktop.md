@@ -80,11 +80,15 @@ For a running native service, select **Containers → Settings** to inspect conf
 
 ## Logs and inspection
 
+The Linux and Windows **source build after dev.33** shows the image under each container name, with a **Managed by** column and the selected ID prefix next to the name. **Native CLI** means a detached service in the current store, including a service launched with **Run container…**. The launch review shows the network, root filesystem mode and counts of requested ports and mounts. The separate [Docker API window](#inspect-docker-api-containers) identifies server-owned containers as **Bolt API**.
+
 By default the list refreshes every three seconds while **Containers** is visible. Search by container name, image, status or Linux PID.
 
 In the dev.33 Linux and Windows desktop, **All states** filters native services by exact status or health. For example, **Healthy** excludes unhealthy services. **No health data** includes older supervisors that report no check result. Combine this filter with a search for a supervisor ID prefix, address or port. **Clear filters** resets both controls when nothing matches.
 
-The new **Ports** column shows the host port first. For example, `31234:80 +1` means port 31234 on the Linux host or WSL guest maps to container port 80, with one more mapping. UDP mappings include `/udp`. Search checks every mapping and displays the first match. Hover over a cell or open **Inspect** to see all addresses. This list covers the same native services as before. Use the [separate snapshot](#inspect-docker-api-containers) for containers managed by the Docker API.
+The **Host port** column (**Ports** in dev.33) shows the host port first. For example, `31234:80 +1` means port 31234 on the Linux host or WSL guest maps to container port 80, with one more mapping. UDP mappings include `/udp`. Search checks every mapping and displays the first match. Hover over a cell or open **Inspect** to see all addresses.
+
+The source build adds two tabs to the native container view. **Network** shows the network mode and all published bindings. **Storage** shows whether the root is read only or accepts temporary writes, the configured write limit when available and the number of mounts. These tabs use the same supervisor snapshot as the table. Stopping a native service discards logs and temporary files. Data written to named volumes and bind mounts survives.
 
 Select a row to follow its logs. Turn **Follow** off to pause the log snapshot. **Refresh** updates both the list and selected logs. Search filters individual log lines. **Copy** copies the displayed text. A snapshot can omit earlier lines after the supervisor's buffer fills.
 
@@ -113,9 +117,14 @@ The list refreshes after a request without fetching logs. A process can exit imm
 
 **Inspect** reads the current state, reported exit and out-of-memory information, health and consecutive failures, restart policy and count, CPU quota, memory and task limits, root filesystem mode, privileged mode and automatic removal. These are configured limits. They do not measure usage or include parent cgroup limits. An unset CPU quota still allows CPU affinity restrictions. Choose **Inspect** again to update the snapshot or **Details** to return to the list summary.
 
-The [local CLI](docker-cli.md#use-bolt-instead-of-the-docker-cli) checks the full ID and returns only selected fields. This status view excludes commands, environment variables, host paths, mount details, labels and health-check output. A missing container or a mismatched response clears the result. Refresh the list before retrying.
+In the Linux and Windows source build after dev.33, the API window adds **Network** and **Storage**. Each click requests a fresh status snapshot for the selected ID.
 
-**Read logs** requests the last 100 lines (counted by line feeds) of combined standard output and error once, using the selected container’s full ID. Selecting a row or refreshing the list never requests API logs. Choose **Read logs** again for a new snapshot. **Details**, a selection change, a refresh or closing the window clears the output. Logs can contain secrets. Desktop displays plain text without saving it. The server’s [log retention](api.md#inspect-jobs-and-retrieve-output) still applies.
+- **Network** pairs the current network mode with the bindings from the last list snapshot. Use **Refresh** after a restart to check the new ports.
+- **Storage** reports the root mode, mount count and whether the container is removed on exit. A retained container keeps its writable files and logs across restarts. Removing it deletes that data. Named volumes and bind mounts persist. Older CLIs can show **Not reported** for the network mode and mount count.
+
+The [local CLI](docker-cli.md#use-bolt-instead-of-the-docker-cli) checks the full ID and returns only selected fields. This status view excludes commands, environment variables, host paths, mount names, custom network names, labels and health-check output. A missing container or a mismatched response clears the result. Refresh the list before retrying.
+
+**Logs** (**Read logs** in dev.33) requests the last 100 lines (counted by line feeds) of combined standard output and error once, using the selected container’s full ID. Selecting a row or refreshing the list never requests API logs. Choose the tab again for a new snapshot. **Details**, a selection change, a refresh or closing the window clears the output. Logs can contain secrets. Desktop displays plain text without saving it. The server’s [log retention](api.md#inspect-jobs-and-retrieve-output) still applies.
 
 The view shows up to 32 KiB and flags missing history or clipped text. A response over 512 KiB, a timeout or a removed container leaves the panel without log text. Refresh the list before retrying. For larger output or continuous logs, use a Docker client connected to that server.
 

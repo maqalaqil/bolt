@@ -99,6 +99,11 @@ class WindowTests(unittest.TestCase):
             sheet.fields["env"].setPlainText("DATA=value with spaces=$HOME")
             sheet.fields["mounts"].setPlainText("data:/mnt")
             sheet.restart.setCurrentText("on-failure:2")
+            self.assertIn("1 port", sheet.summary.text())
+            self.assertIn("1 mount", sheet.summary.text())
+            self.assertIn("Loopback", sheet.summary.text())
+            self.assertNotIn("DATA", sheet.summary.text())
+            self.assertNotIn("/mnt", sheet.summary.text())
             self.assertTrue(sheet.run.isEnabled(), sheet.feedback.text())
             command = w.engine.job("alpine:demo", None, True, "web", sheet.options())
             self.assertIn("DATA=value with spaces=$HOME", command)
@@ -243,6 +248,53 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(page.selected.name, "worker")
             self.assertFalse(page.find.text())
             self.assertEqual(page.state.currentIndex(), 0)
+
+    def test_native_workspace_owner_network_storage_and_long_names(self):
+        page = self.win.containers
+        items = [listing("web", mount_count=1, read_only=False, scratch_mb=64),
+                 listing("x" * 128, "b", ports=[], network="none", mount_count=0)]
+        calls = []
+
+        def respond(runner, argv, seconds=15):
+            calls.append(argv)
+            if "ps" in argv:
+                return engine.Result(0, json.dumps(items))
+            if "logs" in argv:
+                return engine.Result(0, "log text")
+            raise AssertionError(argv)
+
+        with patch.object(engine.Runner, "run", respond):
+            self.win.connected((engine.Engine("/bolt"), "test", {"alpine:demo": "sha256:" + "a"*64}))
+            self.win.resize(910, 635)
+            self.win.go(app.CONTAINERS)
+            self.settle()
+            page.poll.stop()
+            self.assertEqual(page.table.item(0, 1).text(), "Native CLI")
+            self.assertIn("alpine:demo", page.table.item(0, 0).toolTip())
+            self.assertLess(page.name.geometry().right(), page.identity.geometry().left())
+            total = len(calls)
+            page.network.click()
+            self.assertIn("127.0.0.1:31234", page.logs.toPlainText())
+            self.assertTrue(page.tools.isHidden())
+            page.storage.click()
+            self.assertIn("64 MiB", page.logs.toPlainText())
+            self.assertIn("Temporary writes", page.logs.toPlainText())
+            page.table.setCurrentCell(1, 0)
+            self.settle()
+            self.assertTrue(page.storage.isChecked())
+            self.assertIn("Read only", page.logs.toPlainText())
+            self.assertNotIn("64 MiB", page.logs.toPlainText())
+            self.assertEqual(page.identity.text(), "b" * 12)
+            self.assertEqual(page.name.toolTip(), "x" * 128)
+            self.assertLess(page.name.geometry().right(), page.identity.geometry().left())
+            self.assertEqual(self.win.width(), 910)
+            page.network.click()
+            self.assertIn("Offline", page.logs.toPlainText())
+            self.assertIn("No published ports", page.logs.toPlainText())
+            self.assertEqual(len(calls), total)
+            page.show_logs.click()
+            self.settle()
+            self.assertEqual(page.logs.toPlainText(), "log text")
 
     def test_start_selects_the_new_container_and_legacy_rows_cannot_stop(self):
         w, page = self.win, self.win.containers

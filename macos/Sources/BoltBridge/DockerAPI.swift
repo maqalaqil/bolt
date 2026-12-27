@@ -159,6 +159,7 @@ public struct DockerContainer: Decodable, Identifiable, Hashable, Sendable {
     public struct Port: Decodable, Hashable, Sendable {
         public let PrivatePort: Int
         public let PublicPort: Int?
+        public let IP: String?
         public let `Type`: String
     }
     public let Id: String

@@ -36,6 +36,10 @@ To check actual memory, process and CPU limits, supply [a delegated cgroup paren
 
 Building a full app or CLI archive requires Python 3, curl and Node.js 22 or later with npm. Installed builds include their own runtime. See [package verification](docs/releasing.md#mcp-code-mode). Run `npm ci --prefix mcp --ignore-scripts`, `npm test --prefix mcp` and `npm audit --prefix mcp`. On Linux, run `BOLT_TEST_MCP=1 bash scripts/check-linux.sh` for the real engine and SDK client tests. CI enables them on both architectures. Keep the [operation guide](docs/mcp.md) and permission checks aligned with the catalog. Include a denied request and a successful live operation when adding a permission.
 
+## Linux and Windows Desktop
+
+With the [Desktop dependencies](SECURITY.md#release-dependencies) installed, run `python -B desktop/tests/workspace_preview.py target/workspace-preview`. Review the four tabs at 910 × 635 and 1130 × 760 in the native view, then at 740 × 560 and 874 × 680 in the API dialog. The script renders Qt controls offscreen using synthetic container records. It never reads real logs or connects to a server. Each Desktop CI job keeps these previews for three days, separate from its installable packages.
+
 ## macOS
 
 Run `swift test --package-path macos`. For UI or guest changes, follow the [app build guide](docs/macos.md) and exercise the packaged helper on Apple Silicon. Check cancellation, read-only roots and failed jobs. Include the macOS version and a screenshot without personal information for interface changes.

@@ -2,7 +2,11 @@
 
 ## Unreleased
 
+- Browse Logs, Inspect, Network and Storage for a selected container on [Mac](docs/macos.md) and [Windows or Linux](docs/desktop.md). Check which runtime manages it and what survives a stop before taking action.
+- [Readiness checks](docs/kubernetes.md) enforce the timeout across the entire HTTP attempt. A stalled request reports which stage timed out.
+- Use `macos/check-endurance.py --watch` after the first probe to monitor a seven-day run and verify the completed log automatically.
 - [Release checks](docs/releasing.md#stable-release-checks) can compare lab and endurance evidence with the tested Mac app. Check a running endurance log without contacting its VM.
+- Windows stable builds check for embedded Authenticode signatures on the binaries and installer. A catalog signature alone fails verification.
 - [Mac verification](docs/releasing.md#verify-the-downloaded-mac-zip) distinguishes package integrity from a quarantined browser download. [Windows verification](docs/windows.md#signing-a-stable-windows-release) checks the installed file list and optional restart registration.
 - Database rehearsals check that writes to restored backups stay out of upgraded stores. Linux and Windows now use dev.33 as the default previous release.
 - The dependency audit checks pinned Desktop wheels against PyPI for missing hashes, withdrawn files and active advisories.

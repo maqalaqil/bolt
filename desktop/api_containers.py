@@ -9,15 +9,20 @@ import re
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QApplication, QAbstractItemView, QDialog, QHeaderView, QLineEdit, QMessageBox,
-    QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QApplication, QDialog, QLineEdit, QMessageBox, QSizePolicy, QVBoxLayout,
 )
 
 import engine
-from style import Selector, button, editor, label, row
+from container_ui import container_row, container_table, detail_tabs
+from style import Selector, box, button, container_art, editor, label, line, row
 from tasks import Task
 
 STATES = ("running", "paused", "restarting", "created", "exited")
+NETWORKS = {
+    "none": "Offline", "host": "Host", "bridge": "Bridge", "bolt-loopback": "Bolt loopback",
+    "shared": "Shared with another container", "custom": "Custom network", None: "Not reported",
+}
+
 
 
 def binding(port):
@@ -52,6 +57,17 @@ class Record:
         return (f"Name     {self.name}\nImage    {self.image}\nStatus   {self.status}\n"
                 f"Project  {self.project or '—'}    Service  {self.service or '—'}\n"
                 "Ports    " + ("\n         ".join(self.ports) or "None") + f"\nID       {self.id}")
+
+    def port_label(self, query):
+        # Only binding() can construct these strings. Exposed-only entries
+        # have no host mapping and must not appear as published ports.
+        ports = [port for port in self.ports if " → " in port]
+        if not ports:
+            return "—"
+        match = next((p for p in ports if query in p.casefold()), ports[0])
+        host, target = match.split(" → ")
+        text = f"{host.rsplit(':', 1)[-1]}:{target.removesuffix('/tcp')}"
+        return text + (f" +{len(ports) - 1}" if len(ports) > 1 else "")
 
     def matches(self, query, state):
         return (not state or state == self.state) and (not query or any(
@@ -129,9 +145,29 @@ def read_status(runtime, runner, identity):
             raise ValueError
         if data["cpu_quota"] and not data["cpu_period"]:
             raise ValueError
+        # Fields added after dev.33. A missing count is not a zero.
+        mounts = data.get("mount_count")
+        if (data.get("network_mode") not in NETWORKS
+                or mounts is not None and (type(mounts) is not int or not 0 <= mounts < 2**64)):
+            raise ValueError
         return data
     except (KeyError, TypeError, ValueError, RecursionError):
         raise ValueError("Invalid status snapshot. Refresh the list and try again.") from None
+
+
+def connection_snapshot(runtime, runner, target, pane):
+    data = read_status(runtime, runner, target.id)
+    if pane == "Network":
+        mode = NETWORKS[data.get("network_mode")]
+        ports = "\n              ".join(target.ports) or "No published ports"
+        return (f"Network       {mode}\nList bindings {ports}\n\n"
+                "Refresh the container list to update bindings after a restart.")
+    mounts = data.get("mount_count")
+    root = "Read only" if data["read_only"] else "Writable"
+    lifespan = ("Removed on exit, including temporary files and logs." if data["auto_remove"] else
+                "Retained across restarts. Removing the container deletes its files and logs.")
+    return (f"Root          {root}\nMounts        {mounts if mounts is not None else 'Not reported'}\n"
+            f"Container     {lifespan}\n\nNamed volumes and bind mounts keep their data.")
 
 
 def status_snapshot(runtime, runner, identity):
@@ -246,19 +282,17 @@ class ApiContainers(QDialog):
         self.detail_id = None
         self.setWindowTitle("Docker API containers")
         self.setMinimumSize(740, 560)
-        self.resize(810, 610)
+        self.resize(874, 680)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 18, 22, 18)
         layout.setSpacing(10)
         header = row(layout)
         header.addWidget(label("Docker API containers", "dialogTitle"), 1)
-        self.load = button("Load containers", self.refresh, "refresh", "primary", "#ffffff")
+        self.load = button("Load containers", self.refresh, "refresh", "runContainer", "#ffffff")
         header.addWidget(self.load)
         socket = "/mnt/wsl/bolt/docker.sock" if runtime.managed_wsl else "$BOLT_HOME/run/bolt.sock"
         self.endpoint = f"{runtime.label}  ·  {socket}"
         layout.addWidget(label(self.endpoint, "strong", True))
-        layout.addWidget(label("Changes require confirmation. Loading the list never starts a server "
-                               "or changes your Docker context.", "caption", True))
         bar = row(layout)
         self.search = QLineEdit()
         self.search.setAccessibleName("Search API containers")
@@ -273,54 +307,68 @@ class ApiContainers(QDialog):
             self.state.addItem(state.capitalize(), state)
         self.state.currentIndexChanged.connect(self.render)
         bar.addWidget(self.state)
-        self.table = QTableWidget(0, 4)
-        self.table.setAccessibleName("Docker API containers")
-        self.table.setHorizontalHeaderLabels(["Container", "Project", "Image", "State"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setShowGrid(False)
-        self.table.setWordWrap(False)
-        self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(38)
+        panel, card = box("card", 10, 3)
+        layout.addWidget(panel, 1)
+        self.table = container_table("Docker API containers", "Project")
+        self.table.horizontalHeaderItem(3).setToolTip("Host port : container port. Hover for all bindings.")
         self.table.currentCellChanged.connect(self.select)
-        layout.addWidget(self.table, 1)
-        self.notice = label("Choose Load containers to read this server once.", "caption", True)
-        controls = row(layout, 6)
-        controls.addWidget(self.notice, 1)
+        card.addWidget(self.table)
+        self.table.hide()
+        self.empty, empty = box(spacing=6)
+        card.addWidget(self.empty, 1)
+        empty.addStretch()
+        art = label("")
+        art.setPixmap(container_art())
+        empty.addWidget(art, 0, Qt.AlignCenter)
+        self.empty_title = label("Load containers from this server", "emptyTitle")
+        empty.addWidget(self.empty_title, 0, Qt.AlignCenter)
+        self.hint = label("Loading a snapshot keeps your Docker context unchanged. "
+                          "Logs are read only when you ask.", "caption", True)
+        self.hint.setAlignment(Qt.AlignCenter)
+        empty.addWidget(self.hint)
+        empty.addStretch()
+
+        self.panel, body = box("containerConsole", (16, 10, 16, 11), 6)
+        layout.addWidget(self.panel)
+        self.panel.hide()
+        controls = row(body, 6)
+        self.name = label("", "screenTitle")
+        self.name.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+        controls.addWidget(self.name)
+        self.identity = label("", "screenHint")
+        controls.addWidget(self.identity)
+        controls.addStretch()
+        self.copy = button("Copy ID", self.copy_id, "copy", "screen", "#d2d4db")
+        self.copy.setAutoDefault(False)
+        self.copy.setEnabled(False)
+        controls.addWidget(self.copy)
         self.controls = {}
-        for action, icon in (("start", "play"), ("stop", "stop"), ("restart", "refresh")):
-            control = button(action.capitalize() + "…", lambda name=action: self.prepare(name), icon)
+        for action, icon in (("start", "play"), ("restart", "refresh"), ("stop", "stop")):
+            danger = action == "stop"
+            control = button(action.capitalize() + "…", lambda name=action: self.prepare(name), icon,
+                             "danger" if danger else "screen", "#ffb6a9" if danger else "#d2d4db")
             control.setEnabled(False)
             control.setAutoDefault(False)
             controls.addWidget(control)
             self.controls[action] = control
+        self.tabs = detail_tabs(body, self.read_details, summary=True)
+        self.back, self.logs, self.inspect = self.tabs["Details"], self.tabs["Logs"], self.tabs["Inspect"]
+        self.network, self.storage = self.tabs["Network"], self.tabs["Storage"]
+        self.inspect.setToolTip("Read health, restarts and configured resource limits once")
+        self.logs.setToolTip("Read up to 100 lines once. Output may contain secrets.")
+        self.network.setToolTip("Read network mode and show bindings from the last list refresh")
+        self.storage.setToolTip("Read filesystem mode, mount count and automatic removal")
+        self.update_controls()
+        line(body, True)
         self.details = editor("API container details", output=True)
         self.details.setUndoRedoEnabled(False)
-        self.details.setFixedHeight(136)
-        self.details.setPlaceholderText("Select a container to see its full ID, status and port bindings.")
-        layout.addWidget(self.details)
+        self.details.setFixedHeight(143)
+        body.addWidget(self.details)
+        self.warning = label("Changes require confirmation. Check Storage for automatic removal.", "screenHint", True)
+        body.addWidget(self.warning)
         footer = row(layout)
-        self.copy = button("Copy ID", self.copy_id, "copy")
-        self.copy.setEnabled(False)
-        footer.addWidget(self.copy)
-        self.inspect = button("Inspect", lambda: self.read_details(logs=False), "chip")
-        self.inspect.setToolTip("Read health, restarts and configured resource limits once")
-        self.inspect.setAutoDefault(False)
-        self.inspect.setEnabled(False)
-        footer.addWidget(self.inspect)
-        self.logs = button("Read logs", lambda: self.read_details(logs=True), "terminal")
-        self.logs.setToolTip("Read up to 100 lines once. Output may contain secrets.")
-        self.logs.setEnabled(False)
-        self.logs.setAutoDefault(False)
-        footer.addWidget(self.logs)
-        self.back = button("Details", self.show_details)
-        self.back.hide()
-        footer.addWidget(self.back)
-        footer.addStretch()
-        footer.addWidget(label("Logs may contain secrets.", "caption"))
+        self.notice = label("Choose Load containers to read this server once.", "caption", True)
+        footer.addWidget(self.notice, 1)
         footer.addWidget(button("Close", self.reject))
         for item in (self.state, self.search):
             item.setEnabled(False)
@@ -331,6 +379,8 @@ class ApiContainers(QDialog):
         self.load.setEnabled(False)
         self.rows = None
         self.render()
+        self.empty_title.setText("Reading the local Bolt API…")
+        self.hint.setText("Waiting for a verified list of containers.")
         self.notice.setText("Reading the local Bolt API…")
         self.worker = Task(lambda run: snapshot(self.runtime, run), None)
         self.worker.finished.connect(self.loaded)
@@ -346,6 +396,8 @@ class ApiContainers(QDialog):
         self.load.setAccessibleName("Refresh")
         feedback, self.after_action = self.after_action, None
         if task.error:
+            self.empty_title.setText("Could not load containers")
+            self.hint.setText("Check the server and choose Refresh to try again.")
             self.notice.setText(feedback[1] + " Refresh failed." if feedback else task.error)
             return
         self.rows = task.result
@@ -364,15 +416,19 @@ class ApiContainers(QDialog):
             item.setEnabled(self.rows is not None)
         query, state = self.search.text().strip().casefold(), self.state.currentData()
         self.visible = [item for item in self.rows or [] if item.matches(query, state)]
+        self.table.setVisible(bool(self.visible))
+        self.empty.setVisible(not self.visible)
+        if not self.visible:
+            self.empty_title.setText("No matching containers" if self.rows else "No containers on this server")
+            self.hint.setText("Try another search or state." if self.rows else
+                              "Start a container with a Docker client, then refresh this list.")
         previous = self.selected
         with QSignalBlocker(self.table):
             self.table.setRowCount(len(self.visible))
             self.table.setCurrentCell(-1, -1)
             for i, entry in enumerate(self.visible):
-                for j, value in enumerate((entry.name, entry.project or "—", entry.image, entry.state.capitalize())):
-                    cell = QTableWidgetItem(value)
-                    cell.setToolTip(value)
-                    self.table.setItem(i, j, cell)
+                container_row(self.table, i, entry, "Bolt API", entry.state.capitalize(),
+                              entry.state == "running", entry.port_label(query), entry.project or "—")
                 if previous and entry.id == previous.id:
                     self.table.setCurrentCell(i, 0)
         self.select(self.table.currentRow())
@@ -387,16 +443,25 @@ class ApiContainers(QDialog):
         if self.selected is not selected:
             self.selection_version += 1
         self.selected = selected
+        self.panel.setVisible(selected is not None)
+        self.name.setText(self.fontMetrics().elidedText(selected.name, Qt.ElideMiddle, 160) if selected else "")
+        self.name.setToolTip(selected.name if selected else "")
+        self.identity.setText(selected.id[:12] if selected else "")
+        self.identity.setToolTip(selected.id if selected else "")
         self.copy.setEnabled(self.selected is not None)
         self.update_controls()
         self.show_details()
 
     def update_controls(self):
         ready = self.selected is not None and self.worker is None
-        self.logs.setEnabled(ready)
-        self.inspect.setEnabled(ready)
+        for item in self.tabs.values():
+            item.setEnabled(ready)
+        if self.detail_id:
+            self.back.setEnabled(True)
         for name, control in self.controls.items():
-            control.setEnabled(ready and self.selected.state in ACTIONS[name])
+            eligible = self.selected is not None and self.selected.state in ACTIONS[name]
+            control.setVisible(eligible)
+            control.setEnabled(ready and eligible)
 
     def prepare(self, action):
         target = self.selected
@@ -470,26 +535,41 @@ class ApiContainers(QDialog):
         if self.detail_id and self.worker:
             self.worker.runner.cancel()
         self.detail_id = None
-        self.back.hide()
+        self.back.setChecked(True)
+        self.warning.setText("Changes require confirmation. Check Storage for automatic removal.")
         self.details.setAccessibleName("API container details")
         self.details.setPlainText(self.selected.details() if self.selected else "")
         self.details.setPlaceholderText("Select a container to see its full ID, status and port bindings.")
         if self.rows is not None:
             self.show_count()
 
-    def read_details(self, *, logs):
-        if self.closing or self.worker or not self.selected:
+    def read_details(self, pane):
+        if self.closing or not self.selected:
             return
-        self.detail_id = identity = self.selected.id
-        self.reading_logs = logs
+        if pane == "Details":
+            self.show_details()
+            return
+        if self.worker:
+            return
+        target = self.selected
+        self.detail_id = target.id
+        self.detail_pane = pane
         self.load.setEnabled(False)
-        self.back.show()
         self.details.clear()
-        self.details.setPlaceholderText("Reading the last 100 lines…" if logs else "Reading container status…")
-        self.details.setAccessibleName("Docker API log snapshot" if logs else "Docker API container status")
-        self.notice.setText(("Reading logs" if logs else "Inspecting") + f"  ·  {identity[:12]}")
-        operation = log_snapshot if logs else status_snapshot
-        self.worker = Task(lambda run: operation(self.runtime, run, identity), None)
+        is_logs = pane == "Logs"
+        self.details.setPlaceholderText("Reading the last 100 lines…" if is_logs else "Reading container status…")
+        self.details.setAccessibleName(f"Docker API container {pane.lower()}")
+        self.warning.setText("Logs may contain secrets." if is_logs else
+                             "This is a snapshot. Choose the tab again to read fresh data.")
+        self.notice.setText(("Reading logs" if is_logs else "Inspecting") + f"  ·  {target.id[:12]}")
+
+        def read(run):
+            if pane in ("Network", "Storage"):
+                return connection_snapshot(self.runtime, run, target, pane)
+            operation = log_snapshot if is_logs else status_snapshot
+            return operation(self.runtime, run, target.id)
+
+        self.worker = Task(read, None)
         self.worker.finished.connect(self.details_loaded)
         self.update_controls()
         self.worker.start()
@@ -506,12 +586,13 @@ class ApiContainers(QDialog):
         if task.runner.cancelled or not self.selected or self.selected.id != self.detail_id:
             return
         if task.error:
-            kind = "Logs" if self.reading_logs else "Status"
+            kind = self.detail_pane
             self.notice.setText(f"{kind} unavailable  ·  {self.detail_id[:12]}")
             self.details.setPlaceholderText(task.error[:200])
             return
-        if not self.reading_logs:
-            self.notice.setText(f"Status  ·  {self.detail_id[:12]}  ·  Read at {datetime.now():%H:%M:%S}")
+        if self.detail_pane != "Logs":
+            kind = "Status" if self.detail_pane == "Inspect" else self.detail_pane
+            self.notice.setText(f"{kind}  ·  {self.detail_id[:12]}  ·  Read at {datetime.now():%H:%M:%S}")
             self.details.setPlainText(result)
             self.details.verticalScrollBar().setValue(0)
             return

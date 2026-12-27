@@ -2,11 +2,10 @@ import BoltBridge
 import SwiftUI
 
 enum DockerKind: String {
-    case containers, images, volumes, networks
+    case images, volumes, networks
 
     var icon: String {
         switch self {
-        case .containers: return "cube"
         case .images: return "shippingbox"
         case .volumes: return "externaldrive"
         case .networks: return "network"
@@ -15,7 +14,6 @@ enum DockerKind: String {
 
     var hint: String {
         switch self {
-        case .containers: return "Containers from docker run and docker compose up appear here."
         case .images: return "Images from docker pull and docker build appear here."
         case .volumes: return "Volumes from Compose files and docker volume create appear here."
         case .networks: return "Networks from Compose files and docker network create appear here."
@@ -31,7 +29,6 @@ struct DockerPage: View {
     @AppStorage("bolt.refresh") private var seconds = 3
     @State private var query = ""
     @State private var removal: Removal?
-    @State private var log: DockerContainer?
 
     private struct Removal {
         let title: String
@@ -57,7 +54,6 @@ struct DockerPage: View {
                 do { try await Task.sleep(nanoseconds: UInt64(min(60, max(1, seconds))) * 1_000_000_000) } catch { break }
             }
         }
-        .sheet(item: $log) { DockerLog(container: $0, store: store) }
         .alert(removal?.title ?? "", isPresented: .init(get: { removal != nil }, set: { if !$0 { removal = nil } }),
                presenting: removal) { item in
             Button("Remove", role: .destructive) { apply(item.changes) }
@@ -102,9 +98,6 @@ struct DockerPage: View {
         query.isEmpty || values.contains { $0?.localizedCaseInsensitiveContains(query) == true }
     }
 
-    private var containers: [DockerContainer] {
-        store.resources.containers.filter { matches($0.name, $0.Image, $0.project, $0.Id) }
-    }
     private var images: [DockerImage] {
         store.resources.images.filter { matches($0.RepoTags?.joined(separator: " "), $0.Id) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -121,7 +114,6 @@ struct DockerPage: View {
     private var isEmpty: Bool {
         guard connected else { return true }
         switch kind {
-        case .containers: return containers.isEmpty
         case .images: return images.isEmpty
         case .volumes: return volumes.isEmpty
         case .networks: return networks.isEmpty
@@ -130,59 +122,10 @@ struct DockerPage: View {
 
     @ViewBuilder private var rows: some View {
         switch kind {
-        case .containers:
-            ForEach(DockerResources.groups(containers)) { group in
-                heading(group)
-                ForEach(group.containers) { container($0) }
-            }
         case .images: ForEach(images) { image($0) }
         case .volumes: ForEach(volumes) { volume($0) }
         case .networks: ForEach(networks) { network($0) }
         }
-    }
-
-    private func heading(_ group: DockerResources.Group) -> some View {
-        // A search hides some members. Act on the whole project regardless.
-        let all = group.project.map { name in store.resources.containers.filter { $0.project == name } } ?? []
-        let running = all.filter(\.running), stopped = all.filter { !$0.running }
-        return VStack(spacing: 0) {
-            HStack(spacing: 9) {
-                Image(systemName: group.project == nil ? "cube" : "square.stack.3d.up")
-                Text(group.project ?? "Other containers").font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                if group.project != nil { Text("\(running.count) of \(all.count) running").font(.callout) }
-                Spacer(minLength: 0)
-                if let project = group.project {
-                    Tool("play.fill", "Start \(project)") { apply(stopped.map { .start($0.Id) }) }
-                        .disabled(stopped.isEmpty || busy(all))
-                    Tool("stop.fill", "Stop \(project)") { apply(running.map { .stop($0.Id) }) }
-                        .disabled(running.isEmpty || busy(all))
-                    Tool("trash", "Remove \(project)") {
-                        removal = Removal(title: "Remove \(project)?",
-                                          message: "This stops and removes \(all.count) containers with their logs and unsaved files. Volumes and images stay.",
-                                          changes: all.map { .removeContainer($0.Id) })
-                    }.disabled(busy(all))
-                }
-            }.foregroundColor(.muted).padding(.horizontal, 19).frame(height: 40).background(Color.rail)
-            Rule()
-        }
-    }
-
-    private func container(_ item: DockerContainer) -> some View {
-        row(icon: kind.icon, tone: item.running ? .healthy : .muted, title: item.title,
-            detail: ([item.Image, item.Status] + item.published).joined(separator: "  ·  "), help: item.name) {
-            Tool("text.alignleft", "Output of \(item.name)") { log = item }
-            if item.running {
-                Tool("arrow.clockwise", "Restart \(item.name)") { apply([.restart(item.Id)]) }
-                Tool("stop.fill", "Stop \(item.name)") { apply([.stop(item.Id)]) }
-            } else {
-                Tool("play.fill", "Start \(item.name)") { apply([.start(item.Id)]) }
-            }
-            Tool("trash", "Remove \(item.name)") {
-                removal = Removal(title: "Remove \(item.name)?",
-                                  message: "Its logs and files outside of volumes will be deleted.",
-                                  changes: [.removeContainer(item.Id)])
-            }
-        }.disabled(busy([item]))
     }
 
     private func image(_ item: DockerImage) -> some View {
@@ -249,48 +192,9 @@ struct DockerPage: View {
         }
     }
 
-    private func busy(_ items: [DockerContainer]) -> Bool {
-        items.contains { item in
-            !store.pending.isDisjoint(with: [.start(item.Id), .stop(item.Id), .restart(item.Id), .removeContainer(item.Id)])
-        }
-    }
-
     private func apply(_ changes: [DockerChange]) { Task { await store.apply(changes) } }
 }
 
-private struct DockerLog: View {
-    let container: DockerContainer
-    let store: DockerStore
-    @State private var text: String?
-    @State private var problem: String?
-    @State private var revision = 0
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            Text(container.name).font(.title2.bold()).lineLimit(1).truncationMode(.middle)
-            if let problem { Text(verbatim: problem).foregroundColor(.danger).textSelection(.enabled) }
-            ScrollView {
-                Text(verbatim: text.map { $0.isEmpty ? "No output yet." : $0 } ?? "Loading…")
-                    .font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(14)
-            }.frame(maxHeight: .infinity).panel()
-            HStack {
-                CopyTool(text: text ?? "", labeled: true)
-                Tool("arrow.clockwise", "Refresh output", caption: "Refresh") { revision += 1 }
-                Text("Last 1,000 lines").foregroundColor(.muted).font(.callout)
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-            }
-        }.padding(23).frame(width: 720, height: 520)
-        .task(id: revision) {
-            do { text = try await store.log(container); problem = nil }
-            catch { if !Task.isCancelled { problem = error.localizedDescription } }
-        }
-    }
-}
-
-/// Bolt's own background containers and Docker's are separate lists.
 struct DockerSwitch: View {
     @Binding var docker: Bool
 

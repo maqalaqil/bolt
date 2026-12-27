@@ -47,6 +47,89 @@ final class DockerAPITests: XCTestCase {
         XCTAssertEqual(groups[0].containers[0].title, "blog-web-1")
     }
 
+    func testInspectionIncludesNetworkAndStorageAndChecksIdentity() throws {
+        let reply = Data(("HTTP/1.1 200 OK\r\n\r\n" + """
+        {"Id":"full/id","State":{"Status":"running","Pid":456},"RestartCount":2,
+         "Config":{"User":"1001:1002","Env":["PRIVATE=secret"]},
+         "HostConfig":{"AutoRemove":false,"ReadonlyRootfs":true,"Tmpfs":{"/tmp":"rw","/cache":"rw"}},
+         "Mounts":[{"Type":"volume","Name":"saved","Source":"/private/source","Destination":"/data","RW":false},
+                   {"Type":"bind","Source":"/private/file","Destination":"/dir","RW":true},
+                   {"Type":"tmpfs","Destination":"/cache","RW":true}],
+         "NetworkSettings":{"Networks":{"internal":{"IPAddress":"10.0.0.4","DNSNames":["web","alias"]}}}}
+        """).utf8)
+        let requests = try serve([reply, reply]) { api in
+            let details = try api.inspect("full/id")
+            XCTAssertEqual(details.user, "1001:1002")
+            XCTAssertEqual(details.State.Pid, 456)
+            XCTAssertEqual(details.RestartCount, 2)
+            XCTAssertEqual(details.HostConfig?.AutoRemove, false)
+            XCTAssertEqual(details.HostConfig?.ReadonlyRootfs, true)
+            XCTAssertEqual(details.networks["internal"]?.IPAddress, "10.0.0.4")
+            XCTAssertEqual(details.networks["internal"]?.DNSNames, ["web","alias"])
+            XCTAssertEqual(details.storage, ["bind → /dir · Read/write", "saved → /data · Read only",
+                                             "tmpfs → /cache · Read/write", "tmpfs → /tmp · Temporary"])
+            XCTAssertFalse(String(describing: details).contains("secret"))
+            XCTAssertFalse(String(describing: details).contains("/private/"))
+            XCTAssertThrowsError(try api.inspect("other")) { XCTAssertEqual($0 as? DockerError, .invalidReply) }
+        }
+        XCTAssertEqual(requests.first, "GET /v1.44/containers/full%2Fid/json HTTP/1.1")
+    }
+
+    func testConfirmedActionsRejectStaleTargetsBeforeWriting() throws {
+        let id = String(repeating: "7", count: 64)
+        let web = try JSONDecoder().decode(DockerContainer.self, from: Data("""
+            {"Id":"\(id)","Names":["/web"],"State":"running","Image":"web","Status":"Up"}
+            """.utf8))
+        func reply(_ state: String, started: String = "first", remove: Bool = false) -> Data {
+            Data(("HTTP/1.1 200 OK\r\n\r\n" + """
+              {"Id":"\(id)","State":{"Status":"\(state)","StartedAt":"\(started)"},
+               "HostConfig":{"AutoRemove":\(remove)}}
+              """).utf8)
+        }
+        let requests = try serve([reply("running"), reply("exited"), reply("running", started: "second"),
+                                  reply("running", remove: true), reply("running", remove: true), reply("running")]) { api in
+            let shown = try api.inspect(id)
+            for change in [DockerChange.stop(id), .removeContainer(id), .stop(id)] {
+                XCTAssertThrowsError(try ConfirmedContainerChange(change, target: web, shown: shown).apply(to: api))
+            }
+            XCTAssertThrowsError(try ConfirmedContainerChange(.restart(id), target: web, shown: nil).apply(to: api))
+            XCTAssertThrowsError(try ConfirmedContainerChange(.removeContainer("web"), target: web, shown: shown).apply(to: api))
+        }
+        XCTAssertEqual(requests, Array(repeating: "GET /v1.44/containers/\(id)/json HTTP/1.1", count: 6))
+    }
+
+    func testUnknownAutoRemovalNeverPromisesPersistence() throws {
+        func decode(_ host: String) throws -> DockerInspection {
+            try JSONDecoder().decode(DockerInspection.self,
+                from: Data(#"{"Id":"a","State":{"Status":"created"},"HostConfig":\#(host)}"#.utf8))
+        }
+        XCTAssertTrue(try decode("{}").lifetime.contains("did not report"))
+        XCTAssertTrue(try decode(#"{"AutoRemove":true}"#).lifetime.contains("deletes"))
+        XCTAssertTrue(try decode(#"{"AutoRemove":false}"#).lifetime.contains("until removal"))
+    }
+
+    func testWorkspaceKeepsContainersWithTheSameNameAndIDSeparate() throws {
+        let id = String(repeating: "a", count: 32)
+        let native = try XCTUnwrap(Service.parseJSON("""
+        [{"name":"web","id":"\(id)","image":"one","status":"running","network":"loopback",
+          "ports":["80/tcp -> 127.0.0.1:3030"],"read_only":true,"started_at":12,"restarts":0}]
+        """).first)
+        let api = try JSONDecoder().decode(DockerContainer.self, from: Data("""
+        {"Id":"\(id)","Names":["/web"],"State":"exited","Status":"Exited","Image":"two",
+         "Ports":[{"IP":"::1","PrivatePort":53,"PublicPort":5353,"Type":"udp"},
+                  {"PrivatePort":80,"Type":"tcp"}]}
+        """.utf8))
+        XCTAssertNotEqual(ContainerEntry.native(native).id, ContainerEntry.api(api).id)
+        XCTAssertEqual(ContainerEntry.native(native).portSummary, "127.0.0.1:3030")
+        XCTAssertEqual(ContainerEntry.api(api).portSummary, "[::1]:5353")
+        XCTAssertEqual(api.hostBindings, ["[::1]:5353 → 53/udp"])
+        XCTAssertEqual(api.exposedOnly, ["80/tcp"])
+        XCTAssertTrue(api.canStart)
+        var query = ContainerQuery()
+        query.search = "3030"
+        XCTAssertEqual(query.matches([native]), [native])
+    }
+
     func testNamesStayOneSegment() {
         XCTAssertEqual(DockerChange.removeVolume("../a?b#c/%2f").request.path, "/volumes/..%2Fa%3Fb%23c%2F%252f")
         XCTAssertEqual(DockerChange.removeImage("sha256:ab").request.path, "/images/sha256:ab")

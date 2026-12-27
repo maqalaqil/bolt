@@ -32,6 +32,19 @@ def status(**changes):
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_status_projection_and_older_cli_without_network_or_mount_count(self):
+        runtime = engine.Engine("/bolt")
+        target, = api.records(json.dumps([sample()]))
+        for pane in ("Network", "Storage"):
+            data = status(mounts=["/private"], environment="private")
+            text = api.connection_snapshot(runtime, Queue(json.dumps(data)), target, pane)
+            self.assertNotIn("private", text)
+            self.assertIn("Not reported", text)
+        for update in (dict(network_mode="private"), dict(network_mode=["none"]),
+                       dict(mount_count=-1), dict(mount_count=True), dict(mount_count=2**64)):
+            with self.assertRaisesRegex(ValueError, "Invalid status"):
+                api.connection_snapshot(runtime, Queue(json.dumps(status(**update))), target, "Storage")
+
     def test_inspection_excludes_untrusted_values_and_raw_server_errors(self):
         identity = "a" * 64
         for managed in (True, False):
@@ -285,6 +298,42 @@ class SnapshotDialogTests(unittest.TestCase):
             self.assertNotIn("private", window.notice.text())
             self.assertIsNone(window.selected)
             self.assertTrue(all(not button.isEnabled() for button in window.controls.values()))
+
+    def test_api_owner_network_storage_lifetime_and_explicit_reads(self):
+        sample_data = sample(name="web-" + "x" * 124)
+        data = status(mount_count=2, network_mode="bridge", auto_remove=True, mounts=["/private"])
+        results = [engine.Result(0, json.dumps([sample_data])), engine.Result(0, json.dumps(data)),
+                   engine.Result(0, json.dumps(data)), engine.Result(0, json.dumps(status(id="b" * 64)))]
+        with patch.object(engine.Runner, "run", side_effect=results) as run:
+            window = api.ApiContainers(None, engine.Engine("/bolt", managed_wsl=True))
+            self.addCleanup(window.reject)
+            window.resize(740, 560)
+            window.show()
+            window.load.click()
+            self.wait(window)
+            window.table.setCurrentCell(0, 0)
+            self.gui.processEvents()
+            self.assertEqual(window.table.item(0, 1).text(), "Bolt API")
+            self.assertEqual(window.table.item(0, 3).text(), "54320:5432")
+            self.assertLess(window.name.geometry().right(), window.identity.geometry().left())
+            self.assertEqual(window.width(), 740)
+            self.assertEqual(run.call_count, 1)
+            window.network.click()
+            self.wait(window)
+            self.assertIn("[::1]:54320", window.details.toPlainText())
+            self.assertIn("53/udp (exposed only)", window.details.toPlainText())
+            self.assertIn("Bridge", window.details.toPlainText())
+            window.storage.click()
+            self.wait(window)
+            self.assertRegex(window.details.toPlainText(), r"Mounts\s+2")
+            self.assertIn("Removed on exit", window.details.toPlainText())
+            self.assertNotIn("private", window.details.toPlainText())
+            window.storage.click()
+            self.wait(window)
+            self.assertFalse(window.details.toPlainText())
+            self.assertIn("unavailable", window.notice.text())
+            for call in run.call_args_list[1:]:
+                self.assertEqual(call.args[0][-3:], ["status", "--wsl", "a" * 64])
 
     def test_inspect_only_reads_after_a_click_and_returns_to_summary(self):
         results = [engine.Result(0, json.dumps([sample()])), engine.Result(0, json.dumps(status()))]

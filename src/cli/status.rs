@@ -68,6 +68,15 @@ fn snapshot(id: &str, mut get: impl FnMut(&str) -> Result<Value>) -> Result<Valu
         Value::Null => 0,
         v => number(v)?,
     };
+    // Network and mount names can contain project details. Do not pass
+    // those names, a shared container's ID, or any paths to Desktop.
+    let network_mode = match host["NetworkMode"].as_str() {
+        None | Some("") => None,
+        Some(mode @ ("none" | "host" | "bolt-loopback" | "bridge")) => Some(mode),
+        Some(mode) if mode.starts_with("container:") => Some("shared"),
+        Some(_) => Some("custom"),
+    };
+    let mount_count = data["Mounts"].as_array().map(Vec::len);
     Ok(json!({
         "id": id, "state": status, "exit_code": exit, "oom_killed": flag(&state["OOMKilled"])?,
         "health":health, "failures": failures, "restarts": number(&data["RestartCount"])?,
@@ -75,7 +84,8 @@ fn snapshot(id: &str, mut get: impl FnMut(&str) -> Result<Value>) -> Result<Valu
         "auto_remove":flag(&host["AutoRemove"])?, "read_only":flag(&host["ReadonlyRootfs"])?,
         "privileged":flag(&host["Privileged"])?, "memory_bytes":number(&host["Memory"])?,
         "nano_cpus":number(&host["NanoCpus"])?, "cpu_quota":number(&host["CpuQuota"])?,
-        "cpu_period":number(&host["CpuPeriod"])?, "pids":pids
+        "cpu_period":number(&host["CpuPeriod"])?, "pids":pids,
+        "network_mode":network_mode, "mount_count":mount_count
     }))
 }
 
@@ -122,6 +132,31 @@ mod tests {
         assert_eq!(summary["exit_code"], 137);
         assert_eq!(summary["health"], "none");
         assert_eq!(summary["oom_killed"], true);
+    }
+
+    #[test]
+    fn network_and_storage_summary_never_echoes_identifiers_or_paths() {
+        let mut data = fixture(&"c".repeat(64));
+        let summary = read(data.clone()).unwrap();
+        assert_eq!(summary["mount_count"], 1);
+        assert!(summary["network_mode"].is_null());
+        for (mode, expected) in [
+            ("none", "none"),
+            ("bridge", "bridge"),
+            ("host", "host"),
+            ("bolt-loopback", "bolt-loopback"),
+            ("container:private", "shared"),
+            ("private-project", "custom"),
+        ] {
+            data["HostConfig"]["NetworkMode"] = json!(mode);
+            let summary = read(data.clone()).unwrap();
+            assert_eq!(summary["network_mode"], expected);
+            assert!(!summary.to_string().contains("private"));
+        }
+        data["Mounts"] = json!([]);
+        assert_eq!(read(data.clone()).unwrap()["mount_count"], 0);
+        data["Mounts"] = Value::Null;
+        assert!(read(data).unwrap()["mount_count"].is_null());
     }
 
     #[test]

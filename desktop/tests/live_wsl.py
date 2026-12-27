@@ -184,9 +184,12 @@ def docker_endpoint(tool: Path, *, recovered=False, client=None):
         # The container answers only after the end of its input has arrived.
         data = os.urandom(3_000_000)
         expect(hashlib.sha256(data).hexdigest().encode() + b"  -", *run, "-i", "alpine:demo", "sha256sum", input=data)
+        expect(b"upgrade-check", "volume", "create", "upgrade-check")
         created = docker("run", "-d", "--pull", "never", "--network", "none", "--name", "pipe",
+                         "-v", "upgrade-check:/state",
                          "alpine:demo", "sh", "-c", "echo started; exec sleep 300", check=True)
         expect(b"inside", "exec", "pipe", "echo", "inside")
+        expect(b"", "exec", "pipe", "sh", "-ec", "echo retained > /state/marker")
         # Open streams must not hold up other calls.
         followers = [subprocess.Popen(["docker", "--context", "bolt", "logs", "-f", "pipe"], env=env,
                                       stdout=subprocess.DEVNULL) for _ in range(12)]
@@ -198,14 +201,20 @@ def docker_endpoint(tool: Path, *, recovered=False, client=None):
         from live_containers import check_api_actions
         identity = created.stdout.strip().decode("ascii")
         check_api_snapshot(client, identity)
-        check_api_actions(client, identity, lambda: json.loads(docker("inspect", identity, check=True).stdout)[0])
+
+        def inspect():
+            data = json.loads(docker("inspect", identity, check=True).stdout)[0]
+            if data["State"]["Status"] == "running":
+                expect(b"retained", "exec", identity, "cat", "/state/marker")
+            return data
+
+        check_api_actions(client, identity, inspect)
         expect(b"pipe", "rm", "-f", "pipe")
         other_distribution(tool.parent / "engine")
         state = json.loads(engine("status", "--json"))
         if state["state"] != "running" or state["connections"] > 2:
             raise RuntimeError(f"Connections were left behind: {state}")
-        expect(b"upgrade-check", "volume", "create", "upgrade-check")
-        expect(b"", *mounted, "sh", "-ec", "echo retained > /state/marker")
+        expect(b"retained", *mounted, "cat", "/state/marker")
         engine("restart")
         if state["pid"] == json.loads(engine("status", "--json"))["pid"]:
             raise RuntimeError("Restart did not replace the named pipe server.")
