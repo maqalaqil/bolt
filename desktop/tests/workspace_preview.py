@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import api_containers
 import app
 import engine
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QRawFont
 from test_api_containers import sample, status
 from test_engine import listing
 
@@ -47,6 +49,10 @@ def respond(_runner, argv, seconds=15):
 
 def render(directory):
     directory.mkdir(parents=True, exist_ok=True)
+    # The Windows offscreen plugin can draw only placeholder boxes. Select
+    # the native font backend after the unit-test fixtures set up their env.
+    if sys.platform == "win32":
+        os.environ["QT_QPA_PLATFORM"] = "windows"
     gui = app.application()
     window = app.Window(smoke=True)
     page = window.containers
@@ -62,6 +68,10 @@ def render(directory):
         gui.processEvents()
 
     def capture(frame, view, output, buttons, sizes, prefix=""):
+        for widget in (view.table, output, *buttons):
+            font = QRawFont.fromFont(widget.font())
+            if not font.isValid() or not all(font.supportsCharacter(c) for c in "Bolt123"):
+                raise RuntimeError(f"Missing text glyphs for {widget.font().family()}")
         for width, height in sizes:
             frame.resize(width, height)
             settle(view)
@@ -69,13 +79,15 @@ def render(directory):
                 tab.click()
                 settle(view)
                 if (not tab.isVisible() or not tab.isChecked() or not output.toPlainText()
-                        or view.table.horizontalScrollBar().maximum() or frame.width() > width):
+                        or view.table.horizontalScrollBar().maximum() or frame.width() > width
+                        or view.table.viewport().height() < view.table.rowHeight(0)):
                     raise RuntimeError(f"Check {prefix}{tab.text()} at {width} x {height}")
                 path = directory / f"{prefix}{width}-{tab.text().strip().lower()}.png"
                 if not frame.grab().save(str(path)):
                     raise RuntimeError(f"Could not save {path}")
 
     try:
+        window.setAttribute(Qt.WA_DontShowOnScreen)
         window.show()
         runtime = engine.Engine("/bin/bolt", label="Bolt WSL" if engine.WINDOWS else "Local Linux",
                                 managed_wsl=engine.WINDOWS)
@@ -89,6 +101,7 @@ def render(directory):
                 ((1130, 760), (910, 635)))
         dialog = api_containers.ApiContainers(window, runtime)
         try:
+            dialog.setAttribute(Qt.WA_DontShowOnScreen)
             dialog.show()
             dialog.load.click()
             settle(dialog)

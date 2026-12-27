@@ -310,6 +310,8 @@ class ApiContainers(QDialog):
         panel, card = box("card", 10, 3)
         layout.addWidget(panel, 1)
         self.table = container_table("Docker API containers", "Project")
+        # Leave room for a full row, including the image under the name.
+        self.table.setMinimumHeight(96)
         self.table.horizontalHeaderItem(3).setToolTip("Host port : container port. Hover for all bindings.")
         self.table.currentCellChanged.connect(self.select)
         card.addWidget(self.table)
@@ -362,7 +364,7 @@ class ApiContainers(QDialog):
         line(body, True)
         self.details = editor("API container details", output=True)
         self.details.setUndoRedoEnabled(False)
-        self.details.setFixedHeight(143)
+        self.details.setMaximumHeight(143)
         body.addWidget(self.details)
         self.warning = label("Changes require confirmation. Check Storage for automatic removal.", "screenHint", True)
         body.addWidget(self.warning)

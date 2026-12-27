@@ -317,6 +317,7 @@ class SnapshotDialogTests(unittest.TestCase):
             self.assertEqual(window.table.item(0, 3).text(), "54320:5432")
             self.assertLess(window.name.geometry().right(), window.identity.geometry().left())
             self.assertEqual(window.width(), 740)
+            self.assertGreaterEqual(window.table.viewport().height(), window.table.rowHeight(0))
             self.assertEqual(run.call_count, 1)
             window.network.click()
             self.wait(window)

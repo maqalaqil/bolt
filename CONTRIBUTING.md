@@ -38,7 +38,7 @@ Building a full app or CLI archive requires Python 3, curl and Node.js 22 or lat
 
 ## Linux and Windows Desktop
 
-With the [Desktop dependencies](SECURITY.md#release-dependencies) installed, run `python -B desktop/tests/workspace_preview.py target/workspace-preview`. Review the four tabs at 910 × 635 and 1130 × 760 in the native view, then at 740 × 560 and 874 × 680 in the API dialog. The script renders Qt controls offscreen using synthetic container records. It never reads real logs or connects to a server. Each Desktop CI job keeps these previews for three days, separate from its installable packages.
+With the [Desktop dependencies](SECURITY.md#release-dependencies) installed, run `python -B desktop/tests/workspace_preview.py target/workspace-preview`. Review the four tabs at 910 × 635 and 1130 × 760 in the native view, then at 740 × 560 and 874 × 680 in the API dialog. The script renders hidden Qt controls using synthetic container records. On Windows it uses the native font backend. It checks for missing glyphs, horizontal scrolling and space for a complete row. It never reads real logs or connects to a server. Each Desktop CI job keeps these previews for three days, separate from its installable packages.
 
 ## macOS
 
