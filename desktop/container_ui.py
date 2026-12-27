@@ -49,10 +49,13 @@ def container_table(title, last_column):
     table.verticalHeader().setDefaultSectionSize(48)
     header = table.horizontalHeader()
     header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    # Reserve space for the name on a 910px window. Sizing to the longest
+    # binding can push the final columns offscreen with Windows font metrics.
+    header.setMinimumSectionSize(48)
     header.setSectionResizeMode(0, QHeaderView.Stretch)
-    for column in (1, 2, 3):
-        header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
-    header.resizeSection(4, 72 if last_column == "PID" else 110)
+    widths = (109, 167, 153, 74) if last_column == "PID" else (109, 114, 153, 116)
+    for column, width in enumerate(widths, 1):
+        header.resizeSection(column, width)
     return table
 
 
