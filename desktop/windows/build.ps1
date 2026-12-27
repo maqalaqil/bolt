@@ -41,10 +41,10 @@ if ($StableRelease) {
 function Assert-Signed([string]$Path) {
     & $signTool verify /pa /all /tw $Path
     if ($LASTEXITCODE) { throw "Signature verification failed for $Path." }
-    $result = Get-AuthenticodeSignature -LiteralPath $Path
-    if ($result.Status -ne 'Valid' -or $result.SignerCertificate.Thumbprint -ne $SigningThumbprint -or
-        -not $result.TimeStamperCertificate) {
-        throw "Invalid publisher or missing timestamp on $Path."
+    $result = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $Path
+    if ($result.Status -ne 'Valid' -or $result.SignatureType -ne 'Authenticode' -or
+        $result.SignerCertificate.Thumbprint -ne $SigningThumbprint -or -not $result.TimeStamperCertificate) {
+        throw "Missing or invalid embedded signature, publisher or timestamp on $Path."
     }
 }
 function Write-Checksum([string]$Path) {

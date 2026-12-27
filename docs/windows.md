@@ -175,8 +175,9 @@ pwsh -File desktop/windows/build.ps1 -StableRelease -SigningThumbprint $thumbpri
 Use only the outputs under `target/desktop/signed-VERSION` for that release.
 This path signs the desktop, engine, Mesh and MCP executables before
 creating the ZIP, and asks Inno Setup to sign Setup and its uninstaller.
-It verifies the expected publisher, signature and timestamp on the four
-executables and Setup before publishing the folder with fresh checksums.
+It verifies the expected publisher, embedded Authenticode signature and
+timestamp on the four executables and Setup before publishing the folder
+with fresh checksums. A catalog signature alone fails the build.
 Missing signing inputs or a failed verification stop the build.
 
 ### Verify a signed release on a Windows PC
