@@ -104,7 +104,9 @@ python3 scripts/check-readiness.py --port 8080 --host preview.test --path /items
   --expect '{"id":1}' --attempts 3 --interval 2
 ```
 
-The probe connects directly to IPv4 loopback. The optional host overrides the HTTP Host header. A pass requires HTTP 200 and matching top-level JSON fields in a response of at most 256 KiB. The report records each attempt's status, outcome and elapsed time without the body. A failed first request returns a nonzero exit code even after recovery. Add `--allow-recovery` for a deployment that explicitly permits a warm-up period. Both modes preserve `first_ready` separately from `ready`.
+The probe connects directly to IPv4 loopback. The optional host overrides the HTTP Host header. A pass requires HTTP 200 and matching top-level JSON fields in a response of at most 256 KiB. A failed first request returns a nonzero exit code even after recovery. Add `--allow-recovery` for a deployment that explicitly permits a warm-up period. Both modes preserve `first_ready` separately from `ready`.
+
+In the current source checkout, `--timeout` sets a deadline for the whole attempt (five seconds by default). A server that sends headers and then trickles bytes can time out even with HTTP 200. The report omits response bodies. For each attempt, `connect_ms`, `headers_ms` and `elapsed_ms` measure time from the start of that attempt until TCP connects, headers arrive and the check ends, respectively. A missing timing means the step did not finish. A timeout or transport error includes the phase that failed. See [diagnosing a slow first request](kubernetes.md#diagnose-a-slow-first-request).
 
 ## Upgrade and rollback
 

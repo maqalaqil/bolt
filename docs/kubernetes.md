@@ -101,3 +101,16 @@ Bolt supplies the [Kubernetes user namespace setting](https://kubernetes.io/docs
 On Apple Silicon, inspect the architecture of Java images built with Maven Jib. A ready pod can still be starting an x86-64 JVM under translation. With Bolt dev.31 or later, try [building native ARM64 images](macos.md#build-native-java-images-with-jib) and repeat the same first request with the same node limits. In the [dev.33 test](../results/0.3-dev.33/), all 42 sampled JVMs were native and one first request still timed out. Compare the [dev.31 results](../results/0.3-dev.31/) and [architecture comparison](../results/fd7704e/).
 
 Controllers such as Floci also need [socket access](api.md#let-a-container-control-the-engine). Use it only with trusted workloads. Wait for the Kubernetes node to become Ready and check pod readiness separately from the controller’s cluster status. Remove test workloads and their volumes before stopping a disposable VM.
+
+### Diagnose a slow first request
+
+Use the [local HTTP probe](operations.md#local-services) immediately after launch, with the same ingress, expected response and deadline that clients use. Record control routes alongside the application route. Compare the following signals before changing a limit.
+
+| Observation | What to check |
+| --- | --- |
+| Timeout in `connect` | Check the published address, listener and port mapping. |
+| TCP connects quickly but the attempt times out in `headers` | Check ingress access logs and upstream request durations at the same time. A fast local connection only verifies that the listener accepted the TCP handshake. |
+| HTTP 200 followed by a `body` timeout | Check whether the application finished writing the response and whether the proxy forwarded the complete body. |
+| HTTP 502 with healthy controls | Compare the failing route's upstream timeouts with cache and database timings, JVM pauses and container restarts. |
+
+Record host swap activity as well as the node's CPU quota and memory events. Compare counters over the request window. A cumulative throttling count can include unrelated startup work. The [dev.33 lab 9 repeat](../results/0.3-dev.33/#isolated-repeat) passed despite earlier throttling. A successful retry cannot establish why the first request failed.

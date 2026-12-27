@@ -1,25 +1,42 @@
 """Offline contract checks for the application readiness probe."""
 
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from argparse import Namespace
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import threading
+import time
 import unittest
+from unittest.mock import patch
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.requests.append((self.path, self.headers["Host"]))
-        code, body = self.server.replies.pop(0)
+        code, body, *delays = self.server.replies.pop(0)
+        header_delay, byte_delay = delays or (0, 0)
+        if header_delay:
+            time.sleep(header_delay)
         self.send_response(code)
         self.send_header("Content-Type", "application/problem+json" if code == 502 else "application/json")
         if code == 302:
             self.send_header("Location", "/different")
         self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            if byte_delay:
+                for byte in body:
+                    self.wfile.write(bytes([byte]))
+                    time.sleep(byte_delay)
+            else:
+                self.wfile.write(body)
+        except OSError:
+            if not delays:
+                raise
 
     def log_message(self, *args):
         pass
@@ -27,7 +44,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class Readiness(unittest.TestCase):
     def check(self, replies, *extra, code=0):
-        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             server.requests = []
             server.replies = list(replies)
             thread = threading.Thread(target=server.serve_forever, args=(0.01,))
@@ -53,6 +70,39 @@ class Readiness(unittest.TestCase):
         report = self.check([(200, b'{"id":1,"note":"private response"}'), (502, b"")])
         self.assertTrue(report["first_ready"])
         self.assertEqual(len(report["attempts"]), 1)
+        attempt = report["attempts"][0]
+        self.assertGreaterEqual(attempt["connect_ms"], 0)
+        self.assertLessEqual(attempt["connect_ms"], attempt["headers_ms"])
+        self.assertNotIn("phase", attempt)
+
+    def test_refused_connection_is_not_a_response_timeout(self):
+        probe = runpy.run_path(str(Path(__file__).with_name("check-readiness.py")))["probe"]
+        with patch.object(HTTPConnection, "connect", side_effect=ConnectionRefusedError):
+            attempt = probe(Namespace(port=8080, timeout=5))
+        self.assertEqual(attempt["outcome"], "transport_error")
+        self.assertEqual(attempt["phase"], "connect")
+        self.assertNotIn("connect_ms", attempt)
+
+    def test_deadline_while_waiting_for_headers(self):
+        report = self.check([(200, b'{"id":1}', 0.4, 0)], "--timeout", "0.2", code=1)
+        attempt = report["attempts"][0]
+        self.assertEqual(attempt["outcome"], "timeout")
+        self.assertEqual(attempt["phase"], "headers")
+        self.assertIsNone(attempt["status"])
+        self.assertIn("connect_ms", attempt)
+        self.assertNotIn("headers_ms", attempt)
+
+    def test_slow_body_cannot_reset_the_deadline_or_erase_the_first_failure(self):
+        # Each byte arrives within the socket timeout. The full body does not.
+        report = self.check([(200, b'{"id":1}', 0, 0.08), (200, b'{"id":1}')],
+                            "--timeout", "0.3", code=1)
+        self.assertFalse(report["first_ready"])
+        self.assertTrue(report["ready"])
+        attempt = report["attempts"][0]
+        self.assertEqual(attempt["outcome"], "timeout")
+        self.assertEqual(attempt["phase"], "body")
+        self.assertEqual(attempt["status"], 200)
+        self.assertIn("headers_ms", attempt)
 
     def test_recovery_keeps_initial_failure(self):
         replies = [(502, b"private response"), (200, b'{"id":1}')]

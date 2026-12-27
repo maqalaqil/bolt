@@ -4,7 +4,18 @@ import argparse
 from http.client import HTTPConnection, HTTPException
 import json
 import re
+import socket
+import threading
 import time
+
+
+def interrupt(sock):
+    # A socket timeout applies to each read. Bound slow headers and bodies
+    # across reads too, including responses that close the connection.
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # The peer may already have closed the socket.
 
 
 def probe(args):
@@ -12,11 +23,24 @@ def probe(args):
     # redirect, read proxy settings or copy response bodies into the report.
     conn = HTTPConnection("127.0.0.1", args.port, timeout=args.timeout)
     result = {"status": None, "outcome": "transport_error"}
+    phase = "connect"
+    timer = response = None
     start = time.monotonic()
+    deadline = start + args.timeout
     try:
+        conn.connect()
+        connected = time.monotonic()
+        result["connect_ms"] = round((connected - start) * 1000, 3)
+        if connected >= deadline:
+            raise TimeoutError
+        timer = threading.Timer(deadline - connected, interrupt, (conn.sock,))
+        timer.start()
+        phase = "request"
         headers = {"Host": args.host} if args.host else {}
         conn.request("GET", args.path, headers=headers)
+        phase = "headers"
         response = conn.getresponse()
+        result["headers_ms"] = round((time.monotonic() - start) * 1000, 3)
         result["status"] = response.status
         if response.status != 200:
             result["outcome"] = (
@@ -25,6 +49,7 @@ def probe(args):
                 else "http_error"
             )
         else:
+            phase = "body"
             limit = 256 * 1024
             body = response.read(limit + 1)
             if len(body) > limit:
@@ -38,13 +63,25 @@ def probe(args):
                     for key, value in args.expect.items()
                 )
                 result["outcome"] = "ready" if matches else "unexpected_json"
+    except (TimeoutError, socket.timeout):
+        result["outcome"] = "timeout"
     except (ValueError, RecursionError):
         result["outcome"] = "invalid_json"
     except (HTTPException, OSError):
         pass
     finally:
+        end = time.monotonic()
+        if timer is not None:
+            timer.cancel()
+            timer.join()
+        if response is not None:
+            response.close()
         conn.close()
-    result["elapsed_ms"] = round((time.monotonic() - start) * 1000)
+    if end >= deadline:
+        result["outcome"] = "timeout"
+    if result["outcome"] in ("transport_error", "timeout"):
+        result["phase"] = phase
+    result["elapsed_ms"] = round((end - start) * 1000)
     return result
 
 
@@ -55,7 +92,7 @@ def main():
     parser.add_argument("--host", help="Optional Host header for local ingress")
     parser.add_argument("--expect", required=True, type=json.loads,
                         help="JSON object with required top-level scalar fields")
-    parser.add_argument("--timeout", type=float, default=5, help="Socket timeout in seconds")
+    parser.add_argument("--timeout", type=float, default=5, help="Deadline in seconds for each request")
     parser.add_argument("--attempts", type=int, default=1, help="Maximum requests, including the first")
     parser.add_argument("--interval", type=float, default=2, help="Seconds between attempts")
     parser.add_argument("--allow-recovery", action="store_true",
