@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import time
 
 
 WEEK = 7 * 24 * 3600
@@ -107,16 +108,50 @@ def check(lines, *, app=None, progress=False, now=None):
     return probes
 
 
+def watch(log, app, *, pause=time.sleep, emit=print):
+    """Observe only the log. A final pass always goes through the strict check."""
+    last = 0
+    previous = []
+    while True:
+        with log.open(encoding="utf-8") as source:
+            lines = source.readlines()
+        # A read can overlap the writer flushing its last JSON record.
+        if lines and not lines[-1].endswith("\n"):
+            pause(1)
+            with log.open(encoding="utf-8") as source:
+                lines = source.readlines()
+        require(lines[:len(previous)] == previous, "log truncated or replaced")
+        previous = lines
+        end = json.loads(lines[-1], object_pairs_hook=unique) if lines else {}
+        require(isinstance(end, dict), "invalid last record")
+        require(end.get("event") != "failed", "test reported failure")
+        done = end.get("event") == "passed"
+        # Hash the bundle at the start and end, not every minute.
+        total = check(lines, app=app if done or not last else None, progress=not done)
+        if done:
+            return total
+        if total != last:
+            emit(f"{end['utc']}  {total} probes, {end['elapsed']} seconds observed")
+            last = total
+        pause(60)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--app", type=Path, help="compare all five starting hashes with this app bundle")
-    parser.add_argument("--progress", action="store_true",
-                        help="check a fresh partial run only, without certifying completion")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--watch", action="store_true",
+                      help="after the first probe, check every minute until a verified pass or error")
+    mode.add_argument("--progress", action="store_true",
+                      help="check a fresh partial run only, without certifying completion")
     args = parser.parse_args()
     try:
-        with args.log.open(encoding="utf-8") as lines:
-            total = check(lines, app=args.app, progress=args.progress)
+        if args.watch:
+            total = watch(args.log, args.app, emit=lambda line: print(line, flush=True))
+        else:
+            with args.log.open(encoding="utf-8") as lines:
+                total = check(lines, app=args.app, progress=args.progress)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Invalid endurance evidence: {error}\n")
     if args.progress:

@@ -60,6 +60,14 @@ python3 -B macos/check-endurance.py endurance.jsonl --app "$app" --progress
 
 Progress requires at least one probe, advancing heartbeats and a fresh last observation. The maximum gap is twice the probe interval or 30 seconds, whichever is greater. A future timestamp, stale probe or finished run fails this mode. A successful progress check **does not qualify a release**.
 
+To check automatically after the first probe, leave this command running in a second terminal. It reports progress about once a minute, exits with an error on stale, changed or failed evidence, and exits successfully only after validating the full run. It compares the five runtime files at startup and on completion.
+
+```sh
+python3 -B macos/check-endurance.py endurance.jsonl --app "$app" --watch
+```
+
+The watcher reads the log without controlling the VM. It cannot prevent a reboot or resume a stopped run. After an interruption, keep the failed log and use a new filename for a fresh seven days.
+
 After the monitor exits successfully, keep its original exit status and run the final check without `--progress`.
 
 ```sh

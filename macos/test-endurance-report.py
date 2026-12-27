@@ -8,7 +8,9 @@ import tempfile
 import unittest
 
 
-check = runpy.run_path(str(Path(__file__).with_name("check-endurance.py")))["check"]
+checker = runpy.run_path(str(Path(__file__).with_name("check-endurance.py")))
+check = checker["check"]
+watch = checker["watch"]
 
 
 def records():
@@ -122,6 +124,40 @@ class EnduranceReport(unittest.TestCase):
                 log = self.log.copy()
                 log[index] = json.dumps(dict(json.loads(log[index]), **change))
                 check(log)
+
+    def test_watch_needs_final_record_and_reports_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "observations"
+            def write(rows):
+                path.write_text("".join(line + "\n" for line in rows))
+            recent = datetime.now(timezone.utc) - timedelta(seconds=2)
+            start = dict(json.loads(self.log[0]), utc=(recent - timedelta(seconds=4)).isoformat())
+            probe = dict(json.loads(self.log[1]), utc=recent.isoformat())
+            partial = list(map(json.dumps, (start, probe)))
+            write(partial)
+            messages = []
+            def interrupt(delay):
+                self.assertEqual(delay, 60)
+                write(partial + [json.dumps(dict(event="failed"))])
+            with self.assertRaisesRegex(ValueError, "reported failure"):
+                watch(path, None, pause=interrupt, emit=messages.append)
+            self.assertEqual(len(messages), 1)
+            write(partial)
+            with self.assertRaisesRegex(ValueError, "truncated or replaced"):
+                watch(path, None, pause=lambda _: write(self.log), emit=messages.append)
+            write(self.log[:2])
+            with self.assertRaisesRegex(ValueError, "stale"):
+                watch(path, None)
+            write(self.log)
+            self.assertEqual(watch(path, None), len(self.log) - 2)
+            write(self.log[:-2] + self.log[-1:])
+            with self.assertRaises(ValueError):
+                watch(path, None)
+            path.write_text(self.log[0] + "\n{")
+            def finish(delay):
+                self.assertEqual(delay, 1)
+                write(self.log)
+            self.assertEqual(watch(path, None, pause=finish), len(self.log) - 2)
 
 
 if __name__ == "__main__":
