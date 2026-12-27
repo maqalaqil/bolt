@@ -51,11 +51,11 @@ public struct DockerInspection: Decodable, Sendable {
     public var networks: [String: Endpoint] { NetworkSettings?.Networks ?? [:] }
 
     public var lifetime: String {
-        switch HostConfig?.AutoRemove {
-        case true: return "Auto-remove deletes this container, its writable files and logs when it exits."
-        case false: return "Stop and restart keep the container ID, writable layer and retained logs until removal."
-        case nil: return "The engine did not report automatic removal. Save important data before stopping."
+        guard let autoRemove = HostConfig?.AutoRemove else {
+            return "The engine did not report automatic removal. Save important data before stopping."
         }
+        if autoRemove { return "Auto-remove deletes this container, its writable files and logs when it exits." }
+        return "Stop and restart keep the container ID, writable layer and retained logs until removal."
     }
 
     public var storage: [String] {
