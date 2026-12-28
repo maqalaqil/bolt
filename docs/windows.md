@@ -1,6 +1,6 @@
 # Bolt Desktop on Windows
 
-Open [Mesh](../mesh/README.md) with Ctrl+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.33 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
+Open [Mesh](../mesh/README.md) with Ctrl+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.34 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
 
 Use **Environments** to [manage a remote Linux host](remote.md). This requires Windows OpenSSH Client. Store keys and verified host entries in `%USERPROFILE%\.ssh`. The connection runs outside WSL.
 
@@ -14,7 +14,7 @@ this package's support.
 ## First launch
 
 1. Download `Bolt-windows-x86_64-Setup.exe` and its `.sha256` file from the
-   [Bolt dev.33 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.33). Compare
+   [Bolt dev.34 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.34). Compare
    the digest using `Get-FileHash .\Bolt-windows-x86_64-Setup.exe -Algorithm SHA256`.
    An unsigned build can trigger a Windows SmartScreen warning. Verify the
    release origin and the checksum before deciding whether to run it.
@@ -160,7 +160,7 @@ upgrade and rollback separately on a clean Windows host.
 
 ### Signing a stable Windows release
 
-The published dev.33 packages and ordinary CI builds are unsigned. For a
+The published dev.34 packages and ordinary CI builds are unsigned. For a
 stable public build, run the signing step on a trusted Windows x64 host with
 Inno Setup and the Windows SDK's `signtool.exe` on PATH. Use the thumbprint
 of a trusted code signing certificate in the current user's Personal store
@@ -212,7 +212,7 @@ Inno Setup adds its own signed uninstaller and bookkeeping files
 or a link inside the installation blocks verification. Investigate unexpected
 files before starting the app. The script reads the archive in place and never
 starts Bolt, Setup, the uninstaller or WSL. A nonzero exit blocks promotion.
-The unsigned dev.33 preview will fail.
+The unsigned dev.34 preview will fail.
 See [Microsoft's signature checks](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature),
 [SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
 and [Inno Setup signing](https://jrsoftware.org/ishelp/topic_setup_signtool.htm).

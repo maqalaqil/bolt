@@ -12,12 +12,12 @@ Choose the interface before migrating a script.
 
 **Check who manages the container before stopping it.** A native service started by Desktop or `bolt run -d` loses its logs and temporary files on stop. A retained Docker API container keeps its ID, writable layer and logs. Stopping an auto-remove container deletes it. Named volumes survive either kind of stop.
 
-| Where to look | Released dev.33 | Current source build |
+| Where to look | dev.33 | dev.34 |
 | --- | --- | --- |
 | [Apple Silicon](macos.md#docker-containers-in-the-app) | Switch between **Bolt** and **Docker and Compose**. | On Bolt Linux, **All** shows both stores. Filter by owner or search by name, image, ID, status or port. |
 | [Linux and Windows](desktop.md#inspect-docker-api-containers) | Filter native services in **Containers**. Choose **Docker API…** and confirm the runtime before loading a snapshot. | Both views show the owner, image and host port. The API view still requires an explicit load. |
 
-In the source builds, select a row for **Logs**, **Inspect**, **Network** or **Storage**. Network and storage information depends on the engine and owner. A missing mount count on an older engine does not mean there are no mounts. The launcher starts native services. Docker clients and Compose continue to create API containers.
+In dev.34, select a row for **Logs**, **Inspect**, **Network** or **Storage**. Network and storage information depends on the engine and owner. A missing mount count on an older engine does not mean there are no mounts. The launcher starts native services. Docker clients and Compose continue to create API containers.
 
 | Task | Desktop | Where to do more |
 | --- | --- | --- |

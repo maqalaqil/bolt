@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-dev.34 · Prerelease
 
 - Browse Logs, Inspect, Network and Storage for a selected container on [Mac](docs/macos.md) and [Windows or Linux](docs/desktop.md). Check which runtime manages it and what survives a stop before taking action.
+- On Mac, filter native and API containers in one list. Bolt checks the selection and process again before it acts on a confirmed container change. On Windows and Linux, review the network mode, mounts and storage lifetime in the Docker API window.
 - [Readiness checks](docs/kubernetes.md) enforce the timeout across the entire HTTP attempt. A stalled request reports which stage timed out.
 - Use `macos/check-endurance.py --watch` after the first probe to monitor a seven-day run and verify the completed log automatically.
 - [Release checks](docs/releasing.md#stable-release-checks) can compare lab and endurance evidence with the tested Mac app. Check a running endurance log without contacting its VM.

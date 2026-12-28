@@ -1,6 +1,6 @@
 # Bolt for macOS
 
-Open [Mesh](../mesh/README.md) with Command+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.33 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
+Open [Mesh](../mesh/README.md) with Command+6 to generate text offline without starting a container. [GPU sharing](../mesh/docs/gpu.md) is off by default. Compare device fingerprints and grant permissions before sharing. Bolt dev.34 supports [three-computer GGUF inference](../mesh/README.md#run-a-large-model-on-three-computers) and [local AI clients](../mesh/docs/api.md).
 
 Choose **Environments** in Bolt Desktop to [manage a remote Linux host](remote.md) through the Mac’s system SSH client. This connection runs outside the private VM. Closing the app leaves remote workloads running.
 
@@ -8,7 +8,7 @@ The complete Apple silicon app includes the Linux engine, an Alpine image, a ker
 
 ## Start here
 
-Download the [Apple Silicon app ZIP · dev.33](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.33/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.33/Bolt-macOS-arm64.zip.sha256). The dev.33 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.33/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
+Download the [Apple Silicon app ZIP · dev.34](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.34/Bolt-macOS-arm64.zip) and its [SHA-256 file](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.34/Bolt-macOS-arm64.zip.sha256). The dev.34 app is signed with Developer ID and notarized by Apple. The notarization ticket is attached to the app. The separate [source ZIP](https://github.com/maqalaqil/bolt/releases/download/v0.3.0-dev.34/Bolt-macOS-arm64-source.zip) is for [building locally](#build-the-local-app).
 
 In the download folder, run `shasum -a 256 -c Bolt-macOS-arm64.zip.sha256`. If the checksum passes, extract the ZIP with Archive Utility and drag **Bolt** into **Applications**. Keep macOS security checks enabled.
 
@@ -27,9 +27,9 @@ In the download folder, run `shasum -a 256 -c Bolt-macOS-arm64.zip.sha256`. If t
 
 ### Background containers
 
-Open **Containers** with Command-1. The published dev.33 app has separate **Bolt** and **Docker and Compose** lists. See [desktop and CLI capabilities](compatibility.md#what-can-i-do-in-bolt-desktop) before choosing a launch method.
+Open **Containers** with Command-1. See [desktop and CLI capabilities](compatibility.md#what-can-i-do-in-bolt-desktop) before choosing a launch method.
 
-**In the next Mac build**, **All** shows active native services alongside Docker API containers, including stopped ones, in Bolt Linux. Filter by **Bolt** or **Docker and Compose**. The **Managed by** column distinguishes Native CLI, Bolt API and Compose. Selecting a row targets its owner and full ID, even if another container has the same name. Lima shows only native services. Isolated Linux continues to show short jobs.
+**In dev.34**, **All** shows active native services alongside Docker API containers, including stopped ones, in Bolt Linux. Filter by **Bolt** or **Docker and Compose**. The **Managed by** column distinguishes Native CLI, Bolt API and Compose. Selecting a row targets its owner and full ID, even if another container has the same name. Lima shows only native services. Isolated Linux continues to show short jobs.
 
 | Pane | What to check |
 | --- | --- |
@@ -292,17 +292,15 @@ Linux uses Mac memory only as containers need it, up to the size in **Settings �
 
 ### Docker containers in the app
 
-In the source build, Bolt checks the selected container’s full ID, state, process and automatic removal setting again after you confirm a change. If the selection or process changed, refresh and review the action again. A project action checks the list of members before starting. It applies changes one at a time and stops on the first error. Changes already made remain in effect.
+In dev.34, Bolt checks the selected container’s full ID, state, process and automatic removal setting again after you confirm a change. If the selection or process changed, refresh and review the action again. A project action checks the list of members before starting. It applies changes one at a time and stops on the first error. Changes already made remain in effect.
 
-![Mac development build on macOS 27.2 with a sample project and the Storage tab open](../assets/bolt-container-storage.png)
+![Mac container view on macOS 27.2 with a sample project and the Storage tab open](../assets/bolt-container-storage.png)
 
-**In dev.33**, the sidebar has pages for containers, images, volumes and networks. On **Containers** and **Images**, choose **Docker and Compose** to see what Docker clients created. **Bolt** shows the images and background containers of Bolt itself.
-
-![Bolt dev.30 showing the studio Compose service group and two standalone containers](../assets/bolt-containers.png)
+The sidebar has pages for containers, images, volumes and networks. On **Containers** and **Images**, choose **Docker and Compose** to see what Docker clients created. **Bolt** shows the images and background containers of Bolt itself.
 
 Containers of a Compose project are grouped. Start, stop or remove one container or the whole project, and read the last 1,000 lines of a container's output. Removing anything asks first. Removing a project keeps its named volumes.
 
-**In the next Mac build**, choose an API container to inspect it. Select **Start** for a created or exited container, **Stop** for a running or restarting container, or **Restart** for a running container with automatic removal disabled. Confirm the target before continuing. A project action includes eligible members hidden by the search field. The first failed command ends the group action. Check the refreshed list before retrying.
+**In dev.34**, choose an API container to inspect it. Select **Start** for a created or exited container, **Stop** for a running or restarting container, or **Restart** for a running container with automatic removal disabled. Confirm the target before continuing. A project action includes eligible members hidden by the search field. The first failed command ends the group action. Check the refreshed list before retrying.
 
 Stopping a retained API container preserves its writable layer and logs. A restart can change dynamically assigned ports. With automatic removal enabled, exit removes the container, writable files and logs. Named volumes survive removal. Native services have a different lifetime. **Stop** removes their temporary files and logs.
 

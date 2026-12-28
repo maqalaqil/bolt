@@ -6,7 +6,7 @@ Use **Containers** for long-running applications. Select a running container to 
 
 ## Open the app
 
-The desktop installers include the Linux engine, Alpine 3.22.8, Python and Qt. Download the installer and matching checksum from the [Bolt dev.33 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.33). Verify the source and digest before installing a development build. The Linux and Windows builds are unsigned. Portable archives also include the engine and image. Keep all extracted files together.
+The desktop installers include the Linux engine, Alpine 3.22.8, Python and Qt. Download the installer and matching checksum from the [Bolt dev.34 prerelease](https://github.com/maqalaqil/bolt/releases/tag/v0.3.0-dev.34). Verify the source and digest before installing a development build. The Linux and Windows builds are unsigned. Portable archives also include the engine and image. Keep all extracted files together.
 
 ### Linux
 
@@ -37,7 +37,7 @@ The list includes active background containers started with Bolt Desktop or `bol
 
 ## Run a different image
 
-In the dev.33 Linux and Windows apps, the local image list accepts registry paths such as `registry.example/team/api:dev` and SHA-256 references such as `postgres@sha256:…` with a full 64-digit digest. Launching these references uses `--pull never`. If the image disappeared, refresh the list. Archive imports still use a short local tag. The dev.30 app can fail to open a store containing these names even when the engine works.
+In the dev.34 Linux and Windows apps, the local image list accepts registry paths such as `registry.example/team/api:dev` and SHA-256 references such as `postgres@sha256:…` with a full 64-digit digest. Launching these references uses `--pull never`. If the image disappeared, refresh the list. Archive imports still use a short local tag. The dev.30 app can fail to open a store containing these names even when the engine works.
 
 Open **Images** to search local tags and digests. Select **Run…** beside an image. The review dialog reads the selected local image's settings when you open it or change images. You choose when to run.
 
@@ -80,15 +80,15 @@ For a running native service, select **Containers → Settings** to inspect conf
 
 ## Logs and inspection
 
-The Linux and Windows **source build after dev.33** shows the image under each container name, with a **Managed by** column and the selected ID prefix next to the name. **Native CLI** means a detached service in the current store, including a service launched with **Run container…**. The launch review shows the network, root filesystem mode and counts of requested ports and mounts. The separate [Docker API window](#inspect-docker-api-containers) identifies server-owned containers as **Bolt API**.
+The **dev.34** container list on Linux and Windows shows the image under each container name, with a **Managed by** column and the selected ID prefix next to the name. **Native CLI** means a detached service in the current store, including a service launched with **Run container…**. The launch review shows the network, root filesystem mode and counts of requested ports and mounts. The separate [Docker API window](#inspect-docker-api-containers) identifies server-owned containers as **Bolt API**.
 
 By default the list refreshes every three seconds while **Containers** is visible. Search by container name, image, status or Linux PID.
 
-In the dev.33 Linux and Windows desktop, **All states** filters native services by exact status or health. For example, **Healthy** excludes unhealthy services. **No health data** includes older supervisors that report no check result. Combine this filter with a search for a supervisor ID prefix, address or port. **Clear filters** resets both controls when nothing matches.
+In the dev.34 Linux and Windows desktop, **All states** filters native services by exact status or health. For example, **Healthy** excludes unhealthy services. **No health data** includes older supervisors that report no check result. Combine this filter with a search for a supervisor ID prefix, address or port. **Clear filters** resets both controls when nothing matches.
 
-The **Host port** column (**Ports** in dev.33) shows the host port first. For example, `31234:80 +1` means port 31234 on the Linux host or WSL guest maps to container port 80, with one more mapping. UDP mappings include `/udp`. Search checks every mapping and displays the first match. Hover over a cell or open **Inspect** to see all addresses.
+The **Host port** column shows the host port first. For example, `31234:80 +1` means port 31234 on the Linux host or WSL guest maps to container port 80, with one more mapping. UDP mappings include `/udp`. Search checks every mapping and displays the first match. Hover over a cell or open **Inspect** to see all addresses.
 
-The source build adds two tabs to the native container view. **Network** shows the network mode and all published bindings. **Storage** shows whether the root is read only or accepts temporary writes, the configured write limit when available and the number of mounts. These tabs use the same supervisor snapshot as the table. Stopping a native service discards logs and temporary files. Data written to named volumes and bind mounts survives.
+Bolt dev.34 adds two tabs to the native container view. **Network** shows the network mode and all published bindings. **Storage** shows whether the root is read only or accepts temporary writes, the configured write limit when available and the number of mounts. These tabs use the same supervisor snapshot as the table. Stopping a native service discards logs and temporary files. Data written to named volumes and bind mounts survives.
 
 Select a row to follow its logs. Turn **Follow** off to pause the log snapshot. **Refresh** updates both the list and selected logs. Search filters individual log lines. **Copy** copies the displayed text. A snapshot can omit earlier lines after the supervisor's buffer fills.
 
@@ -96,7 +96,7 @@ Bolt checks the supervisor ID with every log and stop request. If another contai
 
 ## Inspect Docker API containers
 
-In the Linux and Windows dev.33 apps, open **Containers → Docker API…**. Check the runtime and socket shown, then choose **Load containers**. This reads the selected Bolt server once, including stopped and paused containers. Use **Refresh** for a new snapshot. The window never starts a server or changes the Docker context.
+In the Linux and Windows dev.34 apps, open **Containers → Docker API…**. Check the runtime and socket shown, then choose **Load containers**. This reads the selected Bolt server once, including stopped and paused containers. Use **Refresh** for a new snapshot. The window never starts a server or changes the Docker context.
 
 - On Linux or in a custom WSL distribution, start [the local API](api.md#run-a-job) in the same store as Desktop. The socket is `$BOLT_HOME/run/bolt.sock`. The default store is `$HOME/.local/share/bolt`.
 - In the managed Windows guest, [start the engine](windows.md#use-docker-tools-on-windows) with `bolt-engine start` in PowerShell. The window uses `/mnt/wsl/bolt/docker.sock` inside that guest. If the relay only has a private fallback socket, use the Docker CLI on the Windows pipe. The window never probes another endpoint.
@@ -117,14 +117,16 @@ The list refreshes after a request without fetching logs. A process can exit imm
 
 **Inspect** reads the current state, reported exit and out-of-memory information, health and consecutive failures, restart policy and count, CPU quota, memory and task limits, root filesystem mode, privileged mode and automatic removal. These are configured limits. They do not measure usage or include parent cgroup limits. An unset CPU quota still allows CPU affinity restrictions. Choose **Inspect** again to update the snapshot or **Details** to return to the list summary.
 
-In the Linux and Windows source build after dev.33, the API window adds **Network** and **Storage**. Each click requests a fresh status snapshot for the selected ID.
+![Windows API storage view with sample containers](../assets/bolt-windows-storage.png)
+
+In dev.34, the Linux and Windows API window adds **Network** and **Storage**. Each click requests a fresh status snapshot for the selected ID.
 
 - **Network** pairs the current network mode with the bindings from the last list snapshot. Use **Refresh** after a restart to check the new ports.
 - **Storage** reports the root mode, mount count and whether the container is removed on exit. A retained container keeps its writable files and logs across restarts. Removing it deletes that data. Named volumes and bind mounts persist. Older CLIs can show **Not reported** for the network mode and mount count.
 
 The [local CLI](docker-cli.md#use-bolt-instead-of-the-docker-cli) checks the full ID and returns only selected fields. This status view excludes commands, environment variables, host paths, mount names, custom network names, labels and health-check output. A missing container or a mismatched response clears the result. Refresh the list before retrying.
 
-**Logs** (**Read logs** in dev.33) requests the last 100 lines (counted by line feeds) of combined standard output and error once, using the selected container’s full ID. Selecting a row or refreshing the list never requests API logs. Choose the tab again for a new snapshot. **Details**, a selection change, a refresh or closing the window clears the output. Logs can contain secrets. Desktop displays plain text without saving it. The server’s [log retention](api.md#inspect-jobs-and-retrieve-output) still applies.
+**Logs** requests the last 100 lines (counted by line feeds) of combined standard output and error once, using the selected container’s full ID. Selecting a row or refreshing the list never requests API logs. Choose the tab again for a new snapshot. **Details**, a selection change, a refresh or closing the window clears the output. Logs can contain secrets. Desktop displays plain text without saving it. The server’s [log retention](api.md#inspect-jobs-and-retrieve-output) still applies.
 
 The view shows up to 32 KiB and flags missing history or clipped text. A response over 512 KiB, a timeout or a removed container leaves the panel without log text. Refresh the list before retrying. For larger output or continuous logs, use a Docker client connected to that server.
 

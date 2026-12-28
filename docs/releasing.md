@@ -41,7 +41,7 @@ The checker fails if a component is missing, empty or has a different digest. It
 
 ### Mac stress and endurance tests
 
-Use a clean Apple Silicon test host. Set `app` to the candidate bundle. Both tests create and remove a private VM. They leave the default engine alone.
+Use a clean Apple Silicon test host. Keep the Mac on power with the lid open. Closing the lid can put the Mac to sleep even with an idle sleep assertion. If a gap exceeds the limit, preserve the failed log and start a new run with a new output file. Set `app` to the candidate bundle. Both tests create and remove a private VM. They leave the default engine alone.
 
 ```sh
 app="$PWD/target/Bolt.app"
