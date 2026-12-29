@@ -96,7 +96,7 @@ The ports listen on `127.0.0.1` and, if the host has IPv6, on `::1`, so other ma
 
 Bolt supplies the [Kubernetes user namespace setting](https://kubernetes.io/docs/tasks/administer-cluster/kubelet-in-userns/) `--kubelet-arg=feature-gates=KubeletInUserNamespace=true`. This lets the kubelet run without access to the host kernel log. Explicit feature gates, config arguments, `K3S_CONFIG_FILE`, `K3S_KUBELET_ARG`, rootless mode and agent-disabled launches suppress that default. If you provide your own configuration, enable the gate there. The node still runs in Bolt’s user namespace.
 
-[Mac dev.30 lab results](../results/0.3-dev.30/) show why a cluster check alone is insufficient. All 14 local nodes reported Ready, yet eight of 13 first product requests returned HTTP 502. Check the application route and response body through its normal ingress before sending traffic. Keep the first result when retrying.
+Check the application route and response body through its normal ingress before sending traffic. In the [dev.34 Mac test](../results/0.3-dev.34/), all 14 local nodes reported Ready. Four first product requests returned HTTP 502 and one timed out. Keep the first result when retrying.
 
 On Apple Silicon, inspect the architecture of Java images built with Maven Jib. A ready pod can still be starting an x86-64 JVM under translation. With Bolt dev.31 or later, try [building native ARM64 images](macos.md#build-native-java-images-with-jib) and repeat the same first request with the same node limits. In the [dev.33 test](../results/0.3-dev.33/), all 42 sampled JVMs were native and one first request still timed out. Compare the [dev.31 results](../results/0.3-dev.31/) and [architecture comparison](../results/fd7704e/).
 

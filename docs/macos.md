@@ -214,7 +214,7 @@ Bolt accepts the exact Mac proxy path, `/var/run/docker.sock` or `/run/docker.so
 
 For **Floci 2.2.0 on dev.29 and later**, use your existing Compose file with the shared network and socket mount. Remove any override that was only needed to set `container=bolt` on dev.28. Check `docker --context bolt ps` for sibling containers, then use the cluster’s kubeconfig and `kubectl get nodes` to confirm the local node is Ready.
 
-Check the application through its published ingress as well. In the [dev.33 test](../results/0.3-dev.33/), all 14 local nodes were ready, but one first request timed out.
+Check the application through its published ingress as well. In the [dev.34 test](../results/0.3-dev.34/), all 14 local nodes were ready. Five first application requests failed and one environment still failed after retries.
 
 If pods are evicted, check `kubectl describe node` for `DiskPressure` and check free space on the Mac as well as in the VM. A sparse virtual disk can advertise more capacity than the Mac has free. Expanding it cannot free space on the Mac.
 

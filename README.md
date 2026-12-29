@@ -60,7 +60,7 @@ The downloads above are prereleases for trusted workloads. The [release checklis
 | Manage machines | [Desktop settings](docs/desktop.md#desktop-settings) · [SSH environments](docs/remote.md) · [Host checks](docs/operations.md#check-the-host-with-bolt-doctor) |
 | Connect AI tools | [MCP Code Mode](#mcp-code-mode) · [Mesh inference](#mesh-in-bolt-desktop) · [Local chat API](mesh/docs/api.md) |
 
-**Mac integration checks.** On one Apple Silicon Mac, [dev.33](results/0.3-dev.33/) started and removed all 14 local Floci and K3s environments. All 210 tracked pods were ready. The first application request passed in 13 environments. In the remaining environment it timed out, returned HTTP 502 on retry and succeeded on the third attempt. A separate run of that environment passed immediately. See the [dev.31 results](results/0.3-dev.31/) for the earlier trials.
+**Mac integration checks.** The [signed dev.34 build](results/0.3-dev.34/) started and removed all 14 local Floci and K3s environments on one Apple Silicon Mac. All 210 tracked pods became ready. Nine applications served valid data on the first request and four more recovered on retry. Lab 11 timed out twice and then returned HTTP 503. Check the application route before sending traffic. See [dev.33](results/0.3-dev.33/) for the previous run.
 
 **Before migrating**, check the [supported Docker operations](docs/compatibility.md) and back up important volumes. Removing or pruning a volume deletes its data.
 

@@ -59,7 +59,7 @@ The [settings controls](desktop.md#container-settings) require dev.19 or later. 
 
 ### Docker client checks
 
-**Mac dev.33.** In [14 local Floci and K3s environments](../results/0.3-dev.33/) on one Apple Silicon Mac, all 210 tracked pods were ready and all 13 checked ports were available after every teardown. First product requests passed in 13 environments. Lab 9 timed out, returned HTTP 502 on retry and then served valid data. All four control routes passed in every environment. Two [isolated repeats](../results/0.3-dev.33/#isolated-repeat) passed on the first request in 40 ms and 102 ms. The original timeout remains unexplained.
+**Mac dev.34.** In the [signed build test](../results/0.3-dev.34/), all 14 local Floci and K3s environments reached node readiness. All 210 tracked pods and 56 control routes passed, and teardown released all 13 tested ports each time. First product requests passed in nine environments. Four recovered after HTTP 502. Lab 11 timed out twice and returned HTTP 503 twice. The [dev.33 results](../results/0.3-dev.33/) cover an earlier run on the same platform.
 
 **Since dev.31 on Mac.** [`bolt jib -- COMMAND`](macos.md#build-native-java-images-with-jib) requests Linux ARM64 for Maven Jib builds in that command. It needs a compatible base image and a running Bolt engine. It does not convert existing images. In the [dev.31 release check](../results/0.3-dev.31/), 12 of 14 first requests passed with native images. Two returned HTTP 502 and recovered on the next request. The separate confirmation sequence passed 14 of 14 first requests across five test boots. The [earlier source build](../results/fd7704e/) passed 14 of 14 with native images and 11 of 14 with the default Jib build.
 
